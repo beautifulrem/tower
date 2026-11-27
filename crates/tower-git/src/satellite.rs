@@ -281,7 +281,23 @@ impl Git {
             ws,
             &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
         )?;
-        Ok(crate::diff::parse(&out))
+        let mut files = crate::diff::parse(&out);
+        // A test file git calls binary for a NUL byte is still run: its
+        // lines are evidence, for you and the sentinels (F-087).
+        let hidden: Vec<String> = files
+            .iter()
+            .filter(|f| crate::diff::may_hide_tests(f))
+            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
+            .collect();
+        if !hidden.is_empty() {
+            let paths: Vec<&str> = hidden.iter().map(String::as_str).collect();
+            for text in self.diff_text(ws, from, to, &paths)? {
+                if let Some(f) = files.iter_mut().find(|f| f.path == text.path) {
+                    *f = text;
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// Paths that differ between two snapshots.
@@ -382,6 +398,22 @@ impl Git {
         let patch = format!("{header}{chosen}");
         let apply = ["apply", "-R", "--whitespace=nowarn", "-"];
         Self::exec_input(self.satellite(ws, None)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
+    }
+
+    /// The diff `from → to` of `paths` only, with every file read as text
+    /// (`--text`), for what must see changes git would call binary (F-087).
+    pub fn diff_text(&self, ws: &Path, from: &str, to: &str, paths: &[&str]) -> Result<Vec<DiffFile>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["diff", "-M", "-U3", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
+        args.extend([PLAIN_A, PLAIN_B, from, to, "--"]);
+        args.extend(paths);
+        let scratch = Scratch::new()?;
+        let out = Self::exec(self.evidence(ws, &scratch)?, &args, |c| {
+            c.env("GIT_LITERAL_PATHSPECS", "1");
+        })?;
+        Ok(crate::diff::parse(&out))
     }
 }
 

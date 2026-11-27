@@ -35,7 +35,7 @@ pub use exits::process_exits;
 /// Files that may contain tests: test paths, and Rust sources, whose unit
 /// tests live next to the code (`#[cfg(test)] mod tests`). For Rust
 /// sources only test-shaped lines count (assertions, `#[test]`).
-fn holds_tests(path: &str) -> bool {
+pub fn holds_tests(path: &str) -> bool {
     is_test_path(path) || path.ends_with(".rs")
 }
 

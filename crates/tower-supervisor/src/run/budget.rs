@@ -10,6 +10,25 @@
 
 use super::*;
 
+/// What the engine says it has spent.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Count {
+    /// Its running count (none: it cannot price what it spends).
+    pub usd: Option<f64>,
+    /// Whether the count may leave out a call that was cut short, when the
+    /// engine says (the ACP bridge does; Pi does not).
+    pub short: Option<bool>,
+}
+
+impl Count {
+    pub fn of(stats: &Value) -> Self {
+        Self {
+            usd: stats.get("cost").and_then(Value::as_f64).filter(|c| c.is_finite()),
+            short: stats.get("costPending").and_then(Value::as_bool),
+        }
+    }
+}
+
 /// One run's share of the goal's spend.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Ledger {
@@ -23,6 +42,12 @@ pub struct Ledger {
     checked: bool,
     /// It answered with a number at least once this run.
     measured: bool,
+    /// A call to the model may be under way: one started since the count was
+    /// last read at a message or turn end.
+    open: bool,
+    /// Something this run spent will never be in the engine's count: a call
+    /// cut short that the engine did not price.
+    lost: bool,
     /// The goal already carries the mark that its spend is not all measured.
     marked: bool,
 }
@@ -37,14 +62,52 @@ impl Ledger {
         self.base = base.filter(|b| b.is_finite());
     }
 
-    /// The engine's count now (none: it does not know its cost). Returns the goal's measured spend.
-    pub fn observe(&mut self, count: Option<f64>) -> f64 {
+    /// A message went to the engine, or it started a turn: it may be spending.
+    pub fn begin(&mut self) {
+        self.open = true;
+    }
+
+    /// The engine's count at a message or turn end, which covers every call
+    /// that ended. Returns the goal's measured spend.
+    pub fn observe(&mut self, count: Count) -> f64 {
         self.checked = true;
-        if let Some(c) = count.filter(|c| c.is_finite()) {
+        if let Some(c) = count.usd.filter(|c| c.is_finite()) {
             self.measured = true;
             self.spent = self.spent.max(c - self.base.unwrap_or(0.0));
         }
+        if count.short == Some(true) {
+            self.lost = true;
+        }
+        self.open = false;
         self.total()
+    }
+
+    /// The engine's count once it was told to stop (none: it did not answer).
+    /// A call under way then is in the count only if the engine says so (the
+    /// bridge), or, for an engine that does not say, if the count grew: an
+    /// engine prices a call when it ends, and one cut short may never be.
+    pub fn stopped(&mut self, count: Option<Count>) {
+        let open = self.open;
+        let Some(count) = count else {
+            self.lost |= open;
+            return;
+        };
+        let before = self.spent;
+        if count.usd.is_some() || open {
+            self.observe(count);
+        } else if count.short == Some(true) {
+            self.lost = true;
+        }
+        let priced = match count.short {
+            Some(short) => !short,
+            None => self.spent > before,
+        };
+        self.lost |= open && !priced;
+    }
+
+    /// The engine died: a call under way was never priced.
+    pub fn crashed(&mut self) {
+        self.lost |= self.open;
     }
 
     /// The goal's measured spend: before this run, and in it.
@@ -52,9 +115,10 @@ impl Ledger {
         self.carried + self.spent
     }
 
-    /// The engine was asked and never gave a number: this run's spend is unknown.
+    /// The engine was asked and never gave a number, or a call it made was
+    /// never priced: this run's spend is not all known.
     pub fn unmeasured(&self) -> bool {
-        self.checked && !self.measured
+        (self.checked && !self.measured) || self.lost
     }
 }
 
@@ -64,7 +128,7 @@ impl Ledger {
 /// message (a rework's failures, the human's notes) unsent and lost.
 pub(super) async fn baseline(run: &Run) {
     let base = match run.engine.session_stats().await {
-        Ok(stats) => stats.get("cost").and_then(Value::as_f64),
+        Ok(stats) => Count::of(&stats).usd,
         Err(_) => None,
     };
     run.flags().ledger.start(base);
@@ -73,24 +137,49 @@ pub(super) async fn baseline(run: &Run) {
 /// The engine's count may have moved (a message or a turn ended): the goal's
 /// spend is brought up to date and held against its caps.
 pub(super) async fn check_budget(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
-    let g = run.goal_id.as_str();
     let Ok(stats) = run.engine.session_stats().await else { return Ok(()) };
-    let count = stats.get("cost").and_then(Value::as_f64);
+    let total = run.flags().ledger.observe(Count::of(&stats));
+    let rec = record(inner, run)?;
+    enforce(inner, run, &rec, total);
+    Ok(())
+}
+
+/// The run is being stopped and its engine was told to stop: what it spent up
+/// to there, as far as the engine knows it, is the goal's (F-039, review
+/// round 1). Read before the engine's input closes, briefly: an engine that
+/// does not answer leaves a call under way unknown.
+pub(super) async fn stopped(inner: &Arc<Inner>, run: &Arc<Run>) {
+    let stats = tokio::time::timeout(Duration::from_secs(2), run.engine.session_stats()).await;
+    let count = stats.ok().and_then(Result::ok).map(|s| Count::of(&s));
+    run.flags().ledger.stopped(count);
+    if let Err(e) = record(inner, run) {
+        tracing::warn!(goal = %run.goal_id, error = %e, "could not record what a stopped run spent");
+    }
+}
+
+/// The engine died: what a call under way spent is unknown.
+pub(super) fn crashed(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
+    run.flags().ledger.crashed();
+    record(inner, run).map(|_| ())
+}
+
+/// Writes the goal's spend as the run's ledger has it, and the mark when part
+/// of it is not measured. Sticky on the goal: what a run did not measure stays
+/// unknown in every total after it.
+fn record(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<tower_store::GoalRecord> {
+    let g = run.goal_id.as_str();
     let (total, mark) = {
         let mut f = run.flags();
-        let total = f.ledger.observe(count);
         let mark = f.ledger.unmeasured() && !std::mem::replace(&mut f.ledger.marked, true);
-        (total, mark)
+        (f.ledger.total(), mark)
     };
     let rec = inner.store(|s| s.goal(g))?;
     if mark {
-        // Sticky on the goal: what a run did not measure stays unknown in every total after it.
         inner.append(g, EventKind::CostUpdated { total_usd: total, unmeasured: Some(true) })?;
     } else if (total - rec.cost_usd).abs() > 1e-9 {
         inner.append(g, EventKind::CostUpdated { total_usd: total, unmeasured: None })?;
     }
-    enforce(inner, run, &rec, total);
-    Ok(())
+    Ok(rec)
 }
 
 /// Pauses the run (once) when the goal's measured spend reached a cap. Caps act
@@ -145,16 +234,22 @@ pub(crate) fn ran_ms_from_trace(inner: &Inner, goal: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::Ledger;
+    use super::{Count, Ledger};
+
+    fn usd(c: f64) -> Count {
+        Count { usd: Some(c), short: None }
+    }
+
+    const NONE: Count = Count { usd: None, short: None };
 
     #[test]
     fn a_run_adds_only_what_the_engines_count_grew_by() {
         // A resumed Pi session already counted $0.50 of the goal's $0.50.
         let mut l = Ledger::new(0.5);
         l.start(Some(0.5));
-        assert!((l.observe(Some(0.75)) - 0.75).abs() < 1e-9);
+        assert!((l.observe(usd(0.75)) - 0.75).abs() < 1e-9);
         // A count that drops (an engine that restarted its count) takes nothing back.
-        assert!((l.observe(Some(0.6)) - 0.75).abs() < 1e-9);
+        assert!((l.observe(usd(0.6)) - 0.75).abs() < 1e-9);
         assert!(!l.unmeasured());
     }
 
@@ -162,7 +257,7 @@ mod tests {
     fn a_count_without_a_baseline_is_all_this_runs() {
         let mut l = Ledger::new(1.0);
         l.start(None);
-        assert!((l.observe(Some(0.25)) - 1.25).abs() < 1e-9);
+        assert!((l.observe(usd(0.25)) - 1.25).abs() < 1e-9);
     }
 
     #[test]
@@ -170,11 +265,69 @@ mod tests {
         let mut l = Ledger::new(0.4);
         l.start(None);
         assert!(!l.unmeasured(), "not asked yet");
-        assert!((l.observe(None) - 0.4).abs() < 1e-9);
+        assert!((l.observe(NONE) - 0.4).abs() < 1e-9);
         assert!(l.unmeasured());
-        l.observe(Some(f64::NAN));
+        l.observe(usd(f64::NAN));
         assert!(l.unmeasured(), "a count that is not a number is none");
-        l.observe(Some(0.1));
+        l.observe(usd(0.1));
         assert!(!l.unmeasured());
+    }
+
+    #[test]
+    fn a_call_cut_short_is_unknown_unless_the_engine_priced_it() {
+        // The bridge says whether its count leaves out the prompt it cut short.
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.stopped(Some(Count { usd: Some(0.6), short: Some(true) }));
+        assert!((l.total() - 0.6).abs() < 1e-9, "what it had counted is kept");
+        assert!(l.unmeasured());
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.stopped(Some(Count { usd: Some(0.3), short: Some(false) }));
+        assert!((l.total() - 0.3).abs() < 1e-9);
+        assert!(!l.unmeasured(), "priced after the cancel");
+        // An engine that does not say: a count that grew priced the call; one that did not, did not.
+        let mut l = Ledger::new(0.0);
+        l.observe(usd(0.2));
+        l.begin();
+        l.stopped(Some(usd(0.25)));
+        assert!(!l.unmeasured());
+        let mut l = Ledger::new(0.0);
+        l.observe(usd(0.2));
+        l.begin();
+        l.stopped(Some(usd(0.2)));
+        assert!(l.unmeasured());
+        // No answer while a call was under way.
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.stopped(None);
+        assert!(l.unmeasured());
+    }
+
+    #[test]
+    fn a_run_stopped_between_calls_stays_measured() {
+        let mut l = Ledger::new(0.1);
+        l.begin();
+        l.observe(usd(0.2));
+        l.stopped(Some(usd(0.2)));
+        assert!(!l.unmeasured());
+        l.stopped(None);
+        assert!(!l.unmeasured(), "nothing was under way");
+        l.crashed();
+        assert!(!l.unmeasured());
+        assert!((l.total() - 0.3).abs() < 1e-9);
+        // Stopped before anything was sent.
+        let mut l = Ledger::new(0.0);
+        l.stopped(Some(NONE));
+        assert!(!l.unmeasured());
+    }
+
+    #[test]
+    fn an_engine_that_dies_during_a_call_leaves_it_unknown() {
+        let mut l = Ledger::new(0.0);
+        l.observe(usd(0.2));
+        l.begin();
+        l.crashed();
+        assert!(l.unmeasured());
     }
 }

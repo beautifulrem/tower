@@ -469,6 +469,15 @@ async function bridgeMain() {
 	// What the agent reported this process spent, in USD; null until it reports
 	// a number: a cost it never gave is unknown, not $0 (F-039).
 	let cost: number | null = null;
+	// Whether `cost` may leave out a prompt: one under way, or one cut short
+	// (cancelled) that the agent did not price after the cancel. The Claude
+	// Code adapter prices a prompt when it ends, so a prompt stopped in the
+	// middle is never in its count (F-039, review round 1).
+	let costPending = false;
+	let cancelled = false;
+	let pricedSinceCancel = false;
+	// The prompt under way, settled however it ends.
+	let prompting: Promise<void> | null = null;
 	let text = "";
 	let loading = false;
 	let unauthorizedAttempts = 0;
@@ -492,7 +501,10 @@ async function bridgeMain() {
 				// Also while a saved session loads: a count it restores is Tower's
 				// baseline for this run, not this run's spend.
 				const c = (u.cost ?? {}) as Json;
-				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") cost = c.amount;
+				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") {
+					cost = c.amount;
+					if (cancelled) pricedSinceCancel = true;
+				}
 				return;
 			}
 			if (loading) return;
@@ -593,16 +605,31 @@ async function bridgeMain() {
 			text = "";
 			let stopReason = "end_turn";
 			let error: string | undefined;
+			costPending = true;
+			cancelled = false;
+			pricedSinceCancel = false;
 			try {
 				const prompt = buildPromptBlocks(next.message, next.images, supportsImageBlocks, allowedReadRoots(), absolute);
-				const r = await request("session/prompt", { sessionId, prompt });
+				const sent = request("session/prompt", { sessionId, prompt });
+				prompting = sent.then(
+					() => undefined,
+					() => undefined,
+				);
+				const r = await sent;
 				stopReason = String(r.stopReason ?? "end_turn");
 				const usage = ((r._meta ?? {}) as Json).usage as Json | undefined;
-				if (usage && typeof usage.costUsd === "number") cost = usage.costUsd;
+				if (usage && typeof usage.costUsd === "number") {
+					cost = usage.costUsd;
+					if (cancelled) pricedSinceCancel = true;
+				}
 			} catch (e) {
 				stopReason = "error";
 				error = e instanceof Error ? e.message : String(e);
 			}
+			prompting = null;
+			// A prompt that ran to its end was priced as the agent prices it; one
+			// cut short is priced only if the agent said so after the cancel.
+			costPending = cancelled && !pricedSinceCancel;
 			emit({
 				type: "message_end",
 				message: {
@@ -656,7 +683,7 @@ async function bridgeMain() {
 					});
 					break;
 				case "get_session_stats":
-					respond(id, t, { cost, unauthorizedToolAttempts: unauthorizedAttempts });
+					respond(id, t, { cost, costPending, unauthorizedToolAttempts: unauthorizedAttempts });
 					break;
 				case "get_available_models":
 					respond(id, t, { models: [] });
@@ -675,11 +702,17 @@ async function bridgeMain() {
 					}
 					break;
 				}
-				case "abort":
+				case "abort": {
 					queue.length = 0;
+					const under = prompting;
+					if (under) cancelled = true;
 					if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+					// A moment for the prompt to end, so a price the agent gives
+					// for it is in the count Tower reads next.
+					if (under) await Promise.race([under, new Promise((r) => setTimeout(r, 2000).unref())]);
 					respond(id, t);
 					break;
+				}
 				case "extension_ui_response": {
 					const resolveFn = dialogs.get(String(cmd.id));
 					if (resolveFn) {

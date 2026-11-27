@@ -858,7 +858,10 @@ digest is read when a verification opens its bench and at accept (`projects.held
 | `a_setup_changed_while_accepted_work_is_verified_again_does_not_carry` | The project's setup command changes (through `update_project`) while it runs. The pass ran with the old setup and does not carry: `InReview`, out of the queue. | pass | pass |
 
 The tree (WP7): the carried pass's `VerifyFinished.tree` is the sealed branch's tree, and the branch is not resealed.
-WP7's own tests cover the seal refusing any other tree; this round has no flow in which the trees differ.
+Tower does not perform the merge itself: the queue checks mergeability, and the goal becomes `Integrated` when Tower
+sees the sealed branch merged into the base branch or its pull request merged (`pr::check_integrations`). So the
+sealed branch is what gets merged, and that is where the test asserts the tree. WP7's own tests cover the seal
+refusing any other tree; this round has no flow in which the trees differ.
 
 #### XWP2-1: a held-out test edited while accepted work is verified again was carried (WP6b × WP8)
 
@@ -1002,7 +1005,8 @@ quits, and cuts the file back with the `sqlite3` CLI (`back_to_schema_26`): it d
 and 28 add (`goals.wall_ms`, `goals.cost_unmeasured`, `goals.verified_inputs`, `criterion_results.inputs`,
 `projects.held_out_digest`), removes the event fields the second batch added (`inputs`, `tree`, `ran_ms`,
 `unmeasured` on `verify_finished`, `criterion_result`, `run_ended`, `cost_updated`) and sets `user_version = 26`. That
-needs SQLite 3.35+ with JSON functions; macOS 13+'s `/usr/bin/sqlite3` has both.
+needs SQLite 3.35+ with JSON functions. The suite runs above used a `sqlite3` 3.51.2 on `PATH`; the test was also run
+once with `/usr/bin` first on `PATH` (macOS's own `sqlite3` 3.54.0): passed.
 
 ### Mutation runs
 
@@ -1129,7 +1133,7 @@ half-prepared workspace is recovered.
 - The fixture knob: `fake_acp.py` `FAKE_ACP_LINGER`. Unset by every other test.
 - The independent checker's revert: `git checkout c8040e9 -- crates/tower-supervisor/src/verify/mod.rs crates/tower-git/src/satellite.rs`,
   then `cargo test -p tower-supervisor --test cross_wp_2`: exactly the two red tests fail.
-- The upgrade test needs the `sqlite3` CLI with `ALTER TABLE … DROP COLUMN` (3.35+) and JSON functions; macOS's
-  `/usr/bin/sqlite3` has both.
+- The upgrade test needs the `sqlite3` CLI with `ALTER TABLE … DROP COLUMN` (3.35+) and JSON functions. It passed
+  with macOS's `/usr/bin/sqlite3` (3.54.0 here); a CI runner's macOS image ships one too.
 - `cross_wp_2.rs` takes about 90–110 s with `RUST_TEST_THREADS=3`; interaction 2's tests each wait 10 s after the
   stop on purpose.

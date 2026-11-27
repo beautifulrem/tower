@@ -25,6 +25,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             tx.execute(
                 "UPDATE goals SET contract = ?2,
                     verified_pin = CASE WHEN verified_version IS ?3 THEN verified_pin END,
+                    verified_inputs = CASE WHEN verified_version IS ?3 THEN verified_inputs END,
                     verified_version = CASE WHEN verified_version IS ?3 THEN verified_version END
                  WHERE id = ?1",
                 params![goal_id, serde_json::to_string(contract)?, contract.version],
@@ -154,6 +155,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             contract_version,
             command,
             flaky,
+            inputs,
         } => {
             let proof = held_out_proof.as_ref().map(serde_json::to_string).transpose()?;
             // A later result of the same verification (the held-out run of the same criterion) keeps the flag of
@@ -161,10 +163,10 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             tx.execute(
                 "INSERT OR REPLACE INTO criterion_results
                     (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof,
-                     contract_version, command, flaky)
+                     contract_version, command, flaky, inputs)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                     ?13 OR COALESCE((SELECT flaky FROM criterion_results WHERE goal_id = ?1 AND criterion = ?2
-                        AND pin = ?3 AND superseded = 0 AND contract_version IS ?11), 0))",
+                        AND pin = ?3 AND superseded = 0 AND contract_version IS ?11), 0), ?14)",
                 params![
                     goal_id,
                     criterion,
@@ -178,7 +180,8 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                     proof,
                     contract_version,
                     command,
-                    *flaky == Some(true)
+                    *flaky == Some(true),
+                    inputs
                 ],
             )?;
         }
@@ -224,17 +227,20 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, criterion, command, base, passed, at, error],
             )?;
         }
-        EventKind::VerifyFinished { pin, passed, contract_version, .. } => {
+        EventKind::VerifyFinished { pin, passed, contract_version, inputs, .. } => {
             // Verified only for the version it judged, and only if that is still the contract's: an amendment while
-            // it ran (or an older event, with no version) leaves the snapshot unverified (ADR-242).
+            // it ran (or an older event, with no version) leaves the snapshot unverified (ADR-242). The inputs it
+            // ran with go with it (F-092).
             let verified = passed.then_some(pin.as_str());
             tx.execute(
                 "UPDATE goals SET
                     verified_pin = CASE WHEN json_extract(contract, '$.version') IS ?3 THEN ?2 END,
                     verified_version = CASE WHEN json_extract(contract, '$.version') IS ?3 AND ?2 IS NOT NULL
-                        THEN ?3 END
+                        THEN ?3 END,
+                    verified_inputs = CASE WHEN json_extract(contract, '$.version') IS ?3 AND ?2 IS NOT NULL
+                        THEN ?4 END
                  WHERE id = ?1",
-                params![goal_id, verified, contract_version],
+                params![goal_id, verified, contract_version, inputs],
             )?;
         }
         EventKind::Observed { criterion, passed } => {
@@ -560,7 +566,13 @@ mod tests {
         s.append(&id, hit("run 1")).unwrap(); // the verification's copy
         s.append(
             &id,
-            EventKind::VerifyFinished { pin: "p".into(), passed: false, env_error: false, contract_version: Some(1) },
+            EventKind::VerifyFinished {
+                pin: "p".into(),
+                passed: false,
+                env_error: false,
+                contract_version: Some(1),
+                inputs: None,
+            },
         )
         .unwrap();
         s.append(&id, run(3, "rework")).unwrap();

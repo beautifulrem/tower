@@ -389,10 +389,21 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         return Err(invalid(tr!(lang, "没有可验收的快照", "There is no snapshot to accept")));
     };
     let has_machine = rec.contract.machine_criteria().next().is_some();
+    // The held-out tests as they are now, read where they live (F-092): a verification that ran with others has
+    // not verified the snapshot for these.
+    let rec = if has_machine {
+        let holdout = inner.store(|s| s.project(&rec.project_id))?.holdout_files;
+        crate::verify::read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+        inner.store(|s| s.goal(goal))?
+    } else {
+        rec
+    };
     // Verified for this contract as it is now: an amendment since the verification (or a verification an older
-    // Tower recorded, with no version) has verified nothing of it, criteria or not (ADR-242).
+    // Tower recorded, with no version) has verified nothing of it, criteria or not (ADR-242). The same for the
+    // verification inputs: the setup in effect, the held-out patterns and the held-out tests (F-092).
     let this_contract = rec.verified_version == Some(rec.contract.version);
-    if !this_contract || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
+    let these_inputs = rec.of_these_inputs(rec.verified_inputs.as_deref());
+    if !this_contract || !these_inputs || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
         return Err(invalid(tr!(
             lang,
             "当前快照没有通过验证，请重新验证",

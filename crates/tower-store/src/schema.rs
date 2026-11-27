@@ -385,6 +385,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE human_checks ADD COLUMN pin TEXT;
     ALTER TABLE human_checks ADD COLUMN contract_version INTEGER;
     "#,
+    // 27: evidence keeps what it was verified with besides the snapshot and the contract (F-092, an amendment to
+    // ADR-242, backend evolution WP8): the key of a verification's inputs (the setup in effect, the held-out
+    // patterns and the held-out tests' content) on each result and on the goal's verified state, and the digest of
+    // the held-out tests' content as Tower last read it, per project. Results and verified states written before
+    // have no key, so a goal verified by an older Tower and not yet accepted is verified again before accept.
+    r#"
+    ALTER TABLE goals ADD COLUMN verified_inputs TEXT;
+    ALTER TABLE criterion_results ADD COLUMN inputs TEXT;
+    ALTER TABLE projects ADD COLUMN held_out_digest TEXT;
+    "#,
 ];
 
 /// Brings the schema up to date. A database a newer Tower wrote (a schema
@@ -678,6 +688,48 @@ mod tests {
         let v = d.criteria[0].verified.as_ref().expect("the result");
         assert!(v.passed && !v.stale, "{v:?}");
         assert!(d.criteria[1].human_checked);
+    }
+
+    /// Migration 27 (F-092): a goal an older Tower (schema 26) verified for its contract version and left ready to
+    /// accept. Its result and verified state carry no key of the verification inputs, so after the upgrade they
+    /// count for none: it is verified again before accept. One that Tower accepted keeps its record.
+    #[test]
+    fn a_goal_verified_before_verification_inputs_is_verified_again_unless_accepted() {
+        for (state, kept) in [("in_review", false), ("accepted", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_to(&mut conn, 26);
+            conn.execute(
+                "UPDATE goals SET state = ?1, pause_reason = NULL, pin = 'p1', verified_pin = 'p1', verified_version = 1
+                 WHERE id = 'G-0001'",
+                [state],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO criterion_results
+                    (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, contract_version)
+                 VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000, 1);",
+            )
+            .unwrap();
+            drop(conn);
+
+            let s = Store::open(&path).unwrap();
+            let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            assert_eq!(version, MIGRATIONS.len());
+            let g = s.goal("G-0001").unwrap();
+            assert_eq!(
+                (g.verified_pin.as_deref(), g.verified_version, g.verified_inputs.as_deref()),
+                (Some("p1"), Some(1), None)
+            );
+            assert_eq!(g.verified_now().is_some(), kept, "{state}");
+            let summary = s.summary("G-0001").unwrap();
+            assert_eq!(summary.verified_pin.is_some(), kept, "{state}");
+            assert_eq!(summary.progress.verified, u32::from(kept), "{state}");
+            let v = s.detail("G-0001").unwrap().criteria[0].verified.clone().expect("the result is still shown");
+            assert_eq!((v.passed, v.stale), (true, !kept), "{state}");
+        }
     }
 
     #[test]

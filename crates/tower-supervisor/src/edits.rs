@@ -182,7 +182,7 @@ pub(crate) async fn list_snapshots(inner: &Arc<Inner>, id: &str) -> Result<Vec<S
         out.push(p);
     }
     // Include verified pin explicitly if distinct from already-listed snapshots.
-    if let Some(vpin) = rec.verified_pin.as_deref()
+    if let Some(vpin) = rec.verified_now()
         && !out.iter().any(|p| p.kind == "verified" && p.rev == vpin)
     {
         out.push(SnapshotPoint {

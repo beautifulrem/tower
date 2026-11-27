@@ -185,9 +185,9 @@ impl Store {
     fn build_summary(&self, row: SummaryRow, board: &Board) -> Result<GoalSummary> {
         let SummaryRow { rec, project_name, live_line, diffstat, created_at, updated_at, last_viewed_at, .. } = row;
         let progress = self.progress(&rec)?;
-        // Verified for this contract only (ADR-242): one an older Tower verified, with no version, is not, unless it
-        // accepted it.
-        let verified_for_this = rec.of_this_contract(rec.verified_version);
+        // Verified for this contract and these verification inputs only (ADR-242, F-092): one an older Tower
+        // verified, with no version, is not, unless it accepted it.
+        let verified_pin = rec.verified_now().map(str::to_string);
         let depends_on = match &board.depends_on {
             Some(deps) => deps.get(&rec.id).cloned().unwrap_or_default(),
             None => rec.contract.depends_on.clone(),
@@ -215,7 +215,7 @@ impl Store {
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,
             max_rework: rec.contract.max_rework,
-            verified_pin: rec.verified_pin.filter(|_| verified_for_this),
+            verified_pin,
             branch: rec.branch,
             created_at,
             updated_at,
@@ -244,7 +244,7 @@ impl Store {
         }
         // A pass whose must-fail canary passed too is not evidence.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky, r.contract_version, r.superseded
+            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky, r.contract_version, r.superseded, r.inputs
              FROM criterion_results r
              LEFT JOIN canary_results c ON c.goal_id = r.goal_id AND c.criterion = r.criterion
              WHERE r.goal_id = ?1",
@@ -259,13 +259,14 @@ impl Store {
                 r.get::<_, bool>(5)?,
                 r.get::<_, Option<u32>>(6)?,
                 r.get::<_, bool>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })? {
-            let (c, passed, pin, canary, canary_pin, flaky, version, superseded) = row?;
+            let (c, passed, pin, canary, canary_pin, flaky, version, superseded, inputs) = row?;
             let tampered = canary.as_deref() == Some("tampered") && canary_pin.as_deref() == Some(pin.as_str());
-            // Evidence of this snapshot under this contract version, from the latest verification, whose findings
-            // `hits` are (ADR-242).
-            let current = rec.pin.as_deref() == Some(pin.as_str()) && rec.of_this_contract(version) && !superseded;
+            // Evidence of this snapshot under this contract version and these verification inputs, from the latest
+            // verification, whose findings `hits` are (ADR-242, F-092).
+            let current = rec.result_counts(&pin, version, inputs.as_deref(), superseded);
             if passed && (tampered || held) && current {
                 p.not_evidence = Some(true);
             }
@@ -393,6 +394,7 @@ mod tests {
             contract_version: Some(1),
             command: None,
             flaky: None,
+            inputs: crate::inputs::key("", "", &[], None),
         };
         s.append(&id, result).unwrap();
         let read = |s: &Store| {

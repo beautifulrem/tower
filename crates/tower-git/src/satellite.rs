@@ -497,24 +497,51 @@ impl Git {
 
 /// Whether `ws` may hold an agent's work: Tower's refs (kept at a run's
 /// start and at each snapshot) exist there, loose or packed. Read from the
-/// files, not through git; anything that cannot be read counts as holding
-/// them, as does a `.git` that is not a plain directory.
+/// files, not through git, and never through a link: a link on the way (to
+/// a file or folder outside the workspace, a FIFO) is not followed and
+/// counts as holding them, as does a hard link at `packed-refs` (which
+/// cannot be told from the file it links, outside maybe), anything that
+/// cannot be read or is not what git keeps there, and a `.git` that is not
+/// a plain directory.
 fn holds_tower_refs(ws: &Path) -> bool {
+    use std::io::BufRead;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let git = ws.join(".git");
     match std::fs::symlink_metadata(&git) {
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
         Ok(m) if !m.is_dir() => return true,
         Ok(_) => {}
     }
-    let any = |d: &Path| match std::fs::read_dir(d) {
-        Ok(mut entries) => entries.next().is_some(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    // A folder under `.git` holding any entry, each step looked at as it is.
+    let any = |parts: &[&str]| {
+        let mut dir = git.clone();
+        for part in parts {
+            dir.push(part);
+            match std::fs::symlink_metadata(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                Ok(m) if m.is_dir() => {}
+                _ => return true,
+            }
+        }
+        std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
     };
-    let packed = match std::fs::read(git.join("packed-refs")) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().any(|l| l.contains(" refs/tower/")),
+    // `packed-refs` read only as a file of the workspace's own: one link, looked at before it is opened (a FIFO
+    // opened even without blocking lets a writer waiting on it through), then opened without following a link and
+    // looked at again.
+    let own = |m: &std::fs::Metadata| m.is_file() && m.nlink() == 1;
+    let packed_refs = git.join("packed-refs");
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let packed = match std::fs::symlink_metadata(&packed_refs) {
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(m) if !own(&m) => true,
+        Ok(_) => match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(&packed_refs) {
+            Ok(file) if file.metadata().is_ok_and(|m| own(&m)) => std::io::BufReader::new(file)
+                .split(b'\n')
+                .any(|line| line.map_or(true, |l| l.windows(12).any(|w| w == b" refs/tower/"))),
+            _ => true,
+        },
     };
-    any(&git.join("refs").join("tower")) || any(&git.join("logs").join("refs").join("tower")) || packed
+    any(&["refs", "tower"]) || any(&["logs", "refs", "tower"]) || packed
 }
 
 /// `dir/.git` is a directory, and not one that redirects git elsewhere.

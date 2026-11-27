@@ -19,7 +19,9 @@ the behaviour:
                      (and waits) after writing agent_only.txt
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
-new one in `--session-dir`, with a line per prompt it was sent.
+new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
+exits 1 at start when `--session` names a file that is not a Pi session.
+While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
 """
 import json, os, sys, threading
 
@@ -32,6 +34,16 @@ def flag(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
 
 session = flag("--session")
+if session is not None and os.path.exists(session):
+    with open(session) as f:
+        first = f.readline()
+    try:
+        valid = json.loads(first).get("type") == "session"
+    except (ValueError, AttributeError):
+        valid = False
+    if not valid:
+        sys.stderr.write(f"Session file is not a valid pi session: {session}\n")
+        sys.exit(1)
 if session is None:
     import time
     session_dir = flag("--session-dir") or "/tmp"
@@ -443,6 +455,8 @@ for line in sys.stdin:
     elif t == "get_available_models":
         respond(cid, t, {"models": [{"provider": "fake", "id": "m1", "name": "Fake", "reasoning": False,
                                       "cost": {"input": 1, "output": 2}, "contextWindow": 1000}]})
+    elif t == "prompt" and os.path.exists(os.path.join(os.environ.get("HOME", "/nonexistent"), "reject_prompt")):
+        out({"id": cid, "type": "response", "command": t, "success": False, "error": "refused"})
     elif t in ("prompt", "steer", "follow_up"):
         respond(cid, t, {"disposition": "started" if t == "prompt" else "queued"})
         if t == "prompt":

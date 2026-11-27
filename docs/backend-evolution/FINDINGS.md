@@ -57,7 +57,7 @@
 | F-028 | DOM-02, ENG-11, R1-C8 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:230` | Goal 简报（意图、标准、约束、停止条件）只随第一次运行的调度消息送达：重试的首次启动、恢复从未运行的 Goal、会话丢失与合同修订后，Agent 都不知道当前 Goal | WP5（`01604a1`，ADR-243） | VERIFIED |
 | F-029 | DOM-04, ENG-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/inner.rs:253` | 会话句柄按 Goal 存一份、不分引擎：换引擎（修订合同或改默认设置）会把 Pi 的会话文件交给 ACP 桥，后者覆盖它 | WP5（`01604a1`，ADR-243） | VERIFIED |
 | F-030 | DOC-01 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:246` | 崩溃/强制退出恢复与引擎崩溃续跑把 Agent 的改动记为 HumanEdited（Source::Human） | WP5（`01604a1`，ADR-243） | VERIFIED |
-| F-031 | DOM-07, RT-12, PST-04, DOC-04, RT-13 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/merge_queue.rs:97` | 合并队列的“重新验证”永远无法运行：队列里的 Goal 是 Accepted，而 Accepted 没有 VerifyStarted 边；条目卡在 retesting，并报出假的内部错误 | WP6b（`cb826a9`，ADR-245）；放行过的哨兵在重新验证时再次命中，见 F-110。第二轮复审通过，“没有真正修好”的清单为空，另记两条同类小问题，WP6b.md 里没有记录：`passed()` 复读 Goal 与 `AcceptanceCarried` 分两步，修订合同仍可落在两者之间（`4d42fef` 缩小了窗口）；“再次验证”在 `VerifyStarted` 之前出错时，Retesting 条目只凭 git 的判断变成 Ready。本条的问题（重新验证无法运行、条目卡在 retesting）已修，这两条不在其中，故仍记 VERIFIED | VERIFIED |
+| F-031 | DOM-07, RT-12, PST-04, DOC-04, RT-13 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/merge_queue.rs:97` | 合并队列的“重新验证”永远无法运行：队列里的 Goal 是 Accepted，而 Accepted 没有 VerifyStarted 边；条目卡在 retesting，并报出假的内部错误 | WP6b（`cb826a9`，ADR-245）；放行过的哨兵在重新验证时再次命中，见 F-110。第二轮复审通过，“没有真正修好”的清单为空，另记两条与重新验证路径相关的小问题，WP6b.md 里没有记录：`passed()` 复读 Goal 与 `AcceptanceCarried` 分两步，修订合同仍可落在两者之间（`4d42fef` 缩小了窗口）；“再次验证”在 `VerifyStarted` 之前出错时，Retesting 条目只凭 git 的判断变成 Ready（评审者说它与第一轮问题 4 同类）。本条的问题（重新验证无法运行、条目卡在 retesting）已修，这两条不在其中，故仍记 VERIFIED | VERIFIED |
 | F-032 | DOM-08, RT-02 | 高 | 路径已证，复核确认 | `crates/tower-git/src/lib.rs:227` | 工作区准备被打断（退出、崩溃或克隆后失败）会留下 work/<id>，此后该 Goal 再也无法启动 | WP9（`5d87a5a`）；DOM-08 的其余部分（从 pin 重建丢失的工作区）不属于本条，未做 | VERIFIED |
 | F-033 | ENG-03 | 中 | 已复现（审计），复核确认 | `extensions/tower-goal/acp.ts:61` | ACP 桥用 Node readline 按 U+2028/U+2029 切分 JSON 记录，提示、工具结果、审批与 MCP 调用被静默丢弃 | WP6a（`94ea54e`） | VERIFIED |
 | F-034 | ENG-12 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:322` | 不可用或未知的 ACP 引擎静默回退到 Claude Code 适配器，且不带 Claude 的工具锁定，界面却显示所选引擎的信任档 | WP9（`5d87a5a`） | VERIFIED |
@@ -145,13 +145,13 @@
 
 > F-101 未使用：没有证据文件定义这个编号。
 
-> 没有逐条原因的 `DEFERRED`（25 行）：F-042、F-045、F-046、F-051–F-054、F-056、F-059–F-061、F-063、F-064、F-067–F-072、F-074–F-077、F-081、F-083。审计登记时没有写原因，审计、调研与路线图里也没有逐条的原因；它们只是没有按 `ROADMAP.md`“交付切分的规则”排进本工程的工作包。
+> 没有逐条原因的 `DEFERRED`（25 行）：F-042、F-045、F-046、F-051–F-054、F-056、F-059–F-061、F-063、F-064、F-067–F-072、F-074–F-077、F-081、F-083。最初的登记表（`36e00fe`）里这些行就只写 `DEFERRED`，没有原因；`ROADMAP.md` 的 A–L 表与“不在本次交付”也没有逐条提到它们。能说的只是它们没有按 `ROADMAP.md`“交付切分的规则”排进本工程的工作包。
 
 ### WP4 的独立红灯
 
-WP4 的独立红灯检查（独立检查者在 `36e00fe` 上还原 21 个非测试源码路径后运行测试，再还原回来）没有写进 `evidence/WP4.md`，合并说明 `0d824dd` 也没有提；它的结果只在评审输出里（不在仓库中）。这里摘录，以便本表的“独立红灯”可以在仓库里追溯。每条在头部都通过。
+WP4 的独立红灯检查（独立检查者在 `36e00fe` 上还原 21 个非测试源码路径后运行测试，再还原回来）没有写进 `evidence/WP4.md`，合并说明 `0d824dd` 也没有提；它的结果只在评审输出里（不在仓库中）。这里摘录，以便本表的“独立红灯”可以在仓库里追溯。每条在头部都通过。其他工作包：WP1、WP3、WP5 的合并说明（`35a5691`、`56ccaf0`、`01604a1`）写了在 `36e00fe` 上独立复核红灯，WP2 的没有写；第二批的独立红灯结果同样只在评审输出里，没有写进仓库。
 
-| 行 | 在基线上 `behavioural_fail` 的测试（全部 / 其中几条） | 其余 |
+| 行 | 在基线上 `behavioural_fail` 的测试数 / 该行的测试数，及测试名 | 其余 |
 |---|---|---|
 | F-016 | 7 / 7：`the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion`、`a_hooked_file_write_cannot_rewrite_the_guards_verdict`、`exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion`、`a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict`（evidence.rs），及 `guard.rs` 的三条单元测试 | — |
 | F-017 | 9 / 17：如 `a_deferred_exit_before_the_tests_run_is_not_a_pass`、`a_plain_exit_while_the_tests_import_the_code_is_not_a_pass`、`an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass` | 4 条 compile_error，4 条诚实对照在基线上也通过 |

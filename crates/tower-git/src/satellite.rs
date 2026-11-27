@@ -151,8 +151,10 @@ impl Git {
         Ok(base)
     }
 
-    /// Snapshots the working tree (tracked and untracked, minus ignored
-    /// files) as a commit on `base`, without touching the agent's index.
+    /// Snapshots the working tree as a commit on `base`, without touching
+    /// the agent's index: every file `base` tracks (unless the agent deleted
+    /// it, whatever ignore rules say), plus new files the repository's
+    /// ignore rules do not exclude.
     pub fn snapshot(&self, ws: &Path, base: &str) -> Result<Snapshot> {
         refuse_hidden_attributes(ws)?;
         let index = ws.join(".git").join("tower-snapshot-index");
@@ -161,6 +163,8 @@ impl Git {
         let with_index = |c: &mut Command| {
             c.env("GIT_INDEX_FILE", &index_str);
         };
+        // Tracked files stay tracked: an ignore rule only keeps new files out.
+        self.ws_run_with(ws, &["read-tree", base], with_index)?;
         self.ws_run_with(ws, &["add", "--all", "."], with_index)?;
         let tree = self.ws_run_with(ws, &["write-tree"], with_index)?.trim().to_string();
         let _ = std::fs::remove_file(&index);

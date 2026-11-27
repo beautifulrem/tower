@@ -374,6 +374,10 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     let ws = tmp.path().join("ws");
     let base = git.prepare_workspace(&repo, "main", &ws, "G-0001").unwrap();
     fs::write(ws.join("a.txt"), "one\nTWO\n").unwrap();
+    // The attributes change too: the evidence reads only objects of the
+    // change (`hashed`), so the base's `.gitattributes` that `attr.tree`
+    // names must be one of them for the driver to reach the evidence diff.
+    fs::write(ws.join(".gitattributes"), "*.txt diff=upper\n# and more\n").unwrap();
     let pin = git.snapshot(&ws, &base).unwrap().pin;
     let config = |args: &[&str]| {
         let ok = Command::new("git").arg("config").arg("-f").arg(ws.join(".git/config")).args(args).status();
@@ -404,17 +408,18 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     config(&["diff.dstPrefix", "y/"]);
     config(&["diff.upper.textconv", "tr a-z A-Z <"]);
     config(&["attr.tree", &base]);
-    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin]);
+    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin, "--", "a.txt"]);
     if bare.starts_with("diff --git x/a.txt y/a.txt") {
-        let converted = plain_diff(&["diff", "--src-prefix=a/", "--dst-prefix=b/", &base, &pin]);
+        let converted = plain_diff(&["diff", "--src-prefix=a/", "--dst-prefix=b/", &base, &pin, "--", "a.txt"]);
         assert_eq!(converted, "", "the textconv driver does not reach the evidence");
     } else {
         eprintln!("this git reads no diff.srcPrefix or attr.tree; the evidence diff is checked against less");
     }
     let files = git.diff(&ws, &base, &pin).unwrap();
-    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
-    assert_eq!(files[0].old_path, None);
-    assert_eq!(files[0].hunks.iter().flat_map(|h| &h.lines).filter(|l| l.text == "TWO").count(), 1, "{files:?}");
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), [".gitattributes", "a.txt"]);
+    assert!(files.iter().all(|f| f.old_path.is_none()), "{files:?}");
+    let a = &files[1];
+    assert_eq!(a.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.text == "TWO").count(), 1, "{files:?}");
 
     // The patch a hunk is reverted with: no prefixes at all. (Not with
     // `attr.tree` set: `git apply` crashes on it, git 2.54 and 2.56.)
@@ -423,7 +428,7 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     config(&["--unset", "diff.dstPrefix"]);
     config(&["diff.noprefix", "true"]);
     config(&["diff.mnemonicPrefix", "true"]);
-    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin]);
+    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin, "--", "a.txt"]);
     assert!(bare.starts_with("diff --git a.txt a.txt"), "the repository's diff.noprefix does not reach: {bare}");
     git.revert_hunk(&ws, &base, &pin, "a.txt", 0).unwrap();
     assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "one\ntwo\n");

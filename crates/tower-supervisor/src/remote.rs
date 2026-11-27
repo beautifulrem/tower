@@ -5,9 +5,10 @@
 //!
 //! Async non-blocking runtime (`docs/18-evolution-roadmap.md` P1.3):
 //! - Requests are accepted on a non-blocking accept loop and dispatched onto
-//!   Tokio tasks with bounded concurrency (`MAX_CONCURRENT_REQUESTS`) and
-//!   explicit per-request timeouts (`ACTION_TIMEOUT`), so slow actions like
-//!   pausing an engine never block `/api/state` or other requests.
+//!   Tokio tasks with bounded concurrency (`MAX_CONCURRENT_REQUESTS`), so slow
+//!   actions like pausing an engine never block `/api/state` or other requests.
+//!   An action runs as its own task to its end: `ACTION_TIMEOUT` only bounds
+//!   how long the reply waits for it (F-038).
 //! - Authenticated `GET /api/events` streams Server-Sent Events (SSE) with
 //!   `Authorization: Bearer <token>` (never a URL query token), pushing
 //!   `event: state` JSON snapshots on change plus 15s keepalive comments.
@@ -33,7 +34,8 @@ use crate::Inner;
 const MAX_CONCURRENT_REQUESTS: usize = 32;
 /// Bounded concurrency for long-lived `/api/events` SSE subscribers.
 const MAX_SSE_CLIENTS: usize = 16;
-/// Maximum time allowed for an async remote action (`/api/answer`, `/api/pause`).
+/// How long the reply to a phone action (`/api/answer`, `/api/pause`) waits for it. The action is not bounded: it
+/// runs on after the reply, which then says it is under way (202).
 const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum time allowed for reading `/api/state`.
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -405,26 +407,15 @@ async fn handle_async(
                         "This decision can only be made at the desk"
                     )));
                 }
-                Ok(())
+                Ok(item.goal_id)
             });
             match check {
                 Err(e) => map_result(lang, Err(e)),
-                Ok(()) => match tokio::time::timeout(
-                    ACTION_TIMEOUT,
-                    crate::actions::answer(&inner, &inbox_id, &response_text),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {
-                        let _ = events_tx.send(());
-                        json(200, &serde_json::json!({"ok": true}))
-                    }
-                    Ok(Err(e)) => map_result(lang, Err(e)),
-                    Err(_) => json(
-                        504,
-                        &serde_json::json!({"error": tower_core::tr!(lang, "处理请求超时", "Request timed out")}),
-                    ),
-                },
+                Ok(goal) => {
+                    let i = inner.clone();
+                    let action = async move { crate::actions::answer(&i, &inbox_id, &response_text).await };
+                    acted(lang, carry_out(&inner, goal, &events_tx, action).await)
+                }
             }
         }
         (tiny_http::Method::Post, "/api/snooze") => {
@@ -440,27 +431,54 @@ async fn handle_async(
         (tiny_http::Method::Post, "/api/pause") => {
             let goal = s("goal");
             let note = tower_core::tr!(lang, "你在手机上暂停了它", "You paused it from your phone");
-            match tokio::time::timeout(
-                ACTION_TIMEOUT,
-                crate::run::pause(&inner, &goal, tower_core::PauseReason::Human, &note),
-            )
-            .await
-            {
-                Ok(Ok(())) => {
-                    let _ = events_tx.send(());
-                    json(200, &serde_json::json!({"ok": true}))
-                }
-                Ok(Err(e)) => map_result(lang, Err(e)),
-                Err(_) => json(
-                    504,
-                    &serde_json::json!({"error": tower_core::tr!(lang, "暂停请求超时", "Pause request timed out")}),
-                ),
-            }
+            let (i, g) = (inner.clone(), goal.clone());
+            let action = async move { crate::run::pause(&i, &g, tower_core::PauseReason::Human, &note).await };
+            acted(lang, carry_out(&inner, goal, &events_tx, action).await)
         }
         _ => json(404, &serde_json::json!({"error": tower_core::tr!(lang, "没有这个地址", "No such address")})),
     };
 
     let _ = tokio::task::spawn_blocking(move || req.respond(response)).await;
+}
+
+/// Runs a phone action as its own task, so it always runs to its end (F-038): dropped halfway, a pause or a start
+/// would leave the goal as no one meant it (running with no engine, or paused with its card closed and nothing
+/// under way). Waits `ACTION_TIMEOUT` for it; `None` when it is still running, and then the page is told again when
+/// it ends (and the desk, if it failed).
+async fn carry_out(
+    inner: &Arc<Inner>,
+    goal: String,
+    events_tx: &broadcast::Sender<()>,
+    action: impl std::future::Future<Output = crate::Result<()>> + Send + 'static,
+) -> Option<crate::Result<()>> {
+    let ended =
+        |r: Result<crate::Result<()>, tokio::task::JoinError>| r.unwrap_or_else(|e| Err(crate::invalid(e.to_string())));
+    let mut task = tokio::spawn(action);
+    if let Ok(r) = tokio::time::timeout(ACTION_TIMEOUT, &mut task).await {
+        let r = ended(r);
+        if r.is_ok() {
+            let _ = events_tx.send(());
+        }
+        return Some(r);
+    }
+    let (inner, events_tx) = (inner.clone(), events_tx.clone());
+    tokio::spawn(async move {
+        if let Err(e) = ended(task.await) {
+            tracing::warn!(goal = %goal, error = %e, "a phone action failed after its reply");
+            inner.toast(&goal, crate::ToastLevel::Error, e.to_string());
+        }
+        let _ = events_tx.send(());
+    });
+    None
+}
+
+/// The reply to a phone action: done, failed, or under way (202, which the page takes as accepted).
+fn acted(lang: tower_core::Lang, r: Option<crate::Result<()>>) -> Response {
+    match r {
+        Some(Ok(())) => json(200, &serde_json::json!({"ok": true})),
+        Some(Err(e)) => map_result(lang, Err(e)),
+        None => json(202, &serde_json::json!({"ok": true, "pending": true})),
+    }
 }
 
 const SSE_RESPONSE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\

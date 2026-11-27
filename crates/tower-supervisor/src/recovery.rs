@@ -1,7 +1,7 @@
 //! Start-up recovery: goals left mid-flight by the previous exit.
 
 use tower_core::lifecycle::Transition;
-use tower_core::view::InboxKind;
+use tower_core::view::{InboxKind, MergeQueueStatus};
 use tower_core::{LifecycleState, PauseReason, tr};
 
 use crate::{Supervisor, control, run, verify};
@@ -39,6 +39,16 @@ impl Supervisor {
         for state in [LifecycleState::Claimed, LifecycleState::Verifying] {
             for g in inner.store(|s| s.goals_in_state(state)).unwrap_or_default() {
                 verify::spawn(inner.clone(), g.id);
+            }
+        }
+        // A merge-queue entry left retesting by a "verify again" the quit cut off before it began (F-031): it runs now,
+        // and its end settles the entry. One still verifying (above) settles its own when it ends; one whose goal has
+        // left acceptance leaves the queue.
+        let queue = inner.store(|s| s.merge_queue(None)).unwrap_or_default();
+        for e in queue.into_iter().filter(|e| e.status == MergeQueueStatus::Retesting) {
+            match inner.store(|s| s.goal(&e.goal_id)).map(|g| g.state) {
+                Ok(LifecycleState::Accepted) => verify::spawn_asked(inner.clone(), e.goal_id),
+                _ => crate::merge_queue::after_verification(inner, &e.goal_id).await,
             }
         }
         let quit: Vec<_> = inner

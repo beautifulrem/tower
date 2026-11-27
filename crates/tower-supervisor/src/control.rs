@@ -146,9 +146,7 @@ pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: 
         // Under the verifications' lock: none starts between this cancel and the pause (one waiting on another that
         // ended meanwhile, F-094); one that starts after it finds the goal paused (`verify::claim`).
         let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(c) = verifications.remove(goal) {
-            c.cancel();
-        }
+        verify::cancel_held(inner, &mut verifications, goal);
         pause_after_stop(inner, goal, reason, detail)?;
     }
     // A start that began its run just before this pause was recorded.
@@ -350,9 +348,7 @@ pub async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     {
         // As in `pause`: no verification starts between the cancel and the abandon.
         let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(c) = verifications.remove(goal) {
-            c.cancel();
-        }
+        verify::cancel_held(inner, &mut verifications, goal);
         settle(inner, goal, &[(&cards[..], why)], Transition::Abandon, "", None)?;
     }
     // A start that began its run just before the goal was abandoned.

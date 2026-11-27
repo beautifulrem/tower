@@ -381,6 +381,11 @@ async fn start_run_inner(
         goal = inner.store(|s| s.goal(goal_id))?;
     }
 
+    // Instruction files that arrived since Tower last looked: the engine would read them (F-009).
+    if crate::instructions::stop_before_run(inner, &goal, &ws).await? {
+        return Ok(());
+    }
+
     // Lockfile-verified ACP adapter installation for any bundled ACP engine.
     let engine_id = inner.engine_of(&goal);
     if crate::acp_adapter::is_acp(&engine_id)

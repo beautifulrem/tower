@@ -315,6 +315,9 @@ impl PortBridgeSpec {
         } else {
             match &spec.loopback {
                 Loopback::Only(ports) => ports.iter().copied().filter(|p| !spec.proxy_ports.contains(p)).collect(),
+                Loopback::Agent { ports, tcp } => {
+                    ports.iter().chain(tcp).copied().filter(|p| !spec.proxy_ports.contains(p)).collect()
+                }
                 Loopback::AllBut(_) => Vec::new(),
             }
         };

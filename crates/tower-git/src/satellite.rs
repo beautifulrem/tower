@@ -129,9 +129,20 @@ impl Git {
         let branch = format!("--initial-branch={initial_branch}");
         Self::exec(self.isolated(dir), &["init", "--quiet", &branch, "."], |_| {})?;
         // By id, which only protocol v2 serves for a commit that is no
-        // longer a branch tip (your base branch moved on).
+        // longer a branch tip (your base branch moved on); a shallow clone of
+        // yours keeps its boundary, as cloning it did.
         let root = project_root.to_string_lossy();
-        let fetch = ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, rev];
+        let fetch = [
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--update-shallow",
+            &root,
+            rev,
+        ];
         self.ws_run(dir, &fetch)?;
         Ok(())
     }

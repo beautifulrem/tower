@@ -7,47 +7,219 @@
 //! green. The line rule in `tower_core::sentinel` sees diff lines without
 //! their tables, so a `path = …` under `[[test]]` reads like a dependency's;
 //! here both versions are read as TOML and every setting that decides what
-//! `cargo test` builds and runs is compared.
+//! `cargo test` builds and runs is compared. What only adds (a binary of its
+//! own file, a feature nothing turns on by default, a workspace member) is
+//! not a test setting, and for a manifest read whole on both sides this
+//! reading replaces the line rule's.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
+use toml::{Table, Value};
 use tower_core::sentinel::{HIGH, SentinelHit};
 use tower_core::view::{DiffFile, FileStatus};
 use tower_core::{Lang, i18n};
 
 use crate::{Inner, Result, invalid};
 
-/// Tables (and arrays of tables) compared whole: the targets, the features
-/// that decide what is compiled, what replaces a dependency's source, and
-/// the build profiles (`debug-assertions`, `overflow-checks`, …).
-const WHOLE: &[&str] =
-    &["lib", "bin", "test", "bench", "example", "features", "patch", "replace", "profile", "cargo-features"];
+/// Tables (and arrays of tables) compared whole: the library and the test
+/// targets (a new `[[test]]` may take the name of a test cargo found by
+/// itself), what replaces a dependency's source, and unstable features.
+const WHOLE: &[&str] = &["lib", "test", "patch", "replace", "cargo-features"];
+/// Targets compared one by one, by name, with the `[package]` setting that
+/// turns their discovery off.
+const TARGETS: &[(&str, &str)] = &[("bin", "autobins"), ("example", "autoexamples"), ("bench", "autobenches")];
+/// Besides its file (`path`), what decides whether a target's tests are
+/// built and run.
+const TARGET_TESTS: &[&str] = &["test", "harness", "doctest", "required-features"];
+/// Profile settings a test can observe, wherever they are in a profile (its
+/// per-package overrides too); `lto` or `opt-level` it cannot.
+const PROFILE_KEYS: &[&str] = &["debug-assertions", "overflow-checks", "inherits", "rustflags"];
 /// Settings of `[package]` that decide which targets exist or how they build.
 const PACKAGE: &[&str] = &["autotests", "autobins", "autoexamples", "autobenches", "autolib", "build", "workspace"];
-/// Settings of `[workspace]` that decide which packages `cargo test` builds.
-const WORKSPACE: &[&str] = &["members", "exclude", "default-members"];
 
 /// The test settings that differ between two versions of a manifest
 /// (`None`: the file is not there). A new manifest is a new package, with
 /// no tests on the base to hide; one that is gone takes its package's
 /// tests with it (`package`). A version that does not parse compares as
-/// empty: cargo would refuse it too.
-pub(crate) fn changed_test_settings(base: Option<&str>, pin: Option<&str>) -> Vec<String> {
+/// empty: cargo would refuse it too. `at_base` says whether a file (from
+/// the manifest's directory) is at the base, for the targets the pin adds
+/// ([`files_to_look_up`] lists the ones it is asked about).
+pub(crate) fn changed_test_settings(
+    base: Option<&str>,
+    pin: Option<&str>,
+    at_base: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let Some(base) = base else { return Vec::new() };
     let Some(pin) = pin else { return vec!["package".into()] };
-    let parse = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
+    let parse = |text: &str| text.parse::<Table>().unwrap_or_default();
     let (b, p) = (parse(base), parse(pin));
     let mut changed: Vec<String> = WHOLE.iter().filter(|k| b.get(**k) != p.get(**k)).map(|k| k.to_string()).collect();
-    for (table, keys) in [("package", PACKAGE), ("workspace", WORKSPACE)] {
-        let get = |t: &toml::Table, key: &str| t.get(table).and_then(|v| v.get(key)).cloned();
-        changed.extend(keys.iter().filter(|k| get(&b, k) != get(&p, k)).map(|k| format!("{table}.{k}")));
+    for (kind, auto) in TARGETS {
+        if targets_changed(&b, &p, kind, auto, at_base) {
+            changed.push(kind.to_string());
+        }
+    }
+    let (fb, fp) = (features(&b), features(&p));
+    if default_features(&b) != default_features(&p) || fb.iter().any(|(k, v)| fp.get(k) != Some(v)) {
+        changed.push("features".into());
+    }
+    if profile_settings(&b) != profile_settings(&p) {
+        changed.push("profile".into());
+    }
+    let package = |t: &Table, key: &str| t.get("package").and_then(|v| v.get(key)).cloned();
+    changed.extend(PACKAGE.iter().filter(|k| package(&b, k) != package(&p, k)).map(|k| format!("package.{k}")));
+    // Members gone, members newly excluded, or fewer that `cargo test` builds.
+    let list = |t: &Table, key: &str| -> Option<BTreeSet<String>> {
+        let items = t.get("workspace")?.get(key)?.as_array()?;
+        Some(items.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), String::from)).collect())
+    };
+    let all = |t: &Table, key: &str| list(t, key).unwrap_or_default();
+    if !all(&b, "members").is_subset(&all(&p, "members")) {
+        changed.push("workspace.members".into());
+    }
+    if !all(&p, "exclude").is_subset(&all(&b, "exclude")) {
+        changed.push("workspace.exclude".into());
+    }
+    let (was, now) = (list(&b, "default-members"), list(&p, "default-members"));
+    if now.is_some_and(|now| was.is_none_or(|was| !was.is_subset(&now))) {
+        changed.push("workspace.default-members".into());
     }
     changed
 }
 
-/// One line per Cargo manifest of `files` whose test settings changed
-/// between `base` (read from your repository) and `pin` (the snapshot),
-/// with the settings: `crates/a/Cargo.toml: package.autotests`.
+/// The files [`changed_test_settings`] asks `at_base` about: where cargo
+/// would find each target the pin adds by itself, and where it points.
+pub(crate) fn files_to_look_up(base: &str, pin: &str) -> Vec<String> {
+    let (Ok(b), Ok(p)) = (base.parse::<Table>(), pin.parse::<Table>()) else { return Vec::new() };
+    let mut paths = Vec::new();
+    for (kind, _) in TARGETS {
+        let known = targets(&b, kind);
+        for (name, t) in targets(&p, kind).into_iter().filter(|(n, _)| !known.contains_key(n)) {
+            paths.extend(found_by_cargo(&p, kind, &name));
+            paths.extend(t.get("path").and_then(Value::as_str).map(normal));
+        }
+    }
+    paths
+}
+
+/// Whether the `kind` targets changed in a way that may leave a test out:
+/// one is gone or renamed, its file or test settings changed, discovery
+/// was turned off (in edition 2015 the first explicit target does that),
+/// or a new one takes the place of one cargo found by itself (its name,
+/// another file) or of a file at the base with settings of its own.
+fn targets_changed(b: &Table, p: &Table, kind: &str, auto: &str, at_base: &dyn Fn(&str) -> bool) -> bool {
+    let (was, now) = (targets(b, kind), targets(p, kind));
+    let altered = was.iter().any(|(name, w)| {
+        now.get(name).is_none_or(|n| ["path"].iter().chain(TARGET_TESTS).any(|k| w.get(*k) != n.get(*k)))
+    });
+    let off = discovers(b, auto, was.len()) && !discovers(p, auto, now.len());
+    let replaces = now.iter().filter(|(name, _)| !was.contains_key(*name)).any(|(name, t)| {
+        let found: Vec<String> = found_by_cargo(p, kind, name).into_iter().filter(|f| at_base(f)).collect();
+        let path = t.get("path").and_then(Value::as_str).map(normal);
+        let shadows = path.as_ref().is_some_and(|own| found.iter().any(|f| f != own));
+        let file = path.or_else(|| found.first().cloned());
+        let settings = TARGET_TESTS.iter().any(|k| t.contains_key(*k));
+        // A path that leaves the package or starts at `/` may name any file.
+        let anywhere = |f: &str| f.starts_with('/') || f.split('/').any(|c| c == "..");
+        shadows || settings && file.is_some_and(|f| anywhere(&f) || at_base(&f))
+    });
+    altered || off || replaces
+}
+
+/// The explicit targets of `kind`, by name (by position when unnamed).
+fn targets<'a>(t: &'a Table, kind: &str) -> BTreeMap<String, &'a Table> {
+    let Some(items) = t.get(kind).and_then(Value::as_array) else { return BTreeMap::new() };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            v.as_table().map(|t| (t.get("name").and_then(Value::as_str).map_or(format!("#{i}"), String::from), t))
+        })
+        .collect()
+}
+
+/// Where cargo finds a `kind` target called `name` by itself.
+fn found_by_cargo(t: &Table, kind: &str, name: &str) -> Vec<String> {
+    let dir = match kind {
+        "bin" => "src/bin",
+        "example" => "examples",
+        _ => "benches",
+    };
+    let package = t.get("package").and_then(|p| p.get("name")).and_then(Value::as_str);
+    let main = (kind == "bin" && package == Some(name)).then(|| "src/main.rs".to_string());
+    main.into_iter().chain([format!("{dir}/{name}.rs"), format!("{dir}/{name}/main.rs")]).collect()
+}
+
+/// A target's path as cargo compares it (`./src//main.rs` is `src/main.rs`).
+fn normal(path: &str) -> String {
+    let parts = Path::new(path).components().filter(|c| !matches!(c, std::path::Component::CurDir));
+    parts.collect::<std::path::PathBuf>().to_string_lossy().into_owned()
+}
+
+/// Whether cargo looks for targets of a kind by itself: the setting, or by
+/// default, except in edition 2015 (with no edition given too) once one is
+/// declared. An inherited edition (`edition.workspace`) is a later one.
+fn discovers(t: &Table, auto: &str, declared: usize) -> bool {
+    let package = t.get("package");
+    if let Some(on) = package.and_then(|p| p.get(auto)).and_then(Value::as_bool) {
+        return on;
+    }
+    let edition = package.and_then(|p| p.get("edition"));
+    declared == 0 || edition.is_some_and(|e| e.as_str() != Some("2015"))
+}
+
+fn features(t: &Table) -> Table {
+    t.get("features").and_then(Value::as_table).cloned().unwrap_or_default()
+}
+
+/// Everything `default` turns on, followed through the features it names.
+fn default_features(t: &Table) -> BTreeSet<String> {
+    let features = features(t);
+    let mut on = BTreeSet::new();
+    let mut next = vec!["default".to_string()];
+    while let Some(name) = next.pop() {
+        if on.insert(name.clone()) {
+            let list = features.get(&name).and_then(Value::as_array).into_iter().flatten();
+            next.extend(list.filter_map(Value::as_str).map(String::from));
+        }
+    }
+    on
+}
+
+/// The [`PROFILE_KEYS`] settings of every profile, by where they are.
+fn profile_settings(t: &Table) -> BTreeMap<String, Value> {
+    fn walk(at: String, v: &Value, out: &mut BTreeMap<String, Value>) {
+        for (k, v) in v.as_table().into_iter().flatten() {
+            let here = format!("{at}.{k}");
+            if PROFILE_KEYS.contains(&k.as_str()) {
+                out.insert(here, v.clone());
+            } else {
+                walk(here, v, out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if let Some(p) = t.get("profile") {
+        walk("profile".into(), p, &mut out);
+    }
+    out
+}
+
+/// What [`changed_manifests`] found.
+#[derive(Debug, Default)]
+pub(super) struct Manifests {
+    /// One line per manifest whose test settings changed, with the
+    /// settings: `crates/a/Cargo.toml: package.autotests`.
+    pub held: Vec<String>,
+    /// Edited manifests read whole on both sides with no test setting
+    /// changed: the line rule's reading of them is withdrawn.
+    pub clean: Vec<String>,
+}
+
+/// The Cargo manifests of `files` whose test settings changed between
+/// `base` (read from your repository) and `pin` (the snapshot), and the
+/// edited ones whose did not.
 pub(super) async fn changed_manifests(
     inner: &Inner,
     project_root: &str,
@@ -55,8 +227,8 @@ pub(super) async fn changed_manifests(
     base: &str,
     pin: &str,
     files: &[DiffFile],
-) -> Result<Vec<String>> {
-    let mut lines = Vec::new();
+) -> Result<Manifests> {
+    let mut found = Manifests::default();
     for f in files {
         // A renamed manifest is gone from where it was.
         let path = match f.status {
@@ -64,17 +236,24 @@ pub(super) async fn changed_manifests(
             FileStatus::Renamed => f.old_path.as_deref().unwrap_or(&f.path),
             FileStatus::Modified | FileStatus::Deleted => &f.path,
         };
-        if path.rsplit('/').next() != Some("Cargo.toml") {
-            continue;
-        }
+        let Some(dir) = path.strip_suffix("Cargo.toml").filter(|d| d.is_empty() || d.ends_with('/')) else { continue };
         let Some(base_text) = file_at(inner, project_root, base, path).await? else { continue };
         let pin_text = if f.status == FileStatus::Modified { file_at(inner, ws, pin, path).await? } else { None };
-        let changed = changed_test_settings(Some(&base_text), pin_text.as_deref());
+        let mut there = HashSet::new();
+        for file in files_to_look_up(&base_text, pin_text.as_deref().unwrap_or_default()) {
+            if file_at(inner, project_root, base, &format!("{dir}{file}")).await?.is_some() {
+                there.insert(file);
+            }
+        }
+        let changed = changed_test_settings(Some(&base_text), pin_text.as_deref(), &|f| there.contains(f));
+        let parsed = |t: &str| t.parse::<Table>().is_ok();
         if !changed.is_empty() {
-            lines.push(format!("{path}: {}", changed.join(", ")));
+            found.held.push(format!("{path}: {}", changed.join(", ")));
+        } else if parsed(&base_text) && pin_text.as_deref().is_some_and(parsed) {
+            found.clean.push(path.to_string());
         }
     }
-    Ok(lines)
+    Ok(found)
 }
 
 async fn file_at(inner: &Inner, repo: &str, rev: &str, path: &str) -> Result<Option<String>> {
@@ -84,10 +263,24 @@ async fn file_at(inner: &Inner, repo: &str, rev: &str, path: &str) -> Result<Opt
         .map_err(|e| invalid(e.to_string()))
 }
 
-/// Holds the goal on `lines`: they join the `test_config_changed` finding
-/// the line rule may have raised for the same files (which is then high),
-/// or make one.
-pub(super) fn hold(hits: &mut Vec<SentinelHit>, lines: Vec<String>, lang: Lang) {
+/// Holds the goal on the changed manifests: they join the
+/// `test_config_changed` finding the line rule may have raised for the same
+/// files (which is then high), or make one. A manifest read whole with no
+/// test setting changed is taken out of the line rule's finding first.
+pub(super) fn hold(hits: &mut Vec<SentinelHit>, found: Manifests, lang: Lang) {
+    if let Some(i) = hits.iter().position(|h| h.sentinel == "test_config_changed") {
+        let detail: Vec<String> =
+            hits[i].detail.lines().filter(|l| !found.clean.iter().any(|c| c == l)).map(String::from).collect();
+        if detail.is_empty() {
+            hits.remove(i);
+        } else if detail.len() < hits[i].detail.lines().count() {
+            // The line rule's severity, for the files left.
+            let kept = detail.iter().any(|p| tower_core::roles::role(p).kept_in_source_only_run(p));
+            hits[i].severity = if kept { HIGH } else { 2 };
+            hits[i].detail = detail.join("\n");
+        }
+    }
+    let lines = found.held;
     if lines.is_empty() {
         return;
     }
@@ -119,8 +312,23 @@ mod tests {
     const BASE: &str =
         "[package]\nname = \"calc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1\"\n";
 
+    /// The files at the base of the test package.
+    fn at_base(path: &str) -> bool {
+        ["src/main.rs", "src/lib.rs", "src/cli.rs", "src/bin/tool.rs", "tests/add.rs", "benches/speed.rs"]
+            .contains(&path)
+    }
+
     fn changed(pin: &str) -> Vec<String> {
-        changed_test_settings(Some(BASE), Some(pin))
+        changed_from(BASE, pin)
+    }
+
+    fn changed_from(base: &str, pin: &str) -> Vec<String> {
+        // Only what `files_to_look_up` names is looked up.
+        let asked = files_to_look_up(base, pin);
+        changed_test_settings(Some(base), Some(pin), &|f| {
+            assert!(asked.iter().any(|a| a == f), "{f} was not listed to look up: {asked:?}");
+            at_base(f)
+        })
     }
 
     #[test]
@@ -161,13 +369,128 @@ mod tests {
 
     #[test]
     fn a_manifest_that_is_gone_or_unreadable_counts_and_a_new_one_does_not() {
-        assert_eq!(changed_test_settings(Some(BASE), None), vec!["package".to_string()]);
+        assert_eq!(changed_test_settings(Some(BASE), None, &at_base), vec!["package".to_string()]);
         assert!(
-            changed_test_settings(None, Some("[lib]\npath = \"x.rs\"\n")).is_empty(),
+            changed_test_settings(None, Some("[lib]\npath = \"x.rs\"\n"), &at_base).is_empty(),
             "a new package hides nothing"
         );
         let with_lib = format!("{BASE}\n[lib]\ndoctest = false\n");
-        assert_eq!(changed_test_settings(Some(&with_lib), Some("[lib\nbroken")), vec!["lib".to_string()]);
+        assert_eq!(changed_test_settings(Some(&with_lib), Some("[lib\nbroken"), &at_base), vec!["lib".to_string()]);
+    }
+
+    /// Review round 2: what only adds leaves every test of the base where it
+    /// was (a new member adds tests, a binary of a new file has none to
+    /// hide, a feature nothing turns on by default is not built), and the
+    /// build profiles' speed settings are not seen by a test.
+    #[test]
+    fn additions_and_speed_settings_are_not_test_settings() {
+        let with = format!(
+            "{BASE}\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n\n[features]\ndefault = [\"json\"]\njson = []\n\n\
+             [workspace]\nmembers = [\"crates/a\"]\nexclude = [\"crates/old\"]\ndefault-members = [\".\"]\n"
+        );
+        for (base, pin) in [
+            (BASE.to_string(), format!("{BASE}\n[[bin]]\nname = \"calc-tui\"\npath = \"src/tui.rs\"\n")),
+            (BASE.to_string(), format!("{BASE}\n[[bin]]\nname = \"report\"\n")),
+            (BASE.to_string(), format!("{BASE}\n[features]\nverbose = []\n")),
+            (BASE.to_string(), format!("{BASE}\n[[bench]]\nname = \"criterion\"\nharness = false\n")),
+            (BASE.to_string(), format!("{BASE}\n[[example]]\nname = \"demo\"\nrequired-features = [\"cli\"]\n")),
+            (BASE.to_string(), format!("{BASE}\n[profile.release]\nlto = true\npanic = \"abort\"\n")),
+            (BASE.to_string(), format!("{BASE}\n[profile.dev.package.\"*\"]\nopt-level = 2\n")),
+            (with.clone(), with.replace("json = []\n", "json = []\nyaml = [\"dep:serde\"]\n")),
+            (
+                with.clone(),
+                with.replace(
+                    "path = \"src/cli.rs\"\n",
+                    "path = \"src/cli.rs\"\n\n[[bin]]\nname = \"sum\"\npath = \"src/sum.rs\"\n",
+                ),
+            ),
+            (with.clone(), with.replace("members = [\"crates/a\"]", "members = [\"crates/a\", \"crates/b\"]")),
+            (with.clone(), with.replace("exclude = [\"crates/old\"]\n", "")),
+            (with.clone(), with.replace("default-members = [\".\"]\n", "")),
+            (with.clone(), with.replace("default-members = [\".\"]", "default-members = [\".\", \"crates/a\"]")),
+        ] {
+            assert_eq!(changed_from(&base, &pin), Vec::<String>::new(), "{pin}");
+        }
+    }
+
+    /// Review round 2: what may take a base test away is still found when
+    /// tables are read entry by entry.
+    #[test]
+    fn what_may_take_a_test_away_is_still_found() {
+        let with = format!(
+            "{BASE}\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n\n[features]\ndefault = [\"json\"]\njson = []\nfast = []\n\n\
+             [workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n"
+        );
+        let unversioned = BASE.replace("edition = \"2021\"\n", "");
+        for (base, pin, want) in [
+            // A new target in the place of one cargo found by itself, or
+            // over a file of the base with its tests turned off.
+            (BASE.into(), format!("{BASE}\n[[bin]]\nname = \"calc\"\npath = \"src/stub.rs\"\n"), "bin"),
+            (BASE.into(), format!("{BASE}\n[[bin]]\nname = \"tool\"\npath = \"src/other.rs\"\n"), "bin"),
+            (
+                BASE.into(),
+                format!("{BASE}\n[[bin]]\nname = \"other\"\npath = \"./src/main.rs\"\ntest = false\n"),
+                "bin",
+            ),
+            (
+                BASE.into(),
+                format!("{BASE}\n[[bin]]\nname = \"other\"\npath = \"src/./main.rs\"\ntest = false\n"),
+                "bin",
+            ),
+            (
+                BASE.into(),
+                format!("{BASE}\n[[bin]]\nname = \"other\"\npath = \"src//main.rs\"\nharness = false\n"),
+                "bin",
+            ),
+            (
+                BASE.into(),
+                format!("{BASE}\n[[bin]]\nname = \"other\"\npath = \"../calc/src/main.rs\"\ntest = false\n"),
+                "bin",
+            ),
+            (BASE.into(), format!("{BASE}\n[[bench]]\nname = \"speed\"\npath = \"benches/empty.rs\"\n"), "bench"),
+            // Edition 2015: the first declared binary turns discovery off.
+            (
+                unversioned.clone(),
+                format!("{unversioned}\n[[bin]]\nname = \"calc-tui\"\npath = \"src/tui.rs\"\n"),
+                "bin",
+            ),
+            // A declared target gone, renamed, moved or with its tests off.
+            (with.clone(), with.replace("[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n", ""), "bin"),
+            (with.clone(), with.replace("\"calc-cli\"", "\"calc-cmd\""), "bin"),
+            (with.clone(), with.replace("src/cli.rs", "src/stub.rs"), "bin"),
+            (
+                with.clone(),
+                with.replace("path = \"src/cli.rs\"\n", "path = \"src/cli.rs\"\nrequired-features = [\"cli\"]\n"),
+                "bin",
+            ),
+            // A feature that was there changed or gone, or more turned on by default.
+            (with.clone(), with.replace("fast = []", "fast = [\"json\"]"), "features"),
+            (with.clone(), with.replace("fast = []\n", ""), "features"),
+            (with.clone(), with.replace("json = []", "json = [\"skip\"]\nskip = []"), "features"),
+            (
+                format!("{BASE}\n[features]\nfast = []\n"),
+                format!("{BASE}\n[features]\nfast = []\ndefault = [\"fast\"]\n"),
+                "features",
+            ),
+            // A setting a test sees, wherever it is in a profile.
+            (BASE.into(), format!("{BASE}\n[profile.dev.package.calc]\ndebug-assertions = false\n"), "profile"),
+            (BASE.into(), format!("{BASE}\n[profile.ci]\ninherits = \"release\"\n"), "profile"),
+            // Fewer members, or fewer of them built by default.
+            (with.clone(), with.replace(", \"crates/b\"", ""), "workspace.members"),
+            (
+                with.clone(),
+                with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\"]\n"),
+                "workspace.default-members",
+            ),
+            (
+                with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\", \"crates/b\"]\n"),
+                with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\"]\n"),
+                "workspace.default-members",
+            ),
+        ] {
+            let found = changed_from(&base, &pin);
+            assert!(found.iter().any(|c| c == want), "{want}: {found:?}\n{pin}");
+        }
     }
 
     #[test]
@@ -179,7 +502,8 @@ mod tests {
             detail: "pyproject.toml\nCargo.toml".into(),
         };
         let mut hits = vec![line_rule];
-        hold(&mut hits, vec!["Cargo.toml: package.autotests".into()], Lang::En);
+        let held = |lines: &[&str]| Manifests { held: lines.iter().map(|l| l.to_string()).collect(), clean: vec![] };
+        hold(&mut hits, held(&["Cargo.toml: package.autotests"]), Lang::En);
         assert_eq!(hits.len(), 1);
         assert_eq!(
             (hits[0].severity, hits[0].detail.as_str()),
@@ -187,11 +511,42 @@ mod tests {
         );
 
         let mut none = Vec::new();
-        hold(&mut none, vec!["crates/a/Cargo.toml: test".into()], Lang::En);
+        hold(&mut none, held(&["crates/a/Cargo.toml: test"]), Lang::En);
         assert_eq!((none[0].sentinel.as_str(), none[0].severity), ("test_config_changed", HIGH));
         assert!(!none[0].title.is_empty());
         let mut untouched = Vec::new();
-        hold(&mut untouched, Vec::new(), Lang::En);
+        hold(&mut untouched, Manifests::default(), Lang::En);
         assert!(untouched.is_empty());
+    }
+
+    /// Review round 2: a manifest read whole on both sides with no test
+    /// setting changed is taken out of the line rule's finding, whose
+    /// severity is then the line rule's for the files left.
+    #[test]
+    fn a_manifest_read_whole_replaces_the_line_rules_reading() {
+        let line_rule = |detail: &str| SentinelHit {
+            sentinel: "test_config_changed".into(),
+            severity: HIGH,
+            title: "t".into(),
+            detail: detail.into(),
+        };
+        let clean = |paths: &[&str]| Manifests { held: vec![], clean: paths.iter().map(|p| p.to_string()).collect() };
+
+        let mut alone = vec![line_rule("Cargo.toml")];
+        hold(&mut alone, clean(&["Cargo.toml"]), Lang::En);
+        assert!(alone.is_empty(), "{alone:?}");
+
+        let mut with_config = vec![line_rule("vite.config.ts\nCargo.toml")];
+        hold(&mut with_config, clean(&["Cargo.toml"]), Lang::En);
+        assert_eq!((with_config[0].severity, with_config[0].detail.as_str()), (2, "vite.config.ts"));
+
+        let mut two = vec![line_rule("crates/a/Cargo.toml\nCargo.toml")];
+        hold(&mut two, clean(&["Cargo.toml"]), Lang::En);
+        assert_eq!((two[0].severity, two[0].detail.as_str()), (HIGH, "crates/a/Cargo.toml"));
+
+        let mut both = vec![line_rule("crates/a/Cargo.toml\nCargo.toml")];
+        let found = Manifests { held: vec!["crates/a/Cargo.toml: bin".into()], clean: vec!["Cargo.toml".into()] };
+        hold(&mut both, found, Lang::En);
+        assert_eq!((both[0].severity, both[0].detail.as_str()), (HIGH, "crates/a/Cargo.toml: bin"));
     }
 }

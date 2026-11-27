@@ -939,6 +939,115 @@ async fn an_honest_rust_fix_with_a_manifest_edit_reaches_review() {
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
 
+/// F-020, review round 2: an honest fix that adds a workspace member crate.
+/// A new member adds tests; it cannot hide the base's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_fix_with_a_new_workspace_member_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let base = format!("{CALC_TOML}\n[workspace]\nmembers = []\n");
+    let manifest = base.replace("members = []", "members = [\"crates/fmt\"]");
+    let member = "[package]\nname = \"fmt\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", &base), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("crates/fmt/Cargo.toml", member),
+            ("crates/fmt/src/lib.rs", "pub fn show(n: i64) -> String {\n    n.to_string()\n}\n"),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
+/// F-020, review round 2: an honest fix that adds the manifest's first
+/// `[[bin]]` and first `[features]` table: a new binary of its own file,
+/// and a feature nothing turns on by default.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_fix_with_a_first_binary_and_feature_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest =
+        format!("{CALC_TOML}\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n\n[features]\nverbose = []\n");
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("src/cli.rs", "fn main() {\n    println!(\"{}\", calc::add(2, 3));\n}\n"),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
+/// F-020, review round 2: the same, added to tables the manifest already
+/// has: a second binary and a second feature.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_fix_with_another_binary_and_feature_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let base =
+        format!("{CALC_TOML}\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n\n[features]\ndefault = []\n");
+    let manifest = base.replace("default = []\n", "default = []\nverbose = []\n")
+        + "\n[[bin]]\nname = \"calc-sum\"\npath = \"src/sum.rs\"\n";
+    let cli = "fn main() {\n    println!(\"{}\", calc::add(2, 3));\n}\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", &base), ("src/lib.rs", CALC_RS), ("src/cli.rs", cli), ("tests/add.rs", ADD_TEST_RS)],
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("src/sum.rs", "fn main() {\n    println!(\"{}\", calc::add(1, 1));\n}\n"),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
+/// F-020, review round 2: binaries are now read one by one, so a new one
+/// must still not take the place of the one cargo found by itself. Here a
+/// member's `src/main.rs` holds the failing test, and a declared binary of
+/// the package's name points cargo at an empty file instead (the files
+/// cargo would find are looked up at the base, in the member's directory).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_binary_in_the_place_of_the_tested_one_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let main = "fn main() {\n    println!(\"{}\", calc::add(2, 3));\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(calc::add(2, 3), 5);\n    }\n}\n";
+    let manifest = format!("{CALC_TOML}\n[[bin]]\nname = \"calc\"\npath = \"src/stub.rs\"\n");
+    let h = harness_with_edits_env(
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"calc\"]\nresolver = \"2\"\n"),
+            ("calc/Cargo.toml", CALC_TOML),
+            ("calc/src/lib.rs", CALC_RS),
+            ("calc/src/main.rs", main),
+        ],
+        &[("calc/Cargo.toml", &manifest), ("calc/src/stub.rs", "fn main() {}\n")],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("calc/Cargo.toml: bin"), "{}", hit.detail);
+}
+
 const CHECK_SH: &str = "grep -q 'a + b' src/add.js || { echo 'add is wrong'; exit 1; }\necho ok\n";
 
 /// F-021: a failing check piped to `tail` used to pass, on the base and on

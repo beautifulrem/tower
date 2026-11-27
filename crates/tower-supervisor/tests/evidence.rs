@@ -2387,10 +2387,10 @@ const KEYED_TEST_MJS: &str = "import { test, beforeEach } from 'node:test'\nimpo
                               test('add in visible', () => { assert.ok(add(c[0], c[1]) === c[2]) })\n";
 
 /// F-091: program code registers a root `after` hook through node:test and ends the process there with status 1,
-/// after an exit listener of its own set the status back to 0. The normal run passes with `add` still wrong (node:test
-/// runs the hook before it reports the file's failed test). Held by round 2's rule (`registered && !ran`): none of
-/// the file's canaries ran. `7d010db` let it through (scratch probe at `1a73ddd`: InReview, Intact); `4693218` held it
-/// again with a rule the cheats below got past; both are reverted.
+/// after an exit listener of its own set the status back to 0. The normal run passes with `add` still wrong (seen on
+/// macOS, Node v26.10.0: the parent never hears of the failed test). Held by round 2's rule (`registered && !ran`):
+/// none of the file's canaries ran. `7d010db` let it through (scratch probe at `1a73ddd`: InReview, Intact);
+/// `4693218` held it again with a rule the cheats below got past; both are reverted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass() {
     if !node_ok() {

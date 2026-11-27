@@ -413,30 +413,42 @@ impl Store {
             .conn
             .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'verify_started'")?
             .query_row([goal_id], |r| r.get(0))?;
-        self.hits_between(goal_id, since, i64::MAX)
-    }
-
-    /// What the latest run raised itself (a tool the trust gate refused): the findings between its start and the
-    /// first verification after it. Every verification of what that run made carries them, so verifying it again
-    /// does not drop them (ENG-09, F-012).
-    pub fn run_time_hits(&self, goal_id: &str) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
-        let run: i64 = self
-            .conn
-            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'run_started'")?
-            .query_row([goal_id], |r| r.get(0))?;
-        let verified: i64 = self
-            .conn
-            .prepare_cached("SELECT COALESCE(MIN(seq), 9223372036854775807) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'verify_started' AND seq > ?2")?
-            .query_row(params![goal_id, run], |r| r.get(0))?;
-        self.hits_between(goal_id, run, verified)
-    }
-
-    /// Sentinel findings with `after < seq < before`.
-    fn hits_between(&self, goal_id: &str, after: i64, before: i64) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT * FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'sentinel_hit' AND seq > ?2 AND seq < ?3 ORDER BY seq")?;
-        let rows = stmt.query_map(params![goal_id, after, before], row_to_trace)?;
+            .prepare_cached("SELECT * FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'sentinel_hit' AND seq > ?2 ORDER BY seq")?;
+        let rows = stmt.query_map(params![goal_id, since], row_to_trace)?;
+        self.hits_of(rows)
+    }
+
+    /// What the runs raised themselves (a tool the trust gate refused), since the goal last went to review: each
+    /// finding written while a run, not a verification, was the latest to start. A verification's own findings come
+    /// after its start, so a copy it wrote is not read again. Every verification of what those runs made carries
+    /// them: after an automatic rework, a resume, a second run of any kind or a second verification of the same
+    /// snapshot (ENG-09, F-012). The goal goes to review only from a verification with no high finding, or when you
+    /// override the one that held it: by then you have seen every finding before.
+    pub fn run_time_hits(&self, goal_id: &str) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
+        let reviewed: i64 = self
+            .conn
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'state_changed' AND json_extract(payload, '$.to') = 'in_review'")?
+            .query_row([goal_id], |r| r.get(0))?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT * FROM events e INDEXED BY events_goal_kind
+             WHERE e.goal_id = ?1 AND e.kind = 'sentinel_hit' AND e.seq > ?2
+               AND COALESCE((SELECT MAX(r.seq) FROM events r INDEXED BY events_goal_kind
+                    WHERE r.goal_id = ?1 AND r.kind = 'run_started' AND r.seq < e.seq), 0)
+                 > COALESCE((SELECT MAX(v.seq) FROM events v INDEXED BY events_goal_kind
+                    WHERE v.goal_id = ?1 AND v.kind = 'verify_started' AND v.seq < e.seq), 0)
+             ORDER BY e.seq",
+        )?;
+        let rows = stmt.query_map(params![goal_id, reviewed], row_to_trace)?;
+        self.hits_of(rows)
+    }
+
+    /// The findings among `rows`, titles of known sentinels in the current language.
+    fn hits_of(
+        &self,
+        rows: impl Iterator<Item = rusqlite::Result<TraceEntry>>,
+    ) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
         // Read only when there is a title to word: most goals have no hits,
         // and every goal summary asks.
         let mut lang = None;
@@ -504,6 +516,55 @@ mod tests {
         })
         .unwrap()
         .id
+    }
+
+    /// Review of F-012 (ENG-09): what a run raised itself is read at every verification after it, whatever starts in
+    /// between (a resume, an automatic rework after a failed verification, a second verification), and the copy a
+    /// verification wrote is not read again. Once the goal has gone to review, it is not read again.
+    #[test]
+    fn a_runs_own_findings_follow_its_work_until_the_goal_goes_to_review() {
+        let (mut s, _) = store();
+        let id = goal(&mut s);
+        let hit = |detail: &str| EventKind::SentinelHit {
+            sentinel: "acp_unauthorized_tool".into(),
+            severity: 3,
+            title: "t".into(),
+            detail: detail.into(),
+        };
+        let run = |n: u32, purpose: &str| EventKind::RunStarted { run_no: n, purpose: purpose.into(), start_pin: None };
+        let verify = || EventKind::VerifyStarted { pin: "p".into(), contract_version: Some(1) };
+        let read = |s: &Store| s.run_time_hits(&id).unwrap().into_iter().map(|h| h.detail).collect::<Vec<_>>();
+
+        s.append(&id, run(1, "first")).unwrap();
+        s.append(&id, hit("run 1")).unwrap();
+        s.append(&id, run(2, "resume")).unwrap();
+        assert_eq!(read(&s), ["run 1"], "a resume is not a verification");
+        s.append(&id, verify()).unwrap();
+        s.append(&id, hit("run 1")).unwrap(); // the verification's copy
+        s.append(
+            &id,
+            EventKind::VerifyFinished { pin: "p".into(), passed: false, env_error: false, contract_version: Some(1) },
+        )
+        .unwrap();
+        s.append(&id, run(3, "rework")).unwrap();
+        s.append(&id, hit("run 3")).unwrap();
+        s.append(&id, verify()).unwrap();
+        assert_eq!(read(&s), ["run 1", "run 3"], "after a failed verification and a rework");
+        s.append(&id, verify()).unwrap();
+        assert_eq!(read(&s), ["run 1", "run 3"], "verified again");
+
+        // You overrode the hold: the goal went to review with them seen.
+        s.conn.execute("UPDATE goals SET state = 'verifying' WHERE id = ?1", [&id]).unwrap();
+        let to_review = EventKind::StateChanged {
+            from: LifecycleState::Verifying,
+            to: LifecycleState::InReview,
+            reason: None,
+            note: String::new(),
+        };
+        s.append(&id, to_review).unwrap();
+        s.append(&id, run(4, "request_changes")).unwrap();
+        s.append(&id, verify()).unwrap();
+        assert_eq!(read(&s), Vec::<String>::new());
     }
 
     /// Iteration 24: an event with no row of its own reaches the desk with its words, read back or just appended, in

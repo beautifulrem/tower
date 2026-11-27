@@ -255,6 +255,98 @@ async fn a_refused_tool_at_run_time_holds_the_verified_snapshot_and_a_second_ver
     assert_eq!(d.sentinels.iter().filter(|s| s.sentinel == "acp_unauthorized_tool").count(), 1, "{:?}", d.sentinels);
 }
 
+/// A harness whose engine is the scripted ACP agent in `mode` (`None` without node, which the bridge needs).
+async fn acp_harness(mode: &str) -> Option<Harness> {
+    let node = std::env::var("PATH").unwrap().split(':').any(|d| Path::new(d).join("node").is_file());
+    if !node {
+        eprintln!("skipping: node is not installed");
+        return None;
+    }
+    let h = harness("pass").await;
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    h.sup
+        .save_settings(Settings {
+            engine: "claude-code".into(),
+            claude_acp_command: format!("FAKE_ACP_MODE={mode} python3 {}", fake.display()),
+            ..h.sup.settings()
+        })
+        .unwrap();
+    Some(h)
+}
+
+/// The goal after its second run's verification: held by the tool refused in its first run, which no human has
+/// looked at, and that finding said once.
+fn assert_held_by_the_first_runs_refusal(h: &Harness, id: &str, g: &GoalSummary) {
+    let trace = h.sup.trace(id, None, 500).unwrap();
+    let refused_in = |e: &&tower_core::view::TraceEntry| matches!(&e.event, EventKind::SentinelHit { sentinel, .. } if sentinel == "acp_unauthorized_tool");
+    assert!(trace.iter().any(|e| refused_in(&e)), "the gate refused the tool in run 1");
+    let d = h.sup.goal(id).unwrap();
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::SentinelHigh)), "{g:#?}");
+    let refused: Vec<_> = d.sentinels.iter().filter(|s| s.sentinel == "acp_unauthorized_tool").collect();
+    assert_eq!(refused.len(), 1, "{:?}", d.sentinels);
+    assert_eq!((g.progress.verified, g.progress.not_evidence), (0, Some(true)));
+}
+
+/// Review of F-012 (ENG-09): the refused tool is in run 1; the agent then submits work that fails, so run 2 is an
+/// automatic rework, whose verification passes. What run 2 finished descends from what run 1 did: the refusal holds
+/// it until a human has looked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_tool_still_holds_the_snapshot_after_an_automatic_rework() {
+    let Some(h) = acp_harness("deny_then_fail").await else { return };
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let g =
+        wait_for(&h, &id, |g| g.run_no >= 2 && matches!(g.state, LifecycleState::InReview | LifecycleState::Paused))
+            .await;
+    assert_held_by_the_first_runs_refusal(&h, &id, &g);
+
+    // You looked and let it through: verifying the snapshot again does not hold it on what you have seen.
+    let item = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused).unwrap();
+    h.sup.answer(&item.id, "I've checked, go to review").await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.retry_verify(&id).await.unwrap();
+    let finished = || {
+        h.sup
+            .trace(&id, None, 500)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.event, EventKind::VerifyFinished { .. }))
+            .count()
+    };
+    for _ in 0..2400 {
+        if finished() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(finished(), 3, "verified again");
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!((g.state, g.progress.verified), (LifecycleState::InReview, 1), "{g:#?}");
+}
+
+/// Review of F-012 (ENG-09): the refused tool is in run 1; the human pauses that run while it waits on a question,
+/// then resumes it. Run 2 finishes the work; the refusal still holds the snapshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_tool_still_holds_the_snapshot_after_a_pause_and_resume() {
+    let Some(h) = acp_harness("deny_then_ask").await else { return };
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let mut asked = false;
+    for _ in 0..2400 {
+        asked = h.sup.inbox().unwrap().into_iter().any(|i| i.goal_id == id && i.kind == InboxKind::Question);
+        if asked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(asked, "the agent asks a question after the refused tool");
+    h.sup.pause(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Paused).await;
+    h.sup.resume(&id).await.unwrap();
+    let g =
+        wait_for(&h, &id, |g| g.run_no >= 2 && matches!(g.state, LifecycleState::InReview | LifecycleState::Paused))
+            .await;
+    assert_held_by_the_first_runs_refusal(&h, &id, &g);
+}
+
 /// F-015 (critic: agent claims on outbound surfaces): the agent's summary goes into the commit sealed into your
 /// repository and into the pull request body. A newline (or a lone carriage return, or raw HTML) must not let it
 /// write lines that read as Tower's.

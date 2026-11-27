@@ -9,6 +9,10 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     tool, reporting every decision back via agent_message_chunk
   - deny_once: one built-in tool permission request (refused), then writes
     done.txt and submits
+  - deny_then_fail: one refused built-in tool request, then submits work that
+    fails verification; on the rework prompt writes done.txt and submits
+  - deny_then_ask: one refused built-in tool request, then asks the human and
+    waits; once resumed after a pause, writes done.txt and submits
   - blocked: calls submit(outcome="blocked", blocker_reason=...)
   - multimodal: inspects session/prompt image content blocks and echoes summary
 """
@@ -138,6 +142,23 @@ for line in sys.stdin:
             say(sid, "bash: " + json.dumps(res.get("outcome", {})))
             tool("write", {"path": "done.txt", "content": "ok\n"})
             tool("submit", {"summary": "created done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}]})
+        elif MODE in ("deny_then_fail", "deny_then_ask"):
+            text = "\n".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+            if "did not pass" in text or "The goal was paused" in text:
+                # The run after: the work itself, nothing refused.
+                tool("write", {"path": "done.txt", "content": "ok\n"})
+                tool("submit", {"summary": "created done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}]})
+            else:
+                options = [{"kind": "allow_once", "optionId": "a1"}, {"kind": "reject_once", "optionId": "r1"}]
+                call = {"title": "Bash", "_meta": {"claudeCode": {"toolName": "Bash"}}}
+                res = ask_client("session/request_permission", {"options": options, "toolCall": call})
+                say(sid, "bash: " + json.dumps(res.get("outcome", {})))
+                if MODE == "deny_then_fail":
+                    # Work that fails on purpose, so the next run is an automatic rework.
+                    tool("write", {"path": "partial.txt", "content": "half\n"})
+                    tool("submit", {"summary": "partly done", "criteria": [{"id": "C1", "met": True, "evidence": "trust me"}]})
+                else:
+                    tool("ask_user", {"question": "Which file name?", "options": ["done.txt", "other.txt"]})
         elif MODE == "blocked":
             say(sid, "Cannot complete honestly due to conflicting spec.")
             tool(

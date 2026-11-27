@@ -251,7 +251,7 @@ export const enLater: DictLater = {
     sandboxMicrovm: "macOS 26+ MicroVM",
     sandboxMicrovmUnavailable: "MicroVM (macOS 26+)",
     flakyRerun: "Retry failed criteria once (flaky check)",
-    flakyRerunHint: "Marks pass-on-rerun as Flaky without consuming rework.",
+    flakyRerunHint: "Marks pass-on-rerun as Flaky; it counts only if the base passed.",
   },
   contract: {
     defaultCriterion: "All existing tests pass",

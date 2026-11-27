@@ -314,7 +314,9 @@ impl PortBridgeSpec {
             Vec::new()
         } else {
             match &spec.loopback {
-                Loopback::Only(ports) => ports.iter().copied().filter(|p| !spec.proxy_ports.contains(p)).collect(),
+                Loopback::Only(ports) => {
+                    ports.iter().chain(&spec.tcp_only).copied().filter(|p| !spec.proxy_ports.contains(p)).collect()
+                }
                 Loopback::AllBut(_) => Vec::new(),
             }
         };
@@ -658,6 +660,7 @@ mod tests {
             drop: Some(root.join("proof-drop")),
             network: false,
             loopback: Loopback::Only(vec![20_000, 7890]),
+            tcp_only: vec![],
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
         }
     }

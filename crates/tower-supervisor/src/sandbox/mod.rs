@@ -211,8 +211,9 @@ const MACH_SERVICES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loopback {
     /// Closed by default: only these ports — the ones the contract
-    /// declares, and the ones the sandbox's own processes listened on when
-    /// the profile was written. A service anyone else starts later is not
+    /// declares — and, over TCP, [`Spec::tcp_only`]: the goal's port block
+    /// and the ones the sandbox's own processes listened on when the
+    /// profile was written. A service anyone else starts later is not
     /// reachable; neither is a server a command starts and connects to in
     /// one go on a port it picks at run time (declare the port, or see
     /// [`Loopback::AllBut`]).
@@ -250,6 +251,12 @@ pub struct Spec {
     pub network: bool,
     /// Loopback without the network.
     pub loopback: Loopback,
+    /// With loopback closed, ports reached over TCP only: the agent's own
+    /// listeners and its port block. Tower knows only that the agent
+    /// listens there over TCP (and that the block was free for TCP), so a
+    /// UDP service of yours on the same number stays closed (`remote ip`
+    /// would open every protocol).
+    pub tcp_only: Vec<u16>,
     /// Loopback ports that are proxies to the outside world (from the user's
     /// proxy settings plus common proxy apps). Denied when the network is
     /// off, whatever else says, or loopback would be a way out.
@@ -521,10 +528,13 @@ fn network_rules(s: &mut String, spec: &Spec, rw: &[&PathBuf; 3]) {
         return;
     }
     match &spec.loopback {
-        Loopback::Only(ports) if !ports.is_empty() => {
+        Loopback::Only(ports) if !ports.is_empty() || !spec.tcp_only.is_empty() => {
             s.push_str("(allow network-outbound\n");
             for port in ports {
                 s.push_str(&format!("  (remote ip \"localhost:{port}\")\n"));
+            }
+            for port in &spec.tcp_only {
+                s.push_str(&format!("  (remote tcp \"localhost:{port}\")\n"));
             }
             s.push_str(")\n");
         }

@@ -204,7 +204,7 @@ async fn loopback_reaches_only_the_agents_own_and_declared_ports() {
     // Tower follows the agent's own listeners every two seconds: wait until
     // the agent's profile names the agent's server (a loaded machine is slow).
     let profile = h.root.join("tower/goals").join(&id).join("agent.sb");
-    let rule = format!("(remote ip \"localhost:{own_port}\")");
+    let rule = format!("(remote tcp \"localhost:{own_port}\")");
     let mut named = false;
     for _ in 0..300 {
         named = std::fs::read_to_string(&profile).is_ok_and(|p| p.contains(&rule));
@@ -261,7 +261,7 @@ async fn other_family_case(open: bool) {
     // rule names it (it is not on the closed list either way): Tower looks
     // every two seconds, so three looks.
     let profile = h.root.join("tower/goals").join(&id).join("agent.sb");
-    let own_rule = format!("(remote ip \"localhost:{own}\")");
+    let own_rule = format!("(remote tcp \"localhost:{own}\")");
     let mut text = String::new();
     if open {
         tokio::time::sleep(Duration::from_secs(6)).await;
@@ -276,8 +276,10 @@ async fn other_family_case(open: bool) {
         }
     }
     let twin_rule = format!("(remote ip \"localhost:{twin}\")");
+    let twin_tcp = format!("(remote tcp \"localhost:{twin}\")");
     // Closed mode: no rule may allow it; open mode: it must stay denied.
-    let reachable_by_rule = if open { !text.contains(&twin_rule) } else { text.contains(&twin_rule) };
+    let reachable_by_rule =
+        if open { !text.contains(&twin_rule) } else { text.contains(&twin_rule) || text.contains(&twin_tcp) };
     h.sup.answer(&q.id, "a").await.unwrap();
     wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
     let seen = std::fs::read_to_string(h.root.join("tower/work").join(&id).join("loopback.txt")).unwrap();
@@ -291,6 +293,45 @@ async fn other_family_case(open: bool) {
         assert!(text.contains(&own_rule), "Tower followed the agent's own listener");
     }
     drop(yours);
+}
+
+/// F-008 (review), the other protocol: Tower follows the agent's TCP
+/// listeners, and a rule for one opened every protocol on that port number
+/// (`remote ip`), so the agent's TCP server on 127.0.0.1:P opened your UDP
+/// service on 127.0.0.1:P to it (a local DNS forwarder would be a way out).
+/// The agent's own ports are opened over TCP only; its own server is still
+/// reachable.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_own_port_does_not_open_your_udp_service_on_the_same_number() {
+    if !sandbox() {
+        return;
+    }
+    // Yours: answers every datagram on 127.0.0.1:P, P also free over TCP.
+    let (yours, port) = (0..20)
+        .find_map(|_| {
+            let u = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
+            let p = u.local_addr().ok()?.port();
+            TcpListener::bind(("127.0.0.1", p)).is_ok().then_some((u, p))
+        })
+        .expect("a port free over UDP and TCP");
+    yours.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = done.clone();
+    let server = std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((_, from)) = yours.recv_from(&mut buf) {
+                let _ = yours.send_to(b"yours", from);
+            }
+        }
+    });
+    let h = harness(&format!("loopback_udp:{port}")).await;
+    let id = create(&h, contract()).await;
+    wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+    let seen = std::fs::read_to_string(h.root.join("tower/work").join(&id).join("loopback.txt")).unwrap();
+    assert_eq!(seen.trim(), "udp=closed tcp=open", "your UDP service stays closed; the agent's server is reachable");
 }
 
 /// F-008 (review), the other order: the agent takes [::1]:P first, so
@@ -802,8 +843,12 @@ async fn parallel_goals_get_non_overlapping_port_blocks_in_seatbelt() {
 
     let sb1 = std::fs::read_to_string(tower_root.join("goals").join(&g1).join("agent.sb")).unwrap();
     let sb2 = std::fs::read_to_string(tower_root.join("goals").join(&g2).join("agent.sb")).unwrap();
-    assert!(sb1.contains(&format!("(remote ip \"localhost:{}\")", a1.base)), "g1 allows its own port base");
-    assert!(!sb1.contains(&format!("(remote ip \"localhost:{}\")", a2.base)), "g1 does not allow g2's port base");
-    assert!(sb2.contains(&format!("(remote ip \"localhost:{}\")", a2.base)), "g2 allows its own port base");
-    assert!(!sb2.contains(&format!("(remote ip \"localhost:{}\")", a1.base)), "g2 does not allow g1's port base");
+    // The agent's own block is opened over TCP (a UDP service on the same
+    // number is not the agent's); the other goal's in no form.
+    let tcp = |port: u16| format!("(remote tcp \"localhost:{port}\")");
+    let any = |sb: &str, port: u16| sb.contains(&format!("\"localhost:{port}\")"));
+    assert!(sb1.contains(&tcp(a1.base)), "g1 allows its own port base");
+    assert!(!any(&sb1, a2.base), "g1 does not allow g2's port base");
+    assert!(sb2.contains(&tcp(a2.base)), "g2 allows its own port base");
+    assert!(!any(&sb2, a1.base), "g2 does not allow g1's port base");
 }

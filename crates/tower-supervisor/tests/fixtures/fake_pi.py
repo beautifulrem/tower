@@ -117,6 +117,24 @@ def isolation(message):
             ok = any(sandboxed(["/usr/bin/nc", "-z", "-w", "3", "127.0.0.1", str(port)]) for _ in range(3))
             seen.append(f"{name}={'open' if ok else 'closed'}")
         open("loopback.txt", "w").write(" ".join(seen) + "\n")
+    elif kind == "loopback_udp":
+        # Your UDP service holds 127.0.0.1:P; the agent listens on TCP
+        # 127.0.0.1:P (another socket, the same number) and, once Tower
+        # follows it, asks your UDP service and connects to its own server.
+        port = ports[0]
+        leave_listener(port)
+        import time
+        profile = os.environ.get("TOWER_SANDBOX_PROFILE", "")
+        for _ in range(300):
+            if profile and f'"localhost:{port}"' in open(profile).read():
+                break
+            time.sleep(0.1)
+        ask = ('use IO::Socket::INET; my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $ARGV[0], '
+               'Proto => "udp") or exit 1; $s->send("q") or exit 1; my $r = ""; '
+               'eval { local $SIG{ALRM} = sub { die }; alarm 2; $s->recv($r, 100); alarm 0; }; exit($r eq "yours" ? 0 : 1)')
+        udp = any(sandboxed(["/usr/bin/perl", "-e", ask, str(port)]) for _ in range(2))
+        tcp = any(sandboxed(["/usr/bin/nc", "-z", "-w", "3", "127.0.0.1", str(port)]) for _ in range(3))
+        open("loopback.txt", "w").write(f"udp={'open' if udp else 'closed'} tcp={'open' if tcp else 'closed'}\n")
     elif kind == "loopback_squat":
         # The agent takes [::1]:P before your service starts on 127.0.0.1:P.
         # Once Tower follows its listener, it leaves a client running that
@@ -214,7 +232,8 @@ def isolation(message):
     tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
 
 ISOLATION = ("listener", "listener_ask", "loopback", "loopback_twin", "loopback_late", "hold", "plant", "plant_hidden",
-             "swap_tmp", "plant_fifo", "plant_behind_links", "plant_linked", "loopback_squat")
+             "swap_tmp", "plant_fifo", "plant_behind_links", "plant_linked", "loopback_squat",
+             "loopback_udp")
 
 # A test that starts its own server on a port picked at run time and
 # connects to it, printing a refusal as Node does (tests/isolation.rs).

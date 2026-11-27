@@ -25,6 +25,8 @@ pub(crate) struct Jail {
 pub(crate) struct Net {
     pub network: bool,
     pub ports: Vec<u16>,
+    /// Reached over TCP only: the agent's own (see `sandbox::Spec::tcp_only`).
+    pub tcp: Vec<u16>,
     pub open: bool,
 }
 
@@ -32,7 +34,7 @@ impl Net {
     /// `network` for this process (setup on your own code has it whatever
     /// the contract says), loopback as the contract says.
     pub(crate) fn new(contract: &tower_core::Contract, network: bool) -> Net {
-        Net { network, ports: contract.declared_ports(), open: contract.loopback_open }
+        Net { network, ports: contract.declared_ports(), tcp: Vec::new(), open: contract.loopback_open }
     }
 }
 
@@ -45,7 +47,8 @@ fn home_of(inner: &Inner) -> PathBuf {
 /// can write. Loopback also reaches whatever the agent's own processes
 /// listen on now (a dev server it started in an earlier command), and the
 /// goal's port block — in both cases only ports nothing else listens on
-/// now, on either loopback address (see [`split_by_owner`]).
+/// now, on either loopback address (see [`split_by_owner`]), and over TCP
+/// only.
 pub(crate) fn agent_jail(
     inner: &Inner,
     goal: &tower_store::GoalRecord,
@@ -64,11 +67,11 @@ pub(crate) fn agent_jail(
     // not one a service of someone else's took meanwhile.
     let port_alloc = crate::ports_pool::allocate_for_root(&inner.paths.root, &goal.id).ok();
     if let Some(alloc) = &port_alloc {
-        net.ports.extend(alloc.ports().into_iter().filter(|p| !now.others.contains(p)));
+        net.tcp.extend(alloc.ports().into_iter().filter(|p| !now.others.contains(p)));
     }
-    net.ports.extend(now.own);
-    net.ports.sort_unstable();
-    net.ports.dedup();
+    net.tcp.extend(now.own);
+    net.tcp.sort_unstable();
+    net.tcp.dedup();
     // Your own tests need loopback (found on your unchanged code, or the
     // project's setting): the agent runs the same tests.
     net.open |= loopback_opened_for(inner, goal);
@@ -86,9 +89,8 @@ pub(crate) fn agent_jail(
     // listeners), for [`follow_agent_listeners`] to know when one of those
     // ports becomes someone else's. With loopback open, a service started
     // later is reachable anyway (see `Loopback::AllBut`).
-    let declared = goal.contract.declared_ports();
     let reach: Vec<u16> =
-        if net.open { Vec::new() } else { net.ports.iter().copied().filter(|p| !declared.contains(p)).collect() };
+        if net.open { Vec::new() } else { net.tcp.iter().copied().filter(|p| !net.ports.contains(p)).collect() };
     let part = goal_dir.join(format!(".{purpose}.reach.{}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&part, serde_json::to_vec(&reach).map_err(std::io::Error::other)?)?;
     std::fs::rename(&part, goal_dir.join(format!("{purpose}.reach")))?;
@@ -303,9 +305,10 @@ fn jail(
         let path = goal_dir.join(format!("{purpose}.sb"));
         let proxies = sandbox::proxy_ports(&pairs);
         let loopback = if net.open {
-            // Whatever listens now, but never what the contract declares.
+            // Whatever listens now, but never what the contract declares or
+            // what is the agent's own (its block, its listeners).
             let mut closed = sandbox::listening_ports();
-            closed.retain(|p| !net.ports.contains(p));
+            closed.retain(|p| !net.ports.contains(p) && !net.tcp.contains(p));
             Loopback::AllBut(closed)
         } else {
             Loopback::Only(net.ports.clone())
@@ -324,6 +327,7 @@ fn jail(
             home,
             network: net.network,
             loopback,
+            tcp_only: net.tcp.clone(),
             proxy_ports: proxies,
         };
         // Replaced whole: a command starting meanwhile reads the old or the

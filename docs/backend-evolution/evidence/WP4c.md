@@ -52,8 +52,8 @@ before the fix (see F-102). Issue 4 changes tests only. Its red comes from a mut
 
 Review round 1 added two red tests; its section at the end has their revert runs.
 `a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held` is red with the sources at `058de75` and at
-`671b81c`. `a_token_on_a_grep_context_line_is_masked` is red at `671b81c` only, because `058de75` masks a grep context
-line; run at `058de75`, it fails only on its honest control line (`test_case_2_npm_…`, which `058de75` masks).
+`671b81c`. `a_token_on_a_grep_context_line_is_masked` is red at `671b81c` only. It passes at `058de75`, which masked
+grep context lines, so it is not a base-revert red: it shows that `100e646` restores the base's masking there.
 
 ## F-102: false passes from the self dev-dependency (verify/manifest.rs)
 
@@ -208,7 +208,8 @@ A real token followed by `/…` is still masked, and only what follows the `/` i
 ### Boundary rule
 
 A prefix starts a token only outside a word. That means: unless the run of letters, digits, `_` and `-` just before
-it holds a letter or digit.
+it holds a letter or digit. Review round 1 (`100e646`) adds one exception: a `-` right after a run of digits alone
+ends the word, so a prefix after `12-` or `path-12-` (grep's context lines) starts a token.
 - **Still masked:** a token after any other character. That includes each character the brief lists (start of text,
   whitespace, quotes, `=`, `:`, `/`, `.`, `,`, `(`, `[`, `{`, `<`, `>`) and also `+`, `@`, `;`, `|`, non-ASCII,
   and marks alone (a diff line's `+` or `-`, `--`).
@@ -250,7 +251,7 @@ names list that the pause detail (verify/mod.rs) and the rework prompt (prompts.
 - All 16 tower-verify unit tests pass, including the SECURITY.md row
   `redact::tests::masks_url_credentials_and_authorization_headers` and round 2b's
   `masks_a_token_after_a_name_a_path_or_a_dot` (`GH_PAT=`, `export GH=`, `x/`, `a.`, `+`, `key: `, and `x…` kept).
-- The 5 tests of `redact_word_boundaries.rs` pass.
+- The 5 tests of `redact_word_boundaries.rs` pass (6 since review round 1).
 - `a_real_token_after_a_boundary_is_still_masked` passes on both trees. It masks a token of each of the 15 formats above
   in 26 contexts:
   - start of text, space, `=`, `export X=`, `: `, `/`, `.`, `,`;
@@ -628,9 +629,19 @@ digits does not end a word, so `test_case_2_npm_…` stays whole.
 ghp_A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6 in "secrets.txt-12-{t}" left: secrets.txt-12-ghp_A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6
 test result: FAILED. 5 passed; 1 failed
 ```
-The revert run at `671b81c` shows the same failure. At `058de75` every grep context is masked. There the test fails
-only on its honest control line (`left: "FAILED tests/test_cli.py::test_case_2_npm_[redacted] - AssertionError"`), so
+The revert run at `671b81c` shows the same failure. At `058de75` every grep context is masked and the test passes, so
 it is not a base-revert red. Its red is against `671b81c`.
+
+At first the test also checked that `test_case_2_npm_…` stays whole. `058de75` masks that name, so the test failed
+there for a reason unrelated to grep. `a742cfd` moved the name into `NOT_TOKENS`, beside the other names that must
+come through whole. Revert runs of `redact_word_boundaries` after that commit:
+```
+redact.rs at 671b81c: a_token_on_a_grep_context_line_is_masked ... FAILED; test result: FAILED. 5 passed; 1 failed
+redact.rs at 058de75: a_token_on_a_grep_context_line_is_masked ... ok; a_token_ends_at_a_slash,
+  names_and_paths_that_hold_a_prefix_come_through_whole, a_commands_output_tail_keeps_them_whole ... FAILED;
+  test result: FAILED. 3 passed; 3 failed
+redact.rs at HEAD:    test result: ok. 6 passed; 0 failed
+```
 
 **Green:** `redact_word_boundaries` 6 passed. All tower-verify unit tests pass, the timing tests when run alone (see
 gates).
@@ -673,10 +684,10 @@ names it beside the renamed root-elsewhere case and the root-alone case.
 | `cargo test -p tower-verify --test redact_word_boundaries` (before `100e646`) | 5 passed, 1 failed: `a_token_on_a_grep_context_line_is_masked` (red above) |
 | `cargo test -p tower-supervisor --lib verify::manifest::` and the new flow (before `4234bf9`) | unit 7 passed, 1 failed; flow failed (red above) |
 | Revert runs, sources at `671b81c` | redact_word_boundaries 5 passed / 1 failed (the grep test); evidence: the new flow red, `a_feature_a_member_inherits_from_the_root_is_held` and the honest inherited-dev-dependency flow green |
-| Revert runs, sources at `058de75` | redact_word_boundaries 2 passed / 4 failed (the three F-103 reds, plus the grep test failing on its control line only); evidence: both member flows red, the honest flow green |
+| Revert runs, sources at `058de75` | redact_word_boundaries 2 passed / 4 failed before `a742cfd` (the three F-103 reds, plus the grep test failing on its control line only), 3 passed / 3 failed after it (the three F-103 reds; the grep test passes); evidence: both member flows red, the honest flow green |
 | `cargo test -p tower-supervisor -p tower-verify --no-fail-fast` (at `4234bf9`, load average 40–90) | exit 0. tower-supervisor: lib 192, adversarial 8 (1 ignored), demo 1, evidence 69, evidence_scope 10, flow 50, identity 12, isolation 21, loopback_protocols 1, perf_verify 0 (1 ignored), real_pi 2. tower-verify: unit 16, redact_word_boundaries 6 |
 | Earlier `cargo test -p tower-verify` at `100e646` (load ~88) | 14 passed, 2 failed: `a_url_full_of_ats_is_read_in_one_pass` took 2.66 s and `unclosed_private_keys_are_read_in_one_pass` took 3.61 s, against their 2 s limits. Each rerun alone twice: 1.96 s / 1.99 s and 1.09 s / 0.66 s, all passing |
-| `unclosed_private_keys_are_read_in_one_pass` with `redact.rs` at `671b81c` and at `100e646` in turn, three rounds (load 40–65) | `671b81c` 1.42 s, 1.80 s, 2.44 s (one failure); `100e646` 1.30 s, 1.24 s, 1.91 s. The cost is the same within noise, so these are F-027's absolute limits under load, not this change |
+| `unclosed_private_keys_are_read_in_one_pass` with `redact.rs` at `671b81c` and at `100e646` in turn, five rounds (load 40–80) | `671b81c` 1.12 s, 1.25 s, 1.42 s, 1.80 s, 2.44 s (one failure); `100e646` 1.67 s, 1.51 s, 1.30 s, 1.24 s, 1.91 s. The first two rounds had the new file slower, and the last three had it faster. The means are 1.61 s and 1.53 s, the same within noise, so these failures come from F-027's absolute limits under load, not from this change |
 | `cargo fmt --all --check` | ok |
 | `cargo clippy -p tower-verify --all-targets -- -D warnings`; `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | ok |
 | `tools/line-limit.sh` | exit 0 |

@@ -2405,3 +2405,30 @@ async fn an_honest_fixture_per_test_name_reaches_review() {
     reached_review(&g, &d);
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
 }
+
+/// F-091, review round 3 (probe a3): program code replaces `process.getBuiltinModule` and ends the process with
+/// status 0 when Tower's planted tail asks it for `node:test`, after the file's `loaded` marker and before its
+/// canaries are registered; a deferred exit ends the proving run before the tests. The file had its `started` and
+/// `loaded` markers only, and the other file's canary stood for it: review with `add` still wrong. Red at 10f3703.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_inside_towers_planted_tail_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!(
+        "{ADD_MJS}const P = globalThis['proc' + 'ess']\nconst g = P.getBuiltinModule\n\
+         P.getBuiltinModule = function (n) {{ if (n === 'node:' + 'test') P['ex' + 'it'](0); return g.apply(this, arguments) }}\n\
+         queueMicrotask(() => P['ex' + 'it'](0))\n"
+    );
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}

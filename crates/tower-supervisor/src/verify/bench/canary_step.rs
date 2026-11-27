@@ -23,8 +23,9 @@ impl Bench<'_> {
     /// registered and never ran). The same holds for one node:test file, a
     /// process of its own under Node's runner, whose canaries were registered
     /// while the run never got to them, or whose process still ended with
-    /// status 0 (F-091): it ended before or inside its tests, whatever
-    /// another file's canaries showed. Text in
+    /// status 0, or that ended inside Tower's own planted tail (F-091): it
+    /// ended before or inside its tests, whatever another file's canaries
+    /// showed. Text in
     /// the change is no such evidence:
     /// a command may load no planted file at all. A command that runs only
     /// some tests by name is left out: Tower's tests are not among those it

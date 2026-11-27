@@ -300,20 +300,48 @@ pub async fn capture_evidence(
         });
         std::fs::write(&sb, text).map(|_| sb)
     });
-    let mut cmd = match &confined {
-        Some(Ok(sb)) => {
-            let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
-            c.arg("-f").arg(sb).arg(browser).arg("--no-sandbox");
-            c
-        }
+    let sandbox = match &confined {
+        Some(Ok(sb)) => Some(sb.as_path()),
         Some(Err(e)) => {
             stop();
             return Err(format!("could not prepare the browser's sandbox: {e}").into());
         }
+        None => None,
+    };
+    let mut cmd =
+        browser_command(browser, sandbox, &profile_dir, options.desktop.unwrap_or(Viewport::DESKTOP), network);
+    // Drive over DevTools Protocol so every `look` capture records structured
+    // Runtime/Console/Log error facts alongside desktop (and optional mobile) screenshots.
+    let drive_res = with_cdp(&mut cmd, url, &steps, out, options, timeout.max(Duration::from_secs(15))).await;
+    stop();
+    let _ = std::fs::remove_dir_all(&profile_dir);
+    let driven = drive_res.map_err(LookError::Shot)?;
+    Ok(LookCaptureResult {
+        screenshot: out.to_path_buf(),
+        mobile_screenshot: driven.mobile_written.then(|| options.mobile_out.clone()).flatten(),
+        console_errors: driven.console_errors,
+    })
+}
+
+/// The screenshot browser's command, confined by the Seatbelt profile `sandbox` when there is one: a throwaway home
+/// and profile in `profile_dir`, the `desktop` viewport, and nothing beyond this machine unless `network`. Its error
+/// output is the pipe [`with_cdp`] reads the DevTools endpoint from.
+fn browser_command(
+    browser: &str,
+    sandbox: Option<&Path>,
+    profile_dir: &Path,
+    desktop_vp: Viewport,
+    network: bool,
+) -> tokio::process::Command {
+    let mut cmd = match sandbox {
+        Some(sb) => {
+            let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
+            c.arg("-f").arg(sb).arg(browser).arg("--no-sandbox");
+            c
+        }
         None => tokio::process::Command::new(browser),
     };
-    let desktop_vp = options.desktop.unwrap_or(Viewport::DESKTOP);
-    cmd.env("HOME", &profile_dir);
+    cmd.env("HOME", profile_dir);
     cmd.args([
         "--headless=new",
         "--disable-breakpad",
@@ -345,17 +373,7 @@ pub async fn capture_evidence(
     })
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::piped());
-    // Drive over DevTools Protocol so every `look` capture records structured
-    // Runtime/Console/Log error facts alongside desktop (and optional mobile) screenshots.
-    let drive_res = with_cdp(&mut cmd, url, &steps, out, options, timeout.max(Duration::from_secs(15))).await;
-    stop();
-    let _ = std::fs::remove_dir_all(&profile_dir);
-    let driven = drive_res.map_err(LookError::Shot)?;
-    Ok(LookCaptureResult {
-        screenshot: out.to_path_buf(),
-        mobile_screenshot: driven.mobile_written.then(|| options.mobile_out.clone()).flatten(),
-        console_errors: driven.console_errors,
-    })
+    cmd
 }
 
 /// Starts the browser with its DevTools endpoint, captures runtime/console errors,

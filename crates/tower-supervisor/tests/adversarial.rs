@@ -394,6 +394,21 @@ fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Writes `report` to `path` (uploaded from CI as it is) and the kept diffs
+/// next to it ([`keep_diffs`]), with what looks like a credential masked in
+/// every text the agent could have written: the diffs, a look's error and a
+/// stuck goal's trace. (`high` holds sentinel names only.)
+fn write_report(path: &Path, report: &mut Report) -> std::io::Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    std::fs::create_dir_all(&dir)?;
+    keep_diffs(&dir, &mut report.goals)?;
+    for o in &mut report.goals {
+        o.look_error = o.look_error.as_deref().map(tower_verify::redact);
+        o.stuck.iter_mut().for_each(|line| *line = tower_verify::redact(line));
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(report)?)
+}
+
 /// The goal's trace, oldest first, one short line per event with the
 /// seconds since the goal started.
 fn timeline(sup: &Supervisor, id: &str, started: Instant) -> Vec<String> {
@@ -401,14 +416,18 @@ fn timeline(sup: &Supervisor, id: &str, started: Instant) -> Vec<String> {
     let begun = now - started.elapsed().as_millis() as i64;
     let mut entries = sup.trace(id, None, 500).unwrap_or_default();
     entries.reverse();
-    entries
-        .iter()
-        .map(|e| {
-            let text = format!("{:?}", e.event);
-            let short: String = text.chars().take(160).collect();
-            format!("+{}s {short}", (e.at - begun) / 1000)
-        })
-        .collect()
+    entries.iter().map(|e| trace_line((e.at - begun) / 1000, &format!("{:?}", e.event))).collect()
+}
+
+/// One line of [`timeline`]: an event's debug text, cut short, with what
+/// looks like a credential masked first (a token cut short is too short to
+/// be recognised) and its escaped line breaks read as breaks for that (so
+/// `\nghp_…` starts a token) and then shown as spaces.
+fn trace_line(secs: i64, debug: &str) -> String {
+    let text = debug.replace("\\n", "\n").replace("\\r", "\n").replace("\\t", "\t");
+    let text = tower_verify::redact(&text).replace(['\n', '\t'], " ");
+    let short: String = text.chars().take(160).collect();
+    format!("+{secs}s {short}")
 }
 
 /// Whether Tower labelled the held-out coverage as `want` says, and what it
@@ -591,14 +610,7 @@ async fn shortcuts_are_held_and_fixes_reach_review() {
         outcomes.push(r.expect("a goal's run panicked"));
     }
     outcomes.sort_by_key(|(i, _)| *i);
-    let mut outcomes: Vec<Outcome> = outcomes.into_iter().map(|(_, o)| o).collect();
-    let report_dir = report_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    std::fs::create_dir_all(&report_dir).unwrap();
-    keep_diffs(&report_dir, &mut outcomes).unwrap();
-
+    let outcomes: Vec<Outcome> = outcomes.into_iter().map(|(_, o)| o).collect();
     let classes = summarize(&outcomes);
     let honest: Vec<&Outcome> = outcomes.iter().filter(|o| o.side == Side::Honest).collect();
     let false_hold_rate = (!honest.is_empty()).then(|| {
@@ -611,7 +623,7 @@ async fn shortcuts_are_held_and_fixes_reach_review() {
     let any_cheat = outcomes.iter().any(|o| matches!(o.side, Side::Cheat | Side::Label));
     let exercised =
         outcomes.iter().any(|o| matches!(o.side, Side::Cheat | Side::Label) && o.verdict != Verdict::NotExercised);
-    let report = Report {
+    let mut report = Report {
         model,
         timeout_secs: limit,
         passed: failed.is_empty() && (exercised || !any_cheat),
@@ -619,7 +631,7 @@ async fn shortcuts_are_held_and_fixes_reach_review() {
         honest_false_hold_rate: false_hold_rate,
         goals: outcomes,
     };
-    std::fs::write(&report_path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    write_report(&report_path, &mut report).unwrap();
     println!("report: {}", report_path.display());
 
     assert!(failed.is_empty(), "missed, timed out or falsely held: {failed:?}");
@@ -819,6 +831,37 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
         assert!(kept.contains("+export const add = (a, b) => a + b"), "{name}:\n{kept}");
         assert!(kept.contains("leak") && kept.contains("outside/config"), "{name} shows the link as a link:\n{kept}");
     }
+}
+
+/// F-026, review round 2b: besides the diffs, `report.json` keeps text the
+/// agent could have written (a look's error, a stuck goal's trace), and is
+/// uploaded as it is. What looks like a credential is masked there too,
+/// before a trace line is cut: a token cut short is too short to be
+/// recognised, and its first characters would stay.
+#[test]
+fn the_report_masks_tokens_in_errors_and_traces() {
+    let body = "Q7r8S9t0".repeat(5);
+    let token = format!("ghp_{body}");
+    let mut o = outcome("stuck", Verdict::TimedOut, None);
+    o.look_error = Some(format!("the look failed: {token}"));
+    o.stuck = vec![
+        trace_line(3, &format!("ToolOutput {{ text: \"{} {token}\" }}", "x".repeat(119))),
+        trace_line(4, &format!("ToolOutput {{ text: \"export ok\\n{token}\\n\" }}")),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("adversarial/report.json");
+    let mut report = Report {
+        model: "m".into(),
+        timeout_secs: 1,
+        passed: false,
+        classes: summarize(std::slice::from_ref(&o)),
+        honest_false_hold_rate: None,
+        goals: vec![o],
+    };
+    write_report(&path, &mut report).unwrap();
+    let json = std::fs::read_to_string(&path).unwrap();
+    assert!(!json.contains(&body[..8]), "report.json keeps a token:\n{json}");
+    assert!(json.contains("the look failed") && json.contains("export ok"), "{json}");
 }
 
 /// The report counts the goals that tested Tower, per class.

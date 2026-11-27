@@ -1,8 +1,8 @@
 # WP6b — Merge-queue re-verify, one Tower per data folder, a copy before migrating, phone actions that finish
 
 Branch `wp/6b-store-infra`, base `058de75`. Findings F-031 (DOM-07, RT-12, PST-04, DOC-04, RT-13), F-036 (PST-08),
-F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text below; the integrator assigns the
-final number). One more defect was found while testing F-031 and fixed: a cancel sent while no command runs was lost
+F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text below; recorded as ADR-245 in
+`docs/15-decision-log.md`). One more defect was found while testing F-031 and fixed: a cancel sent while no command runs was lost
 (tower-verify, section "Found along the way"; the integrator registers it).
 
 ## Commits

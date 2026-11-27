@@ -436,7 +436,7 @@ all 118 named tests exist and CI runs them; `pnpm --dir apps/desktop check` (tsc
 
 ### ADR drafts (docs/15-decision-log.md)
 
-**ADR-24x 封存的是验证器检出里跑过的那棵树：VerifyFinished 记录树，封存时比对 — Accepted（后端演进 WP7；Amends ADR-241）**
+**ADR-24x（已记为 ADR-248）封存的是验证器检出里跑过的那棵树：VerifyFinished 记录树，封存时比对 — Accepted（后端演进 WP7；Amends ADR-241）**
 
 背景：F-088。验收时 `seal` 在工作区里解析 `pin^{tree}`，而工作区的对象库 Agent 可写；验证器在自己的检出里跑标准，检出经 fetch
 拿到对象（到达时逐个校验哈希）。两边之间没有任何记录相连：封存的树是否就是跑过标准的那棵，只靠 git 对对象库的信任。WP7 的复现尝试里，
@@ -455,7 +455,7 @@ all 118 named tests exist and CI runs them; `pnpm --dir apps/desktop check` (tsc
 
 后果：事件多一个可选字段（旧事件、旧数据库、界面不受影响）；工作区对象库被篡改到与验证不一致时，验收被拒而不是封存别的树。
 
-**ADR-24y 证据 diff 读出含 NUL 的测试文件的行 — Accepted（后端演进 WP7）**
+**ADR-24y（已记为 ADR-249）证据 diff 读出含 NUL 的测试文件的行 — Accepted（后端演进 WP7）**
 
 背景：F-087。一个 NUL 字节让 git 把文件判为二进制，证据 diff 里没有 hunk（0/0），test_skipped、assertions_removed、
 expectations_changed 等哨兵什么也看不到，而 node 照样运行这个文件。

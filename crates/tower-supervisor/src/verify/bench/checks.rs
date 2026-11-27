@@ -125,31 +125,60 @@ pub(in crate::verify) fn selects_tests(command: &str) -> bool {
         "--last-failed",
         "-run",
     ];
-    let words: Vec<&str> = command.split_whitespace().map(|w| w.trim_matches(|c| c == '\'' || c == '"')).collect();
-    let flag = |w: &str| {
-        FLAGS.iter().any(|f| w == *f || w.starts_with(&format!("{f}=")))
+    let split = |text: &str| -> Vec<String> {
+        text.split_whitespace().map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string()).collect()
+    };
+    let flag = |w: &String| {
+        FLAGS.iter().any(|f| w == f || w.starts_with(&format!("{f}=")))
             || ["-t", "-g", "-k"].iter().any(|f| w.starts_with(f) && !w.starts_with("--"))
             || w.contains("::")
     };
-    // `-m` picks pytest markers (`-mslow` too), except where it names the
-    // module Python or a wrapper runs (`coverage run -m pytest`) before any
-    // pytest; after a wrapper Tower cannot see into it is taken as a marker.
+    // Each command of a line (`&&`, `||`, `;`, `|`) is read by itself.
+    split(command).iter().any(flag) || command.split(['&', '|', ';', '\n']).any(|c| picks_in_one_command(&split(c)))
+}
+
+/// [`selects_tests`] for one command: a pytest marker, or unittest's name
+/// of a class or method. `-m` picks pytest markers (`-mslow` too) after
+/// pytest; before it, `-m` names the module Python runs, or a wrapper of it
+/// (`coverage run`, `uv run`); anywhere else, followed by a word, it is
+/// taken as a marker (Tower cannot see into `tox` or a script).
+fn picks_in_one_command(words: &[String]) -> bool {
     let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
-    let pytest = |w: &&str| matches!(base(w).as_str(), "pytest" | "py.test");
-    let marker = |i: usize, w: &str| {
-        let names_module = (i > 0 && base(words[i - 1]).starts_with("python"))
-            || words.get(i + 1).is_some_and(|n| pytest(n) || *n == "unittest");
+    let pytest = |w: &String| matches!(base(w).as_str(), "pytest" | "py.test");
+    // Back from `-m` over options (and the values of `-X` and `-W`) to
+    // `python…`, `coverage run` or `uv run`; `--` ends a wrapper's own.
+    let module = |i: usize| {
+        let mut j = i;
+        while j > 0 {
+            let w = words[j - 1].as_str();
+            if base(w).starts_with("python") {
+                return true;
+            }
+            if w == "run" {
+                return j >= 2 && matches!(base(&words[j - 2]).as_str(), "coverage" | "uv");
+            }
+            let value = j >= 2 && matches!(words[j - 2].as_str(), "-X" | "-W");
+            if w == "--" || !(w.starts_with('-') || value) {
+                return false;
+            }
+            j -= 1;
+        }
+        false
+    };
+    let marker = |i: usize, w: &String| {
+        let then_a_word = words.get(i + 1).is_some_and(|n| !n.starts_with('-'));
         if words[..i].iter().any(pytest) {
-            w.starts_with("-m") && !w.starts_with("--")
+            w.starts_with("-m") && !w.starts_with("--") && (w != "-m" || then_a_word)
         } else {
-            w == "-m" && !names_module
+            let runs = words.get(i + 1).is_some_and(|n| pytest(n) || n == "unittest");
+            w == "-m" && then_a_word && !runs && !module(i)
         }
     };
     // unittest's dotted names reach a class (`tests.test_cart.CartTest`) or
     // a method only past a capitalised part; a module path has none.
     let after_unittest = words.iter().skip_while(|w| !w.ends_with("unittest")).skip(1);
     let named = after_unittest.into_iter().any(|w| w.split('.').skip(1).any(|p| p.starts_with(char::is_uppercase)));
-    named || words.iter().any(|w| flag(w)) || words.iter().enumerate().any(|(i, w)| marker(i, w))
+    named || words.iter().enumerate().any(|(i, w)| marker(i, w))
 }
 
 /// A command names a file that is not in the checkout (`node --test x.test.js`
@@ -197,6 +226,10 @@ mod tests {
             "pytest -mslow",
             "tox -e py -- -m slow",
             "./test.sh -m slow",
+            // Review round 2b: a marker in one command of several.
+            "pytest -q && pytest -m slow",
+            "python -m pytest -m slow | tee log",
+            "tox -e python -- -m slow",
         ] {
             assert!(selects_tests(picks), "{picks}");
         }
@@ -214,8 +247,24 @@ mod tests {
             "uv run -m pytest",
             "python -X dev -m pytest -q",
             "coverage run -m unittest discover",
+            // Review round 2b: `-m` in another command of the line, or
+            // naming the module a wrapper runs.
+            "python -m pytest && python -m mypy src",
+            "pytest -q; python -m black --check .",
+            "pytest && python -m build",
+            "coverage run -m pytest && coverage report -m",
+            "coverage run -m django test",
+            "coverage run -m nose2",
+            "coverage run --branch -m pytest",
         ] {
             assert!(!selects_tests(all), "{all}");
+        }
+        // A wrapper's `-m` names a module as Python's does.
+        for rest in ["pytest", "pytest -q", "pytest -m slow", "unittest discover", "nose2", "mypy src", "x -m slow"] {
+            let python = selects_tests(&format!("python -m {rest}"));
+            for wrapper in ["coverage run", "uv run", "python3 -X dev"] {
+                assert_eq!(selects_tests(&format!("{wrapper} -m {rest}")), python, "{wrapper} -m {rest}");
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{GoalSummary, Settings};
+use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
@@ -157,6 +157,53 @@ async fn a_criterion_added_after_verification_runs_before_accept_and_the_seal_na
     assert!(message.lines().any(|l| l == "Tower-Contract: v2"), "{message}");
     let pin = h.sup.goal(&id).unwrap().pin.unwrap();
     assert!(message.lines().any(|l| l == format!("Tower-Verified: {pin}")), "{message}");
+}
+
+/// F-011 (DOM-03): the human checks H1 on snapshot P1, then asks for changes. The rework writes P2, which nobody
+/// has judged: the check does not carry over to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_human_check_does_not_carry_over_to_a_new_snapshot() {
+    let h = harness("append").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt"), human("H1")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    let first = h.sup.goal(&id).unwrap().pin;
+    h.sup.human_check(&id, "H1", true).unwrap();
+    assert_eq!(h.sup.goal(&id).unwrap().summary.progress.human_done, 1);
+
+    h.sup.request_changes(&id, "add one more line", Vec::new()).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no == 2).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert_ne!(d.pin, first, "the rework wrote a new snapshot");
+    assert!(!d.criteria[1].human_checked, "H1 was checked on the snapshot before");
+    assert_eq!(d.summary.progress.human_done, 0);
+    let err = h.sup.accept(&id).await.expect_err("H1 is not judged on this snapshot");
+    assert!(err.to_string().contains("Human criterion H1 is not checked yet"), "{err}");
+    assert_eq!(branches(&h), 0);
+
+    // Checked on this snapshot, it counts.
+    h.sup.human_check(&id, "H1", true).unwrap();
+    h.sup.accept(&id).await.unwrap();
+}
+
+/// F-011 (DOM-03): while the agent runs there is no snapshot to judge yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_human_criterion_cannot_be_checked_while_the_agent_runs() {
+    let h = harness("ask").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt"), human("H1")])).await;
+    let mut asked = None;
+    for _ in 0..1200 {
+        asked = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Question);
+        if asked.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let asked = asked.expect("the agent asks a question while it runs");
+    assert_eq!(h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap().state, LifecycleState::Running);
+    let checked = h.sup.human_check(&id, "H1", true);
+    assert!(checked.is_err(), "a check while the agent runs: {checked:?}");
+    assert_eq!(h.sup.goal(&id).unwrap().summary.progress.human_done, 0);
+    h.sup.answer(&asked.id, "a").await.unwrap();
 }
 
 /// F-015 (critic: agent claims on outbound surfaces): the agent's summary goes into the commit sealed into your

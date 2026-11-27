@@ -269,6 +269,11 @@ pub enum EventKind {
     HumanCheck {
         criterion: String,
         checked: bool,
+        /// The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
+        /// older event has none, and counts on none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin: Option<String>,
     },
     ClaimReviewed {
         claim_id: String,

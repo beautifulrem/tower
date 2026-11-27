@@ -622,7 +622,8 @@ mod tests {
             "UPDATE goals SET state = 'in_review', pause_reason = NULL, pin = 'p1', verified_pin = 'p1'
              WHERE id = 'G-0001';
              INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
-             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);",
+             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);
+             INSERT INTO human_checks (goal_id, criterion, checked, at) VALUES ('G-0001', 'C2', 1, 3000);",
         )
         .unwrap();
         let before: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -640,9 +641,11 @@ mod tests {
         let summary = s.summary("G-0001").unwrap();
         assert_eq!(summary.progress.verified, 0);
         assert_eq!(summary.verified_pin, None, "not verified for its contract");
+        assert_eq!(summary.progress.human_done, 0, "a check that kept no snapshot judged none of them");
         let d = s.detail("G-0001").unwrap();
         let v = d.criteria[0].verified.as_ref().expect("the result is still shown");
         assert!(v.passed && v.stale, "{v:?}");
+        assert!(!d.criteria[1].human_checked);
     }
 
     #[test]

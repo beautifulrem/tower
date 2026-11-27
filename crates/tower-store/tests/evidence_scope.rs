@@ -108,3 +108,17 @@ fn a_verification_of_the_contract_before_an_amendment_does_not_verify_the_amende
     assert_eq!(s.summary(&id).unwrap().progress.verified, 0);
     assert_eq!(s.goal(&id).unwrap().verified_pin, None);
 }
+
+/// F-011 (DOM-03): a human's check is a judgement of one snapshot. After a new snapshot it is not one of this.
+#[test]
+fn a_human_check_counts_only_on_the_snapshot_it_was_made_on() {
+    let (mut s, id, _) = goal();
+    pinned(&mut s, &id, "p1");
+    s.append(&id, ev(json!({"kind": "human_check", "criterion": "H1", "checked": true, "pin": "p1"}))).unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.human_done, 1);
+    assert!(s.detail(&id).unwrap().criteria[1].human_checked);
+
+    pinned(&mut s, &id, "p2");
+    assert_eq!(s.summary(&id).unwrap().progress.human_done, 0, "checked on p1, not on p2");
+    assert!(!s.detail(&id).unwrap().criteria[1].human_checked);
+}

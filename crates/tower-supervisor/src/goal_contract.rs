@@ -74,8 +74,18 @@ impl Supervisor {
         Ok(())
     }
 
+    /// A human's judgement of a criterion on the snapshot in front of them, which it is bound to: it stops counting
+    /// once the snapshot changes (ADR-242). While the agent runs there is no snapshot to judge yet.
     pub fn human_check(&self, id: &str, criterion: &str, checked: bool) -> Result<()> {
-        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
+        let rec = self.inner.store(|s| s.goal(id))?;
+        if rec.state == LifecycleState::Running || self.inner.run_of(id).is_some() {
+            return Err(invalid(tr!(
+                self.inner.lang(),
+                "Agent 正在运行，先暂停",
+                "The agent is running; pause it first"
+            )));
+        }
+        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin })?;
         self.inner.emit_goal_now(id);
         Ok(())
     }

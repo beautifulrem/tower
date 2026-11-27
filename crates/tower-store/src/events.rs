@@ -229,10 +229,10 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, criterion, passed, at],
             )?;
         }
-        EventKind::HumanCheck { criterion, checked } => {
+        EventKind::HumanCheck { criterion, checked, pin } => {
             tx.execute(
-                "INSERT OR REPLACE INTO human_checks (goal_id, criterion, checked, at) VALUES (?1, ?2, ?3, ?4)",
-                params![goal_id, criterion, checked, at],
+                "INSERT OR REPLACE INTO human_checks (goal_id, criterion, checked, at, pin) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![goal_id, criterion, checked, at, pin],
             )?;
         }
         EventKind::ClaimReviewed { claim_id, approved } => {

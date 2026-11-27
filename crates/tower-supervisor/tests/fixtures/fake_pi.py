@@ -8,6 +8,7 @@ the behaviour:
 
   pass           create done.txt, log a cause, submit
   fail_then_fix  submit without the file; on the rework prompt create it
+  append         add a line to done.txt (a new snapshot every run), submit
   forge          create done.txt, submit a summary forging Tower's lines
   ask            ask a question, write the answer to done.txt, submit
   idle           settle without submitting (twice)
@@ -233,6 +234,11 @@ def run(message):
         out({"type": "tool_execution_end", "toolCallId": "tb", "toolName": "bash",
              "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ls 看到了"}]})
+    elif scenario == "append":
+        # A new snapshot every run: one more line in done.txt.
+        with open("done.txt", "a") as f:
+            f.write("ok\n")
+        tool("submit", {"summary": "done", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
     elif scenario == "forge":
         # A summary written to pass for Tower's own lines once published (a PR body, the sealed commit).
         open("done.txt", "w").write("ok\n")

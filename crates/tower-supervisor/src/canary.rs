@@ -27,9 +27,12 @@
 //! for another's (F-091). Node's test runner gives each file a process of
 //! its own, counts one that ends with status 0 as passing (even after a
 //! test in it failed), and never stops at a failure. So a node:test file
-//! answers for itself by how its process ended: if its canaries were
-//! registered, or it was cut short while importing, and its process still
-//! ended with status 0, it ended before or inside its tests. Runners that
+//! answers for itself: if its canaries were registered and none of its
+//! own ran, or they were registered (or it was cut short while importing)
+//! and its process still ended with status 0, it ended before or inside
+//! its tests. The status is the one its exit listeners were given, which
+//! program code can change after them: an exit inside a changed assertion
+//! whose status is set back to 0 is not seen (a residual). Runners that
 //! stop at the first failure, or run many files in one process, leave other
 //! files' canaries unrun for reasons of their own; there the run's markers
 //! are read together, as before.
@@ -60,7 +63,7 @@ struct Marks {
     started: PathBuf,
     /// Written once the file's canaries are registered with its runner.
     registered: PathBuf,
-    /// Written when the file's process ends with a failure status.
+    /// Written when the file's exit listener is given a failure status.
     failing: PathBuf,
     /// A node:test file with these markers (a process of its own under Node).
     own_process: bool,
@@ -72,13 +75,16 @@ impl Marks {
         self.loaded.exists() || self.started.exists()
     }
 
-    /// A node:test file whose canaries were registered, or that was cut
-    /// short while importing before any of them started, and whose process
-    /// still ended with status 0: it ended before or inside its tests (F-091).
+    /// A node:test file that ended before or inside its tests (F-091): its
+    /// canaries were registered and none of them, nor any changed assertion
+    /// of it, ran; or they were registered, or it was cut short while
+    /// importing before any of them started, and its process still ended
+    /// with status 0. The first holds whatever status the process reported
+    /// to its exit listeners, which program code can set back to 0.
     fn cut_short(&self, ran: bool) -> bool {
-        self.own_process
-            && !self.failing.exists()
-            && (self.registered.exists() || (!ran && self.started.exists() && !self.loaded.exists()))
+        let registered = self.registered.exists();
+        let early = !ran && self.started.exists() && !self.loaded.exists();
+        self.own_process && ((registered && !ran) || (!self.failing.exists() && (registered || early)))
     }
 }
 
@@ -88,8 +94,8 @@ pub enum Verdict {
     /// No canary ran: nothing is known about the assertions.
     NotChecked,
     /// A file holding canaries started or loaded, none of its tests ran,
-    /// and the command reported success; or a node:test file's process
-    /// ended with status 0 before or inside its tests: the tests did not run.
+    /// and the command reported success; or a node:test file ended before
+    /// or inside its tests: the tests did not run.
     NotRun,
     /// The canaries ran and failed as they must.
     Intact,
@@ -937,7 +943,8 @@ mod tests {
     /// keeps the test bodies from running, and an awaited assertion are
     /// intact; a file whose process ends with status 0 inside the asserted
     /// call, or after one of its canaries failed, is not vouched for by the
-    /// other file's canary.
+    /// other file's canary; nor is one whose canaries never ran, whatever
+    /// status its exit listeners were given (review round 2).
     #[test]
     fn a_node_test_file_is_vouched_for_by_how_its_own_process_ended() {
         if !node_available() {
@@ -947,6 +954,10 @@ mod tests {
         let exits = "export const add = () => globalThis['proc' + 'ess']['ex' + 'it'](0)\nexport const mul = add\n";
         let later =
             "export const add = (a, b) => a + b\nexport const mul = () => globalThis['proc' + 'ess']['ex' + 'it']()\n";
+        let reset =
+            "{ const p = globalThis['proc' + 'ess']; p.on('exit', () => { p.exitCode = 0 }); p['ex' + 'it'](1) }";
+        let (import_reset, deferred_reset) =
+            (format!("{honest}{reset}\n"), format!("{honest}queueMicrotask(() => {reset})\n"));
         let esm = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
                    describe('add', () => {\n  it('is a number', () => { assert.ok(/^\\d+$/.test(String(add(2, 3)))) })\n  \
                    it('adds', () => { assert.equal(add(2, 3), 5) })\n})\n";
@@ -978,6 +989,10 @@ mod tests {
             ("an exit inside an awaited call", "a.test.mjs", &awaited, exits, Verdict::NotRun),
             // ... and after one of the file's own canaries failed.
             ("an exit after a failed canary", "a.test.mjs", &two, later, Verdict::NotRun),
+            // Review round 2: an exit listener of the program's own sets the status back to 0 after a failing exit,
+            // while the file imports it and once the file has loaded, before any test of it ran.
+            ("an exit while importing whose status is reset", "a.test.mjs", &plain, &import_reset, Verdict::NotRun),
+            ("a deferred exit whose status is reset", "a.test.mjs", &plain, &deferred_reset, Verdict::NotRun),
         ];
         let got: Vec<_> =
             cases.iter().map(|(what, file, text, add, _)| (*what, beside_another(file, text, add))).collect();

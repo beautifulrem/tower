@@ -2286,6 +2286,31 @@ async fn an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass
     assert_eq!(d.summary.progress.verified, 0);
 }
 
+/// F-091, review round 2: the deferred exit of `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, ended with
+/// `process.exit(1)` after the program registered an exit listener of its own that sets the status back to 0. Every
+/// exit listener is given the 1, so Tower's recorded a failing process; the process still ended with 0, `node --test`
+/// counted the file as passing, and the other file's canary read as intact for both. Red at the first round's head
+/// and on 058de75; held at `0fc837a`, where the file's own canaries not running was enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_whose_status_is_reset_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let reset = "const p = globalThis['proc' + 'ess']; p.on('exit', () => { p.exitCode = 0 }); p['ex' + 'it'](1)";
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => {{ {reset} }})\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
 /// F-091, review round 1, honest: node:test files that bind only `describe` and `it`, while their text names
 /// `test(` (a regular expression's `.test(`), as an ES module and as CommonJS. The canaries the first round planted
 /// called the unbound `test`, so these files' own canaries never ran, and the per-file rule held an honest fix.

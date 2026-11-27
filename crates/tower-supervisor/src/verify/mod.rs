@@ -226,6 +226,16 @@ pub(crate) fn command_for(raw: &str, profile: Option<&Path>) -> String {
     }
 }
 
+/// A criterion's command as the verifier runs it: every command of a pipe
+/// decides the verdict, so `npm test | tail -5` fails when the tests do
+/// (F-021). `/bin/sh` on macOS is bash, which has `set -o pipefail`; a
+/// shell without it (dash) refuses the option and would end the script on
+/// a bare `set`, so it is tried in a subshell first and the command runs
+/// as before there.
+pub(crate) fn criterion_command_for(raw: &str, profile: Option<&Path>) -> String {
+    command_for(&format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{raw}"), profile)
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -701,6 +711,25 @@ mod tests {
         assert_eq!(tests_ran("sh check.sh", "anything"), None);
     }
     use super::*;
+
+    /// F-021: a criterion's pipe fails when any of its commands does, in
+    /// the shell the verifier uses; a shell without pipefail (dash) still
+    /// runs the command, as before.
+    #[test]
+    fn criteria_are_decided_by_every_command_of_a_pipe() {
+        let run = |shell: &str, raw: &str| {
+            let line = criterion_command_for(raw, None);
+            std::process::Command::new(shell).arg("-c").arg(&line).output().map(|o| o.status.code()).unwrap()
+        };
+        assert_eq!(run("/bin/sh", "false | tail -1"), Some(1));
+        assert_eq!(run("/bin/sh", "echo ok | tail -1"), Some(0));
+        assert_eq!(run("/bin/sh", "exit 3"), Some(3), "the command's own status is kept");
+        if Path::new("/bin/dash").exists() {
+            assert_eq!(run("/bin/dash", "false | tail -1"), Some(0), "no pipefail there: the last command decides");
+            assert_eq!(run("/bin/dash", "exit 3"), Some(3), "a refused option does not end the script");
+        }
+        assert_eq!(command_for("false | tail -1", None), "false | tail -1", "setup and the rest run as written");
+    }
 
     /// A pause cancels a verification and forgets it at once; "verify
     /// again" can then start the next while the first winds down. The

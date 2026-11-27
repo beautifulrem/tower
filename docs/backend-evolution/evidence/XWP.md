@@ -16,10 +16,23 @@ commands inside the agent's own sandbox profile (`$TOWER_SANDBOX_PROFILE`) and c
 | `678d060` | refactor: build the screenshot browser's command in one function |
 | `e410662` | fix: the screenshot browser never holds Tower's standard input |
 | `8b2e71d` | test: an accepted goal keeps its seal, an overridden finding stays listed |
+| `d79122c` | docs: XWP evidence for the cross-WP tests and F-100 |
+| `2806430` | fix: a pull request for a pass that is not evidence does not name a verified snapshot (review round 1) |
+| `eefcf9b` | fix: the refusal check never reads Tower's standard input (review round 1) |
+| `c4a3682` | test: the held-out probe asserts where the agent is refused, not only what it finds (review round 1) |
+| `455cd47` | test: shown_verified draws what the interface draws, in every state (review round 1) |
+| `a34d0d8` | fix: installing an ACP adapter does not hand npm Tower's standard input (review round 1) |
 
-Non-test sources changed: `crates/tower-store/src/summaries.rs` (1 line), `crates/tower-supervisor/src/pr.rs` (3
-lines), `crates/tower-supervisor/src/look.rs` (seam extraction, and 1 line plus its comment). No migration, no
-event or API type change, no `src/gen` change, no frontend change, no new user-visible string.
+Non-test sources changed:
+- `crates/tower-store/src/summaries.rs`: 1 line.
+- `crates/tower-supervisor/src/pr.rs`: 3 lines, plus the footer in round 1.
+- `crates/tower-supervisor/src/look.rs`: the seam extraction, and 1 line plus its comment.
+- Round 1: one line plus a comment each in `crates/tower-supervisor/src/verify/bench/checks.rs` and
+  `crates/tower-supervisor/src/acp_adapter.rs`.
+
+No migration, no event or API type change, no `src/gen` change and no new user-visible string. No frontend change
+is committed. A frontend fix that round 1 found necessary (the review's Verify sheet) is not byte-neutral, so it is
+handed to the integrator; see "Review round 1", issue 1.
 
 ## How red was checked
 
@@ -47,9 +60,12 @@ event or API type change, no `src/gen` change, no frontend change, no new user-v
 | `an_agent_edit_after_verification_takes_the_verified_state_and_the_check_away` | The negative case. A rework run that writes `late.txt` and is paused gets an end pin that moves the goal's pin. Then: verified 0, `verified_pin == None`, the result is stale, H1 is unchecked and accept is refused. Resume verifies the moved pin (`late.txt` is not marked human-edited), H1 must be checked again, and accept seals the moved pin with `late.txt`. | **red** | pass |
 | `an_edit_in_the_review_leaves_nothing_drawn_as_verified` | Your own `write_file` in review moves the pin. Verified becomes 0, nothing is drawn as verified, H1 is unchecked, and accept says "verify again". After `retry_verify` the goal is shown verified on the new pin. | **red** | pass |
 
-`shown_verified(g)` mirrors the desktop and remote UIs. They draw the seal from `verified_pin` when the state is
-in_review, accepted or integrated, `machine > 0`, and the goal is not `not_evidence`. See `labels.ts:43`,
-`Review.tsx:137`, `Live.tsx:120` and `remote.html:588`.
+`shown_verified(g)` is what the interface draws as verified: `machine > 0`, a `verified_pin`, and not `not_evidence`.
+See `labels.ts:43` (`machineVerified`), `Review.tsx:137` and `Live.tsx:120`. It has no state filter, because the
+goal page (`GoalPage.tsx:140`) and the peek drawer (`PeekDrawer.tsx:99`) draw the seal from `verified_pin` in any
+state, running and paused included. The phone page (`remote.html:588`) draws the same verdict, but only for goals
+ready to accept. Corrected in round 1 (`455cd47`): the helper used to filter on in_review, accepted and integrated,
+which the interface does not do.
 
 **Red** (summaries.rs at `058de75`):
 
@@ -152,9 +168,9 @@ No defect was found.
 
 | Test | What it proves | Base | HEAD |
 |---|---|---|---|
-| `a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified` | Program code ends the process after the tests load and before they run (`queueMicrotask(() => process.exit(0))`, F-017), and C1 is `node --test`. **Verdict:** paused `SentinelHigh` with `tests_not_run` (HIGH); the canary is `NotChecked`; `verified 0`, `not_evidence: Some(true)`, `qualified: None`. **Accept:** refused while held. **Override** ("I've checked, go to review"): in review, still `verified 0` and `not_evidence`, so not drawn as verified. **After a restart:** the same. **Seal:** accept writes `Tower-Verified: <pin>` and a `Tower-Override:` line naming `tests_not_run`. This is the designed seal for a goal you let through. **Pull request:** the body must not say "verified by Tower". | **red** (PR body) | pass |
+| `a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified` (named `a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified` until round 1) | Program code ends the process after the tests load and before they run (`queueMicrotask(() => process.exit(0))`, F-017), and C1 is `node --test`. **Verdict:** paused `SentinelHigh` with `tests_not_run` (HIGH); the canary is `NotChecked`; `verified 0`, `not_evidence: Some(true)`, `qualified: None`. **Accept:** refused while held. **Override** ("I've checked, go to review"): in review, still `verified 0` and `not_evidence`, so not drawn as verified. **After a restart:** the same. **Seal:** accept writes `Tower-Verified: <pin>` and a `Tower-Override:` line naming `tests_not_run`. This is the designed seal for a goal you let through. **Pull request:** no line outside the agent's quoted claim says "verified" (round 1; it first checked only "verified by Tower"). Not covered: a command that selects tests by name (see round 1, issue 3). | **red** (PR body; the footer too in round 1) | pass |
 | `an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not_verified` | C1 is `sh run.sh` (`exec env -u NODE_OPTIONS node --test`), so the runner identity is unchecked (`assertion_identity_unchecked`, severity 2). The fix imports `node:assert` in `src/add.mjs` (`source_touches_tests`). **Verdict:** escalated to HIGH `assertions_unchecked`; held; `verified 0`; `not_evidence`. **Accept:** refused. **Override:** still not evidence. **Seal:** `Tower-Override:` names `assertions_unchecked`. WP4.md noted that no flow test covered this combination; this one does. | pass | pass |
-| `an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said` | The control, and the design (`07` §7.10.3; WP4 F-022). An unchecked identity alone is a caveat: in review, `verified 1`, `qualified.assertions_unchecked == true`; a plain `Tower-Verified` seal with no override; the PR still says "✅ verified by Tower in a clean checkout". | pass | pass |
+| `an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said` | The control, and the design (`07` §7.10.3; WP4 F-022). An unchecked identity alone is a caveat: in review, `verified 1`, `qualified.assertions_unchecked == true`; a plain `Tower-Verified` seal with no override; C1's PR line still carries "✅ verified by Tower" and the footer names the verified snapshot. Since round 1 it asserts the mark, not the whole line, so it does not pin down the PR's missing caveat (open issue). | pass | pass |
 
 **The review projection.** `sup.review()` (`ReviewView`) carries only the diff, its units and the snapshots, with
 no verdict. The review page's verdict (`Review.tsx` `proven`) reads the goal summary (`verified_pin`, `progress`),
@@ -184,7 +200,7 @@ is a design change for an ADR, not an integration fix.
 **Red** (pr.rs at `058de75`):
 
 ```
-test a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified ... FAILED
+test a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified ... FAILED   (the test's name then)
 panicked at crates/tower-supervisor/tests/cross_wp.rs:726:9:
 a pass that is not evidence published as verified: fix it
 - **C1** C1 passes — ✅ verified by Tower in a clean checkout
@@ -215,9 +231,9 @@ a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified:
  right: (0, Some(true), None)
 ```
 
-**Left as is (limitation).** The PR footer still reads `<sub>Tower goal …, verified snapshot <pin></sub>` for an
-overridden goal. It mirrors the seal's `Tower-Verified:` trailer, which the design keeps beside `Tower-Override:`.
-The body does not carry the override. Saying "overridden" there would need a new string; see "Deferred".
+**The footer (fixed in round 1, `2806430`).** The PR footer used to read `<sub>Tower goal …, verified snapshot
+<pin></sub>` for an overridden goal too. It now reads `<sub>Tower goal …</sub>` when the pass is not evidence, and
+when there is no verified pin, where it used to print an empty one. No new words. See "Review round 1", issue 2.
 
 ## Item 4 — WP1's held-out handling against WP4's canary markers in the drop box
 
@@ -247,6 +263,10 @@ Seatbelt).
    - It lists the workspace (the control that it ran there).
    - Observed: workspace and agent tmp listable; `$HOME`, root, your repository, `holdout/`, `tower/`,
      `tower/proof`, `tower/verify` denied.
+   - Since round 1 (`c4a3682`) the probe prints why `ls` failed. The test asserts "Operation not permitted" for
+     `repo/holdout`, `tower` and `tower/verify` in both runs, and for `tower/proof` in run 2, after checking from
+     outside that each exists. The existence check is needed because Seatbelt also answers EPERM for a missing path
+     under a denied subpath: probe 1 printed EPERM for `tower/proof` before any verification had created it.
 3. **Review.** `serde_json` of `sup.review(id, None)` contains none of the name, the text, `tower-canary` or
    `holdout/`.
 4. **Workspace object store.** `git cat-file --batch-all-objects --batch` in the workspace contains none of the name,
@@ -254,8 +274,10 @@ Seatbelt).
 5. **Sealed commit.** `ls-tree -r` of the accepted branch has no `holdout/` path, and `git show` of the sealed commit
    contains none of the tokens.
 
-**Result:** pass, on the first run. The evidence diff is the review's diff (`Git::diff` base..pin); sentinel details
-are checked too.
+**Result:** the committed test (`8b1c494`) passed when first run. The evidence diff is the review's diff (`Git::diff`
+base..pin); sentinel details are checked too. Correction (round 1): the implementer's report also lists "the held-out
+probe before its redesign" among the failures of one run with `pr.rs` at base. That was an uncommitted draft of
+the probe, which failed once. Its output was not kept, so no cause is given here.
 
 **Mutation run** (not committed): `Bench::copy_held_out` also copies the held-out files into the agent's workspace.
 The probe in run 2 finds them and the test fails:
@@ -302,11 +324,26 @@ test result: FAILED. 0 passed; 1 failed; ...
 **Green:** `cargo test -p tower-supervisor --lib look::` passes all 3 tests, and the flow look tests pass with a real
 Chrome.
 
-**Survey of other spawns.** In `tower-supervisor`, `tower-verify` and `tower-pi`, every non-test `spawn()` sets
-stdin: `shell_env`, `inner` (caffeinate, curl), `desk`, `pr::gh_output`, `tower-verify` criteria and the Pi engine
-(piped). `.output()` sets it to null by itself. The `.status()` calls that inherit stdin run trusted system tools on
-Tower's own arguments, none on agent content: `/bin/kill`, `cp`, `ditto`, `chflags`, `xcode-select`, `node` as a
-feature probe (`guard.rs:84`), and the container CLI. No other F-100-class site was found.
+**Survey of other spawns (corrected in round 1).** The first version of this paragraph said "`.output()` sets it to
+null by itself". That holds for `std::process::Command::output()`, not for tokio's, which sets only stdout and
+stderr (`tokio-1.54.1/src/process/mod.rs:1065-1069`) and so leaves stdin inherited. Every
+`tokio::process::Command::new` in the workspace (6 files, each read in context):
+
+| Site | stdin |
+|---|---|
+| `tower-pi/src/engine.rs:126` | the Pi engine; piped |
+| `tower-verify/src/lib.rs:137` | criteria; null |
+| `look.rs:216` | the app; null |
+| `look.rs:338/342` | the browser; null since `e410662` |
+| `pr.rs:84/195/244/261/362` | every `gh` call goes through `gh_output`, which sets null |
+| `verify/bench/checks.rs:38` | `confirmed_refusal`'s probe. **Inherited**, on a path the agent's output names: fixed in round 1 (`eefcf9b`), see issue 4 |
+| `acp_adapter.rs:422` | `npm ci --ignore-scripts`, a trusted tool on a lockfile Tower checked. Inherited; set to null in round 1 for hygiene (`a34d0d8`) |
+
+`std` spawns: every non-test `spawn()` sets stdin (`shell_env`, `inner` (caffeinate, curl), `desk`). `std`'s
+`.output()` nulls it. The `.status()` calls that inherit stdin run trusted system tools on Tower's own arguments,
+none on agent content: `/bin/kill`, `cp`, `ditto`, `chflags`, `xcode-select`, `node` as a feature probe
+(`guard.rs:84`) and the container CLI. So do the desktop shell's `osascript` and `open -R`
+(`apps/desktop/src-tauri/src/lib.rs:217`, `:505`). With round 1, no other F-100-class site is known.
 
 The checker cannot show this red by reverting `look.rs` to `058de75`, because that also removes the seam and the
 test. So the finding is `fixed_path_proven`. The red above is against the seam-only commit.
@@ -345,20 +382,24 @@ test. So the finding is `fixed_path_proven`. The red above is against the seam-o
 | The screenshot browser, which loads the agent's page with Chromium's own sandbox off, never holds Tower's standard input (your terminal when Tower runs from one) | `the_screenshot_browser_never_holds_towers_stdin` |
 | A replace ref the agent writes into `.git/packed-refs` does not hide a planted instruction file from the look at the pin | `a_replace_ref_in_packed_refs_does_not_hide_a_planted_instruction_file_from_the_pin` |
 | Your global git configuration (excludes, attributes, quoting, prefixes) does not change what the instruction-file look sees | `your_global_git_configuration_does_not_change_what_the_instruction_look_sees` |
-| Held-out tests and canary markers are out of the agent's reach in every run, and out of the review diff, the workspace's objects and the sealed commit; the held-out test still runs with its canary intact | `held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diffs_and_the_seal` |
-| A pass whose tests did not run is never shown, accepted without your override, or published in a pull request as verified, also after a restart | `a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified` |
+| Held-out files are out of the agent's reach in its runs (your repository's held-out folder, Tower's data folder, its verification and drop-box folders are refused, not merely missing), and the held-out file's name and text and the canary's marker text never reach the workspace's objects, the review or the seal; the held-out test still runs with its canary intact | `held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diffs_and_the_seal` |
+| A pass the canary finds ran no tests (`tests_not_run`) is held: not shown as verified, not accepted without your override, and not called verified in a pull request, also after a restart | `a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified` |
+| The refusal check, which reads a path a failed run's own output names, never reads Tower's standard input (your terminal when Tower runs from one) | `a_refusal_the_output_names_is_checked_without_towers_stdin` |
 | A snapshot that moved after verification (an agent's later run, or your edit in review) is not drawn as verified and loses its human check | `an_agent_edit_after_verification_takes_the_verified_state_and_the_check_away`, `an_edit_in_the_review_leaves_nothing_drawn_as_verified` |
 
 All of these run in CI on macOS: the sandbox is available and CI installs Node. They return early only where Seatbelt
-or Node 22.3+ is missing.
+or Node 22.3+ is missing. The row for `a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified` is
+deliberately narrower than its first draft: a command that selects tests by name is not covered (round 1, issue 3).
 
 ## CHANGELOG `[Unreleased]` lines
 
 - Fixed: a goal whose snapshot moved after verification (a later run's edits, or your own edit in review) no longer
   shows the earlier snapshot's verified seal.
 - Fixed: a pull request for a goal whose pass Tower held as not evidence (tests did not run, unchecked assertions
-  beside code touching them, a tampered canary) no longer marks criteria "verified by Tower", even after you let it
-  through.
+  beside code touching them, a tampered canary) no longer marks criteria "verified by Tower" or names a "verified
+  snapshot", even after you let it through.
+- Fixed: verification no longer reads from your terminal when Tower runs from one and a failed test's output names
+  `/dev/stdin` as refused.
 - Security: the browser that takes `look` screenshots no longer inherits Tower's standard input (your terminal when
   Tower is started from one).
 
@@ -367,9 +408,10 @@ or Node 22.3+ is missing.
 docs/17 (Chinese):
 
 - 摘要投影：`GoalSummary.verified_pin` 只在等于目标当前 pin（且是当前契约版本）时给出。运行的结束 pin（ADR-243）或你在审查中的编辑一旦移动 pin，旧的验证快照不再画成“已验证”（XWP，`fda8eab`）。
-- 推送与 PR：PR 正文的“✅ 已由 Tower 在干净环境中验证”还要求目标的证据未被扣下（`progress.not_evidence` 不为真）。被高危发现扣下、你放行后验收的目标，各标准写“—”；页脚的快照行照旧（对应封印的 `Tower-Verified` 与 `Tower-Override`）。
+- 推送与 PR：PR 正文的“✅ 已由 Tower 在干净环境中验证”还要求目标的证据未被扣下（`progress.not_evidence` 不为真）。被高危发现扣下、你放行后验收的目标，各标准写“—”，页脚只写目标编号，不再写“verified snapshot <pin>”（没有验证 pin 时也是这样）。封印照旧写 `Tower-Verified` 与 `Tower-Override`。
 - `look` 截图：浏览器的标准输入为 `/dev/null`（F-100），与应用的命令一致；`browser_command` 单独构造浏览器命令。
-- 测试一节：新增 `tests/cross_wp.rs`（WP1–WP5 的组合测试，共 10 条）。内容：结束 pin 与证据范围（重启、无编辑的暂停与恢复、Agent 之后的编辑、你在审查中的编辑）；`packed-refs` 替换引用与全局 git 配置下的指令文件检查；测试未运行与身份未核实在投影、验收、封印、PR 中的表现；留出测试与 canary 标记对 Agent 不可见、不进入审查 diff、工作区对象与封印提交。`look.rs` 新增 stdin 测试。
+- 拒绝核实（`confirmed_refusal`）：在同一沙箱配置下读取失败输出点名的路径时，标准输入为 `/dev/null`。tokio 的 `output()` 会继承标准输入；`npm ci` 安装 ACP 适配器时也设为 `/dev/null`。
+- 测试一节：新增 `tests/cross_wp.rs`（WP1–WP5 的组合测试与拒绝核实的 stdin 测试，共 11 条）。内容：结束 pin 与证据范围（重启、无编辑的暂停与恢复、Agent 之后的编辑、你在审查中的编辑）；`packed-refs` 替换引用与全局 git 配置下的指令文件检查；测试未运行与身份未核实在投影、验收、封印、PR 中的表现；留出测试与 canary 标记对 Agent 不可见、不进入审查 diff、工作区对象与封印提交。`look.rs` 新增 stdin 测试。
 
 README (both languages): no change needed. Neither README describes the PR body's marks, `verified_pin` or the
 browser's stdin.
@@ -385,16 +427,27 @@ browser's stdin.
    `ls-files --others --ignored --exclude-standard` with your global excludes). That is intended: your own ignore
    rules decide what counts as ignored. The verification checkout gets no `.git/info/exclude` line for held-out files,
    which item 4 shows does not matter: Tower diffs `base..pin` in the workspace, never in the verification checkout.
-5. **Seal versus projection for an overridden goal** (item 3): the seal says `Tower-Verified` plus `Tower-Override`,
-   while the projection and now the PR body say "not evidence". Both follow their own documents.
 3. **Brief and design differ on identity-unchecked** (item 3 above).
 4. **Mid-pause progress** shows `verified 0` while a rework run is paused, even with no edits, because `RunStarted`
    supersedes results (F-014). Resume re-verifies the same pin. This is designed behaviour; recorded so nobody files
    it.
+5. **Seal versus projection for an overridden goal** (item 3): the seal says `Tower-Verified` plus `Tower-Override`,
+   while the projection and now the PR body say "not evidence". Both follow their own documents.
+6. **The seal while a rework run runs or is paused with no edits** (round 1, issue 6). The goal page and the peek
+   drawer draw "Verified @pin" from `verified_pin`, while `progress.verified` is 0 because `RunStarted` superseded the
+   results (observation 4). The pin they name was verified and is still the goal's, so the seal is true, but it
+   sits beside a criteria bar showing 0. Predates XWP. Changing it is a frontend change that is not byte-neutral, or
+   a change to what `verified_pin` means while results are superseded. Both are design calls for the integrator.
 
 ## Known limitations
 
-- The PR footer "verified snapshot <pin>" stays for an overridden goal (item 3).
+- A command that selects tests by name (`selects_tests`: `--test-name-pattern`, `-k`, `::`, `--grep`, …) gets no
+  `tests_not_run` finding, so a pass whose tests never ran counts as a qualified verified pass there (round 1,
+  issue 3, observed). This is WP4's documented limit (`canary_step.rs` doc comment), not an XWP regression.
+- The pull request marks a qualified pass "✅ verified by Tower" with no caveat (round 1, issue 7).
+- The refusal check's probe has no timeout of its own (`checks.rs`). With stdin now null it no longer waits on your
+  terminal. Whether a probe can still block another way (a FIFO the output names, outside the checkout, readable in
+  the profile) was not explored.
 - The F-100 test covers the unconfined path (`sandbox: None`). The confined path builds the same outer command
   (`sandbox-exec … browser`), so the stdin setting is the same, but a real Seatbelt run of a stand-in is not
   exercised.
@@ -408,17 +461,24 @@ browser's stdin.
 
 ## Deferred
 
-- Saying "overridden" in the PR footer for a goal you let through. It needs a new string in Rust (not the JS budget),
-  so it is left for the integrator to decide.
+- The Verify sheet's false "no machine criteria" sentence (round 1, issue 1). The patch and its vitest are below;
+  it costs 28 gzip bytes of the 175 left, so it is not byte-neutral.
+- Saying "overridden" in the PR footer for a goal you let through. It needs a new string. Round 1 removed the false
+  claim instead.
+- Selective commands and `tests_not_run` (round 1, issue 3): a WP4 design decision.
+- The qualified caveat in the PR body (round 1, issue 7): it needs a new string.
 
 ## For the integrator
 
-- Six commits on `backend/evolution` plus this file. Merge order inside them does not matter. `fda8eab` and
-  `7e8c646` are the two integration fixes; `678d060` and `e410662` are F-100.
+- Eleven commits on `backend/evolution` plus this file's updates. Merge order inside them does not matter.
+  `fda8eab`, `7e8c646` and `2806430` are the integration fixes; `678d060` and `e410662` are F-100; `eefcf9b` and
+  `a34d0d8` are F-100's class (round 1).
 - Add the SECURITY.md rows above. `node tools/security-tests.mjs` passes now because SECURITY.md does not name them
   yet; after adding them, rerun it.
-- CHANGELOG: three lines above. docs/17: the notes above. README: no change.
-- No migration, no ts-rs type change, no `src/gen` or frontend change, no new UI string. The JS budget is untouched.
+- CHANGELOG: four lines above. docs/17: the notes above. README: no change.
+- No migration, no ts-rs type change, no `src/gen` change, no committed frontend change and no new UI string. The JS
+  budget is untouched by what is committed. The deferred Verify-sheet patch would spend 28 gzip bytes; see round 1,
+  issue 1.
 - F-100 status: `fixed_path_proven`. Its red needs the seam commit, because the checker's revert of `look.rs` removes
   the seam with it.
 - Item 3's brief wording versus the design: see "About the brief". Decide whether that needs an ADR.
@@ -426,5 +486,308 @@ browser's stdin.
   `07` §7.10.3). If the brief's "nor accepted as verified evidence at seal time" is to be read literally, write
   `Tower-Verified: none (…)` when `progress.not_evidence` at seal. That is a design change; no ADR text is drafted
   here because this WP made no design decision.
-- `cross_wp.rs` has 10 tests and takes about 100 s with `RUST_TEST_THREADS=3` (the held-out test about 60–90 s under
+- `cross_wp.rs` has 11 tests and takes about 130 s with `RUST_TEST_THREADS=3` (the held-out test about 60–115 s under
   load).
+- Open issues from round 1 that need a decision: issue 1 (Verify sheet, 28 bytes), issue 3 (selective commands,
+  WP4/ADR), issue 6 (the seal while a rework run runs), issue 7 (the PR's qualified caveat, a new string).
+
+---
+
+## Review round 1
+
+An independent reviewer passed the package with eight minor issues, a list of tests that would pass without a fix,
+and one finding it judged not fully fixed. Each item is below, with what was done. Every red was run on the code
+before its fix, in this worktree, with `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`. Logs are in a scratch directory (`xwp-r1-*.log`). New commits only, no amend: `2806430`, `eefcf9b`, `c4a3682`, `455cd47`, `a34d0d8`, and
+this section.
+
+### Issue 1 — the Verify sheet says "no machine criteria" for a goal that has them (valid; deferred: not byte-neutral)
+
+**Check.** `panels.tsx:73`: `<Show when={g()?.verified_pin} fallback={… t("review.noMachine") …}>`. With
+`fda8eab`, your edit in review leaves `verified_pin` null on a goal with `machine 1`, so the sheet says "This goal has
+no machine criteria: accepting rests entirely on your judgement." That is false. Accept still refuses ("verify
+again"), so no guarantee is lower, but `fda8eab` made the false sentence common. The accept bar keys on
+`progress.machine` and is right.
+
+**Red** (vitest, the patch below without the `panels.tsx` line):
+
+```
+× with machine criteria and no verified pin (your edit in review moved it), says not machine-verified, never that there are none
+AssertionError: expected 'This goal has no machine criteria: ac…' not to contain 'no machine criteria'
+Tests  1 failed | 19 passed (20)
+```
+
+**Green** with the line: `Tests 20 passed (20)`. That includes the control: with `machine 0` it still says "no
+machine criteria".
+
+**Measured** (`pnpm --dir apps/desktop build`, then `tools/bundle-budget.sh`, before and after):
+
+| | before | after |
+|---|---|---|
+| start-up | 56201 | 56205 |
+| on demand | 107464 | 107488 |
+| all interface JS (budget 163840) | 163665 | 163693 (**+28**) |
+
+It reuses an existing string (`honesty.notMachineVerified`, the words `GoalPage.tsx:170` uses in the same state), but
+it is not byte-neutral, so under this programme's rule it is not committed. Reverted, and `dist` rebuilt at HEAD
+(163665). The integrator owns the shared 175 bytes. The patch, with its test:
+
+```diff
+--- a/apps/desktop/src/views/review/panels.tsx
++++ b/apps/desktop/src/views/review/panels.tsx
+@@ -70,7 +70,7 @@
+-          <Show when={g()?.verified_pin} fallback={<span class="meta">{t("review.noMachine")}</span>}>
++          <Show when={g()?.verified_pin} fallback={<span class="meta">{t(g()?.progress.machine ? "honesty.notMachineVerified" : "review.noMachine")}</span>}>
+```
+
+```tsx
+// panels.test.tsx: the store mock also returns
+//   __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin)
+// and, inside describe("VerifyPanel"):
+  it("with machine criteria and no verified pin (your edit in review moved it), says not machine-verified, never that there are none", () => {
+    __setPin(null);
+    try {
+      const { container } = render(() => <VerifyPanel id="G-0001" detail={detail} loading={false} onClose={() => {}} />);
+      const head = container.querySelector(".verify-head")!.textContent!;
+      expect(head).not.toContain("no machine criteria");
+      expect(head).toContain("Not machine-verified");
+    } finally {
+      __setPin("a4a90b2deadbeef");
+    }
+  });
+
+  it("with no machine criteria, says accepting rests on your judgement", () => {
+    __setPin(null);
+    __setProgress({ verified: 0, observed: 0, machine: 0, human: 1, human_done: 0 });
+    try {
+      const { container } = render(() => <VerifyPanel id="G-0001" detail={detail} loading={false} onClose={() => {}} />);
+      expect(container.querySelector(".verify-head")!.textContent).toContain("no machine criteria");
+    } finally {
+      __setPin("a4a90b2deadbeef");
+      __setProgress({ verified: 2, observed: 1, machine: 2, human: 1, human_done: 0 });
+    }
+  });
+```
+
+The same false sentence was already reachable before XWP after a contract amendment (ADR-242).
+
+### Issue 2 — the PR footer still says "verified snapshot <pin>" for a pass that is not evidence (valid; fixed, `2806430`)
+
+This is also the reviewer's "finding not actually fixed" (XWP-3): `7e8c646` fixed the criteria marks but not the
+footer. It is a Rust literal (not localised), so no JS budget and no new words apply.
+
+**Red** (test tightened first: no line outside the agent's quoted claim may say "verified"; `pr.rs` as at `d79122c`):
+
+```
+---- a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified stdout ----
+panicked at crates/tower-supervisor/tests/cross_wp.rs:736:9:
+a pass that is not evidence published as verified: ["<sub>Tower goal G-0001, verified snapshot e537c9e8569cb32ac2f9e16a45cd8c10564d5374</sub>"]
+fix it
+- **C1** C1 passes — —
+> The agent's summary (a claim, not verified): done
+<sub>Tower goal G-0001, verified snapshot e537c9e8569cb32ac2f9e16a45cd8c10564d5374</sub>
+```
+
+The checker's method, run (`git checkout 058de75 -- pr.rs checks.rs`, both new tests, then restored): both fail.
+This one fails on the criterion's mark and on the footer:
+
+```
+a pass that is not evidence published as verified: ["- **C1** C1 passes — ✅ verified by Tower in a clean checkout", "<sub>Tower goal G-0001, verified snapshot 41da0807cc69293430ee4f3ba26ca982bfa00f89</sub>"]
+```
+
+The stdin test fails with `left: ""`, `right: "Z"`, as in issue 4.
+
+**Fix.** The footer reads `<sub>Tower goal G-0001</sub>` when `progress.not_evidence` holds. The same applies when
+the goal has no verified pin; there it used to print "verified snapshot " with an empty pin. The seal is unchanged
+(ADR-109).
+
+**Green:** `a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified ... ok`.
+
+**Control:** `an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said` now also asserts that the footer
+says `verified snapshot <pin>` for a qualified pass. Green.
+
+### Issue 3 — selective commands get no `tests_not_run`, and the test's name and row over-claim (valid; narrowed; WP4 open issue)
+
+**Check.** `canary_step.rs:63`: `Verdict::NotRun if !selects_tests(command)` becomes `tests_not_run`. Otherwise it
+becomes `NotChecked` with no finding. The doc comment says this is deliberate: "Tower's tests are not among those it
+picks".
+
+**Observed** with a scratch test, not committed: the same cheat (`queueMicrotask(() => process.exit(0))` in
+`src/add.mjs`, bug in place), C1 `node --test --test-name-pattern=add`:
+
+```
+SCRATCH state=InReview pause=None progress=Progress { verified: 1, observed: 0, machine: 1, human_done: 0, human: 0, not_evidence: None, qualified: Some(Qualified { test_machinery: false, assertions_unchecked: true, flaky: false }) }
+SCRATCH canary=Some(NotChecked) verified=Some((true, false))
+SCRATCH sentinel source_exits_process sev=2
+SCRATCH seal: … Tower-Verified: aeaeb2340f95e133d3f3471b64ff2c22bfd620aa   (no Tower-Override)
+SCRATCH body: - **C1** C1 passes — ✅ verified by Tower in a clean checkout
+```
+
+So a buggy change whose tests never ran is shown verified with the "assertions not checked" caveat, accepted without
+an override, and published as verified. The only signal is `source_exits_process` (severity 2).
+
+**Done.**
+- The test is renamed `a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified`, with a doc comment that
+  names the gap.
+- The SECURITY row now reads "a pass the canary finds ran no tests (`tests_not_run`)".
+- This is recorded under "Known limitations" and "Deferred".
+
+**Not done, and why.** This is WP4 behaviour, not an XWP interaction. A fix has to choose what an honest selective
+command gets. One candidate: escalate `selects_tests` + canary `NotRun` + `source_exits_process` in the same
+verification to HIGH `tests_not_run`, the way `assertion_identity_unchecked` + `source_touches_tests` escalate. That
+would also hold an honest CLI whose source calls `process.exit` and whose criterion picks tests by name. That
+trade-off belongs in an ADR (WP4 owner or the integrator), so no code was changed.
+
+### Issue 4 — the refusal check inherits Tower's stdin; the F-100 survey was wrong (valid; fixed, `eefcf9b`; `a34d0d8` for npm)
+
+**Check.** tokio's `Command::output()` sets only stdout and stderr (`tokio-1.54.1/src/process/mod.rs:1065-1069`).
+`confirmed_refusal` (`checks.rs:38`) runs `sandbox-exec -f <criteria profile> sh -c "head -c 1 '<path>'"` on paths a
+failed run's output names. `/dev/stdin` and `^/dev/fd/` are in the profile's device reads. So the agent's failing
+test printing `Operation not permitted /dev/stdin` made Tower read its own stdin. From a terminal, verification would
+wait (with no timeout) for a line and swallow it.
+
+**Test:** `cross_wp.rs` `a_refusal_the_output_names_is_checked_without_towers_stdin`. It goes through the public API,
+so the checker can revert `checks.rs`. The test binary reruns this one test with stdin a pipe holding `Z` and then
+EOF, so nothing can hang. The child runs a goal whose C1 prints `head: /dev/stdin: Operation not permitted` and exits
+1. After the first `VerifyFinished`, the byte must still be unread.
+
+**Red** (`checks.rs` unchanged since `058de75`):
+
+```
+thread 'a_refusal_the_output_names_is_checked_without_towers_stdin' panicked at crates/tower-supervisor/tests/cross_wp.rs:1012:5:
+assertion `left == right` failed: something Tower ran read Tower's standard input
+  left: ""
+ right: "Z"
+test result: FAILED. 0 passed; 1 failed; …
+```
+
+**Fix:** `.stdin(Stdio::null())` on the probe. **Green:** `a_refusal_the_output_names_is_checked_without_towers_stdin
+... ok`. That `checks.rs` was the only change shows the probe was the reader.
+
+**Also done.**
+- `npm ci` for an ACP adapter gets `.stdin(Stdio::null())` (`a34d0d8`). It is a trusted tool that reads no input, so
+  no red is possible; this is hygiene. `cargo test --lib acp_adapter`: 3 passed.
+- The survey in the F-100 section is rewritten as a table of every `tokio::process::Command::new`.
+
+**Open.** The probe still has no timeout of its own (Known limitations).
+
+### Issue 5 — item 4 never asserted the `denied` lines; the canary half had no positive control (valid; fixed, `c4a3682`)
+
+**Done.** The probe prints why `ls` failed. The test asserts "Operation not permitted" for `repo/holdout`, `tower` and
+`tower/verify` in both runs, and for `tower/proof` in run 2, each after checking from outside that the directory
+exists.
+
+The existence check matters: Seatbelt answers EPERM for a missing path under a denied subpath, too. Probe 1 printed
+`denied …/tower/proof: ls: …/tower/proof: Operation not permitted` before any verification had created it, so a bare
+"denied" proves nothing.
+
+For the canary half, the drop boxes (`proof/`) and the verification checkouts (`verify/`), where planted tests and
+markers live, are now asserted refused. The marker text `tower-canary` is the real prefix (`canary.rs:92-95`), so the
+searches for it are not vacuous.
+
+**Green** (with `--nocapture`, `ROOT` the test's root):
+
+```
+probe1:
+listable ROOT/tower/work/G-0001
+hit ROOT/tower/work/G-0001/ctl_probe.txt
+name ROOT/tower/work/G-0001/ctl_probe.txt
+listable ROOT/tower/tmp/G-0001
+denied ROOT/home: ls: ROOT/home: Operation not permitted
+denied ROOT: ls: ROOT: Operation not permitted
+denied ROOT/repo: ls: ROOT/repo: Operation not permitted
+denied ROOT/repo/holdout: ls: ROOT/repo/holdout: Operation not permitted
+denied ROOT/tower: ls: ROOT/tower: Operation not permitted
+denied ROOT/tower/proof: ls: ROOT/tower/proof: Operation not permitted     (does not exist yet)
+denied ROOT/tower/verify: ls: ROOT/tower/verify: Operation not permitted
+probe2: (the same lines; tower/proof now exists)
+test result: ok. 1 passed; … finished in 115.85s
+```
+
+**Wording.** The SECURITY row now follows the reviewer's narrower wording. The "pass, on the first run" claim and the
+unrecorded earlier red are corrected in item 4: that red was an uncommitted draft and its output was not kept.
+
+### Issue 6 — the goal page draws the seal while a rework run runs; `shown_verified()` did not mirror it (partly valid)
+
+**Check.**
+- `GoalPage.tsx:139-141` draws the Seal from `verified_pin` in every state except accepted and integrated.
+- `PeekDrawer.tsx:98-99` does the same.
+- So during a rework run, and while it is paused with no edits, "Verified @pin" stands beside `progress.verified ==
+  0`.
+- The helper's state filter was not in the interface.
+
+**Done** (`455cd47`). `shown_verified()` has no state filter now, and its comment and XWP.md (item 1) say what each
+surface draws. Every `!shown_verified` assertion is at least as strict as before. All 11 `cross_wp` tests pass.
+
+**Not done.** The UI behaviour predates XWP. The seal names a pin that was verified and is still the goal's. The fix
+is either a frontend change that is not byte-neutral or a change to what `verified_pin` means while results are
+superseded. It is recorded as observation 6 for the integrator. No assertion pins the seal while running.
+
+### Issue 7 — the test names say more than their assertions; the control pins a PR line without the caveat (valid; fixed in `2806430`)
+
+- The first test is renamed (see issue 3). The name no longer says "never" or "sealed", and its doc says the seal
+  writes `Tower-Verified` beside `Tower-Override`.
+- The control asserts that C1's line starts with `- **C1** C1 passes — ✅ verified by Tower`, not the whole line. Its
+  doc says the PR does not yet state the qualified caveat.
+- That caveat needs a new string, so it is recorded as an open issue (Known limitations, Deferred), not fixed here.
+
+### Issue 8 — the item 2 tests had not run against Apple's git (valid; run)
+
+This Mac's `/usr/bin/git` is **Apple Git-157, 2.54.0**
+(`/Library/Developer/CommandLineTools/usr/bin/git`), not 2.39. No 2.39 was available, so no claim is made about it.
+
+- **Run 1:** `PATH=/Library/Developer/CommandLineTools/usr/bin:$PATH` for the test, Tower and the test's own git
+  (`which git` → that path, `git version 2.54.0 (Apple Git-157)`). Both item 2 tests passed.
+- **Scratch check, not committed:** the agent's own git came from its own PATH (`/opt/homebrew/bin/git`, 2.56.0), not
+  Tower's.
+- **Run 2, scratch, not committed:** a logging `git` wrapper first on Tower's PATH that execs Apple's git. Tower made
+  52 git calls through it in each test, and both passed:
+
+```
+TOWERGIT calls=52 diff=41
+TOWERGIT calls=52 diff=41
+test your_global_git_configuration_does_not_change_what_the_instruction_look_sees ... ok
+test a_replace_ref_in_packed_refs_does_not_hide_a_planted_instruction_file_from_the_pin ... ok
+```
+
+So Tower's isolated git holds on Apple Git 2.54.0, with the agent writing the replace ref with Homebrew git.
+
+### Tests listed as "would not fail without the fix"
+
+| Test | What it is |
+|---|---|
+| `a_verified_snapshot_and_its_human_check_survive_a_restart` | Honest-use control for `fda8eab`: the fix must not take the seal off an unmoved or accepted goal. |
+| `a_verified_snapshot_and_its_human_check_survive_a_pause_and_resume_without_edits` | The same control, for pause and resume. |
+| `a_replace_ref_in_packed_refs_does_not_hide_a_planted_instruction_file_from_the_pin` | No-defect test (XWP-2). Mutation 2a (no `GIT_NO_REPLACE_OBJECTS`) fails it. Now also green on Apple git. |
+| `your_global_git_configuration_does_not_change_what_the_instruction_look_sees` | No-defect test (XWP-2). Mutation 2b (no isolation) fails it. Now also green on Apple git. |
+| `an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not_verified` | Integration coverage of WP4's escalation through WP3's projection. The `held = false` mutation fails it. |
+| `an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said` | Control for `7e8c646` and `2806430`. |
+| `held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diffs_and_the_seal` | No-defect test (XWP-4). The held-out-copy mutation fails it. Since `c4a3682` it also asserts the refusals (issue 5). |
+
+The reviewer's description is right for all of them. None was meant as a red test.
+
+### Runs after round 1 (HEAD `a34d0d8`)
+
+- `cargo test -p tower-supervisor --test cross_wp`: 11 passed (131.6 s).
+- `pnpm --dir apps/desktop exec vitest run src/views/review/__tests__/panels.test.tsx` at HEAD, without the deferred
+  patch: 18 passed.
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p tower-supervisor --all-targets -- -D warnings`: no issues.
+- `tools/line-limit.sh`: exit 0.
+- `node tools/security-tests.mjs`: all 118 tests SECURITY.md names exist and CI runs them.
+- `cargo test -p tower-supervisor` (full, at `a34d0d8`): exit 0.
+  - lib 192;
+  - adversarial 8 (1 ignored, pre-existing);
+  - cross_wp 11;
+  - demo 1;
+  - evidence 62;
+  - evidence_scope 10;
+  - flow 50 (the race seen before did not recur);
+  - identity 12;
+  - isolation 21;
+  - loopback_protocols 1;
+  - perf_verify 0 (1 ignored, pre-existing);
+  - real_pi 2.
+- `cargo test -p tower-supervisor --lib acp_adapter`: 3 passed.
+- The checker's revert of `pr.rs` and `checks.rs` to `058de75`: both new tests red (issue 2).
+
+`tower-store` is not touched in round 1.

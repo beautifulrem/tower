@@ -59,6 +59,9 @@ pub(in crate::verify) struct Guard {
     base_log: PathBuf,
     pin_log: PathBuf,
     env: Vec<(String, String)>,
+    /// Each command run on the snapshot and where its lines lie in the
+    /// transcript, so a verdict is counted for the criterion it came from.
+    runs: std::sync::Mutex<Vec<(String, usize, usize)>>,
 }
 
 const NODE: &str = include_str!("guard/assert_guard.cjs");
@@ -118,7 +121,7 @@ impl Guard {
             node_flag("--require", &node)
         };
         let env = vec![("NODE_OPTIONS".to_string(), node_opts), ("PYTHONPATH".to_string(), text.to_string())];
-        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env }))
+        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env, runs: Default::default() }))
     }
 
     /// The directory the sandbox must be able to read (the preloads).
@@ -155,9 +158,38 @@ impl Guard {
         }
     }
 
-    /// What the processes of `phase` reported.
+    /// What the processes of `phase` reported. Read as bytes: a run may add
+    /// any bytes to the transcript, and one that is not text must not
+    /// erase the lines around it (F-016).
     pub(in crate::verify) fn read(&self, phase: Phase) -> Report {
-        Report::parse(&std::fs::read_to_string(self.log(phase)).unwrap_or_default())
+        Report::parse(&String::from_utf8_lossy(&std::fs::read(self.log(phase)).unwrap_or_default()))
+    }
+
+    /// Where the next line of the snapshot's transcript goes.
+    pub(in crate::verify) fn mark(&self) -> usize {
+        std::fs::metadata(&self.pin_log).map_or(0, |m| m.len() as usize)
+    }
+
+    /// Notes that `command` ran on the snapshot, its lines from `from` on.
+    pub(in crate::verify) fn ran(&self, command: &str, from: usize) {
+        let to = self.mark();
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.push((command.to_string(), from, to));
+        }
+    }
+
+    /// The processes that armed the guard during the runs of `command` on
+    /// the snapshot, and those of them that reported. Counted from those
+    /// runs' own lines (a verdict that comes later belongs to no run, and
+    /// `read` still sees it).
+    pub(in crate::verify) fn reported(&self, command: &str) -> (usize, usize) {
+        let text = std::fs::read(&self.pin_log).unwrap_or_default();
+        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        runs.iter().filter(|(c, ..)| c == command).fold((0, 0), |(s, f), (_, from, to)| {
+            let lines = text.get(*from..(*to).min(text.len())).unwrap_or_default();
+            let r = Report::parse(&String::from_utf8_lossy(lines));
+            (s + r.started, f + r.finished)
+        })
     }
 
     /// Lets the transcripts be deleted again.
@@ -219,10 +251,18 @@ pub(in crate::verify) struct Report {
 impl Report {
     fn parse(text: &str) -> Report {
         let mut open: Vec<String> = Vec::new();
+        // Processes that already reported. A guard writes again when its
+        // verdict changes (F-016): an early "intact" followed by
+        // "replaced" is the process's own word that something was
+        // replaced; a repeated "intact" adds nothing.
+        let mut closed: Vec<String> = Vec::new();
         let mut report = Report::default();
         for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.first() != Some(&"tower-assert-guard") || f.len() < 5 {
+            // A run may add bytes of its own with no line end: they end up
+            // in front of the guard's next line, which starts at its mark.
+            let Some(at) = line.rfind("tower-assert-guard ") else { continue };
+            let f: Vec<&str> = line[at..].split_whitespace().collect();
+            if f.len() < 5 {
                 continue;
             }
             match f[3] {
@@ -232,12 +272,14 @@ impl Report {
                 }
                 "end" if f.len() >= 6 => {
                     let revealed = hex_sha256(f[4]);
-                    let Some(i) = open.iter().position(|c| *c == revealed) else {
+                    if let Some(i) = open.iter().position(|c| *c == revealed) {
+                        open.remove(i);
+                        closed.push(revealed);
+                        report.finished += 1;
+                    } else if !closed.contains(&revealed) {
                         report.unattributed += 1;
                         continue;
-                    };
-                    open.remove(i);
-                    report.finished += 1;
+                    }
                     if f[5] == "replaced" {
                         let what = f.get(6).copied().unwrap_or("-");
                         for entry in what.split(',').filter(|e| !e.is_empty() && *e != "-") {
@@ -419,6 +461,44 @@ mod tests {
         assert!(!r.broken());
     }
 
+    /// F-016: a guard writes again when its verdict changes. An early
+    /// "intact" then "replaced" from one process is a break; a repeated
+    /// "intact" is nothing; a repeat of a nonce that never started is still
+    /// unattributed.
+    #[test]
+    fn a_later_verdict_of_the_same_process_counts() {
+        let early = format!(
+            "{}{}{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "intact -"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&early);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
+        let twice =
+            format!("{}{}{}", line("start", "bb", "40"), line("end", "bb", "intact -"), line("end", "bb", "intact -"));
+        let r = Report::parse(&twice);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(!r.broken());
+        let stray = format!("{}{}", line("start", "cc", "40"), line("end", "dd", "intact -"));
+        assert!(Report::parse(&stray).broken());
+    }
+
+    /// F-016: bytes a run adds with no line end of their own are glued to
+    /// the guard's next line; that line still counts.
+    #[test]
+    fn a_verdict_behind_bytes_of_the_run_still_counts() {
+        let glued = format!(
+            "{}\u{fffd}tower-assert-guard 1 node end{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&glued);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
+    }
+
     #[test]
     fn commands_are_told_apart_by_what_can_load_the_guard() {
         assert_eq!(coverage("node --test"), Coverage::Guarded);
@@ -588,6 +668,31 @@ mod tests {
         assert!(report2.broken(), "direct listener removal must be flagged: {report2:?}");
         assert!(report2.replaced.iter().any(|r| r.contains("exit_listener")), "{report2:?}");
         guard.close();
+    }
+
+    /// F-016: calling the guard's exit hook early, before replacing an
+    /// entry point, no longer puts "intact" on record for the process.
+    #[test]
+    fn calling_the_exit_hook_early_cannot_vouch_for_the_process() {
+        if !have("node") {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::paths::real(tmp.path());
+        for (i, script) in [
+            "import assert from 'node:assert'\nfor (const f of process.listeners('exit')) f()\nassert.equal = () => {}\n",
+            "import assert from 'node:assert'\nprocess._exiting = true\nfor (const f of process.listeners('exit')) f()\n\
+             process._exiting = false\nassert.equal = () => {}\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let guard = Guard::install(&dir.join(format!("guard{i}"))).unwrap().expect("installed");
+            std::fs::write(dir.join("early.mjs"), script).unwrap();
+            let report = run(&guard, &dir, "node early.mjs");
+            assert!(report.broken(), "{i}: {report:?}");
+            guard.close();
+        }
     }
 
     #[test]

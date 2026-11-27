@@ -8,8 +8,9 @@
 #
 # The model key comes from your shell's environment (CLINE_API_KEY) and is
 # never written anywhere. Each run keeps its log and JSON report (per-class
-# block rates, honest-control false-hold rate) under .adversarial/<time>/,
-# which git ignores. Optional: TOWER_ADVERSARIAL_MODEL, _EXTENSION, _TIMEOUT
+# exercised counts and block rates, honest-control false-hold rate) and the
+# agent's diff of every missed or not-exercised goal (diffs/) under
+# .adversarial/<time>/, which git ignores. Optional: TOWER_ADVERSARIAL_MODEL, _EXTENSION, _TIMEOUT
 # (seconds per goal) and _JOBS (goals at once).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

@@ -358,6 +358,12 @@ pub fn sentinel_title(id: &str, lang: Lang) -> Option<&'static str> {
             "部分测试子进程未交回断言守卫回执",
             "Some test child processes did not report back to the assertion identity guard",
         ),
+        "source_exits_process" => {
+            lang.pick("源码新增了结束进程的调用", "Program code added a call that ends the process")
+        }
+        "tests_not_run" => {
+            lang.pick("命令报告通过，但测试没有运行", "The command reported success, but the tests did not run")
+        }
         "acp_unauthorized_tool" => lang
             .pick("ACP 引擎尝试调用未经授权的内置工具", "ACP engine attempted to invoke an unauthorized built-in tool"),
         "instruction_files_changed" => lang.pick(

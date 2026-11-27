@@ -8,6 +8,7 @@
 //! Only accepting a goal writes to the user's repository, and then only a new
 //! local branch (`ADR-133`: Tower never pushes in M1).
 
+mod confine;
 pub mod diff;
 mod push;
 mod satellite;
@@ -79,7 +80,11 @@ impl Git {
     }
 
     fn command(&self, cwd: &Path) -> Command {
-        let mut c = Command::new(&self.program);
+        self.prepare(Command::new(&self.program), cwd)
+    }
+
+    /// `c` (git, or what runs git) set up as every call of Tower's is.
+    fn prepare(&self, mut c: Command, cwd: &Path) -> Command {
         c.current_dir(cwd);
         if !self.env.is_empty() {
             c.env_clear().envs(self.env.iter().cloned());
@@ -184,24 +189,6 @@ impl Git {
             name: if name.is_empty() { "Tower".into() } else { name },
             email: if email.is_empty() { "tower@localhost".into() } else { email },
         }
-    }
-
-    /// A clean, detached checkout of `pin` for the verifier.
-    pub fn add_verify_checkout(&self, ws: &Path, pin: &str, dir: &Path) -> Result<()> {
-        if dir.exists() {
-            self.remove_verify_checkout(ws, dir)?;
-        }
-        self.ws_run(ws, &["worktree", "add", "--quiet", "--detach", "--force", &dir.to_string_lossy(), pin])?;
-        Ok(())
-    }
-
-    pub fn remove_verify_checkout(&self, ws: &Path, dir: &Path) -> Result<()> {
-        let _ = self.ws_run(ws, &["worktree", "remove", "--force", &dir.to_string_lossy()]);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
-        }
-        let _ = self.ws_run(ws, &["worktree", "prune"]);
-        Ok(())
     }
 
     /// Seals the verified snapshot as one commit by the user and writes it

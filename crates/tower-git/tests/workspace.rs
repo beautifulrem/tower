@@ -60,11 +60,10 @@ fn a_goal_runs_in_isolation_and_lands_as_a_branch() {
 
     // Verifier gets a clean checkout of exactly the pin.
     let vdir = tmp.path().join("verify");
-    git.add_verify_checkout(&ws, &s1.pin, &vdir).unwrap();
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    git.switch_to_pin(&vdir, &ws, &s1.pin).unwrap();
     assert_eq!(fs::read_to_string(vdir.join("b.txt")).unwrap(), "new\n");
     assert!(!vdir.join("secret.env").exists());
-    git.remove_verify_checkout(&ws, &vdir).unwrap();
-    assert!(!vdir.exists());
 
     // The user's checkout was never touched.
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\n");

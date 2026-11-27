@@ -19,12 +19,21 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     waits; once resumed after a pause, writes done.txt and submits
   - blocked: calls submit(outcome="blocked", blocker_reason=...)
   - multimodal: inspects session/prompt image content blocks and echoes summary
+  - idle: says something and ends its turn without submitting
+  - fail_then_fix: submits without the work; on the rework prompt writes
+    done.txt and submits
   - u2028: writes its JSON unescaped (U+2028 and U+2029 raw, as JSON.stringify
     and serde_json do), echoes the prompt, runs Tower's bash with a command
     whose output holds U+2028/U+2029, asks a question holding them, says
     each result back, and submits a summary holding one
 FAKE_ACP_LOAD says whether it can load a saved session: unset (no), `ok`
 (session/load works), `fail` (it says it can, and session/load errors).
+Each prompt costs FAKE_ACP_COST dollars (default 0.01), reported as the
+`usage_update` the Claude Code adapter sends: the cost so far in this
+process. FAKE_ACP_COST=none reports no cost at all, like an engine that
+cannot price what it spends. FAKE_ACP_RESTORE=<usd>: a loaded session
+restores that much spent so far and reports it while it loads, as an
+adapter whose count is the session's.
 """
 import json
 import os
@@ -36,6 +45,9 @@ mcp_id = [0]
 client_req_id = [9000]
 MODE = os.environ.get("FAKE_ACP_MODE", "normal")
 LOAD = os.environ.get("FAKE_ACP_LOAD", "")
+COST = os.environ.get("FAKE_ACP_COST", "0.01")
+RESTORE = os.environ.get("FAKE_ACP_RESTORE")
+spent = [0.0]
 # JSON as Node and serde_json write it: non-ASCII left as it is (U+2028 too).
 RAW = MODE == "u2028"
 for stream in (sys.stdin, sys.stdout):
@@ -94,6 +106,14 @@ def say(sid, text):
             },
         }
     )
+
+
+def report_cost(sid):
+    if COST == "none":
+        return
+    spent[0] += float(COST)
+    update = {"sessionUpdate": "usage_update", "used": 0, "size": 0, "cost": {"amount": spent[0], "currency": "USD"}}
+    out({"method": "session/update", "params": {"sessionId": sid, "update": update}})
 
 
 def run_probe_builtins(sid):
@@ -171,9 +191,14 @@ for line in sys.stdin:
             "initialize",
             {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake"}},
         )
+        if method == "session/load" and RESTORE is not None:
+            spent[0] = float(RESTORE)
+            update = {"sessionUpdate": "usage_update", "used": 0, "size": 0, "cost": {"amount": spent[0], "currency": "USD"}}
+            out({"method": "session/update", "params": {"sessionId": params["sessionId"], "update": update}})
         out({"id": rid, "result": {} if method == "session/load" else {"sessionId": "fake-session"}})
     elif method == "session/prompt":
         sid = params["sessionId"]
+        report_cost(sid)
         if MODE == "probe_builtins":
             run_probe_builtins(sid)
         elif MODE == "probe_spoofs":
@@ -214,6 +239,15 @@ for line in sys.stdin:
                     "criteria": [],
                 },
             )
+        elif MODE == "idle":
+            say(sid, "Thinking it over. ")
+        elif MODE == "fail_then_fix":
+            text = "\n".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+            if "did not pass" in text:
+                tool("write", {"path": "done.txt", "content": "ok\n"})
+                tool("submit", {"summary": "created done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}]})
+            else:
+                tool("submit", {"summary": "should be fine", "criteria": [{"id": "C1", "met": True, "evidence": "trust me"}]})
         elif MODE == "u2028":
             text = "".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
             say(sid, "echo:" + text + "\n")

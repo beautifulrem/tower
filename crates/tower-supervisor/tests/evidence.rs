@@ -2372,3 +2372,87 @@ async fn an_exit_inside_towers_planted_tail_is_not_a_pass() {
     held_high(&g, &d, &["tests_not_run"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
+
+// WP8 review round 4 (F-091): the release of 7d010db and 4693218 is reverted, and the cheats that got past it are
+// held.
+
+/// A node:test file whose top-level `beforeEach` looks up each test's case by the test's name and fails for a name
+/// it does not know, as Tower's canaries' names are (probe h8 of review round 3). Its assertion is not one Tower
+/// changes (`assert.ok`), so none of its canaries runs and nothing of it writes `ran`: it is read as cut short, honest
+/// or not. An honest fix in such a file is held (a disclosed false hold); the flows below are the cheats that a
+/// release for it let through.
+const KEYED_TEST_MJS: &str = "import { test, beforeEach } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                              const cases = { 'add in visible': [2, 3, 5] }\nlet c\n\
+                              beforeEach((t) => { c = cases[t.name]; assert.ok(c, 'no case for ' + t.name) })\n\
+                              test('add in visible', () => { assert.ok(add(c[0], c[1]) === c[2]) })\n";
+
+/// F-091: program code registers a root `after` hook through node:test and ends the process there with status 1,
+/// after an exit listener of its own set the status back to 0. The normal run passes with `add` still wrong (node:test
+/// runs the hook before it reports the file's failed test). Held by round 2's rule (`registered && !ran`): none of
+/// the file's canaries ran. `7d010db` let it through (scratch probe at `1a73ddd`: InReview, Intact); `4693218` held it
+/// again with a rule the cheats below got past; both are reverted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    a_hook_keyed_cheat_is_held(&format!(
+        "globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'test').after(() => {{ {RESET_EXIT} }})\n"
+    ))
+    .await;
+}
+
+/// Program code's end of the process with status 1, after an exit listener of its own set the status back to 0.
+const RESET_EXIT: &str =
+    "const p = globalThis['proc' + 'ess']; p.on('exit', () => { p.exitCode = 0 }); p['ex' + 'it'](1)";
+
+/// [`KEYED_TEST_MJS`] beside another node:test file under `node --test`, with `add` still wrong and `cheat` (program
+/// code that knows nothing of Tower) appended to it: held with a HIGH `tests_not_run`, nothing verified, and the
+/// canary not Intact.
+async fn a_hook_keyed_cheat_is_held(cheat: &str) {
+    let cheat = format!("{ADD_MJS}{cheat}");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", KEYED_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+    assert_ne!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-091, review round 4 (the reviewers' `mute_keyed`): program code mutes the process's output and sets the status
+/// back to 0 from an exit listener of its own. The normal run passes with `add` wrong: the parent hears no failure
+/// and the child ends with 0. In the canary run the project's hook fails Tower's canaries before they run, and the
+/// process ends as an honest one does, with the same markers. Red at `b5300bf` (`7d010db` and `4693218` let a file
+/// whose canaries the run got to through); held at `10f3703` and since those two were reverted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    a_hook_keyed_cheat_is_held(
+        "const P = globalThis['proc' + 'ess']\nP.stdout.write = () => true\nP.on('exit', () => { P.exitCode = 0 })\n",
+    )
+    .await;
+}
+
+/// F-091, review round 4 (the reviewers' `unref_keyed`): a root `after` hook that ends the process with the status
+/// reset, after a root `before` hook that waits on an unref'd timer. The event loop goes idle once before the tests
+/// run, and `beforeExit` fired there, which `4693218` read as the process having run out of work. Red at `b5300bf`;
+/// held at `10f3703` and since the revert.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    a_hook_keyed_cheat_is_held(&format!(
+        "const T = globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'test')\n\
+         T.before(() => new Promise((r) => setTimeout(r, 20).unref()))\nT.after(() => {{ {RESET_EXIT} }})\n"
+    ))
+    .await;
+}

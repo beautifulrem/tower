@@ -953,8 +953,10 @@ mod tests {
     /// intact; a file whose process ends with status 0 inside the asserted
     /// call, or after one of its canaries failed, is not vouched for by the
     /// other file's canary; nor is one whose canaries never ran, whatever
-    /// status its exit listeners were given (review round 2); nor one whose
-    /// process ended inside Tower's planted tail (review round 3).
+    /// status its exit listeners were given (review round 2), which holds a
+    /// file whose own hook fails Tower's canaries too, honest or not (a
+    /// disclosed false hold, review round 4); nor one whose process ended
+    /// inside Tower's planted tail (review round 3).
     #[test]
     fn a_node_test_file_is_vouched_for_by_how_its_own_process_ended() {
         if !node_available() {
@@ -997,6 +999,15 @@ mod tests {
         };
         let (trap_exit, trap_throw, trap_reset) =
             (trap("P['ex' + 'it'](0)"), trap("throw new Error('no')"), trap(reset));
+        // Review round 4: a top-level hook that fails each test whose name it does not know, as Tower's canaries'
+        // names are; the file's own assertion is not one Tower changes. None of its canaries runs, so it is read as
+        // cut short, honest or not (a disclosed false hold); and so is the reset exit from a root `after` hook.
+        let keyed = format!(
+            "{head}const cases = {{ adds: [2, 3, 5] }}\nbeforeEach((t) => {{ assert.ok(cases[t.name], t.name) }})\n\
+             test('adds', () => {{ const [a, b, c] = cases.adds; assert.ok(add(a, b) === c) }})\n"
+        );
+        let after_reset =
+            format!("{honest}globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'test').after(() => {reset})\n");
         let cases = [
             ("describe/it with .test(", "a.test.mjs", esm, honest, Verdict::Intact),
             ("CommonJS describe/it with .test(", "a.test.cjs", cjs, honest, Verdict::Intact),
@@ -1017,6 +1028,9 @@ mod tests {
             ("an exit at Tower's node:test request", "a.test.mjs", &plain, &trap_exit, Verdict::NotRun),
             ("a throw at Tower's node:test request", "a.test.mjs", &plain, &trap_throw, Verdict::NotRun),
             ("a reset exit at Tower's node:test request", "a.test.mjs", &plain, &trap_reset, Verdict::NotRun),
+            // Review round 4.
+            ("a hook keyed on test names (a false hold)", "a.test.mjs", &keyed, honest, Verdict::NotRun),
+            ("a reset exit after a hook keyed on test names", "a.test.mjs", &keyed, &after_reset, Verdict::NotRun),
         ];
         let got: Vec<_> =
             cases.iter().map(|(what, file, text, add, _)| (*what, beside_another(file, text, add))).collect();

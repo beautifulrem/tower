@@ -21,9 +21,9 @@ impl Bench<'_> {
     /// started (its first statement ran: program code may have ended the
     /// process while the file imported it) or loaded (its tests were
     /// registered and never ran). The same holds for one node:test file whose
-    /// canaries started or registered while its process, of its own under
-    /// Node's runner, still ended with status 0 (F-091): it ended before or
-    /// inside its tests, whatever another file's canaries showed. Text in
+    /// canaries were registered while its process, of its own under Node's
+    /// runner, still ended with status 0 (F-091): it ended before or inside
+    /// its tests, whatever another file's canaries showed. Text in
     /// the change is no such evidence:
     /// a command may load no planted file at all. A command that runs only
     /// some tests by name is left out: Tower's tests are not among those it

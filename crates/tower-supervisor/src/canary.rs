@@ -27,7 +27,7 @@
 //! for another's (F-091). Node's test runner gives each file a process of
 //! its own, counts one that ends with status 0 as passing (even after a
 //! test in it failed), and never stops at a failure. So a node:test file
-//! answers for itself by how its process ended: if its canaries started or
+//! answers for itself by how its process ended: if its canaries were
 //! registered, or it was cut short while importing, and its process still
 //! ended with status 0, it ended before or inside its tests. Runners that
 //! stop at the first failure, or run many files in one process, leave other
@@ -69,13 +69,13 @@ impl Marks {
         self.loaded.exists() || self.started.exists()
     }
 
-    /// A node:test file whose canaries started (`ran`) or were registered,
-    /// or that was cut short while importing, and whose process still ended
-    /// with status 0: it ended before or inside its tests (F-091).
+    /// A node:test file whose canaries were registered, or that was cut
+    /// short while importing before any of them started, and whose process
+    /// still ended with status 0: it ended before or inside its tests (F-091).
     fn cut_short(&self, ran: bool) -> bool {
         self.own_process
             && !self.failing.exists()
-            && (ran || self.registered.exists() || (self.started.exists() && !self.loaded.exists()))
+            && (self.registered.exists() || (!ran && self.started.exists() && !self.loaded.exists()))
     }
 }
 
@@ -1030,11 +1030,17 @@ mod tests {
         let plain = format!("{head}test('adds', () => {{ assert.equal(add(2, 3), 5) }})\n");
         let awaited = format!("{head}test('adds', async () => {{ assert.equal(await add(2, 3), 5) }})\n");
         let two = format!("{plain}test('muls', () => {{ assert.equal(mul(2, 3), 6) }})\n");
+        // A literal assertion at the top of the module, before and after a test is registered: the changed one
+        // throws while the file loads, so the module never reaches its `loaded` marker.
+        let typed = "assert.equal(typeof add, 'function')\n";
+        let (top, top_after) = (format!("{head}{typed}{}", &plain[head.len()..]), format!("{plain}{typed}"));
         let cases = [
             ("describe/it with .test(", "a.test.mjs", esm, honest, Verdict::Intact),
             ("CommonJS describe/it with .test(", "a.test.cjs", cjs, honest, Verdict::Intact),
             ("a hook's assertion", "a.test.mjs", &hook, honest, Verdict::Intact),
             ("an awaited assertion", "a.test.mjs", &awaited_ok, honest, Verdict::Intact),
+            ("a top-level assertion", "a.test.mjs", &top, honest, Verdict::Intact),
+            ("a top-level assertion after a test", "a.test.mjs", &top_after, honest, Verdict::Intact),
             // Program code that ends the process with status 0 inside the call, ...
             ("an exit inside the call", "a.test.mjs", &plain, exits, Verdict::NotRun),
             ("an exit inside an awaited call", "a.test.mjs", &awaited, exits, Verdict::NotRun),

@@ -586,6 +586,9 @@ async function bridgeMain() {
 				return;
 			} catch {
 				loading = false;
+				// What it reported while loading was the saved session's, not the
+				// new session's: the new one starts from nothing (F-039).
+				cost = null;
 				// The agent could not load it: the saved session stays as it was.
 				sessionFile = newSessionFile(sessionDir, engine.id);
 			}

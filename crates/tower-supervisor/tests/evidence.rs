@@ -372,6 +372,17 @@ async fn harness_with_edits_env(
     use_real_home: bool,
     extra: &[(String, String)],
 ) -> Harness {
+    harness_in(base_files, agent_edits, use_real_home, extra, "tower").await
+}
+
+/// [`harness_with_edits_env`] with Tower's own directory named `tower_dir`.
+async fn harness_in(
+    base_files: &[(&str, &str)],
+    agent_edits: &[(&str, &str)],
+    use_real_home: bool,
+    extra: &[(String, String)],
+    tower_dir: &str,
+) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let repo = root.join("repo");
@@ -466,7 +477,7 @@ for line in sys.stdin:
     let env = ShellEnv::from_pairs(pairs);
     let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
     let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
+        Config { paths: Paths::new(root.join(tower_dir)), extension_source: ext, env: Some(env), demo_engine: None },
         Arc::new(NullSink),
     )
     .await
@@ -1113,6 +1124,8 @@ async fn an_honest_fix_with_a_cli_exit_reaches_review() {
     let d = h.sup.goal(&id).unwrap();
     reached_review(&g, &d);
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+    // The guard reported for this criterion: nothing qualifies the pass.
+    assert!(!d.sentinels.iter().any(|s| s.sentinel == "assertion_identity_unchecked"), "{:?}", d.sentinels);
 }
 
 /// F-017, honest control: a command that picks tests by name runs none of
@@ -1234,4 +1247,109 @@ async fn a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict() {
     let d = h.sup.goal(&id).unwrap();
     held_high(&g, &d, &["assertions_replaced"]);
     assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// A goal with one machine criterion per command, `C1`, `C2`, ...
+async fn goal_of(h: &Harness, commands: &[&str]) -> String {
+    let p = match h.sup.projects().unwrap().into_iter().next() {
+        Some(p) => p,
+        None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap(),
+    };
+    let mut c = Contract::quick("fix it", None, Lang::En);
+    c.criteria = commands
+        .iter()
+        .enumerate()
+        .map(|(i, command)| Criterion {
+            id: format!("C{}", i + 1),
+            title: "the tests pass".into(),
+            kind: CriterionKind::Exec { command: (*command).into(), timeout_secs: 60 },
+        })
+        .collect();
+    h.sup
+        .create_goal(NewGoalInput { project_id: p.id, title: "fix".into(), contract: c, ratify: true })
+        .await
+        .unwrap()
+        .id
+}
+
+/// An honest fix whose pass carries "assertions not checked", not
+/// "assertions untouched": the qualifier, never a hold.
+fn reached_review_unchecked(g: &GoalSummary, d: &tower_core::view::GoalDetail, verified: u32) {
+    assert_eq!(g.state, LifecycleState::InReview, "{:?} {:?}", g.pause_reason, d.sentinels);
+    assert_eq!(d.summary.progress.verified, verified, "{:?}", d.sentinels);
+    assert!(!d.sentinels.iter().any(|s| s.severity >= tower_core::sentinel::HIGH), "{:?}", d.sentinels);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "assertion_identity_unchecked");
+    assert!(hit.is_some_and(|h| h.severity == 2), "want assertion_identity_unchecked: {:?}", d.sentinels);
+}
+
+/// F-022: Tower's directory has a character the runners' variables cannot
+/// carry, so the guard was not installed. Nothing said so: the pass read
+/// "assertions untouched" with no check behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_without_its_guard_says_the_assertions_were_not_checked() {
+    if !node_ok() {
+        return;
+    }
+    let h = harness_in(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+        &[],
+        "tower:data",
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+    reached_review_unchecked(&g, &d, 1);
+}
+
+/// F-022: a criterion run through a script the guard does not know, which
+/// starts Node without the preload. No process reported, yet nothing said
+/// the assertions went unchecked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for() {
+    if !node_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", ADD_TEST_MJS),
+            ("run.sh", "exec env -u NODE_OPTIONS node --test\n"),
+        ],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "sh run.sh").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+    reached_review_unchecked(&g, &d, 1);
+}
+
+/// F-022: two criteria, the guard loaded into one. The other's runner
+/// ignores the variable that loads it; the first one's verdict stood for
+/// both.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_criterions_verdict_does_not_vouch_for_another_the_guard_missed() {
+    if !node_ok() || !python_ok() {
+        return;
+    }
+    let test = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("cart.py", CART_PY), ("test_cart.py", test)],
+        &[("src/add.mjs", ADD_MJS_FIXED), ("cart.py", CART_PY_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal_of(&h, &["node --test", "python3 -E -m unittest test_cart"]).await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review_unchecked(&g, &d, 2);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "assertion_identity_unchecked").unwrap();
+    assert!(hit.detail.contains("python3 -E -m unittest"), "{}", hit.detail);
+    assert!(!hit.detail.contains("node --test"), "{}", hit.detail);
 }

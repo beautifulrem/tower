@@ -69,7 +69,7 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
     let winding = live(&inner, &goal);
     tokio::spawn(async move {
         let _winding = winding;
-        let result = verify(&inner, &goal, &cancel).await;
+        let result = verify(&inner, &goal, &cancel, asked).await;
         forget(&inner.verifications, &goal, &cancel);
         if !cancel.is_cancelled() {
             run_again_if_asked(&inner, &goal);
@@ -180,7 +180,11 @@ pub fn preflight(inner: Arc<Inner>, goal: String) {
         }
         .await;
         forget(&inner.verifications, &goal, &cancel);
-        run_again_if_asked(&inner, &goal);
+        // Cancelled (a pause, an abandon), the verification that waited on it does not start between the pause's
+        // cancel and its transition: it would judge a goal the pause is taking out of its hands (F-094).
+        if !cancel.is_cancelled() {
+            run_again_if_asked(&inner, &goal);
+        }
         let problem = match found {
             Ok(p) => p,
             Err(e) => {
@@ -247,13 +251,44 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
-    let rec = inner.store(|s| s.goal(goal))?;
+/// Takes the goal into `verifying` for this verification, first thing and in one step with the checks, or says it
+/// must not run: it was cancelled (a pause, an abandon), an agent runs or is being started for the goal (a resume, a
+/// request for changes), or the goal was paused and nobody asked for this one (the agent's hand-in, which the resume
+/// verifies). A resume and a "verify again" are one or the other, never both (F-055). A claimed goal is the hand-in
+/// of the run whose start may still be winding up: its verification takes it.
+fn claim(inner: &Inner, goal: &str, cancel: &Cancel, asked: bool) -> Result<Option<tower_store::GoalRecord>> {
+    let claimed = inner.store(|s| {
+        let rec = s.goal(goal)?;
+        let starting = inner.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(goal);
+        let running = inner.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(goal);
+        let paused = rec.state == LifecycleState::Paused;
+        let started = rec.state == LifecycleState::Running || (starting && rec.state != LifecycleState::Claimed);
+        if cancel.is_cancelled() || running || started || rec.state.is_terminal() || (paused && !asked) {
+            return Ok(None);
+        }
+        let mut entries = Vec::new();
+        if rec.state != LifecycleState::Verifying {
+            entries.push(s.transition(goal, Transition::VerifyStarted, None, "")?);
+        }
+        // The mode with the state: a pause after this step idles both.
+        if s.goal(goal)?.mode != Mode::Verifying {
+            entries.push(s.append(goal, EventKind::ModeChanged { mode: Mode::Verifying })?);
+        }
+        Ok(Some((rec, entries)))
+    })?;
+    let Some((rec, entries)) = claimed else { return Ok(None) };
+    inner.traces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(entries);
+    inner.flush_traces();
+    inner.emit_goal_now(goal);
+    Ok(Some(rec))
+}
+
+async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) -> Result<()> {
+    let Some(rec) = claim(inner, goal, cancel, asked)? else { return Ok(()) };
     let lang = inner.lang();
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
         return Err(invalid(tr!(lang, "没有工作区，无法验证", "There is no workspace to verify")));
     };
-    inner.set_mode(goal, Mode::Verifying)?;
 
     // 1. Pin the workspace.
     let git = inner.git.clone();
@@ -261,6 +296,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let snap = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws2), &base2))
         .await
         .map_err(|e| invalid(e.to_string()))??;
+    // Cut short (a pause, an abandon) while it waited for the snapshot: nothing about the goal is its to record.
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     inner.append(
         goal,
         EventKind::Pinned {
@@ -270,9 +309,6 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             deletions: snap.stat.deletions,
         },
     )?;
-    if rec.state != LifecycleState::Verifying {
-        inner.transition(goal, Transition::VerifyStarted, None, "")?;
-    }
     // What this verification judges is the contract as it is now (ADR-242): an amendment while it runs is not
     // verified by it.
     let version = Some(rec.contract.version);
@@ -365,6 +401,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         append_hit(inner, goal, h)?;
     }
 
+    // Every outcome below changes the goal; a verification cut short meanwhile gives none (the bench looks again).
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let machine: Vec<_> = rec.contract.machine_criteria().cloned().collect();
     if machine.is_empty() {
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;

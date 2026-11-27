@@ -399,7 +399,17 @@ impl<'a> Bench<'a> {
             for (c, command, timeout) in criteria.iter().filter(|(c, ..)| missing.contains(&c.id.as_str())) {
                 let timeout = Duration::from_secs((*timeout).max(1) as u64);
                 let r = self.exec_in(command, self.criteria.as_deref(), timeout, Some(Phase::Base)).await;
+                if self.cancel.is_cancelled() {
+                    // Cut short (a pause): what it says is about the cut, not
+                    // your code, and would stand for the next run (F-093).
+                    self.remove(&copied);
+                    return Ok(Err(self.cancelled()));
+                }
                 let r = self.open_on_base(&c.id, command, r, timeout).await?;
+                if self.cancel.is_cancelled() {
+                    self.remove(&copied);
+                    return Ok(Err(self.cancelled()));
+                }
                 // Recorded either way: "could not check" is information too.
                 // A failure on the base is "red" only if the tests ran there.
                 let not_run = !r.passed && !r.environment_failure && tests_ran(command, &r.output_tail) == Some(false);
@@ -433,6 +443,12 @@ impl<'a> Bench<'a> {
         }
 
         Ok(Ok(red_on_base))
+    }
+
+    /// The outcome of a verification cancelled under way: nothing it found
+    /// stands.
+    pub(super) fn cancelled(&self) -> Outcome {
+        Outcome::EnvError(tr!(self.inner.lang(), "验证被取消", "Verification was cancelled"))
     }
 
     /// The base phase alone, for the preflight: what keeps the criteria
@@ -526,11 +542,7 @@ impl<'a> Bench<'a> {
             .collect();
         for (c, command, timeout) in criteria.iter().filter(|(_, command, _)| !names_held_out(&self.holdout, command)) {
             if self.cancel.is_cancelled() {
-                return Ok((
-                    Outcome::EnvError(tr!(lang, "验证被取消", "Verification was cancelled")),
-                    Vec::new(),
-                    None,
-                ));
+                return Ok((self.cancelled(), Vec::new(), None));
             }
             let timeout = Duration::from_secs((*timeout).max(1) as u64);
             let green = green_on_base.contains(&c.id);

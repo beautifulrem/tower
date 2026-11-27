@@ -183,6 +183,11 @@ impl Git {
 
     /// Creates the goal's satellite at `ws` from `base_branch` of the user's
     /// repository and returns the base commit.
+    ///
+    /// It is built in a sibling directory and moved into place when whole:
+    /// `ws` either does not exist or is a finished satellite, however the
+    /// preparation ends (F-032). What a preparation Tower did not live to
+    /// finish left beside it is removed by the next one.
     pub fn prepare_workspace(
         &self,
         project_root: &Path,
@@ -194,22 +199,45 @@ impl Git {
         if std::fs::symlink_metadata(ws).is_ok() {
             return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
         }
-        let made = self.make_workspace(project_root, &base, ws, goal_id);
+        let (parent, name) = match (ws.parent(), ws.file_name()) {
+            (Some(p), Some(n)) => (p, n.to_string_lossy()),
+            _ => return Err(GitError::Invalid(format!("not a workspace path: {}", ws.display()))),
+        };
+        std::fs::create_dir_all(parent)?;
+        let unfinished = format!(".{name}.preparing-");
+        let mine = format!("{unfinished}{}-", std::process::id());
+        for entry in std::fs::read_dir(parent)?.flatten() {
+            let n = entry.file_name().to_string_lossy().into_owned();
+            // Another preparation of this process may still be under way.
+            if n.starts_with(&unfinished) && !n.starts_with(&mine) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let building = parent.join(format!("{mine}{nanos}"));
+        std::fs::create_dir(&building)?;
+        let made = self.make_workspace(project_root, &base, &building, ws, goal_id).and_then(|()| {
+            std::fs::rename(&building, ws).map_err(|e| {
+                GitError::Invalid(format!("could not move the workspace into place at {}: {e}", ws.display()))
+            })
+        });
         if made.is_err() {
-            // Only this call made `ws`; what is left of it would stop a retry.
-            let _ = std::fs::remove_dir_all(ws);
+            // Only this call made it; `ws` itself was never touched.
+            let _ = std::fs::remove_dir_all(&building);
         }
         made.map(|()| base)
     }
 
-    fn make_workspace(&self, project_root: &Path, base: &str, ws: &Path, goal_id: &str) -> Result<()> {
+    /// `dir`: where the satellite is built; `ws`: where it will live (its
+    /// configuration names that path).
+    fn make_workspace(&self, project_root: &Path, base: &str, dir: &Path, ws: &Path, goal_id: &str) -> Result<()> {
         let branch = format!("tower/{goal_id}");
-        self.init_from(project_root, base, ws, &branch)?;
-        self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, base])?;
+        self.init_from(project_root, base, dir, &branch)?;
+        self.ws_run(dir, &["checkout", "--quiet", "-B", &branch, base])?;
         // Hooks in the repository are code the agent can edit; they must not
         // run when anything commits in the satellite.
+        std::fs::create_dir_all(dir.join(".git").join("tower-empty-hooks"))?;
         let hooks = ws.join(".git").join("tower-empty-hooks");
-        std::fs::create_dir_all(&hooks)?;
         for (k, v) in [
             ("core.hooksPath", hooks.to_string_lossy().as_ref()),
             ("user.name", AGENT_NAME),
@@ -217,8 +245,22 @@ impl Git {
             ("commit.gpgSign", "false"),
             ("gc.auto", "0"),
         ] {
-            self.ws_run(ws, &["config", k, v])?;
+            self.ws_run(dir, &["config", k, v])?;
         }
+        Ok(())
+    }
+
+    /// Removes the directory at `ws` that no goal recorded as its prepared
+    /// workspace: what a preparation left that Tower quit before recording,
+    /// or one an older Tower left half-made. A directory holding Tower's refs
+    /// (a run's start, a snapshot) holds an agent's work and is never removed;
+    /// nor is anything that is not a plain directory.
+    pub fn clear_unrecorded_workspace(ws: &Path) -> Result<()> {
+        let Ok(meta) = std::fs::symlink_metadata(ws) else { return Ok(()) };
+        if !meta.is_dir() || holds_tower_refs(ws) {
+            return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
+        }
+        std::fs::remove_dir_all(ws)?;
         Ok(())
     }
 
@@ -451,6 +493,28 @@ impl Git {
     pub fn ws_resolve(&self, dir: &Path, rev: &str) -> Result<String> {
         self.ws_run_trim(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
     }
+}
+
+/// Whether `ws` may hold an agent's work: Tower's refs (kept at a run's
+/// start and at each snapshot) exist there, loose or packed. Read from the
+/// files, not through git; anything that cannot be read counts as holding
+/// them, as does a `.git` that is not a plain directory.
+fn holds_tower_refs(ws: &Path) -> bool {
+    let git = ws.join(".git");
+    match std::fs::symlink_metadata(&git) {
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+        Ok(m) if !m.is_dir() => return true,
+        Ok(_) => {}
+    }
+    let any = |d: &Path| match std::fs::read_dir(d) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let packed = match std::fs::read(git.join("packed-refs")) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().any(|l| l.contains(" refs/tower/")),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    any(&git.join("refs").join("tower")) || any(&git.join("logs").join("refs").join("tower")) || packed
 }
 
 /// `dir/.git` is a directory, and not one that redirects git elsewhere.

@@ -1,0 +1,82 @@
+//! A goal's contract and its evidence from the human side: drafts,
+//! ratification, amendment, verifying again and human criterion checks.
+
+use tower_core::contract::{Contract, ContractIssue};
+use tower_core::lifecycle::Transition;
+use tower_core::view::InboxKind;
+use tower_core::{EventKind, LifecycleState, tr};
+
+use crate::{Result, Supervisor, invalid, run, verify};
+
+impl Supervisor {
+    pub fn update_draft(&self, id: &str, title: &str, contract: &Contract) -> Result<()> {
+        self.inner.store(|s| s.update_draft(id, title, contract))?;
+        self.inner.emit_goal_now(id);
+        Ok(())
+    }
+
+    pub async fn ratify(&self, id: &str) -> Result<()> {
+        let rec = self.inner.store(|s| s.goal(id))?;
+        let lang = self.inner.lang();
+        if rec.state != LifecycleState::Draft {
+            return Err(invalid(tr!(lang, "只有草稿可以批准", "Only a draft can be ratified")));
+        }
+        let issues = rec.contract.validate(lang);
+        if let Some(ContractIssue::Error { message, .. }) =
+            issues.iter().find(|i| matches!(i, ContractIssue::Error { .. }))
+        {
+            return Err(invalid(tr!(
+                lang,
+                "合同还不能批准：{message}",
+                "The contract cannot be ratified yet: {message}"
+            )));
+        }
+        self.inner.append(id, EventKind::ContractRatified { contract: rec.contract })?;
+        self.inner.transition(id, Transition::Ratify, None, "")?;
+        run::schedule(&self.inner).await;
+        Ok(())
+    }
+
+    /// Amends a ratified contract (new version). Takes effect on the next run.
+    pub fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
+        let rec = self.inner.store(|s| s.goal(id))?;
+        if rec.state == LifecycleState::Draft {
+            return self.update_draft(id, &rec.title, &contract);
+        }
+        let lang = self.inner.lang();
+        if rec.state.is_terminal() {
+            return Err(invalid(tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended")));
+        }
+        if !contract.is_ratifiable() {
+            return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
+        }
+        contract.version = rec.contract.version + 1;
+        self.inner.append(id, EventKind::ContractRatified { contract })?;
+        self.inner.emit_goal_now(id);
+        Ok(())
+    }
+
+    pub async fn retry_verify(&self, id: &str) -> Result<()> {
+        let rec = self.inner.store(|s| s.goal(id))?;
+        let lang = self.inner.lang();
+        if !matches!(rec.state, LifecycleState::InReview | LifecycleState::Paused | LifecycleState::Claimed) {
+            return Err(invalid(tr!(lang, "现在不能重新验证", "This goal cannot be verified again right now")));
+        }
+        if self.inner.run_of(id).is_some() {
+            return Err(invalid(tr!(lang, "Agent 正在运行，先暂停", "The agent is running; pause it first")));
+        }
+        self.inner.withdraw(
+            id,
+            &[InboxKind::Paused, InboxKind::ReviewReady],
+            &tr!(lang, "重新验证", "Verifying again"),
+        );
+        verify::spawn_asked(self.inner.clone(), id.to_string());
+        Ok(())
+    }
+
+    pub fn human_check(&self, id: &str, criterion: &str, checked: bool) -> Result<()> {
+        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
+        self.inner.emit_goal_now(id);
+        Ok(())
+    }
+}

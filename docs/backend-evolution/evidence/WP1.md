@@ -9,19 +9,25 @@ used is newer than 2.29 (`--no-write-fetch-head`); `GIT_CONFIG_GLOBAL` is 2.32, 
 ## How to reproduce the reds (independent checker)
 
 - Non-test sources **modified** (revert with `git checkout 36e00fe -- <path>`): `crates/tower-git/src/lib.rs`,
-  `crates/tower-git/Cargo.toml`.
+  `crates/tower-git/Cargo.toml`, `crates/tower-git/src/diff.rs` (review round),
+  `crates/tower-supervisor/src/verify/bench.rs` (review round, one line).
 - Non-test sources **new** (delete; at 36e00fe `lib.rs` does not declare the module, so it is simply not compiled):
   `crates/tower-git/src/satellite.rs`.
-- Tests: `crates/tower-git/tests/satellite_hardening.rs` (new), `crates/tower-git/tests/workspace.rs` (one test
-  rewritten, see F-002).
-- Run: `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3 cargo test -p tower-git --no-fail-fast`.
+- Tests: `crates/tower-git/tests/satellite_hardening.rs` (new, 18 tests), `crates/tower-git/tests/workspace.rs` (one
+  test rewritten, see F-002), `crates/tower-supervisor/tests/evidence.rs` (one new flow test, review round).
+- Run: `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3 cargo test -p tower-git --no-fail-fast` and
+  `cargo test -p tower-supervisor --test evidence held_out_names_leave_no_trace_in_the_verification_checkout`.
 
-Done here exactly that way (sources reverted, `satellite.rs` moved away): of the 13 new tests, 11 fail. Two pass on
-base by design, because they guard regressions the WP1 design would otherwise introduce:
-`local_files_only_your_global_excludes_ignore_stay_out_of_the_pin` (see F-003) and
-`a_shallow_repository_still_runs_a_goal` (see F-005). All 11 existing `workspace.rs` tests pass on base and on HEAD.
+Done here exactly that way after the review round (all four sources reverted, `satellite.rs` moved away): of the 18
+`satellite_hardening` tests, 15 fail on base. Three pass on base by design, because they guard regressions the WP1
+design would otherwise introduce (each is red on the WP1 commit that introduced the regression, see below):
+`local_files_only_your_global_excludes_ignore_stay_out_of_the_pin` (F-003), `a_shallow_repository_still_runs_a_goal`
+(F-005) and `a_sha256_repository_still_runs_a_goal` (review round). The new flow test
+`held_out_names_leave_no_trace_in_the_verification_checkout` also passes on base (it guards a regression of `d59a1a8`)
+and fails on `62278b8`. All 11 existing `workspace.rs` tests pass on base and on HEAD.
 
-No supervisor source changed. No ts-rs type changed (`src/gen` untouched), no frontend file, no user-visible string.
+Supervisor source: one line in `verify/bench.rs` (review round, issue 1). No ts-rs type changed (`src/gen`
+untouched), no frontend file, no user-visible string.
 
 ## Commits
 
@@ -41,6 +47,14 @@ No supervisor source changed. No ts-rs type changed (`src/gen` untouched), no fr
 | `59c5657` | docs: this file (first version) |
 | `8d68cb3` | test: a shallow clone of your repository still runs a goal (fails after `ae798ca`, passes on 36e00fe) |
 | `0546d71` | fix: `--update-shallow` on the base fetch (regression of `ae798ca`) |
+| `62278b8` | docs: this file (second version) |
+| `7b25444` | test: red tests for the review's issues 1, 2 and 4; FETCH_HEAD test renamed |
+| `e00c25e` | fix (review 1): held-out copies write no `.git/info/exclude` line |
+| `d5f9d04` | fix (review 2): `diff::parse` unquotes before stripping `a/` `b/`; `core.quotePath=false` |
+| `670ced9` | fix (review 4a): workspace and verification checkout in your repository's object format |
+| `229ec70` | fix (review 4b): a failed preparation removes the directory it made |
+| `e8cd708` | test: polling writes no index through a planted link (found probing review 3) |
+| `922e47d` | fix: `GIT_OPTIONAL_LOCKS=0`; `touched` reads a copy of the agent's index |
 
 Each fix commit is separately revertible; after each one only the tests of later findings stayed red (checked at
 every step with `cargo test -p tower-git --no-fail-fast`).
@@ -62,7 +76,8 @@ every step with `cargo test -p tower-git --no-fail-fast`).
   checkout gets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1`,
   `-c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null
   -c diff.ignoreSubmodules=all -c submodule.recurse=false -c status.submoduleSummary=false`, and the polled
-  `diff`/`status` add `--ignore-submodules=all`. This matches the agent's own sandboxed git
+  `diff`/`status` add `--ignore-submodules=all` (the review round adds `-c core.quotePath=false` and
+  `GIT_OPTIONAL_LOCKS=0`, see "Review round"). This matches the agent's own sandboxed git
   (`crates/tower-supervisor/src/caches.rs` `env`: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), plus the
   two `/dev/null` files because git reads `~/.config/git/{ignore,attributes}` with no configuration naming them.
   With no global or system config there is no filter driver to run, LFS included. Calls in your own repository
@@ -204,23 +219,25 @@ ADR-241 leaves that to the Tower-owned shadow gitdir as a follow-up; see limitat
 - git writes `.git/FETCH_HEAD` with a plain open that follows links. `seal_update` fetched your previous seal into the
   agent's workspace, and `switch_to_pin` fetches the pin into the verification checkout (where code under test has
   run). A link there made Tower, as you and unsandboxed, overwrite the target (e.g. `~/.zshrc`) with a fetch line.
-- Red test: `fetching_into_an_agent_writable_repository_writes_through_no_planted_link`; red on 36e00fe:
+- Red test: `fetching_into_an_agent_writable_repository_writes_no_fetch_head_through_a_link` (named
+  `…_writes_through_no_planted_link` until the review round, which narrowed the name to what it proves); red on 36e00fe:
   `a fix's seal wrote through the agent's link` / `left: "c519ea3…\t\t'c519ea3…' of …/repo\n"`, `right: "mine\n"`.
 - Fix (`66e614b`): `--no-write-fetch-head` on both fetches (the new `init_from` fetch has it from the start). Nothing
   reads `FETCH_HEAD`. No F-ID assigned here; registry entry left to the integrator.
 
-## Test runs on the last code commit (`0546d71`)
+## Test runs on the last code commit (`922e47d`, review round)
 
-- `cargo test -p tower-git --no-fail-fast`: unit 6/6, `satellite_hardening` 13/13, `workspace` 11/11.
-- `cargo test -p tower-supervisor --test flow`: 50/50 (also on `66e614b` and before the FETCH_HEAD commit).
+- `cargo test -p tower-git --no-fail-fast`: unit 6/6, `satellite_hardening` 18/18, `workspace` 11/11.
+- `cargo test -p tower-supervisor --test flow`: 50/50; `--test evidence`: 13/13; `--test isolation`: 10/10.
+- (First version, on `0546d71`: `satellite_hardening` 13/13, flow 50/50, also on `66e614b`.)
 - Guard check: with the `keep_out_of_snapshots` call removed, `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`
   fails with `a local file reached the pin: [".env.local", "conf/[x] a.secret"]`; restored, it passes.
 - `cargo test -p tower-supervisor --lib`: 160/160, including `sandbox::tests::profile_keeps_git_on_its_own_config`,
   `storage::tests::the_dirty_check_runs_nothing_the_workspace_configures`,
   `caches::tests::agent_git_runs_no_credential_helper_and_reads_no_system_config`.
 - `cargo fmt --all --check`, `cargo clippy -p tower-git --all-targets -- -D warnings`,
-  `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh` (lib.rs 593, satellite.rs
-  376 non-test lines), `node tools/security-tests.mjs` (118 named tests exist and run): clean.
+  `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh`,
+  `node tools/security-tests.mjs` (118 named tests exist and run): clean (rerun on `922e47d`).
 
 ## For the integrator
 
@@ -238,9 +255,14 @@ ADR-241 leaves that to the Tower-owned shadow gitdir as a follow-up; see limitat
 | `concurrent_snapshots_agree` | Snapshots of one workspace at the same time all succeed with the same, non-empty pin |
 | `checkouts_hold_only_the_base_history` | The workspace and the verification checkout hold only the base branch's history: no other branch, tag or dangling object of your repository |
 | `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin` | Local files copied into a workspace (`.env`) never reach a pin, even when only your global excludes ignore them |
-| `fetching_into_an_agent_writable_repository_writes_through_no_planted_link` | Tower's fetches into the workspace or verification checkout write through no link planted at `.git/FETCH_HEAD` |
+| `fetching_into_an_agent_writable_repository_writes_no_fetch_head_through_a_link` | Tower's fetches into the workspace or verification checkout write no `.git/FETCH_HEAD`, so none through a link planted there (only that file: reflogs still follow a link, open issue 9) |
+| `held_out_names_leave_no_trace_in_the_verification_checkout` (`tower-supervisor/tests/evidence.rs`) | After the base ran with the held-out tests present, nothing in the verification checkout (its `.git` included) names one when the snapshot's criteria run |
+| `polling_writes_no_index_through_a_planted_link` | Tower's background refresh and dirty check write no index through a link the agent made of `.git/index` (calls that must write the index still do, open issue 9) |
+| `quoted_paths_come_back_as_the_files_themselves` | The evidence names every changed file by its own path (not ASCII, with `"` or `\`), so the source-only re-run, the scope fence and reverting a hunk find the file |
 
-`a_fix_that_reverts_a_file_is_not_integration` and `a_shallow_repository_still_runs_a_goal` are correctness tests, not security rows.
+`a_fix_that_reverts_a_file_is_not_integration`, `a_shallow_repository_still_runs_a_goal`,
+`a_sha256_repository_still_runs_a_goal`, `a_failed_preparation_leaves_nothing_behind` and
+`quoted_headers_parse_to_the_files_themselves` are correctness tests, not security rows.
 
 ### F-079: SECURITY.md line 14
 
@@ -270,6 +292,13 @@ and add `satellite_hardening` tests to the table row it belongs to (or a new row
   file.
 - Changed: review diffs show files your `.gitattributes` marks `-diff` or `binary` as text when they are text (Tower's
   evidence no longer reads attributes), and LFS-tracked files appear in a goal's workspace as pointer files.
+- Security (review round): Tower's background refresh and dirty check no longer write the workspace's index, so a
+  link the agent makes of `.git/index` can no longer make them rewrite an index of yours.
+- Fixed (review round): files whose names git quotes (not ASCII, or holding `"` or `\`) are named correctly in the
+  review, so the source-only re-run, the scope check and reverting a hunk work on them (they read `b/<path>` before).
+
+The review round's other fixes (held-out names in the verification checkout, SHA-256 repositories, leftovers of a
+failed preparation) repair regressions of this branch; with WP1 shipped as one change they need no line of their own.
 
 ### docs/17 (Chinese) and README
 
@@ -279,8 +308,11 @@ and add `satellite_hardening` tests to the table row it belongs to (or a new row
   过滤器、LFS、excludes、attributes），`core.attributesFile`/`core.excludesFile` 指向 `/dev/null`，不进入嵌套仓库，
   所有 Tower 的 git 设 `GIT_NO_REPLACE_OBJECTS=1`；快照的临时 index 在 Tower 自己的临时目录、每次调用唯一、先
   `read-tree <base>`；作为证据的 diff 与 numstat 在一个空目录里、用不存在的 index 计算，不受任何 Agent 可写的
-  属性影响；`.git/info/attributes` 非空时拒绝取 pin（验证暂停并说明原因）。复制进工作区的本地文件写进工作区的
-  `.git/info/exclude`。
+  属性影响；`.git/info/attributes` 非空时拒绝取 pin（验证暂停并说明原因）。复制进工作区（以及验证检出）的本地
+  文件写进其 `.git/info/exclude`；held-out 测试复制进验证检出时不写，名字不留在 Agent 代码能读到的地方。卫星与
+  验证检出按你的仓库的对象格式（SHA-1/SHA-256）创建，准备失败时删除这次建的目录。Tower 在 Agent 可写目录里的
+  git 设 `core.quotePath=false` 与 `GIT_OPTIONAL_LOCKS=0`，后台刷新（`touched`）读 Agent index 的一份副本（不跟随
+  链接），轮询不再回写 Agent 的 index。
 - docs/17 known limitations: 依赖全局 git-lfs 过滤器的仓库，工作区与验证检出里是 LFS 指针文件而不是内容；
   Agent 在 LFS 路径写的真实内容按普通 blob 封存。你的全局 excludes 不再作用于工作区（`.DS_Store`、`.idea` 这类
   只被全局忽略的文件会进快照）。你的 `.gitattributes` 里标 `-diff`/`binary` 的文本文件在评审里按文本显示。
@@ -303,7 +335,9 @@ and add `satellite_hardening` tests to the table row it belongs to (or a new row
    sealing the wrong tree. Existing satellites keep their full object store until recreated. The local-files exclude
    (`d59a1a8`) is written when files are copied, which happens when a workspace is created
    (`run/mod.rs::finish_workspace`), so a workspace created before this change can still pin a copied local file
-   that only your global excludes ignored, until it is recreated.
+   that only your global excludes ignored, until it is recreated. Local files copied into a verification checkout
+   are listed in its exclude too (so its `git clean` keeps them, as your global excludes did before); their names are
+   no secret, the agent's workspace holds the same files. Held-out copies write no exclude line (review round).
 4. **Honest `-diff`/`binary` attributes** (lockfiles, minified bundles) no longer shorten the review diff; large text
    diffs are shown in full (the parser already caps line length).
 5. **`.git/info/attributes` check is a check-then-use**: while the agent runs it could flip the file between Tower's
@@ -321,25 +355,152 @@ and add `satellite_hardening` tests to the table row it belongs to (or a new row
    working-tree-encoding): the verifier can run converted content while the review shows the blob. The
    `.gitattributes` itself is in the pin and the review diff. No 2.39-compatible way to neutralise it at checkout
    (`--attr-source` is 2.40+).
-9. **Open, same class as `FETCH_HEAD`: reflog writes follow a planted link.** Tower's git now writes no `FETCH_HEAD`,
-   but every ref it moves in an agent-writable repository appends a reflog line, and git opens an existing reflog
-   with a plain append that follows a symbolic link. Reproduced by hand with synthetic
-   files on Homebrew git 2.56 and Apple git 2.54, default configuration: links at `.git/logs/refs/tower/pin` and
-   `.git/logs/HEAD` pointing at files outside the repository each gained one line per call from
-   `update-ref refs/tower/pin`, `reset -q` and `checkout --force --detach` (format `<old> <new> <name> <email> <time>
-   <tz>\t<message>`, name and email from the workspace config the agent can edit). `-c core.logAllRefUpdates=false`
-   does not stop it: it only stops new reflogs being created, and git still appends to one that exists. So the agent
-   can make Tower, as you and outside the sandbox, append such a line to any file you can write (for example a shell
-   start-up file). Not exploited beyond that, no test written, not fixed here. Calls affected: `snapshot`
-   (`update-ref refs/tower/pin`), `keep` (`refs/tower/runs/<n>`, `saved/<ts>`), `restore` (`reset -q`) in the
-   workspace; `switch_to_pin` (`fetch +refs/tower/pin:refs/tower/pin`, `checkout --force --detach`) and
-   `reset_tracked` / `checkout_detached` in the verification checkout. Possible fixes: (a) in the verification
-   checkout, where nothing sandboxed runs while Tower's git does, unlink `.git/logs/HEAD` and `.git/logs/refs/tower`
-   first and pass `-c core.logAllRefUpdates=false`; (b) in the workspace, where the agent may run at the same time,
-   stop moving refs with git (write the loose ref with `write_inside`, use `read-tree HEAD` instead of `reset -q`), or
-   (c) the Tower-owned shadow gitdir (PST-13), or (d) a WP2 sandbox deny on creating links under the workspace's
-   `.git`. Alternates, `shallow` and grafts under the agent-writable `.git` are WP2 (sandbox write-denies).
+9. **Open, same class as `FETCH_HEAD`: reflogs and the index follow a planted link** (needs an F-ID; review issue 3).
+   - *Reflogs* (reproduced by the implementer and the reviewer, Homebrew git 2.56 and Apple git 2.54, default
+     configuration): every ref Tower's git moves in an agent-writable repository appends a reflog line, and git opens
+     an existing reflog with a plain append that follows a symbolic link. Links at `.git/logs/refs/tower/pin` and
+     `.git/logs/HEAD` pointing at files outside the repository each gained one line per call from
+     `update-ref refs/tower/pin`, `reset -q`, `checkout --force --detach` and the fetch's `+refs/tower/pin:refs/tower/pin`
+     (format `<old> <new> <name> <email> <time> <tz>\t<message>`). `-c core.logAllRefUpdates=false` does not stop it:
+     it only stops new reflogs being created. So the agent can make Tower, as you and outside the sandbox, append such
+     a line to any file you can write (for example a shell start-up file).
+   - *Index* (found probing this in the review round, scratch repositories, git 2.56): git locks the index through a
+     link (`lockfile` resolves it) and renames the new index over the link's target. With `.git/index` a link to a
+     path that does not exist, `reset -q` (`restore`), `reset --hard` (`reset_tracked`) and
+     `checkout --force --detach` (`switch_to_pin`, `checkout_detached`) each **created** that file with index content.
+     With it a link to another repository's index, `reset -q` **replaced** that index: its staged file was gone, it
+     listed the workspace's files, and its `git status` failed ("unable to read <blob>"). A target that exists but is
+     not an index makes git stop before writing. The polled `touched` (`git diff`) and `has_changes` (`git status`)
+     rewrote another repository's index too (stat refresh written back); that path is **fixed** (`922e47d`, test
+     `polling_writes_no_index_through_a_planted_link`). `restore` runs on your request; the verification checkout's
+     calls run in every verification, after code under test ran there.
+   - Calls still affected: in the workspace `snapshot` (`update-ref refs/tower/pin`, reflog), `keep` (`runs/<n>`,
+     `saved/<ts>`, reflog), `restore` (`checkout --no-overlay`, `reset -q`: index and reflog); in the verification
+     checkout `switch_to_pin`, `reset_tracked`, `checkout_detached` (index and reflog).
+   - Why not fixed here: a Tower-side "remove the links, then run git" is check-then-use. In the workspace the agent
+     runs at the same time; in the verification checkout a process that called `setsid` survives the group kill
+     (`crates/tower-verify/src/lib.rs`: the comment after `kill_group`, and the test
+     `an_escaped_process_holding_the_output_does_not_hold_the_run`), so the
+     first version's claim that nothing sandboxed runs there while Tower's git does was **wrong**. Writing refs and
+     the index without git (the reviewer's option b) needs a race-free walk (`openat`/`renameat` per component) for
+     every file git writes there, the index included. The root-cause fixes are (c) the Tower-owned shadow gitdir
+     (PST-13) or (d) a sandbox deny on creating links (and renaming them in) under `.git` of the workspace and the
+     verification checkout, which fits WP2's "收紧 satellite 的 `.git`" item. Alternates, `shallow` and grafts are
+     already WP2.
 10. **Empty-tree refusal** also blocks a legitimate goal that deletes every tracked file (vanishingly rare; the brief
     asks for it).
 11. **Apple git 2.39 untested** (not installed); behaviour relied on (protocol v2 any-sha wants, `GIT_CONFIG_GLOBAL`,
     `--no-write-fetch-head`, `--update-shallow`) predates it.
+
+## Review round (independent review of `62278b8`, verdict "fail")
+
+Each issue checked against the code before acting. Reds below are on `62278b8` (the reviewed head) unless marked
+"on base"; base runs as described at the top of this file.
+
+### Issue 1 (major): held-out test names leak into the verification checkout. **Valid, fixed.**
+
+- Checked: `copy_local_files` ended in `keep_out_of_snapshots(dest, …)`, and `verify/bench.rs::copy_held_out` (used
+  by the base phase, `held_out.rs` and `source_only.rs`) calls it with the held-out patterns. `remove` deletes the
+  files only, so the exclude lines stay while the snapshot's setup, criteria and perturbation runs (agent code) run
+  in the same checkout. A failing criterion's output reaches the agent as rework.
+- Red test (`crates/tower-supervisor/tests/evidence.rs`): `held_out_names_leave_no_trace_in_the_verification_checkout`.
+  The visible criterion is `grep -qx ok done.txt && ! grep -rlF negative_numbers_secret .`, run in the checkout.
+  ```
+  the snapshot's criterion read a held-out name in: ./.git/info/exclude
+  ```
+  Passes on base (no exclude was written there), so it is red only on `d59a1a8`..`62278b8`.
+- Fix (`e00c25e`): held-out tests go through a new `Git::copy_held_out_files`, which copies exactly as before and
+  writes no exclude line. I did **not** follow the reviewer's "exclude only from `finish_workspace`": local files in
+  the verification checkout need their exclude lines, or its `git clean -fdq` (bench.rs before setup; perturbation
+  between its base and snapshot runs) now removes a copied `.env` that only your global excludes ignore (on base your
+  global excludes kept it). Local file names are no secret from the agent. Nothing infers "workspace" from `.git`.
+- Green: the new test, `evidence` 13/13, `flow` 50/50 (incl. `local_files_reach_the_workspace_and_the_verifier`),
+  `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`.
+- Not changed: `remove` leaves the directories `write_inside` created (e.g. an empty `holdout/`), on base too. A
+  directory name, usually already in the tracked `.gitignore` that makes the files ignored.
+
+### Issue 2 (major): quoted paths come back as `b/<path>`. **Valid, fixed.**
+
+- Checked: `diff::parse` did `unquote(p.strip_prefix("b/"))` on `+++` (a quoted `"b/…"` keeps its prefix) and its
+  header split looked for ` b/`, which a quoted pair never holds, so a binary, deleted or mode-only file (no `+++`
+  line) kept the whole quoted header as its path. With no global config in satellites (`619bf42`) quotePath is always
+  on there, so every non-ASCII path hit it.
+- Red tests (`satellite_hardening.rs`): `quoted_paths_come_back_as_the_files_themselves` (end to end, your config
+  absent and `quotePath = false`; names `tests/测试.test.js`, `src/say "hi".js`, `src/back\slash.js`, a deleted
+  `gone/删除.txt`, a binary `img/图.bin`; asserts each `DiffFile.path`, `file_at(base, path)`, the deletion, the binary
+  flag and `revert_hunk` by that path) and `quoted_headers_parse_to_the_files_themselves` (parser only, incl. a
+  quoted mode-only change). Both red on base and on `62278b8`:
+  ```
+  left: ["\"a/gone/\\345\\210\\240\\351\\231\\244.txt\" \"b/gone/…\"", "\"a/img/\\345\\233\\276.bin\" \"b/img/…\"",
+         "b/src/back\\slash.js", "b/src/say \"hi\".js", "b/tests/测试.test.js"]
+  right: ["gone/删除.txt", "img/图.bin", "src/back\\slash.js", "src/say \"hi\".js", "tests/测试.test.js"]
+  ```
+- Fix (`d5f9d04`): each name is unquoted before its `a/`/`b/` prefix is stripped; a quoted header is split at its
+  closing quote (an unquoted `a/` with a quoted `"b/` too); a deleted file takes its path from `---`; all of git's C
+  escapes decode. `ISOLATED` adds `-c core.quotePath=false`, so Tower's view no longer depends on your setting and
+  numstat's paths are not octal-escaped.
+- Green: both tests; unit tests 6/6 (the parser's own); `workspace` 11/11.
+- Left: `Snapshot.changed` (numstat without `-z`) still C-quotes a name with `"`, `\` or a control character. No
+  consumer reads it in the supervisor (checked with grep); not widened.
+
+### Issue 3 (major): reflog writes follow a planted link. **Valid (pre-existing), deferred; one sub-path fixed.**
+
+- Checked and probed further. The reflog append is real (implementer's and reviewer's reproductions). Probing the
+  same class found the index is worse (limitation 9 above: a planted `.git/index` link makes `reset`/`checkout`
+  create a file at the link's target, or replace another repository's index).
+- Fixed here, because it runs with no human action every few seconds: the polled `touched`/`has_changes` wrote the
+  index back through such a link. Red test `polling_writes_no_index_through_a_planted_link` (`satellite_hardening.rs`),
+  red on base and on `62278b8`: `touched (the background refresh) wrote through the link`. Fix (`922e47d`):
+  `GIT_OPTIONAL_LOCKS=0` in `isolated()` stops `status` writing (checked: without it the test fails at
+  `has_changes (the dirty check) wrote through the link`); `git diff` writes regardless of that variable, so
+  `touched` gives git a copy of the agent's index in a Tower temp directory (opened `O_NOFOLLOW|O_NONBLOCK`; a link,
+  pipe or anything not a regular file is refused). Same output as before.
+- Deferred: the reflog appends and the index writes of `restore` and the verification checkout's calls. Why, and the
+  root-cause fixes (shadow gitdir, or WP2's sandbox deny on links under `.git`): limitation 9. The first version said
+  nothing sandboxed runs in the verification checkout while Tower's git does; that was wrong (`setsid` survives the
+  group kill) and is corrected there.
+- The FETCH_HEAD test claimed more than it covers. Renamed to
+  `fetching_into_an_agent_writable_repository_writes_no_fetch_head_through_a_link` (SECURITY.md does not name it yet;
+  its proposed row is narrowed above).
+
+### Issue 4 (minor): SHA-256 repositories, and a failed preparation wedging retries. **Valid, both fixed.**
+
+- (a) Red test `a_sha256_repository_still_runs_a_goal` (prepare, snapshot, verification checkout, switch, seal):
+  ```
+  Failed { args: "-c protocol.version=2 fetch … f249320b…dced80d", stderr: "fatal: couldn't find remote ref f249320b…dced80d" }
+  ```
+  Passes on base (clone kept the format): a regression of `ae798ca`. Fix (`670ced9`): `init --object-format=<yours>`
+  from `rev-parse --show-object-format` (git 2.25 / 2.29).
+- (b) Red test `a_failed_preparation_leaves_nothing_behind` (a blob of the base removed from your repository; then
+  put back and retried):
+  ```
+  a failed preparation left …/goals/g-1/ws (Err(Failed { … stderr: "remote: fatal: unable to read f719efd4…" … }))
+  ```
+  On base it fails earlier, differently: `prepared a workspace without the base's objects` (the local clone copied
+  what was there and `checkout -B` printed "unable to read sha1 file of b.txt" but exited 0, so base handed the agent
+  a workspace missing `b.txt`). Fix (`229ec70`): `prepare_workspace` refuses anything already at the path (a link
+  included, so the directory is one this call made) and removes it when init, fetch, checkout or the configuration
+  fails; `trusted_checkout` removes its directory on failure.
+- Green: both tests, all of `tower-git`.
+
+### Issue 5 (minor): a NUL byte makes a test file "binary" and the sentinels see nothing. **Valid (pre-existing), deferred.**
+
+- Probe (scratch repository, git 2.56): `test/t.test.js` rewritten to `// \0` plus `assert.ok(true)` gives numstat
+  `-	-` (0/0 in `DiffStat`) and `Binary files a/test/t.test.js and b/test/t.test.js differ`; Node still parses the
+  file. `scan_with` reads hunks only, so `test_weakened`/`assertions_removed`/`test_skipped` cannot fire.
+- Why deferred: content-driven, not agent-writable git state (the tree is the one verified, and the reviewer sees
+  "Binary files differ" on a `.test.js`); ADR-241 kept git's NUL detection and this branch's
+  `no_attributes_hide_hunks_from_the_evidence` asserts a real binary stays binary. The fix is a sentinel decision in
+  `tower-core` (e.g. a changed test file shown as binary is itself a HIGH hit, or the sentinel input for test paths
+  is computed with `--text`), and a new hit needs a user-visible string, which this WP may not add. Fits WP4
+  (verifier bypasses). Needs an F-ID.
+
+### Runs after the review round
+
+- `cargo test -p tower-git --no-fail-fast`: 6 + 18 + 11, all pass. `cargo test -p tower-supervisor --lib`: 160/160;
+  `--test flow`: 50/50; `--test evidence`: 13/13; `--test isolation`: 10/10.
+- Base check (non-test sources `lib.rs`, `Cargo.toml`, `diff.rs`, `verify/bench.rs` at 36e00fe, `satellite.rs`
+  removed): `satellite_hardening` 15 of 18 fail, the three guards pass; the new flow test passes.
+- `cargo fmt --all --check`, `cargo clippy -p tower-git --all-targets -- -D warnings`,
+  `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh`,
+  `node tools/security-tests.mjs`: clean.

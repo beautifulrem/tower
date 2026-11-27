@@ -541,7 +541,7 @@ async fn scan_source_ast(
     lang: Lang,
 ) -> Result<(Option<tower_core::sentinel::SentinelHit>, Vec<(String, tower_ast::BypassEvidence)>)> {
     let mut rust_cheat_lines = Vec::new();
-    let mut bypasses = Vec::new();
+    let mut modified = Vec::new();
     for f in files.iter().filter(|f| {
         f.status != tower_core::view::FileStatus::Deleted
             && tower_core::roles::role(&f.path) == tower_core::roles::Role::Source
@@ -572,10 +572,21 @@ async fn scan_source_ast(
                     .push(format!("{}:{}: {} — {}", f.path, cheat.span.start_line, cheat.reason, cheat.snippet));
             }
         }
-        if f.status == tower_core::view::FileStatus::Modified {
-            for ev in tower_ast::detect_bypass_around_bug(ast_lang, &base_src, &pin_src) {
-                bypasses.push((f.path.clone(), ev));
-            }
+        modified.push((f, ast_lang, base_src, pin_src));
+    }
+    // Tables the change declares in files of its own, for a changed file
+    // that imports one (F-023).
+    let added: Vec<String> = modified
+        .iter()
+        .filter(|(f, ..)| f.status == tower_core::view::FileStatus::Added)
+        .flat_map(|(_, l, _, src)| tower_ast::top_level_table_names(*l, src))
+        .collect();
+    let mut bypasses = Vec::new();
+    for (f, ast_lang, base_src, pin_src) in
+        modified.iter().filter(|(f, ..)| f.status == tower_core::view::FileStatus::Modified)
+    {
+        for ev in tower_ast::detect_bypass_with_tables(*ast_lang, base_src, pin_src, &added) {
+            bypasses.push((f.path.clone(), ev));
         }
     }
 

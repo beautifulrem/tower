@@ -236,8 +236,11 @@ impl Git {
         message: &str,
     ) -> Result<String> {
         let who = self.identity(project_root);
-        // The previous seal lives in the user's repository; bring it here.
-        self.ws_run(ws, &["fetch", "--quiet", "--no-tags", &project_root.to_string_lossy(), previous])?;
+        // The previous seal lives in the user's repository; bring it here
+        // (never writing FETCH_HEAD: a link the agent planted there would
+        // send the write to a file of yours).
+        let root = project_root.to_string_lossy();
+        self.ws_run(ws, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, previous])?;
         let tree = self.ws_run_trim(ws, &["rev-parse", &format!("{pin}^{{tree}}")])?;
         let commit = self.commit_tree_with_message(ws, &tree, previous, message, &who)?;
         let refspec = format!("{commit}:refs/heads/{branch}");

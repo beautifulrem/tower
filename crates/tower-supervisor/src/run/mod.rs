@@ -153,6 +153,28 @@ pub struct Flags {
     /// The contract version of the brief the engine took with the run's first
     /// message (it accepted the message), recorded on the run's end.
     briefed: Option<u32>,
+    /// Set once the stop that owns the run's end (see `stopping`) has recorded it.
+    ended: Ended,
+}
+
+/// Whether a run's end is recorded: its outcome and what it did to the goal's state. A stop that finds another under
+/// way (a pause while the hand-in finishes) waits for it instead of ending the run a second time (F-094).
+#[derive(Debug)]
+struct Ended(tokio::sync::watch::Sender<bool>);
+
+impl Default for Ended {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+}
+
+/// Owns a run's end: marks it recorded when dropped, however the step that ends the run finishes.
+pub(crate) struct EndOwner(pub(crate) Arc<Run>);
+
+impl Drop for EndOwner {
+    fn drop(&mut self) {
+        self.0.flags().ended.0.send_replace(true);
+    }
 }
 
 impl Flags {
@@ -185,6 +207,12 @@ pub struct Run {
 impl Run {
     pub fn flags(&self) -> std::sync::MutexGuard<'_, Flags> {
         self.flags.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until the stop that owns this run's end has recorded it.
+    pub(crate) async fn ended(&self) {
+        let mut ended = self.flags().ended.0.subscribe();
+        let _ = ended.wait_for(|e| *e).await;
     }
 }
 
@@ -336,6 +364,11 @@ async fn start_run_inner(
     }
     let mut goal = inner.store(|s| s.goal(goal_id))?;
     if only_if_ready && goal.state != LifecycleState::Ready {
+        return Ok(());
+    }
+    // Taken out of the start's hands meanwhile (a "verify again" took the goal into verifying before a resume
+    // claimed its start): no run begins from there, and no engine is spawned for one (F-055).
+    if !matches!(goal.state, LifecycleState::Ready | LifecycleState::Paused | LifecycleState::Running) {
         return Ok(());
     }
     // The state this start began from; see `begin`.

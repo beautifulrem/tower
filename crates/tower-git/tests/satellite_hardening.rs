@@ -449,6 +449,36 @@ fn checkouts_hold_only_the_base_history() {
     assert_eq!(fs::read_to_string(vdir.join("a.txt")).unwrap(), "one\n");
 }
 
+// F-005, follow-on: fetching only the base must still work when your
+// repository is a shallow clone (`--depth 1`), as cloning it did.
+#[test]
+fn a_shallow_repository_still_runs_a_goal() {
+    let lab = Lab::new();
+    let full = lab.repo("full", &[("a.txt", "one\n")]);
+    for n in ["two", "three"] {
+        write(&full, "a.txt", &format!("{n}\n"));
+        plain(&full, &["commit", "--quiet", "-am", n]);
+    }
+    let url = format!("file://{}", full.display());
+    plain(&lab.root, &["clone", "--quiet", "--depth", "1", &url, "repo"]);
+    let repo = lab.path("repo");
+    plain(&repo, &["config", "user.name", "Ada"]);
+    plain(&repo, &["config", "user.email", "ada@example.com"]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    assert_eq!(base, plain(&repo, &["rev-parse", "main"]));
+
+    write(&ws, "a.txt", "four\n");
+    let snap = git.snapshot(&ws, &base).unwrap();
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    git.switch_to_pin(&vdir, &ws, &snap.pin).unwrap();
+    assert_eq!(fs::read_to_string(vdir.join("a.txt")).unwrap(), "four\n");
+    let (branch, _) = git.seal(&repo, &ws, &base, &snap.pin, "tower/g-1", "g-1").unwrap();
+    assert_eq!(plain(&repo, &["show", &format!("{branch}:a.txt")]), "four");
+}
+
 // F-006 (PST-05): a fix that only puts a file back to its base content does
 // not make the goal look merged while your base branch has none of it.
 #[test]

@@ -45,7 +45,7 @@ fn home_of(inner: &Inner) -> PathBuf {
 /// can write. Loopback also reaches whatever the agent's own processes
 /// listen on now (a dev server it started in an earlier command), and the
 /// goal's port block — in both cases only ports nothing else listens on
-/// now, on either loopback address (see [`sandbox::split_by_owner`]).
+/// now, on either loopback address (see [`split_by_owner`]).
 pub(crate) fn agent_jail(
     inner: &Inner,
     goal: &tower_store::GoalRecord,
@@ -128,8 +128,25 @@ pub(crate) fn listening(inner: &Inner, goal: &str) -> Listening {
     let paths = &inner.paths;
     let probes = [paths.workspace(goal), paths.tmp(goal)];
     let id = crate::procs::Identity::new(&probes, &crate::procs::marker(&paths.root));
-    let (own, others) = sandbox::split_by_owner(&sandbox::listeners(), |p| id.holds(p));
+    let (own, others) = split_by_owner(&sandbox::listeners(), |p| id.holds(p));
     Listening { own, others }
+}
+
+/// Which loopback ports are a sandbox's own (`own` says which processes are
+/// its): the ports only its processes listen on. A port anything else also
+/// listens on — on either loopback address, on every interface, or with an
+/// owner the system does not name — is not: a Seatbelt rule can only name
+/// `localhost:P`, which reaches 127.0.0.1 and ::1 alike, so the agent's
+/// server on [::1]:P must not open your service on 127.0.0.1:P to it
+/// (F-008). Returns (own, others), each sorted without repeats.
+pub(crate) fn split_by_owner(listeners: &[sandbox::Listener], own: impl Fn(i32) -> bool) -> (Vec<u16>, Vec<u16>) {
+    let mut others: Vec<u16> = listeners.iter().filter(|l| !l.pid.is_some_and(&own)).map(|l| l.port).collect();
+    others.sort_unstable();
+    others.dedup();
+    let mut mine: Vec<u16> = listeners.iter().map(|l| l.port).filter(|p| others.binary_search(p).is_err()).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    (mine, others)
 }
 
 /// Keeps the agent's profile in step with the servers its own processes
@@ -284,4 +301,36 @@ fn jail(
         None
     };
     Ok(Jail { profile, env })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::Listener;
+
+    /// A port is the sandbox's only when nothing else listens on it: not
+    /// your service on the other loopback address (or on every interface,
+    /// which netstat lists as its own entry), nor one whose owner the
+    /// system does not name.
+    #[test]
+    fn a_port_is_the_sandboxs_only_when_nothing_else_listens_on_it() {
+        let l = |port, pid| Listener { port, pid };
+        let found = [
+            // The agent on [::1]:47555, your service on 127.0.0.1:47555.
+            l(47555, Some(700)),
+            l(47555, Some(42)),
+            // The agent's own server on both addresses.
+            l(3000, Some(701)),
+            l(3000, Some(701)),
+            // Yours on every interface, the agent beside it on ::1.
+            l(5432, Some(43)),
+            l(5432, Some(700)),
+            // An owner the system does not name.
+            l(8080, Some(700)),
+            l(8080, None),
+        ];
+        let (own, others) = split_by_owner(&found, |pid| pid == 700 || pid == 701);
+        assert_eq!(own, [3000]);
+        assert_eq!(others, [5432, 8080, 47555]);
+    }
 }

@@ -149,6 +149,11 @@ pub enum EventKind {
     },
     VerifyStarted {
         pin: String,
+        /// The contract version this verification judges, read once when it starts (ADR-242). An older event has
+        /// none: its results count for no contract.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     SetupFinished {
         command: String,
@@ -171,11 +176,31 @@ pub enum EventKind {
         /// only, never the agent): which of them proved they ran.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held_out_proof: Option<HeldOutProof>,
+        /// The contract version of the verification that produced it: only a result of the goal's current version
+        /// counts (ADR-242). An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
+        /// The command that ran, for the record and for display only. Whether a result counts is decided by the
+        /// contract version: setup, the network, the scope and the held-out set feed verification too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        command: Option<String>,
+        /// It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
+        /// a pass on a rerun counts only for a criterion that passed on the base (F-013).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        flaky: Option<bool>,
     },
     VerifyFinished {
         pin: String,
         passed: bool,
         env_error: bool,
+        /// The contract version it verified. The snapshot is verified only if that is still the goal's version
+        /// when it finishes (an amendment while it ran is not verified).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     /// The criterion's command run in a clean checkout of the base commit,
     /// before any change. A criterion that already passes there does not
@@ -249,6 +274,16 @@ pub enum EventKind {
     HumanCheck {
         criterion: String,
         checked: bool,
+        /// The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
+        /// older event has none, and counts on none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin: Option<String>,
+        /// The contract version whose wording of the criterion the human judged: an amendment (a reworded
+        /// criterion, another one under the same id) needs it judged again. An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     ClaimReviewed {
         claim_id: String,
@@ -521,11 +556,30 @@ mod tests {
             output_tail: "ok".into(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(2),
+            command: Some("npm test".into()),
+            flaky: Some(true),
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"criterion_result\""));
         assert_eq!(serde_json::from_str::<EventKind>(&json).unwrap(), e);
         assert_eq!(e.source(), Source::Fact);
+    }
+
+    /// ADR-242: a verification event an older Tower wrote reads with no contract version, so it counts for none.
+    #[test]
+    fn an_older_verification_event_has_no_contract_version() {
+        let older: EventKind = serde_json::from_value(serde_json::json!({
+            "kind": "criterion_result", "criterion": "C1", "pin": "abc", "passed": true, "exit_code": 0,
+            "duration_ms": 1, "output_tail": ""
+        }))
+        .unwrap();
+        assert!(matches!(older, EventKind::CriterionResult { contract_version: None, command: None, flaky: None, .. }));
+        let older: EventKind = serde_json::from_value(serde_json::json!({
+            "kind": "verify_finished", "pin": "abc", "passed": true, "env_error": false
+        }))
+        .unwrap();
+        assert!(matches!(older, EventKind::VerifyFinished { contract_version: None, .. }));
     }
 
     #[test]

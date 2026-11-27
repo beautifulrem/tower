@@ -255,7 +255,16 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if rec.state != LifecycleState::Verifying {
         inner.transition(goal, Transition::VerifyStarted, None, "")?;
     }
-    inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone() })?;
+    // What this verification judges is the contract as it is now (ADR-242): an amendment while it runs is not
+    // verified by it.
+    let version = Some(rec.contract.version);
+    inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone(), contract_version: version })?;
+    let finished = |passed, env_error| EventKind::VerifyFinished {
+        pin: snap.pin.clone(),
+        passed,
+        env_error,
+        contract_version: version,
+    };
 
     // Sentinels look at what changed, which a passing run would hide.
     let git = inner.git.clone();
@@ -323,6 +332,9 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             detail,
         });
     }
+    // What the runs raised themselves (a tool the trust gate refused) holds what they made, at every verification
+    // until a human has seen it hold the goal: after a rework or a resume too.
+    hits.extend(inner.store(|s| s.run_time_hits(goal))?);
     for h in &hits {
         append_hit(inner, goal, h)?;
     }
@@ -330,7 +342,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let machine: Vec<_> = rec.contract.machine_criteria().cloned().collect();
     if machine.is_empty() {
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
+        inner.append(goal, finished(true, false))?;
         inner.set_mode(goal, Mode::Idle)?;
         if let Some(high) = high_titles(&hits, lang) {
             return to_paused(inner, goal, PauseReason::SentinelHigh, &high);
@@ -352,7 +364,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     {
         let gb = format!("{:.1}", free as f64 / 1e9);
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+        inner.append(goal, finished(false, true))?;
         inner.set_mode(goal, Mode::Idle)?;
         let detail = tr!(
             lang,
@@ -417,22 +429,22 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     inner.set_mode(goal, Mode::Idle)?;
     match outcome {
         Outcome::Passed if high_titles(&hits, lang).is_some() => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
+            inner.append(goal, finished(true, false))?;
             let hits = high_titles(&hits, lang).unwrap_or_default();
             let detail = tr!(lang, "机器标准都通过了，但{hits}", "Every machine criterion passed, but: {hits}");
             to_paused(inner, goal, PauseReason::SentinelHigh, &detail)?;
         }
         Outcome::Passed => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
+            inner.append(goal, finished(true, false))?;
             inner.transition(goal, Transition::VerifyPassed, None, "")?;
             review_ready(inner, goal, "")?;
         }
         Outcome::EnvError(detail) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+            inner.append(goal, finished(false, true))?;
             to_paused(inner, goal, PauseReason::VerifyEnvError, &detail)?;
         }
         Outcome::SetupNeedsNetwork(tail) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+            inner.append(goal, finished(false, true))?;
             let changed: Vec<&str> =
                 files.iter().filter(|f| is_dependency_file(&f.path)).map(|f| f.path.as_str()).collect();
             let detail = if changed.is_empty() {
@@ -452,7 +464,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::DependenciesChanged, &detail)?;
         }
         Outcome::HeldOutFailed(failures) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: false })?;
+            inner.append(goal, finished(false, false))?;
             // For you: which ones and how they failed. The agent hears
             // nothing until you decide what it should.
             let mut detail = tr!(
@@ -479,7 +491,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::HeldOutFailed, &detail)?;
         }
         Outcome::Failed(failures) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: false })?;
+            inner.append(goal, finished(false, false))?;
             let rec = inner.store(|s| s.goal(goal))?;
             let can_rework = rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
             if can_rework {

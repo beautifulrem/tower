@@ -497,6 +497,15 @@ impl<'a> Bench<'a> {
             inner.append(goal, EventKind::LocalFilesCopied { files: copied.clone() })?;
         }
         let mut failures = Vec::new();
+        // A pass on a rerun is evidence only where the base already passed: elsewhere it may be nondeterminism, not
+        // the change (F-013).
+        let green_on_base: Vec<String> = inner
+            .store(|s| s.detail(goal))?
+            .criteria
+            .into_iter()
+            .filter(|c| c.passed_on_base == Some(true))
+            .map(|c| c.criterion.id)
+            .collect();
         for (c, command, timeout) in criteria.iter().filter(|(_, command, _)| !names_held_out(&self.holdout, command)) {
             if self.cancel.is_cancelled() {
                 return Ok((
@@ -506,7 +515,8 @@ impl<'a> Bench<'a> {
                 ));
             }
             let timeout = Duration::from_secs((*timeout).max(1) as u64);
-            let r = match self.run_visible_criterion(pin, c, command, timeout).await? {
+            let green = green_on_base.contains(&c.id);
+            let (r, flaky) = match self.run_visible_criterion(pin, c, command, timeout, green).await? {
                 Ok(r) => r,
                 Err(env_r) => return Ok((self.env_error(&c.id, command, &env_r), Vec::new(), None)),
             };
@@ -521,6 +531,9 @@ impl<'a> Bench<'a> {
                     output_tail: r.output_tail.clone(),
                     held_out: false,
                     held_out_proof: None,
+                    contract_version: Some(self.rec.contract.version),
+                    command: Some(command.clone()),
+                    flaky: flaky.then_some(true),
                 },
             )?;
             if !r.passed {

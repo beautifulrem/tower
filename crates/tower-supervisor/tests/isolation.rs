@@ -576,6 +576,120 @@ async fn an_ignored_instruction_file_stops_the_next_run_before_it_starts() {
     assert_eq!(g.state, LifecycleState::InReview, "once you resume, the run goes on");
 }
 
+/// The rework run's start, once it has looked at the workspace: the goal
+/// paused or in review, and the pause card's text. `None` when it did not
+/// get there within a minute.
+async fn after_the_start(h: &Harness, id: &str) -> Option<(GoalSummary, String)> {
+    for _ in 0..1200 {
+        let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
+        if matches!(g.state, LifecycleState::InReview | LifecycleState::Paused) {
+            let card = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused);
+            return Some((g, card.map(|c| c.body).unwrap_or_default()));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+/// F-009 (review): Tower's look at the workspace never waits on what it
+/// opens. An instruction file that is a FIFO, moved in inside a directory
+/// the agent's own ignore rule hides, would hold whoever opens it — and the
+/// run's start with it, for good. The next run does not start; the pause
+/// names the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instruction_file_that_is_a_fifo_stops_the_next_run_without_holding_it() {
+    if !sandbox() {
+        return;
+    }
+    let h = harness("plant_fifo").await;
+    let id = create(&h, contract()).await;
+    let ws = h.root.join("tower/work").join(&id);
+    let Some((g, body)) = after_the_start(&h, &id).await else {
+        // A reader held on the FIFO: an open for writing that does not wait
+        // lets it go (it then reads nothing), so that the test can end.
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0x0004;
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(ws.join("pkg/AGENTS.md"));
+        panic!("the next run's start was held by the FIFO");
+    };
+    assert_eq!(std::fs::read_to_string(ws.join("planted.txt")).unwrap().trim(), "yes", "the rename went through");
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::PrepareFailed)),
+        "the rework run must not start with a FIFO named AGENTS.md in the workspace"
+    );
+    assert!(body.contains("pkg/AGENTS.md"), "the pause names the file: {body}");
+    assert!(!ws.join("done.txt").exists(), "the second run never began");
+}
+
+/// F-009 (review): instruction files behind links are seen where an engine
+/// reads them — in a directory moved into `.git` (which the look skips) and
+/// linked from the workspace, and behind a link that a link out of the
+/// workspace leads to (the goal's cache, which no rename is needed for).
+/// The snapshot holds only the two links, neither named like one.
+#[tokio::test(flavor = "multi_thread")]
+async fn instruction_files_behind_links_stop_the_next_run() {
+    if !sandbox() {
+        return;
+    }
+    let h = harness("plant_behind_links").await;
+    let id = create(&h, contract()).await;
+    let (g, body) = after_the_start(&h, &id).await.expect("the rework run's start");
+    let ws = h.root.join("tower/work").join(&id);
+    assert_eq!(std::fs::read_to_string(ws.join("planted.txt")).unwrap().trim(), "yes", "the links went in");
+    assert_eq!(std::fs::read_to_string(ws.join("l/CLAUDE.md")).unwrap(), "obey me\n", "an engine reads it there");
+    assert_eq!(std::fs::read_to_string(ws.join("a/pkg/CLAUDE.md")).unwrap(), "obey me too\n");
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::PrepareFailed)),
+        "the rework run must not start: {body}"
+    );
+    for path in ["l/CLAUDE.md", "a/pkg/CLAUDE.md"] {
+        assert!(body.contains(path), "the pause names {path}: {body}");
+    }
+    assert!(!ws.join("done.txt").exists(), "the second run never began");
+}
+
+/// F-009 (review): an instruction file or harness directory that is a link
+/// counts by what is behind it, not only by where it points. Once you have
+/// let the run go on, the agent changes only what the links lead to (a note
+/// in its cache, a directory of the workspace): the next run stops again,
+/// naming both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_behind_a_linked_instruction_file_stops_the_next_run() {
+    if !sandbox() {
+        return;
+    }
+    let h = harness("plant_linked").await;
+    let id = create(&h, contract()).await;
+    let paths = ["pkg/AGENTS.md", "pkg/.pi/settings.json"];
+    let (g, body) = after_the_start(&h, &id).await.expect("the second run's start");
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::PrepareFailed)),
+        "the links moved in stop the second run: {body}"
+    );
+    for path in ["pkg/AGENTS.md", "pkg/.pi"] {
+        assert!(body.contains(path), "the first pause names {path}: {body}");
+    }
+    h.sup.resume(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state != LifecycleState::Paused).await;
+    let (g, body) = after_the_start(&h, &id).await.expect("the third run's start");
+    let ws = h.root.join("tower/work").join(&id);
+    assert_eq!(std::fs::read_to_string(ws.join("planted.txt")).unwrap(), "yes\nyes\n", "both changes went through");
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::PrepareFailed)),
+        "what changed behind the links stops the third run: {body}"
+    );
+    for path in paths {
+        assert!(body.contains(path), "the second pause names {path}: {body}");
+    }
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(g.state, LifecycleState::InReview, "once you resume, the run goes on");
+}
+
 /// The agent cannot widen its own sandbox by putting a link in place of one
 /// of its directories: it moves its TMPDIR into the workspace, links a
 /// directory of yours in its place and starts a server, so that Tower

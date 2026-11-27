@@ -2,6 +2,7 @@ use super::ports::{parse_lsof, parse_netstat, parse_scutil_proxy};
 use super::toolchains::toolchains_under;
 use super::*;
 
+#[cfg(target_os = "macos")]
 mod boundary;
 
 fn spec(root: &Path, home: &Path, network: bool) -> Spec {
@@ -19,6 +20,7 @@ fn spec(root: &Path, home: &Path, network: bool) -> Spec {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn sandboxed(sb: &Path, dir: &Path, cmd: &str) -> bool {
     std::process::Command::new("/usr/bin/sandbox-exec")
         .arg("-f")

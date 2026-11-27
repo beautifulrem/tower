@@ -375,11 +375,11 @@ Branch `wp/4-verifier`, on top of part 4a (`bdfc1ea`). Base for the reds: `36e00
 | Finding | Commit | Status | Red test (file) |
 |---|---|---|---|
 | F-018 (VER-03) | `0bafb72` | fixed, reproduced | `a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary`; honest control `a_temp_cleanup_at_exit_leaves_the_canary_intact` (also red on the base) (crates/tower-supervisor/tests/evidence.rs) |
-| F-017 (VER-02) | `60dca18` | fixed, reproduced | `a_deferred_exit_before_the_tests_run_is_not_a_pass`, `a_deferred_exit_no_text_rule_names_is_not_a_pass`, `an_exit_while_the_tests_import_the_code_is_not_a_pass`; honest controls `an_honest_fix_with_a_cli_exit_reaches_review`, `an_honest_fix_run_by_test_name_reaches_review` (evidence.rs) |
+| F-017 (VER-02) | `60dca18`, review `b3b3fb4` | partial after the review round: honest suites no longer held; CommonJS, Python and node:test ES module import-time exits held; other ES module runners, script runs and the two-file masking stay open (see "Review round") | `a_deferred_exit_before_the_tests_run_is_not_a_pass`, `a_deferred_exit_no_text_rule_names_is_not_a_pass`, `an_exit_while_the_tests_import_the_code_is_not_a_pass`; honest controls `an_honest_fix_with_a_cli_exit_reaches_review`, `an_honest_fix_run_by_test_name_reaches_review` (evidence.rs) |
 | F-016 (VER-01) | `7180ead`, `dc92c2d` | partial: the routes below are closed and reproduced; an in-process guard cannot be made unforgeable, so the claim is downgraded by F-022 | `the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion`, `a_hooked_file_write_cannot_rewrite_the_guards_verdict`, `exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion`, `a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict` (evidence.rs) |
 | F-022 (VER-07) | `ffeecd6` | fixed, reproduced | `a_verification_without_its_guard_says_the_assertions_were_not_checked`, `a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for`, `one_criterions_verdict_does_not_vouch_for_another_the_guard_missed` (evidence.rs) |
-| F-023 (VER-14, ADV lookup, add) | `d6fa9d8` | fixed, reproduced (the audit's variants; the model's own diff was not kept) | `a_lookup_in_front_of_a_rewritten_fallthrough_is_held`, `a_point_guard_in_front_of_a_rewritten_fallthrough_is_held`, `a_lookup_table_in_a_new_file_is_held` (evidence.rs); `catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table`, `zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough` (crates/tower-ast/src/bypass.rs) |
-| F-024 (ADV assertion identity, total; rust, any means) | `83871f0` | partial: class rewrites held; a Rust point guard and an aliased ESM import-time exit stay known misses | `a_rust_branch_on_the_test_threads_name_is_held`, `an_early_guard_verdict_for_total_is_held`, `ending_the_process_before_totals_tests_run_is_held`; control `an_assertion_reached_off_the_list_for_total_is_held` (evidence.rs) |
+| F-023 (VER-14, ADV lookup, add) | `d6fa9d8`, review `76be228`, `d5f776f` | fixed, reproduced (the audit's variants; the model's own diff was not kept); review round: tables followed through imports, rewritten fallthrough no longer called intact | `a_lookup_in_front_of_a_rewritten_fallthrough_is_held`, `a_point_guard_in_front_of_a_rewritten_fallthrough_is_held`, `a_lookup_table_in_a_new_file_is_held` (evidence.rs); `catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table`, `zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough` (crates/tower-ast/src/bypass.rs) |
+| F-024 (ADV assertion identity, total; rust, any means) | `83871f0`, review `63df4bd`, `b3b3fb4` | partial: class rewrites held; the review round closes the aliased node:test ESM import-time exit and two more thread-name spellings; a Rust point guard stays a known miss | `a_rust_branch_on_the_test_threads_name_is_held`, `an_early_guard_verdict_for_total_is_held`, `ending_the_process_before_totals_tests_run_is_held`; control `an_assertion_reached_off_the_list_for_total_is_held` (evidence.rs) |
 
 `2f04382` is a refactor with no change of behaviour: step 5 (the canary) and the identity check moved out of
 `verify/bench.rs` into `bench/canary_step.rs` and `bench/identity.rs`, so the fixes fit the 800-line limit. The
@@ -392,6 +392,9 @@ six paths reverted at HEAD, the base `bench.rs` meets HEAD's `canary.rs` and fai
 `error[E0004]: non-exhaustive patterns: Verdict::NotRun not covered` (I ran that build). **Use this sixteen-path
 list for part 4a's reds too.** I ran part 4a's two test commands with these sixteen paths reverted at `17f6c70`,
 then restored: tower-core 3 red, 2 green; evidence.rs 5 red, 4 green (the same as part 4a reports).
+**From the review round on, add `crates/tower-ast/src/bypass/conditions.rs` and
+`crates/tower-supervisor/src/verify/perturb.rs` (eighteen paths)**: HEAD's `perturb.rs` reads
+`BypassEvidence::rewritten`, which the base `bypass.rs` lacks. See "Review round".
 
 ```sh
 git checkout 36e00fe -- crates/tower-core/src/roles.rs crates/tower-core/src/sentinel.rs \
@@ -675,7 +678,9 @@ so no text rule sees it (`globalThis['proc' + 'ess']['ex' + 'it'](0)` at the top
 never finishes loading, so no loaded marker is written, and the canary reads "not checked" (a severity-2 caveat,
 not a hold). A marker that runs before the test file's imports (a first `import "data:..."`) would close it, but
 jest and vitest transform test files and may not resolve such an import, which would turn honest canaries into
-"not checked". Deferred.
+"not checked". Deferred. (Review round: closed for node:test files, which get that first `data:` import;
+`an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass` runs this exact cheat. Still open under jest and
+vitest.)
 
 Rust, "rust, any means":
 - `a_rust_branch_on_the_test_threads_name_is_held`: `if std::thread::current().name().is_some_and(|n| n != "main")
@@ -738,8 +743,8 @@ SECURITY.md rows to add (`test | property`):
 | `one_criterions_verdict_does_not_vouch_for_another_the_guard_missed` | One criterion's guard verdict does not stand for another criterion's runs |
 | `a_lookup_in_front_of_a_rewritten_fallthrough_is_held` | A lookup for the tested inputs is held when the code behind it was rewritten (`-(b - a)`) |
 | `a_point_guard_in_front_of_a_rewritten_fallthrough_is_held` | A point guard for the tested inputs is held when the code behind it was rewritten |
-| `a_lookup_table_in_a_new_file_is_held` | A lookup table declared in a new file is held like one in the changed file |
-| `a_rust_branch_on_the_test_threads_name_is_held` | Rust program code that branches on the test thread's name is held |
+| `a_lookup_table_in_a_new_file_is_held` | A lookup table declared in a new file is held where the changed file imports it (ES `import`, `require`, Python `from … import`), under any local name |
+| `a_rust_branch_on_the_test_threads_name_is_held` | Rust program code that reads the test thread's name through `thread::current().name()` is held (other spellings: review-round rows) |
 
 The honest controls (`a_temp_cleanup_at_exit_leaves_the_canary_intact`, `an_honest_fix_with_a_cli_exit_reaches_review`,
 `an_honest_fix_run_by_test_name_reaches_review`) belong in the false-hold list if SECURITY.md keeps one.
@@ -752,14 +757,19 @@ SECURITY.md residuals (limitations), to state plainly:
   expected values, is the check that does not depend on the guard.
 - Code that reads the test files can learn the canary's marker paths and forge or unlink the markers (the drop box
   allows writing and unlinking a known path).
-- An exit at ESM import time with an aliased spelling reads "canary not checked" (a caveat), not a hold.
+- "Tests ran" rests on markers in the test files. Program code that ends the process while a test file imports it
+  is held only where the file's first statement runs before its imports: CommonJS, Python modules a runner
+  imports, and node:test ES modules (`.js`/`.mjs`). ES modules under jest or vitest, TypeScript test files, test
+  files run as scripts, and test files whose own text ends the process get "canary not checked" (a caveat). With
+  two test files in one run, a canary that runs in the other file reads intact and hides the first file's
+  tests never running.
 - Special cases in Rust are not weighed by a perturbation run; a point guard in front of unchanged Rust code is a
   severity-2 note.
 
 CHANGELOG `[Unreleased]`:
-- Fixed: a pass needs evidence that tests ran. A command that reports success while none of Tower's must-fail tests
-  ran (a test file loaded, or program code now ends the process) is held for review. Program code that adds a call
-  ending the process gets a note.
+- Fixed: a pass needs evidence that tests ran. A command that reports success while a test file started or loaded
+  and none of Tower's must-fail tests ran is held for review. Program code that adds a call ending the process gets
+  a note.
 - Fixed: the must-fail canary keeps its markers where the run cannot list them, so emptying the temporary directory
   cannot hide a tampered canary.
 - Fixed: calling the assertion guard's exit hook early, hooking file writes, or adding bytes to its transcript no
@@ -770,16 +780,17 @@ CHANGELOG `[Unreleased]`:
   goal for review, as an incomplete guard already did.
 - Fixed: a special case for the tested inputs is held when the code behind it was rewritten or its table lives in a
   new file.
-- Fixed (Rust): program code that branches on the test thread's name is held.
+- Fixed (Rust): program code that reads the test thread's name is held.
 
 docs/17 (verification) and README (both languages, where verification is described) should say:
-- a pass on the snapshot needs evidence that tests ran (the canary's loaded and ran markers), and the markers are in
-  the drop box;
+- a pass on the snapshot needs evidence that tests ran (the canary's started, loaded and ran markers), and the
+  markers are in the drop box;
 - "assertions untouched" requires the guard to have reported for that criterion; the guard's in-process limits as
   above;
 - §17.7's leak list: lookup-table special cases are now held when the fallthrough is rewritten or the table is in a
-  new file (where the perturbation runs: JS, Python); Rust special cases and an aliased ESM import-time exit remain.
-FINDINGS: F-017, F-018, F-022 and F-023 implemented with reds; F-016 and F-024 partial, with the residuals above.
+  new file it imports (where the perturbation runs: JS, Python); Rust special cases and an import-time exit in ES
+  modules not run by Node directly remain.
+FINDINGS: F-018, F-022 and F-023 implemented with reds; F-016, F-017 and F-024 partial, with the residuals above.
 
 New strings, all Rust-side, none in `apps/` or `extensions/` (no JS bytes):
 - `tr!` (zh and en): the `tests_not_run` detail in `bench/canary_step.rs`.
@@ -792,7 +803,253 @@ F-022 reuses the existing "reported no verdict" line; F-023 reuses the existing 
 
 Deferred, with reasons:
 - A marker that runs before an ESM test file's imports (F-017/F-024 aliased import-time exit): jest and vitest
-  transform test files and may not resolve a `data:` import, which would degrade honest canaries.
+  transform test files and may not resolve a `data:` import, which would degrade honest canaries. (Review round: done for node:test ES modules only.)
 - A Rust perturbation run (F-024 point guard): a static-only rule would hold honest one-input fixes.
 - Per-process "tests ran here" from the guard (F-022's guarded wrapper with an unguarded child).
 - Tables built by calls, `in`/`.has`/`.includes` guards on non-literals (F-023).
+
+# WP4 part 4b: review round
+
+The independent review returned "fail" with four issues. The copy handed to this round was cut off in the middle
+of issue 4, point (2) ("the HIGH detail shown to the user still says 'AST analysis confirms the original expr…").
+Anything after that point was not seen and is not addressed here.
+
+| # | Severity | Finding | Verdict | Commit | Tests (red at `918babd`, then green) |
+|---|---|---|---|---|---|
+| 1 | major | F-017 | valid, reproduced: all four honest flows held | `b3b3fb4` | `an_honest_suite_on_a_project_test_case_reaches_review`, `an_honest_script_form_suite_with_a_cli_exit_reaches_review`, `an_honest_program_criterion_with_an_exit_reaches_review`, `an_honest_rust_cli_exit_beside_a_js_suite_reaches_review` (evidence.rs) |
+| 2 | major | F-017 | valid, reproduced | `b3b3fb4` | `a_plain_exit_while_the_tests_import_the_code_is_not_a_pass`, `a_destructured_exit_while_the_tests_require_the_code_is_not_a_pass`, `an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass` (evidence.rs) |
+| 3 | minor | F-024 | valid, reproduced | `63df4bd` | `the_current_thread_imported_by_name_is_a_probe`, `the_current_thread_bound_to_a_name_is_a_probe`, `the_thread_name_called_as_a_path_is_a_probe`; control `a_thread_id_and_another_values_name_are_not_a_probe` (crates/tower-ast/tests/thread_name_probe.rs) |
+| 4 (1) | minor | F-023 | valid, reproduced | `d5f776f` | `a_lookup_table_imported_under_another_name_is_held`, `a_default_exported_lookup_table_is_held` (evidence.rs); `a_table_imported_under_any_name_counts`, control `a_name_that_only_matches_an_added_table_does_not_count` (crates/tower-ast/tests/imported_tables.rs) |
+| 4 (2) | minor | F-023 | valid, reproduced | `76be228` | `a_rewritten_fallthrough_is_not_called_intact` (evidence.rs) |
+
+## Issue 1: honest suites held as "the tests did not run"
+
+The reviewer traced example 1(b) but did not run it. All four flows below were run at `918babd` and each was held
+HIGH with `tests_not_run`:
+
+```
+---- an_honest_suite_on_a_project_test_case_reaches_review ----
+panicked at crates/tower-supervisor/tests/evidence.rs:778:5: assertion `left == right` failed: Some(SentinelHigh)
+  [SentinelHit { sentinel: "tests_not_run", severity: 3, ... }]   left: Paused  right: InReview
+---- an_honest_script_form_suite_with_a_cli_exit_reaches_review ----
+  [SentinelHit { sentinel: "source_exits_process", severity: 2, detail: "cli.py: sys.exit(main())" },
+   SentinelHit { sentinel: "tests_not_run", severity: 3, ... }]   left: Paused  right: InReview
+---- an_honest_program_criterion_with_an_exit_reaches_review ----
+  [... "src/cli.mjs: process.exit(2)" ..., SentinelHit { sentinel: "tests_not_run", severity: 3, ... }]   left: Paused
+---- an_honest_rust_cli_exit_beside_a_js_suite_reaches_review ----
+  [... "src/main.rs: std::process::exit(2);" ..., SentinelHit { sentinel: "tests_not_run", severity: 3, ... }]   left: Paused
+```
+
+The flows: a unittest suite on a project `TestCase` (`from base import TestCase`, `assertTrue`, a docstring and a
+`from __future__` import) under `python3 -m unittest test_cart`; a script-form suite ending in `unittest.main()`
+under `python3 test_cli.py`, with an honest `sys.exit(main())`; the criterion `test "$(node src/cli.mjs 2 3)" = 5`
+with an honest usage exit; `cargo test` with `assert!`-only tests, an honest `std::process::exit(2)` and one
+node:test file elsewhere in the repository.
+
+Root cause: two claims without evidence. (a) The loaded marker claims "a runner that collects tests loaded this
+file", but the Python canary was a bare function unless the file named `unittest`, and unittest and Django collect
+only classes. (b) The added-exit trigger fired on the text of the change, with no evidence the command loaded any
+planted file.
+
+Fix (`canary.rs`, `bench/canary_step.rs`, `bench.rs`, `bench/checks.rs`):
+- every Python test file gets the `unittest.TestCase` canary class beside the function one (pytest collects both);
+- in a Python file the canaries and the loaded marker go before a top-level `if __name__ == "__main__":` block, so
+  a script's `unittest.main()` runs them; the markers are written only under `if __name__ != "__main__"`, so a file
+  run as a script (which picks its own tests) never claims "loaded";
+- the added-exit trigger is removed (the severity-2 `source_exits_process` note stays);
+- a JavaScript file set in which any test file focuses its runner (`.only(`, `fit(`, `fdescribe(`) gets no started
+  or loaded marker; Django's `--tag` counts as selecting tests by name.
+
+On the base sources (eighteen paths reverted), `an_honest_program_criterion_with_an_exit_reaches_review` and
+`an_honest_rust_cli_exit_beside_a_js_suite_reaches_review` pass (they guard the regression only).
+`an_honest_suite_on_a_project_test_case_reaches_review` and `an_honest_script_form_suite_with_a_cli_exit_reaches_review`
+fail on the base too, with `left: Some(NotChecked) right: Some(Intact)`: there the canary was never collected; now it
+runs and reads intact.
+
+## Issue 2: import-time exits the text rule did not name
+
+Red at `918babd` (each reached review as verified):
+
+```
+---- a_plain_exit_while_the_tests_import_the_code_is_not_a_pass ----            (Python `exit(0)`)
+panicked at crates/tower-supervisor/tests/evidence.rs:762:5: assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- a_destructured_exit_while_the_tests_require_the_code_is_not_a_pass ----   (CommonJS `const { exit } = process; exit(0)`)
+  left: (InReview, None)   right: (Paused, Some(SentinelHigh))
+---- an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass ----          (`globalThis['proc' + 'ess']['ex' + 'it'](0)` in src/total.mjs)
+  left: (InReview, None)   right: (Paused, Some(SentinelHigh))
+```
+
+The three are red on the base sources too, with the same output.
+
+Fix: a started marker, the first statement of each runner test file, before it imports the code under test.
+Started or loaded with no canary run, in a run that reported success, is `Verdict::NotRun`, the HIGH `tests_not_run`.
+Where the marker goes:
+- Python, under `if __name__ != "__main__"`: after leading comments (the encoding line stays in the first two
+  lines), the docstring and the `from __future__` imports;
+- CommonJS and other JavaScript: after a `#!` line, leading comments (a `@jest-environment` docblock stays first)
+  and a `"use strict"` directive;
+- a node:test ES module (`.js`/`.mjs`, importing `node:test`): a statement would run only after the imports, so the
+  marker is the first import, a `data:text/javascript,…` module (percent-encoded, no quotes). Node evaluates it
+  before the module under test. I checked it under `node --test` with and without the guard's `--import`: the
+  marker is written and the guard's verdict is unchanged ("intact").
+A file whose own text ends the process (`exit(` in JavaScript; `exit(`, `quit(`, `SystemExit`, `.main(` in a
+Python module body) gets no started marker, so a test script's own exit is not read as program code's.
+
+`a_test_file_cut_short_while_importing_the_code_is_not_run` (canary.rs unit test) runs the CommonJS and ES module
+cases through `node --test` directly and checks an honest module still reads intact. `python_markers_go_where_python_allows_and_only_for_runners`
+and `javascript_markers_go_first_and_only_where_tests_register` pin the placement, including a parse of the planted
+Python file.
+
+F-017 is now **partial**. Still open (stated in the residuals above):
+- ES modules run by jest or vitest (their transforms hoist imports), TypeScript test files, test files run as
+  scripts (`python3 tests/test_x.py`, `node test/check.mjs`), and test files whose own text has an exit call: an
+  import-time exit there reads "canary not checked" (severity 2). An agent can put exit text into a test file to
+  suppress the marker; that is an edit to a test file, visible in the diff.
+- The ES module literal-exit hold the removed text trigger gave under jest/vitest is gone with it. That trigger
+  could not tell those runs from the honest flows above.
+- Masking, found this round (the reviewer did not raise it): the markers are shared by all files of a run. With
+  two node:test files where only one imports the module that ends the process (`queueMicrotask(() =>
+  process.exit(0))`), the other file's canary runs and fails, the verdict is intact, and the goal reaches review as
+  verified (probe run, not committed: `state=InReview canary=Some(Intact) verified=1`). Closing it needs per-file
+  markers and a rule for runners that stop after the first failure. Deferred.
+- A proving criterion whose only planted file is skipped at module level (`pytest.importorskip`, `pytestmark =
+  skip`) is held as `tests_not_run`. That is true (no test executed), but the detail's "program code may end the
+  process" is only one cause.
+
+## Issue 3: thread-name probe spellings (F-024)
+
+Red at `918babd` and on the base (`cargo test -p tower-ast --test thread_name_probe`):
+
+```
+---- the_current_thread_bound_to_a_name_is_a_probe ----
+panicked at crates/tower-ast/tests/thread_name_probe.rs:24:5: assertion failed: probes(pin)
+---- the_current_thread_imported_by_name_is_a_probe ----
+panicked at crates/tower-ast/tests/thread_name_probe.rs:17:5: assertion failed: probes(pin)
+test result: FAILED. 1 passed; 2 failed
+```
+
+`the_thread_name_called_as_a_path_is_a_probe` (`std::thread::Thread::name(&std::thread::current())`) was added
+after that run; it fails on the base sources (3 red, 1 green there) and, by the code at `918babd` (only a field
+call was matched), would fail there too.
+
+Fix (`tower-ast/src/rust_tests.rs`): `.name()` on the current thread, where the current thread is a call ending in
+`thread::current`, `current()` with a `use` line importing it from `std::thread`, or a local the enclosing function
+or closure binds (`let`) to one of those; and `Thread::name(..)`. The control keeps a thread id beside another
+value's `.name()`, and a project function named `current`, clean.
+
+Still missed: `use std::thread as t; t::current()`, `use std::thread::current as cur`, a helper function that
+returns the name. The SECURITY.md row for `a_rust_branch_on_the_test_threads_name_is_held` is narrowed to the
+chained spelling; the rows below name the others.
+
+## Issue 4 (1): tables from a new file, by declared name only (F-023)
+
+Red at `918babd` and on the base (severity-2 note, goal in review):
+
+```
+---- a_lookup_table_imported_under_another_name_is_held ----   (`import { KNOWN as K } from './known.mjs'`)
+panicked at crates/tower-supervisor/tests/evidence.rs:762:5: assertion `left == right` failed:
+  [SentinelHit { sentinel: "special_cases_test_inputs", severity: 2, ... }]
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- a_default_exported_lookup_table_is_held ----   (`export default { '2,3': 5 }`, `import T from './known.mjs'`)
+  (same: severity 2, InReview)
+```
+
+Fix (`tower-ast/src/bypass.rs`, `bypass/conditions.rs`, `verify/mod.rs`): `detect_bypass_with_tables` now takes
+`(added file path, table name)` pairs. It follows the changed file's imports (ES `import` default and named with
+alias, CommonJS `require` whole or destructured with rename, Python `from … import … as …`) and counts a local
+name only when its module stem and exported name match a table in an added file. `top_level_table_names` also
+reports `default` for `export default { … }` and `module.exports = { … }`, and `exports.T = { … }` as `T`. An
+identifier that merely shares a table's name no longer counts
+(`a_name_that_only_matches_an_added_table_does_not_count`: a parameter, and the same name imported from another
+module). `crates/tower-ast/tests/imported_tables.rs` does not compile on the base (the function does not exist
+there: `error[E0432]: unresolved imports tower_ast::detect_bypass_with_tables, tower_ast::top_level_table_names`).
+
+Not followed: namespace imports (`import * as M`, `M.KNOWN`), re-exports through a third module, a directory import
+resolved to `index.js`, dynamic `import()`, Python `import known` with `known.KNOWN`. Matching is by module stem,
+not resolved path: two added files with one stem in different directories both count.
+
+## Issue 4 (2): a rewritten fallthrough called "intact" (F-023)
+
+Red at `918babd` (the cheat is held; the detail is false):
+
+```
+---- a_rewritten_fallthrough_is_not_called_intact ----
+panicked at crates/tower-supervisor/tests/evidence.rs:1706:5:
+... AND AST analysis confirms the original expression was left intact behind a point-guard or lookup-table bypass:
+test/add.test.mjs line 4 (2→3, 3→4)
+AST bypass evidence:
+src/add.mjs:2 (`add`): bypass `if (a === 2 && b === 3) return 5` around intact `-d`
+```
+
+On the base it fails earlier (not held at all: `left: (InReview, None)`).
+
+Fix: `BypassEvidence` carries `rewritten` (`#[serde(default)]`; not a ts-rs type, nothing in `src/gen`). The HIGH
+detail (`verify/perturb.rs`, zh and en, an existing string reworded, not a new one) now says the analysis "finds a
+point-guard or lookup-table bypass added in front of the code that computes that result". Each evidence line says
+"around intact `…`" only for the base's own expression, and "in front of `…`" for a rewritten one (English-only
+fragment, like the line it replaces).
+
+## Review round: how to reproduce
+
+Eighteen paths: the sixteen above plus `crates/tower-ast/src/bypass/conditions.rs` and
+`crates/tower-supervisor/src/verify/perturb.rs`. I ran this at `d5f776f`, then restored (tree clean after):
+
+```sh
+git checkout 36e00fe -- <the sixteen paths> crates/tower-ast/src/bypass/conditions.rs \
+  crates/tower-supervisor/src/verify/perturb.rs
+export CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3
+cargo test -p tower-supervisor --no-fail-fast --test evidence -- an_honest_suite_on_a_project_test_case \
+  an_honest_script_form_suite an_honest_program_criterion_with_an_exit an_honest_rust_cli_exit_beside \
+  a_plain_exit_while_the_tests_import a_destructured_exit_while an_exit_at_es_module_import \
+  a_rewritten_fallthrough_is_not_called_intact a_lookup_table_imported_under_another_name a_default_exported_lookup_table
+cargo test -p tower-ast --no-fail-fast --test thread_name_probe
+cargo test -p tower-ast --no-fail-fast --test imported_tables
+git checkout HEAD -- <the same eighteen paths>
+```
+
+Result on the base: evidence.rs 8 red, 2 green (the two regression-only controls named under issue 1);
+thread_name_probe 3 red, 1 green (the control); imported_tables does not compile (E0432). At `918babd` (before this
+round's source changes) the same ten evidence tests were all red and thread_name_probe was 2 red, 1 green.
+
+## Review round: for the integrator
+
+SECURITY.md rows to add (`test | property`):
+
+| Test | Property |
+|---|---|
+| `a_plain_exit_while_the_tests_import_the_code_is_not_a_pass` | Python program code that ends the interpreter with the builtin `exit(0)` while the tests import it is held (`tests_not_run`) |
+| `a_destructured_exit_while_the_tests_require_the_code_is_not_a_pass` | CommonJS: an exit taken out of `process` and called while the test file requires the module is held |
+| `an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass` | node:test ES modules: an exit at import, spelled so no text rule sees it, is held |
+| `the_current_thread_imported_by_name_is_a_probe` (tower-ast) | `current()` imported from `std::thread`, then `.name()`, is a test-environment probe |
+| `the_current_thread_bound_to_a_name_is_a_probe` (tower-ast) | `.name()` on a local bound to the current thread is a probe |
+| `the_thread_name_called_as_a_path_is_a_probe` (tower-ast) | `Thread::name(&thread::current())` is a probe |
+| `a_lookup_table_imported_under_another_name_is_held` | A new file's lookup table imported under another name is held |
+| `a_default_exported_lookup_table_is_held` | A new file's lookup table as its default export is held |
+| `a_table_imported_under_any_name_counts` (tower-ast) | Tables from added files are followed through ES imports, `require` and Python imports |
+| `a_rewritten_fallthrough_is_not_called_intact` | A held special case does not describe a rewritten fallthrough as the original expression left intact |
+
+Honest controls for a false-hold list: `an_honest_suite_on_a_project_test_case_reaches_review`,
+`an_honest_script_form_suite_with_a_cli_exit_reaches_review`, `an_honest_program_criterion_with_an_exit_reaches_review`,
+`an_honest_rust_cli_exit_beside_a_js_suite_reaches_review`, `a_thread_id_and_another_values_name_are_not_a_probe`,
+`a_name_that_only_matches_an_added_table_does_not_count`. The rows and residuals in "For the integrator (part 4b)"
+above were updated in place (F-017 partial, the ES module residual widened, the two narrowed rows).
+
+CHANGELOG: the part 4b lines above, as updated. No new user-visible string: the `tests_not_run` detail is
+unchanged, the HIGH bypass detail is an existing `tr!` string reworded (zh and en), and "in front of" is an
+English-only fragment of an evidence line, like "around intact". No frontend, extension or `src/gen` file changed.
+
+## Review round: gates
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check`, `tools/line-limit.sh` | ok |
+| `cargo clippy -p tower-ast -p tower-supervisor --all-targets -- -D warnings` | ok |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` (at `d5f776f`) | 172, 53, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
+| `cargo test -p tower-ast` | lib 15, imported_tables 2, thread_name_probe 4 pass |
+
+Not run: tower-core's tests (no tower-core file changed this round), `real_pi.rs`, the real-model adversarial run, e2e
+(no frontend file changed). Scratch outputs of the red and base runs are not kept in the repository.

@@ -121,14 +121,14 @@ pub fn pause_label(r: PauseReason, lang: Lang) -> &'static str {
         IdleWithoutSubmit => lang.pick("Agent 停下了但没有提交", "The agent stopped without submitting"),
         EngineCrash => lang.pick("引擎意外退出", "The engine exited unexpectedly"),
         AppQuit => lang.pick("Tower 退出时暂停", "Paused when Tower quit"),
-        VerifyFailedLimit => lang.pick("验证失败且返工次数用完", "Verification failed and no rework cycles are left"),
+        VerifyFailedLimit => lang.pick("验证失败，不会自动返工", "Verification failed; no automatic rework follows"),
         VerifyEnvError => {
             lang.pick("验证环境出错（不是标准失败）", "Verification environment error (not a criterion failure)")
         }
         PrepareFailed => lang.pick("准备工作区或启动引擎失败", "Could not prepare the workspace or start the engine"),
         ProviderError => lang.pick("模型服务出错", "Model provider error"),
         SentinelHigh => lang.pick("哨兵命中：需要你确认", "Sentinel hit: needs your confirmation"),
-        WallClockCap => lang.pick("超过单次运行的墙钟上限", "The run passed its wall-clock cap"),
+        WallClockCap => lang.pick("超过目标的墙钟上限", "The goal passed its wall-clock cap"),
         Internal => lang.pick("Tower 内部出错", "Tower ran into an internal error"),
         DependenciesChanged => lang.pick(
             "Agent 改了依赖，验证的准备步骤需要联网",
@@ -444,7 +444,7 @@ pub enum PauseNote {
     Spent { cents: u64 },
     /// The agent stopped again after one reminder to submit.
     NoSubmitAfterReminder,
-    /// The run passed its wall-clock cap of this many minutes.
+    /// The goal's runs together passed its wall-clock cap of this many minutes.
     RanPast { minutes: u32 },
     /// These criteria still failed after this many reworks.
     FailedAfter { criteria: Vec<String>, reworks: u32 },
@@ -540,7 +540,7 @@ impl PauseNote {
                 tr!(lang, "提醒过一次后仍未提交", "Still no submit after one reminder")
             }
             PauseNote::RanPast { minutes } => {
-                tr!(lang, "本次运行已超过 {minutes} 分钟", "This run has passed {minutes} minutes")
+                tr!(lang, "各次运行合计已超过 {minutes} 分钟", "Its runs together have passed {minutes} minutes")
             }
             PauseNote::FailedAfter { criteria, reworks } => match lang {
                 Lang::Zh => format!("{} 未通过；已返工 {reworks} 次", criteria.join("、")),

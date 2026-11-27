@@ -79,7 +79,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
                 // Cost is known once a message ends; checking here rather than
                 // at the end of the turn stops the run before its tool calls
                 // (and the next request) when a cap is reached.
-                check_budget(inner, run).await?;
+                budget::check_budget(inner, run).await?;
             }
         }
         PiEvent::ToolStart { call_id, tool, args } => on_tool_start(inner, run, call_id, tool, args)?,
@@ -197,7 +197,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             }
             settle_mode(inner, run)?
         }
-        PiEvent::TurnEnd => check_budget(inner, run).await?,
+        PiEvent::TurnEnd => budget::check_budget(inner, run).await?,
         PiEvent::UiRequest(req) => on_ui_request(inner, run, req)?,
         PiEvent::ExtensionError { extension, event, error } => {
             let message = tr!(
@@ -449,43 +449,6 @@ fn same_command(ran: &str, criterion: &str) -> bool {
     norm(&parts.join(" && ")) == norm(criterion)
 }
 
-async fn check_budget(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
-    let g = run.goal_id.as_str();
-    let Ok(stats) = run.engine.session_stats().await else { return Ok(()) };
-    let Some(cost) = stats.get("cost").and_then(Value::as_f64) else { return Ok(()) };
-    let rec = inner.store(|s| s.goal(g))?;
-    if (cost - rec.cost_usd).abs() > 1e-9 {
-        inner.append(g, EventKind::CostUpdated { total_usd: cost })?;
-    }
-    let budget = rec.contract.budget;
-    let reason = if cost >= budget.hard_usd {
-        Some(PauseReason::BudgetHardCap)
-    } else if cost >= budget.soft_usd {
-        Some(PauseReason::BudgetSoftCap)
-    } else {
-        None
-    };
-    let first = reason.is_some() && {
-        let mut f = run.flags();
-        f.stopping.is_none()
-            && !f.submitted
-            && f.blocked_report.is_none()
-            && !std::mem::replace(&mut f.over_budget, true)
-    };
-    if let Some(reason) = reason
-        && first
-    {
-        let inner = inner.clone();
-        let g = g.to_string();
-        let detail = tower_core::i18n::PauseNote::Spent { cents: (cost * 100.0).round() as u64 }.encode();
-        tokio::spawn(async move {
-            let r = pause(&inner, &g, reason, &detail).await;
-            report(&inner, &g, r).await;
-        });
-    }
-    Ok(())
-}
-
 /// The run is stopping, settled: under the mode's lock, so a settle already under way lands before it, and none after.
 pub(super) fn settle_on(inner: &Inner, run: &Run, why: Stop) -> Result<()> {
     let _mode = run.lock_mode();
@@ -550,8 +513,7 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
 async fn finish_blocked(inner: &Arc<Inner>, run: &Arc<Run>, blocked: &BlockedReport) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
-    let briefed = run.flags().briefed;
-    end_run(inner, g, run.run_no, "blocked", briefed).await?;
+    budget::end(inner, run, "blocked").await?;
     let detail = format_blocked_detail(blocked, inner.lang());
     pause_after_stop(inner, g, AGENT_REPORTED_BLOCKED_PAUSE_REASON, &detail)?;
     schedule(inner).await;
@@ -576,8 +538,7 @@ async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
     // What the run left, for a pause before its verification pins it.
-    let briefed = run.flags().briefed;
-    end_run(inner, g, run.run_no, "submitted", briefed).await?;
+    budget::end(inner, run, "submitted").await?;
     inner.transition(g, Transition::Submitted, None, "")?;
     verify::spawn(inner.clone(), g.to_string());
     schedule(inner).await;
@@ -602,8 +563,7 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
     let detail = tr!(lang, "pi 意外退出（{how}）{tail}", "Pi exited unexpectedly ({how}){tail}");
     // What the crashed run left is its own: pinned before the pause, so a
     // resume tells the human's later edits from the agent's (F-030).
-    let briefed = run.flags().briefed;
-    let r = match end_run(inner, g, run.run_no, "crashed", briefed).await {
+    let r = match budget::end(inner, run, "crashed").await {
         Ok(()) => inner
             .append(g, EventKind::EngineError { message: detail.clone() })
             .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
@@ -656,8 +616,7 @@ pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
         Stop::Submitted => "submitted",
         Stop::Abandon => "abandoned",
     };
-    let briefed = run.flags().briefed;
-    if let Err(e) = end_run(inner, &run.goal_id, run.run_no, outcome, briefed).await {
+    if let Err(e) = budget::end(inner, run, outcome).await {
         tracing::warn!(goal = %run.goal_id, error = %e, "could not record the end of a run");
     }
 }

@@ -385,6 +385,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE human_checks ADD COLUMN pin TEXT;
     ALTER TABLE human_checks ADD COLUMN contract_version INTEGER;
     "#,
+    // 27: the goal's budget across its runs (F-039, backend evolution WP6a): the wall-clock time its runs took
+    // together (from each run end's `ran_ms`; ends written before it count for nothing), and whether a run spent what
+    // its engine could not price, which makes `cost_usd` a lower bound for good.
+    r#"
+    ALTER TABLE goals ADD COLUMN wall_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE goals ADD COLUMN cost_unmeasured INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Brings the schema up to date. A database a newer Tower wrote (a schema

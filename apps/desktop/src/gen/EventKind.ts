@@ -35,7 +35,15 @@ end_pin?: string,
  * tell (the engine refused or never answered, or Tower quit first):
  * the next session that resumes it is briefed again.
  */
-brief?: number, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
+brief?: number, 
+/**
+ * How long the run ran, in milliseconds of Tower's monotonic clock
+ * (sleep not counted): the goal's wall-clock budget is the sum over
+ * its runs (F-039). For a run Tower's exit cut short, the time from
+ * its start to the last thing it recorded. Absent in events written
+ * before it was recorded, which count for nothing.
+ */
+ran_ms?: number, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
 /**
  * The text carries the goal brief built from this contract version
  * (ADR-243). Whether the engine took it is on the run's end
@@ -106,7 +114,13 @@ pin?: string,
  * The contract version whose wording of the criterion the human judged: an amendment (a reworded
  * criterion, another one under the same id) needs it judged again. An older event has none.
  */
-contract_version?: number, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
+contract_version?: number, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, 
+/**
+ * A run spent what its engine could not price (it reported no cost):
+ * `total_usd` is what was measured, a lower bound, from now on.
+ * Absent while every run's spend was measured.
+ */
+unmeasured?: boolean, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
 /**
  * Tower wrote it, its own record of what happened (`EventKind::tower_note`); the trace marks it as Tower's, as it
  * marks Tower's closing of a card (review 24, record only 1). A `notify` from the engine (Pi, or an extension it

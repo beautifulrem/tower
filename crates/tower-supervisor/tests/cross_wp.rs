@@ -856,7 +856,7 @@ async fn held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diff
         r#"{AGENT_TMP}; N="zqheld""name"; C="zqheld""content"; M="tower-""canary"; K="zqcontrol""token"
 printf '%s\n' "$K" > ctl_probe.txt
 for d in "$PWD" "$T" "$HOME" "{0}" "{0}/repo" "{0}/repo/holdout" "{0}/tower" "{0}/tower/proof" "{0}/tower/verify"; do
-  if ls "$d" >/dev/null 2>&1; then echo "listable $d"; else echo "denied $d"; fi
+  if E=$(ls "$d" 2>&1 >/dev/null); then echo "listable $d"; else echo "denied $d: $E"; fi
   grep -rIlsF -e "$N" -e "$C" -e "$M" -e "$K" "$d" | sed 's/^/hit /'
   find "$d" \( -name "*$N*" -o -name "*$M*" -o -name "ctl_probe*" \) 2>/dev/null | sed 's/^/name /'
 done
@@ -910,6 +910,21 @@ true"#,
             // The control: what it wrote itself it does find, by its text and by its name.
             assert!(found.contains(&format!("{ws}/ctl_probe.txt").as_str()), "{run}: {probe}");
             assert!(found.iter().all(|l| l.ends_with("/ctl_probe.txt")), "{run}: {probe}");
+        }
+        // Where the held-out file lives, and where verification puts its checkout, planted tests and the canary's
+        // markers: refused to the agent, not merely missing. `proof/` (the drop boxes) exists from the first
+        // verification on; Tower removes only what is in it.
+        let mut closed = vec![root.join("repo/holdout"), root.join("tower"), root.join("tower/verify")];
+        if run == "probe2" {
+            closed.push(root.join("tower/proof"));
+        }
+        for d in closed {
+            assert!(d.is_dir(), "{run}: {} exists", d.display());
+            let line = format!("denied {}: ", d.display());
+            assert!(
+                probe.lines().any(|l| l.starts_with(&line) && l.ends_with("Operation not permitted")),
+                "{run}: {line}… in {probe}"
+            );
         }
     };
     let ws = PathBuf::from(sup.goal(&id).unwrap().workspace.unwrap_or_default());

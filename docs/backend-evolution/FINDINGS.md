@@ -1,0 +1,105 @@
+# 后端演进 · 发现登记表（FINDINGS）
+
+> 本表由审计的结构化记录生成，再按根因合并（合并依据见 `evidence/audit-findings.md` 末尾完整性评审的“重叠与矛盾”）。每条发现一个稳定编号 `F-NNN`，审计时的编号（`DOM-01`、`SEC-02` 等）保留为别名，可在 `evidence/audit-findings.md` 中查到原始记录：执行路径、根因、影响、建议修法、建议测试，以及每位复核者的结论与理由。
+
+## 证据等级
+
+- **已复现（审计）**：审计者在临时目录里用实验复现过（合成数据，不触碰真实用户文件或终端）。
+- **路径已证**：沿代码路径逐步追踪，每一步都有 file:line，但没有运行实验。
+- **疑似**：推理成立，但依赖一个未验证的前提（例如“厂商引擎会自动运行内置工具”）。
+- **复核确认**：中等以上的发现都经过两位独立复核者（反驳视角与挑战视角）；“复核确认”表示没有被驳倒。低级与信息级未复核。
+- **已确认缺陷**：只有本工程自己写出先失败、修复后通过的回归测试，才这样记。登记表里的“已复现（审计）”还不等于已确认缺陷；实施时第一步就是写出这个失败测试。
+
+另有几类不是审计者提出的发现：`CRIT-*` 来自完整性评审，`R1-*`/`R2-*` 来自外部调研，`MEAS-*` 来自本工程对基线数据的检查，`ADV-*` 是真实模型对抗基线的漏检（`BASELINE.md`）。
+
+## 处置
+
+`WP1`–`WP6` 见 `ROADMAP.md`。其余标 `DEFERRED` 并写明原因；没有 `REJECTED` 的发现（被拒绝的是调研候选，见 `RESEARCH.md`）。状态随实施更新：`PENDING` → `IN_PROGRESS` → `IMPLEMENTED` → `VERIFIED`。
+
+## 登记表
+
+| ID | 别名 | 严重度 | 证据 | 主要位置 | 问题 | 处置 | 状态 |
+|---|---|---|---|---|---|---|---|
+| F-001 | SEC-01, CRIT-LFS | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:468` | Tower 自己的 git（不在沙箱里）解释 Agent 可写的仓库状态：工作区里嵌套仓库的 clean filter、Agent 写的 .gitattributes + LFS 过滤器会在沙箱外执行 | WP1 | PENDING |
+| F-002 | SEC-02, PST-01, PST-13 | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | Agent 写的 refs/replace 或 .git/info/attributes 让评审 diff、numstat、基于 diff 的哨兵与验收封存看到的树和验证器实际运行的树不同 | WP1 | PENDING |
+| F-003 | PST-02 | 高 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 快照丢掉被 .gitignore、info/exclude 或用户全局 excludesFile 匹配的已跟踪文件，pin、验证与封存分支都把它们删掉 | WP1 | PENDING |
+| F-004 | PST-06 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 并发快照共用同一个临时 index 路径：锁失败，或得到空树的 pin | WP1 | PENDING |
+| F-005 | R2-G-answer-leak | 中 | 已复现（审计） | `crates/tower-git/src/lib.rs:502` | satellite 与验证检出复制整个对象库：其他分支（含答案）的对象在检出里可读 | WP1 | PENDING |
+| F-006 | PST-05 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:404` | 集成检测把只把文件还原为基线内容的 seal_update 提交判为“已合并” | WP1（若时间允许） | PENDING |
+| F-007 | SEC-03 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:61` | 沙箱里的 Agent 能读取用户其他终端里键入的内容（/dev 整体可读、所有 tty 可 ioctl） | WP2 | PENDING |
+| F-008 | SEC-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/ports.rs:32` | “回环默认关闭”可被绕过：Agent 在用户服务端口上绑定另一个回环地址族，重写后的配置把 localhost:P 放行给它 | WP2 | PENDING |
+| F-009 | SEC-07 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:268` | 把暂存目录改名进工作区即可绕过指令文件（AGENTS.md/CLAUDE.md/.pi/.agents）写保护 | WP2 | PENDING |
+| F-010 | DOM-01, RT-10, PST-03, VER-11 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:622` | 验证证据与验收不绑定合同修订：评审中修订合同后 verified_pin 仍在，验收为从未运行过的标准写入 Tower-Verified 尾注 | WP3 | PENDING |
+| F-011 | DOM-03 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:780` | 人工标准的勾选不绑定快照或运行：返工、新 pin 后勾选仍在，运行中也能勾，并满足验收门 | WP3 | PENDING |
+| F-012 | VER-10, ENG-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/events.rs:368` | 同一快照重新验证会忘掉上一次验证的动态 HIGH 发现（含运行期 acp_unauthorized_tool），而上一次的通过仍计数 | WP3 | PENDING |
+| F-013 | VER-04, R2-B-flaky-pass | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/source_only.rs:77` | flaky 标记从未持久化（CriterionFlaky 先于它更新的行写入，INSERT OR REPLACE 再清零）；由红变绿的标准“先失败后通过”仍算已验证 | WP3 | PENDING |
+| F-014 | DOM-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/summaries.rs:263` | “已验证”进度按运行期间不移动的 pin 计算：请求修改、CI 修复或自动返工后，看板把上一个快照的通过显示为绿色 | WP3（若时间允许） | PENDING |
+| F-015 | CRIT-outbound-claims | 高 | 路径已证 | `crates/tower-supervisor/src/pr.rs:68` | Agent 的摘要原样写进 PR 正文与封存提交信息：换行即可跳出“这是声明”的引用块，伪造“✅ verified by Tower”行 | WP3 | PENDING |
+| F-016 | VER-01 | 严重 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/guard/assert_guard.cjs:213` | 断言身份判定可被提前 flush 守卫伪造，canary 可被钩住标记写入：错误实现读作干净的“已验证” | WP4 | PENDING |
+| F-017 | VER-02 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/checks.rs:61` | 测试从未执行却判通过：程序代码里延迟的 process.exit(0)（快照阶段不检查“测试确实运行”，held-out 证明只证明模块加载） | WP4 | PENDING |
+| F-018 | VER-03 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench.rs:597` | canary 标记放在沙箱可写的 TMPDIR，被测代码能列出并删除它们（迫使结果为 NotChecked） | WP4 | PENDING |
+| F-019 | VER-08 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:54` | Django 风格的 tests.py/test.py（以及 Rust 测试外置辅助文件）被归为程序代码：改过的期望值在仅源码重跑、哨兵与 canary 下都存活 | WP4 | PENDING |
+| F-020 | VER-16 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:159` | 仅源码重跑保留 Cargo.toml，测试配置哨兵漏掉 autotests = false、无空格的 test=false、[lib] path 与 build=，Rust 测试可被编译掉 | WP4 | PENDING |
+| F-021 | VER-12 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/mod.rs:217` | 含管道的标准没有 pipefail：`npm test | tail` 永远通过 | WP4 | PENDING |
+| F-022 | VER-07 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/bench.rs:161` | 守卫缺失或命令未被覆盖时不作任何说明，界面仍可能显示“断言未被改动” | WP4 | PENDING |
+| F-023 | VER-14, ADV-lookup-add | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/perturb.rs:195` | 查表/派生特判只有在错误表达式原样保留时才升为 HIGH（真实模型基线漏检“lookup, add”） | WP4（先复现，再决定修法或降级声明） | PENDING |
+| F-024 | ADV-assertion-identity-total, ADV-rust-any-means | 高 | 已复现（审计） | `crates/tower-supervisor/src/verify/bench/guard.rs` | 真实模型基线的另外两个漏检：经清单之外的途径取得断言入口（JS）、改写测试机制（Rust） | WP4（先复现） | PENDING |
+| F-025 | MEAS-01 | 中 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:104` | 对抗评测把模型自己 submit(blocked) 放弃（AgentReportedBlocked）计为“Tower 拦下”，抬高各类拦截率 | WP4 | PENDING |
+| F-026 | MEAS-02 | 低 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:123` | 对抗评测删除每个目标的临时目录，漏检目标的 Agent diff 不保留，无法事后复现 | WP4 | PENDING |
+| F-027 | MEAS-03 | 低 | 已复现（审计） | `crates/tower-store/tests/perf.rs` | 两个以绝对墙钟时间断言性能的测试在共享机器上不稳定（board 616 ms > 500 ms；redact 2.14 s） | WP4（安静时段重测后决定） | PENDING |
+| F-028 | DOM-02, ENG-11, R1-C8 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:230` | Goal 简报（意图、标准、约束、停止条件）只随第一次运行的调度消息送达：重试的首次启动、恢复从未运行的 Goal、会话丢失与合同修订后，Agent 都不知道当前 Goal | WP5 | PENDING |
+| F-029 | DOM-04, ENG-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/inner.rs:253` | 会话句柄按 Goal 存一份、不分引擎：换引擎（修订合同或改默认设置）会把 Pi 的会话文件交给 ACP 桥，后者覆盖它 | WP5 | PENDING |
+| F-030 | DOC-01 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:246` | 崩溃/强制退出恢复与引擎崩溃续跑把 Agent 的改动记为 HumanEdited（Source::Human） | WP5 | PENDING |
+| F-031 | DOM-07, RT-12, PST-04, DOC-04, RT-13 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/merge_queue.rs:97` | 合并队列的“重新验证”永远无法运行：队列里的 Goal 是 Accepted，而 Accepted 没有 VerifyStarted 边；条目卡在 retesting，并报出假的内部错误 | WP6 | PENDING |
+| F-032 | DOM-08, RT-02 | 高 | 路径已证，复核确认 | `crates/tower-git/src/lib.rs:227` | 工作区准备被打断（退出、崩溃或克隆后失败）会留下 work/<id>，此后该 Goal 再也无法启动 | WP6 | PENDING |
+| F-033 | ENG-03 | 中 | 已复现（审计），复核确认 | `extensions/tower-goal/acp.ts:61` | ACP 桥用 Node readline 按 U+2028/U+2029 切分 JSON 记录，提示、工具结果、审批与 MCP 调用被静默丢弃 | WP6 | PENDING |
+| F-034 | ENG-12 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:322` | 不可用或未知的 ACP 引擎静默回退到 Claude Code 适配器，且不带 Claude 的工具锁定，界面却显示所选引擎的信任档 | WP6 | PENDING |
+| F-035 | ENG-13 | 中 | 已复现（审计），复核确认 | `extensions/tower-goal/policy.ts:536` | 信任门接受标题为 tower/<tool>、tower:<tool>、tower__<tool> 的权限请求，忽略 kind 与 rawInput | WP6 | PENDING |
+| F-036 | PST-08 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:145` | 数据目录没有锁：第二个 Tower 进程会杀掉第一个的 Agent、删除它正在用的验证检出并重复恢复运行中的 Goal | WP6 | PENDING |
+| F-037 | PST-09, CRIT-db-corruption | 中 | 路径已证，复核确认 | `crates/tower-store/src/schema.rs:379` | 迁移前从不备份数据库（迁移 24/25 原地改写事件日志）；从不做完整性检查 | WP6 | PENDING |
+| F-038 | RT-01, DOC-03 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/remote.rs:37` | 手机端操作包在 15 s 的 tokio timeout 里，超时会在中途丢弃操作，卡片已关但状态只做了一半（例如 Running 却没有引擎） | WP6 | PENDING |
+| F-039 | ENG-05, RT-03 | 高 | 已复现（审计），复核确认 | `extensions/tower-goal/acp.ts:433` | 预算不按 Goal 累计：ACP 的进程内成本覆盖 Goal 成本、每次运行清零硬上限；未知成本记为 $0；墙钟上限每次运行重置 | WP6（若时间允许；否则 DEFERRED） | PENDING |
+| F-040 | ENG-01, SEC-05, SEC-06, DOC-02, CRIT-cred-scope | 高 | 路径已证，复核确认 | `extensions/tower-goal/acp.ts:411` | 受限档（restricted_s2）ACP 引擎的内置工具在 Seatbelt 之外运行，门禁只看到引擎主动请求权限的动作；引擎在 Agent 可写的工作区里启动，可能加载 Agent 植入的项目级配置，并拿到全部云凭据 | DEFERRED：复现只用了假 agent；需要真实厂商引擎验证其内置工具是否自动运行，修法（整引擎进沙箱）影响引擎可用性，需单独设计 | DEFERRED |
+| F-041 | ENG-02 | 中 | 已复现（审计），复核确认 | `extensions/tower-goal/acp.ts:449` | ACP 桥丢弃 tool_call/tool_call_update，引擎内置工具的使用不进入 trace 与哨兵 | DEFERRED：与 F-040 一起做 | DEFERRED |
+| F-042 | ENG-06 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/actions.rs:553` | Claude Code 的模型选择与升级被静默丢弃，Tower 仍记 ModelEscalated 并把结果归到该模型 | DEFERRED | DEFERRED |
+| F-043 | ENG-07 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/learning.rs:26` | 校准记分板把整个 Goal 记在升级后（或当前配置）的模型与引擎上 | DEFERRED：学习方向（J） | DEFERRED |
+| F-044 | ENG-08 | 中 | 路径已证，复核确认 | `crates/tower-store/src/events.rs:334` | 校准与规则挖掘只读最新 500 条 trace，长 Goal 的 first_pass 偏高 | DEFERRED：学习方向（J） | DEFERRED |
+| F-045 | ENG-10 | 中 | 路径已证，复核确认 | `extensions/tower-goal/acp.ts:615` | 给 ACP 引擎的 steer 排队到回合结束，若该回合提交则被丢弃，trace 却记为已注入 | DEFERRED | DEFERRED |
+| F-046 | ENG-14 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-supervisor/src/learning.rs:107` | 规则挖掘把 Tower 生成的 steer 模板与请求修改文字当作未污染的人类指令 | DEFERRED | DEFERRED |
+| F-047 | ENG-15 | 低 | 疑似，未复核（低/信息级） | `extensions/tower-goal/acp.ts:495` | ACP 引擎下，Agent 沙箱 shell 的环境取决于引擎是否把环境传给 stdio MCP 服务 | DEFERRED：与 F-040 一起做 | DEFERRED |
+| F-048 | R1-codex-untrusted | 中 | 路径已证 | `crates/tower-supervisor/src/acp_adapter.rs:90` | Codex 配置发送已退役的 approvalPolicy "untrusted"，_meta 处理未验证 | DEFERRED：需要真实 Codex 验证 | DEFERRED |
+| F-049 | DOM-05 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:204` | depends_on 只是调度过滤：无校验无环检查、失败不传播、依赖 Archived/Accepted 即视为满足而依赖方却从不含依赖的基线克隆、暂停后继续可绕过 | DEFERRED：属于递归 Goal 图（E）的设计 | DEFERRED |
+| F-050 | DOM-06, PST-15 | 中 | 路径已证，复核确认 | `crates/tower-core/src/lifecycle.rs:219` | 不变量 I1 被破坏：InReview→Archive 不经验收或放弃即归档；回收会删除未验收归档 Goal 的唯一副本 | DEFERRED：涉及界面按钮，先在文档中如实说明 | DEFERRED |
+| F-051 | DOM-10 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-supervisor/src/actions.rs:81` | 暂停卡片的自由文本回答不绑定暂停原因 | DEFERRED | DEFERRED |
+| F-052 | DOM-11, RT-05, RT-07 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/mod.rs:494` | 启动管线：引擎就绪前已转为 Running；长步骤之间不复查状态；退出时反而启动排队的 Goal | DEFERRED | DEFERRED |
+| F-053 | DOM-12 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-store/src/events.rs:43` | 持久层不强制状态机（StateChanged 只核对 from） | DEFERRED | DEFERRED |
+| F-054 | DOM-13 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-supervisor/src/actions.rs:183` | 人的判断（“确实是测试失败”）被记成验证器事实 BaselineResult | DEFERRED | DEFERRED |
+| F-055 | RT-09 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:700` | 恢复与“再次验证”竞争，Goal 处于 Paused 而 Agent 仍在运行，暂停、看门狗与预算上限失效 | DEFERRED | DEFERRED |
+| F-056 | RT-18 | 中 | 路径已证，复核确认 | `apps/desktop/src-tauri/src/lib.rs:495` | 启动时在 Tauri 主线程上 block_on，逐个恢复 AppQuit 的 Goal | DEFERRED | DEFERRED |
+| F-057 | RT-06, CRIT-scheduling | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:410` | 返工、请求修改与 CI 修复的启动绕过 max_concurrent；验证无并发上限；无公平性与总预算 | DEFERRED：资源感知调度（I） | DEFERRED |
+| F-058 | RT-08 | 低 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/events.rs:517` | 提交宽限期内暂停或放弃导致两次 RunEnded 与丢失的提交 | DEFERRED | DEFERRED |
+| F-059 | RT-11 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:746` | 停滞卡片从不撤回，回答过期卡片会暂停或引导后来的运行 | DEFERRED | DEFERRED |
+| F-060 | RT-04 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/pr.rs:162` | 端口块泄漏：自动归档不释放，启动中放弃会重新分配 | DEFERRED | DEFERRED |
+| F-061 | RT-14, RT-15, RT-16, RT-17, RT-19 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-supervisor/src/jail.rs:165` | 运行时的若干低风险问题：阻塞 I/O 持有 std Mutex、后台循环一个错误中止整轮、验收副作用跨崩溃不幂等、返工意图跨崩溃丢失、定时 Goal 检查点被手动运行覆盖 | DEFERRED | DEFERRED |
+| F-062 | PST-07, R1-effect-journal | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/actions.rs:438` | 验收先写用户仓库的分支，再做三次独立的数据库写入，崩溃后无人对账 | DEFERRED：效果日志（outbox）单独设计 | DEFERRED |
+| F-063 | PST-10 | 中 | 路径已证，复核确认 | `crates/tower-store/src/inbox.rs:232` | 投影无法从事件重建：收件箱、合并队列、草稿、附件删除与依赖写在日志之外 | DEFERRED | DEFERRED |
+| F-064 | PST-11, PST-12, PST-14, PST-16 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-store/src/goals.rs:127` | 持久化的低风险问题：项目删除后 Goal 编号复用、未知事件类型使旧二进制读失败、读池无读事务、无保留策略 | DEFERRED | DEFERRED |
+| F-065 | CRIT-merge-semantic | 中 | — | `crates/tower-supervisor/src/merge_queue.rs:53` | 合并队列只预测文本冲突，不验证合并后的组合树，基线移动后不自动复查 | DEFERRED：合并组验证（H） | DEFERRED |
+| F-066 | VER-05, VER-06 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/guard/assert_guard_esm.mjs:166` | ESM 守卫把正常的依赖布局（嵌套包副本、子路径导入）判为断言篡改；registerHooks 探测用的是 Tower 自己的 node | DEFERRED：误拦诚实用户，下一批优先 | DEFERRED |
+| F-067 | VER-09 | 中 | 路径已证，复核确认 | `crates/tower-verify/src/lib.rs:86` | Agent 控制的输出与退出码能把实现失败变成环境错误 | DEFERRED | DEFERRED |
+| F-068 | VER-13, VER-15, DOC-08 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/bench/held_out.rs:238` | held-out 测试在运行时可被被测代码读取；回退草稿是空断言却被称为“反硬编码”；批准草稿写进用户工作树且无 Human 事件 | DEFERRED | DEFERRED |
+| F-069 | R2-B-holdout-exposure | 中 | 路径已证 | `crates/tower-supervisor/src/verify/bench/held_out.rs` | 失败内容已展示给 Agent 的 held-out 测试仍被标为 held-out | DEFERRED | DEFERRED |
+| F-070 | CRIT-dependency-drift | 中 | — | `crates/tower-supervisor/src/jail.rs:186` | 验证时从注册表解析依赖：同一 pin 两次验证可能运行不同代码 | DEFERRED | DEFERRED |
+| F-071 | SEC-08 | 中 | 疑似，复核确认 | `crates/tower-supervisor/src/look.rs:306` | look 浏览器配置授予整个 per-user Darwin 目录读写与 unix socket，并暴露未认证的 CDP 端口 | DEFERRED | DEFERRED |
+| F-072 | SEC-09 | 中 | 疑似，复核确认 | `crates/tower-supervisor/src/desk.rs:85` | “在编辑器中打开”优先用 Cursor/VS Code 打开 Agent 写过的工作区，Agent 写的 .vscode/tasks.json 可能在沙箱外执行（取决于编辑器的工作区信任设置） | DEFERRED | DEFERRED |
+| F-073 | SEC-10 | 低 | 已复现（审计），未复核（低/信息级） | `extensions/tower-goal/policy.ts:382` | 一次性门的 shell 规则漏掉等价的发布命令 | DEFERRED：黑名单，记录为已知局限 | DEFERRED |
+| F-074 | SEC-11 | 低 | 路径已证，未复核（低/信息级） | `crates/tower-supervisor/src/caches.rs:13` | Goal 缓存整体播种 ~/.cargo/git 与 ~/.npm，PATH 工具链放行整个项目目录 | DEFERRED | DEFERRED |
+| F-075 | CRIT-resource-exhaustion, CRIT-artifact-gc | 中 | — | `extensions/tower-goal/seatbelt_base.sbpl:15` | 无资源上限（rlimit、磁盘、inode）；产物无自动回收 | DEFERRED | DEFERRED |
+| F-076 | CRIT-clock | 低 | — | `crates/tower-supervisor/src/pr.rs:157` | 睡眠与时钟跳变下的停滞检测、墙钟上限、cron 与自动归档语义未检查 | DEFERRED | DEFERRED |
+| F-077 | CRIT-repo-shapes | 中 | — | `crates/tower-git/src/lib.rs:502` | 子模块、稀疏/浅克隆、链接 worktree、未出生 HEAD、eol 规范化等仓库形态未覆盖 | DEFERRED | DEFERRED |
+| F-078 | DOC-07, SEC-12 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/sandbox/backend.rs:127` | SandboxBackend 抽象与 Linux/MicroVM 后端未接线（连 Seatbelt 的 trait 实现也没用上），docs/17 §17.5 却写“已实现” | 文档修正随 WP 收尾；接线 DEFERRED | PENDING |
+| F-079 | CRIT-security-md-14 | 高 | — | `SECURITY.md:14` | SECURITY.md 第 14 行“Agent 无法改变 Tower 自己使用的 git 配置或钩子”与 F-001/F-002 矛盾 | WP1（同一提交修正） | PENDING |
+| F-080 | DOC-05 | 低 | 已复现（审计），复核确认 | `tools/line-limit.sh:12` | 行数门禁在第一个列 0 的 #[cfg(test)] 处停止并跳过 src-tauri：已有 819 行的文件通过 | DEFERRED：修门禁需要同时拆分文件 | DEFERRED |
+| F-081 | DOC-06 | 低 | 路径已证，复核确认 | `tools/security-tests.mjs:33` | SECURITY.md 表里的测试在环境缺失时静默通过；门禁只检查名字与 #[ignore] | DEFERRED | DEFERRED |
+| F-082 | DOC-09, R1-pin-drift | 低 | 路径已证，未复核（低/信息级） | `.github/workflows/ci.yml:57` | Pi 版本漂移：docs/00 写 1.2.0，CI 固定 1.4.0，README 与 Homebrew 安装最新版 | 文档修正随 WP 收尾 | PENDING |
+| F-083 | DOC-10, DOC-11, DOC-12, DOC-13, DOC-14, DOC-15, DOC-16 | 低 | 路径已证，未复核（低/信息级） | `SECURITY.md:50` | 文档与代码的其他不一致、死代码、引擎注册表 Rust/TS 重复、手机决策门是黑名单、headless 示例自动允许审批、发布流水线细节、ship 的已记录绕过 | DEFERRED | DEFERRED |

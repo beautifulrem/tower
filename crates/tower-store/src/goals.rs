@@ -47,7 +47,11 @@ pub struct GoalRecord {
     pub run_no: u32,
     pub rework_cycles: u32,
     pub cost_usd: f64,
+    /// A run spent what its engine could not price: `cost_usd` is a lower bound (F-039).
+    pub cost_unmeasured: bool,
     pub run_started_at: Option<Millis>,
+    /// What the goal's ended runs took together, in milliseconds (F-039): the wall-clock budget is the goal's.
+    pub wall_ms: u64,
 }
 
 impl GoalRecord {
@@ -137,7 +141,9 @@ pub(crate) fn row_to_record(r: &Row<'_>) -> rusqlite::Result<GoalRecord> {
         run_no: r.get("run_no")?,
         rework_cycles: r.get("rework_cycles")?,
         cost_usd: r.get("cost_usd")?,
+        cost_unmeasured: r.get("cost_unmeasured")?,
         run_started_at: r.get("run_started_at")?,
+        wall_ms: u64::try_from(r.get::<_, i64>("wall_ms")?).unwrap_or(0),
     })
 }
 

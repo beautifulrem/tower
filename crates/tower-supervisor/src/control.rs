@@ -245,13 +245,14 @@ async fn snapshot(inner: &Arc<Inner>, goal: &str, record: bool) -> Result<Option
 /// recorded as the goal's pin: its verification records that, first thing,
 /// and may wait (for a preflight still running); the end pin covers a pause
 /// before it. `brief` is the contract version of the brief the run's engine
-/// took, if it took one.
+/// took, if it took one; `ran_ms` how long it ran (the goal's wall clock adds it).
 pub(crate) async fn end_run(
     inner: &Arc<Inner>,
     goal: &str,
     run_no: u32,
     outcome: &str,
     brief: Option<u32>,
+    ran_ms: Option<u64>,
 ) -> Result<()> {
     let end_pin = match snapshot(inner, goal, outcome != "submitted").await {
         Ok(pinned) => pinned.map(|(pin, _)| pin),
@@ -260,7 +261,7 @@ pub(crate) async fn end_run(
             None
         }
     };
-    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin, brief })?;
+    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin, brief, ran_ms })?;
     Ok(())
 }
 

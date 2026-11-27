@@ -19,8 +19,10 @@ impl Supervisor {
             // close the run with what it left pinned, so that continuing it
             // does not take the agent's edits for the human's (F-030).
             // Whether its engine took a brief is not known: the next session
-            // that resumes it is briefed again (ADR-243).
-            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None).await {
+            // that resumes it is briefed again (ADR-243). How long it ran
+            // counts towards the goal's wall clock (F-039).
+            let ran_ms = run::ran_ms_from_trace(inner, &g.id);
+            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None, ran_ms).await {
                 tracing::warn!(goal = %g.id, "could not close a run left running: {e}");
             }
             // Cards, mode and the pause in one write: a refused transition

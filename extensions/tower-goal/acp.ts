@@ -466,7 +466,9 @@ async function bridgeMain() {
 	let sessionId: string | null = null;
 	let busy = false;
 	let submitted = false;
-	let cost = 0;
+	// What the agent reported this process spent, in USD; null until it reports
+	// a number: a cost it never gave is unknown, not $0 (F-039).
+	let cost: number | null = null;
 	let text = "";
 	let loading = false;
 	let unauthorizedAttempts = 0;
@@ -485,18 +487,21 @@ async function bridgeMain() {
 		}
 		const params = (m.params ?? {}) as Json;
 		if (m.method === "session/update") {
-			if (loading) return;
 			const u = (params.update ?? {}) as Json;
+			if (u.sessionUpdate === "usage_update") {
+				// Also while a saved session loads: a count it restores is Tower's
+				// baseline for this run, not this run's spend.
+				const c = (u.cost ?? {}) as Json;
+				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") cost = c.amount;
+				return;
+			}
+			if (loading) return;
 			if (u.sessionUpdate === "agent_message_chunk") {
 				const c = (u.content ?? {}) as Json;
 				if (c.type === "text") {
 					text += String(c.text ?? "");
 					emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: c.text } });
 				}
-			}
-			if (u.sessionUpdate === "usage_update") {
-				const c = (u.cost ?? {}) as Json;
-				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") cost = c.amount;
 			}
 			return;
 		}

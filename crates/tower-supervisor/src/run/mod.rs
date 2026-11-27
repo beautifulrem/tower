@@ -22,6 +22,7 @@ pub(crate) use crate::control::{
     steer,
 };
 pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, verifier_jail};
+pub(crate) use budget::ran_ms_from_trace;
 
 /// The same failing call this many times in one run raises a stall (S1).
 const REPEATED_FAILURES: u32 = 4;
@@ -144,6 +145,8 @@ pub struct Flags {
     nudged: bool,
     /// A budget pause is already on its way (checked at message and turn end).
     over_budget: bool,
+    /// The run's share of the goal's spend (`budget`).
+    ledger: budget::Ledger,
     last_error: Option<String>,
     tools: HashMap<String, ToolCall>,
     stream: String,
@@ -433,6 +436,7 @@ async fn start_run_inner(
     };
     let mut initial_flags = Flags::default();
     initial_flags.probe.last_progress_pin = start_pin.clone().or_else(|| goal.pin.clone());
+    initial_flags.ledger = budget::Ledger::new(goal.cost_usd);
 
     let run = Arc::new(Run {
         goal_id: goal_id.into(),
@@ -492,6 +496,8 @@ async fn launch(
     let state = run.engine.state().await.ok();
     let reported = state.as_ref().and_then(|s| s.get("sessionFile")).and_then(Value::as_str);
     let resumed = session::attach(inner, goal, &session, reported)?;
+    // The engine's count before anything is sent: this run's spend is what it grows by.
+    budget::baseline(run).await;
     if run.flags().stopping.is_some() {
         return Ok(());
     }
@@ -589,15 +595,19 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
 /// a long time, or the wall-clock cap passing (`docs/07` §7.6).
 async fn watchdog(inner: Arc<Inner>, run: Arc<Run>) {
     const QUIET: Duration = Duration::from_secs(10 * 60);
-    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    // The first look is 30 s in, never at the start: a goal already past its wall clock (it sums the runs before)
+    // still has its run's opening message (a rework's failures, the human's notes) sent before it is paused.
+    let every = Duration::from_secs(30);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     loop {
         tick.tick().await;
         if run.flags().stopping.is_some() || inner.run_of(&run.goal_id).is_none_or(|r| r.run_no != run.run_no) {
             break;
         }
         let Ok(goal) = inner.store(|s| s.goal(&run.goal_id)) else { break };
+        // The goal's wall clock: what its runs before this one ran, and this one (F-039).
         let cap = Duration::from_secs(u64::from(goal.contract.budget.wall_minutes.max(1)) * 60);
-        if run.started.elapsed() > cap {
+        if Duration::from_millis(goal.wall_ms) + run.started.elapsed() > cap {
             let inner2 = inner.clone();
             let g = run.goal_id.clone();
             let minutes = goal.contract.budget.wall_minutes;
@@ -656,6 +666,7 @@ fn fail_to_start(inner: &Arc<Inner>, goal_id: &str, detail: &str) -> Result<()> 
 }
 
 mod asks;
+mod budget;
 mod config;
 mod events;
 mod session;

@@ -17,6 +17,8 @@ const NOT_TOKENS: &[&str] = &[
     "test tests::test_npm_install_works_with_scoped_packages ... FAILED",
     "FAILED tests/test_cli.py::test_npm_install_works_with_scoped_packages - AssertionError",
     "FAILED tests/test_cli.py::test_npm_registry_login_uses_scoped_token - AssertionError",
+    // A `_` after digits stays inside a name (review round 1).
+    "FAILED tests/test_cli.py::test_case_2_npm_install_works_with_scoped_packages - AssertionError",
     "--- FAIL: Test_ghp_tokens_are_rejected_by_the_upload_endpoint (0.00s)",
     "/Users/me/sk-learn/models/cache.bin: Operation not permitted",
     "open /Users/me/code/risk-sk-model-weights-and-cache/data.bin: operation not permitted",
@@ -143,7 +145,8 @@ fn a_prefix_inside_a_word_is_no_token() {
 /// Review round 1: grep, `git grep` and rg write a context line as
 /// `path-12-<line>` (`12-<line>` for one file). A `-` after digits alone
 /// ends a word, so a token at the start of such a line is masked, as it was
-/// before F-103's fix. A `_` after digits stays inside a name.
+/// before F-103's fix. A `_` after digits stays inside a name
+/// ([`NOT_TOKENS`]).
 #[test]
 fn a_token_on_a_grep_context_line_is_masked() {
     let contexts = ["secrets.txt-12-{t}", "12-{t}", "x\nsrc/a.rs-3-{t} y\nsrc/a.rs:4:match", "2026-11-27-{t}"];
@@ -155,6 +158,4 @@ fn a_token_on_a_grep_context_line_is_masked() {
             assert!(!r.contains(body), "{token} in {context:?} left: {r}");
         }
     }
-    let name = "FAILED tests/test_cli.py::test_case_2_npm_install_works_with_scoped_packages - AssertionError";
-    assert_eq!(redact(name), name);
 }

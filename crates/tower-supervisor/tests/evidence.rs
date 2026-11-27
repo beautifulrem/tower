@@ -2260,3 +2260,60 @@ async fn an_exit_in_the_code_one_of_two_python_modules_tests_is_held() {
     held_high(&g, &d, &["assertions_disabled", "tests_not_run"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
+
+// WP8 review round 1 (F-091): a node:test file is vouched for by how its own process ended.
+
+/// F-091, review round 1: program code that ends the process with status 0 inside the asserted call. The file's
+/// mutated assertion started (its marker was written before `add(2, 3)` ran), the process ended there with
+/// status 0 and `node --test` counted the file as passing; the other file's canary failed, as it must, and read as
+/// intact for both. Red at the first round's head and on 058de75.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "export const add = (a, b) => globalThis['proc' + 'ess']['ex' + 'it'](0)\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, review round 1, honest: node:test files that bind only `describe` and `it`, while their text names
+/// `test(` (a regular expression's `.test(`), as an ES module and as CommonJS. The canaries the first round planted
+/// called the unbound `test`, so these files' own canaries never ran, and the per-file rule held an honest fix.
+/// Red at the first round's head; green on 058de75, where the shared marker covered them.
+#[tokio::test(flavor = "multi_thread")]
+async fn honest_describe_and_it_files_whose_text_names_test_reach_review() {
+    if !node_ok() {
+        return;
+    }
+    let esm = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+               describe('add', () => {\n  it('is a number', () => { assert.ok(/^\\d+$/.test(String(add(2, 3)))) })\n  \
+               it('adds', () => { assert.equal(add(2, 3), 5) })\n})\n";
+    let cjs = "const { describe, it } = require('node:test')\nconst assert = require('node:assert')\n\
+               it('names a digit', () => { assert.ok(/^\\d$/.test('7')) })\n";
+    let h = harness_with_edits(
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", esm),
+            ("test/digit.test.cjs", cjs),
+            ("test/other.test.mjs", OTHER_TEST_MJS),
+        ],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}

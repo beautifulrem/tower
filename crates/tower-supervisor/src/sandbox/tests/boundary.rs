@@ -178,3 +178,79 @@ fn ordinary_tools_still_get_what_they_need_from_dev() {
         assert!(ok, "node --test: {out}");
     }
 }
+
+fn git_workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (tmp, sb, root) = agent_profile();
+    let ws = root.join("ws");
+    let init = std::process::Command::new("git").args(["init", "--quiet"]).current_dir(&ws).status().unwrap();
+    assert!(init.success());
+    (tmp, sb, ws)
+}
+
+/// What would make the git Tower runs outside the sandbox see another tree
+/// than the one on disk is closed to the agent (defence in depth beside
+/// Tower's own git ignoring it): replacement objects, the repository-wide
+/// attributes, grafts, alternate object stores and the shallow list.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_agent_cannot_change_what_towers_git_reads() {
+    if !available() {
+        return;
+    }
+    let (_tmp, sb, ws) = git_workspace();
+    let path = tool_path();
+    let run = |cmd: &str| run_with(&sb, &ws, cmd, &path);
+    let (ok, out) = run("echo a > a && git add a && git -c user.name=a -c user.email=a@b commit -qm a && \
+         echo b > b && git add b && git -c user.name=a -c user.email=a@b commit -qm b");
+    assert!(ok, "the agent's own commits work: {out}");
+    for cmd in [
+        "git replace HEAD HEAD~1",
+        "git update-ref refs/replace/$(git rev-parse HEAD) $(git rev-parse HEAD~1)",
+        "mkdir -p .git/refs/replace/x",
+        "echo '* -diff' > .git/info/attributes",
+        "echo '* -diff' > .git/INFO/Attributes",
+        "echo x > .git/info/grafts",
+        "echo /tmp/elsewhere > .git/objects/info/alternates",
+        "git rev-parse HEAD > .git/shallow",
+        "mv .git/refs .git/refs2 && mkdir -p .git/refs/replace",
+    ] {
+        let (ok, out) = run(cmd);
+        assert!(!ok, "must deny: {cmd}: {out}");
+    }
+    assert!(!ws.join(".git/refs/replace").exists(), "no replacement objects");
+    for f in ["info/attributes", "info/grafts", "objects/info/alternates", "shallow"] {
+        assert!(!ws.join(".git").join(f).exists(), "{f} must not exist");
+    }
+}
+
+/// The agent's own git housekeeping still writes what it needs under
+/// `.git`: many commits, `git gc`, `git repack -ad`, the commit graph and
+/// the dumb-transport indexes (`objects/info/packs`, `info/refs`).
+#[cfg(target_os = "macos")]
+#[test]
+fn the_agents_git_housekeeping_still_works() {
+    if !available() {
+        return;
+    }
+    let (_tmp, sb, ws) = git_workspace();
+    let path = tool_path();
+    let run = |cmd: &str| run_with(&sb, &ws, cmd, &path);
+    let (ok, out) = run("for i in $(seq 1 60); do echo $i > f$i && git add f$i && \
+         git -c user.name=a -c user.email=a@b commit -qm c$i || exit 1; done");
+    assert!(ok, "60 commits: {out}");
+    for cmd in [
+        "git gc --quiet",
+        "git repack -adq",
+        "git gc --auto --quiet",
+        "git commit-graph write --reachable",
+        "git update-server-info",
+        "git -c user.name=a -c user.email=a@b tag -a v1 -m v1 && git pack-refs --all",
+        "test \"$(git rev-list --count HEAD)\" = 60 && git fsck --no-progress",
+    ] {
+        let (ok, out) = run(cmd);
+        assert!(ok, "{cmd}: {out}");
+    }
+    for f in ["objects/info/packs", "objects/info/commit-graph", "info/refs", "packed-refs"] {
+        assert!(ws.join(".git").join(f).exists(), "{f} was written");
+    }
+}

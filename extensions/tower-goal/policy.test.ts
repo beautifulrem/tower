@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +32,21 @@ import { parseShell } from "./shell_parse.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ACP_SCRIPT = join(HERE, "acp.ts");
 const FAKE_ACP = resolve(HERE, "../../crates/tower-supervisor/tests/fixtures/fake_acp.py");
+
+/**
+ * The bridge's records as Tower reads them: one per LF, nothing else ends
+ * one. JSON leaves U+2028 and U+2029 unescaped, and Node's readline would
+ * end a line at each, so the tests read stdout this way too (F-033).
+ */
+function records(stream: NodeJS.ReadableStream, onLine: (line: string) => void) {
+	const decoder = new StringDecoder("utf8");
+	let rest = "";
+	stream.on("data", (chunk: Buffer) => {
+		const parts = (rest + decoder.write(chunk)).split("\n");
+		rest = parts.pop() ?? "";
+		for (const line of parts) onLine(line);
+	});
+}
 
 test("globs follow the usual conventions", () => {
 	assert.ok(globToRegExp("src/**").test("src/a/b.ts"));
@@ -672,7 +687,7 @@ async function runBridgeSession(
 		const events: Array<Record<string, unknown>> = [];
 		const settled = new Promise<void>((resolveDone, rejectDone) => {
 			const timer = setTimeout(() => rejectDone(new Error(`bridge timed out in mode=${mode}`)), 15_000);
-			createInterface({ input: child.stdout }).on("line", (line) => {
+			records(child.stdout, (line) => {
 				if (!line.trim()) return;
 				const rec = JSON.parse(line) as Record<string, unknown>;
 				events.push(rec);
@@ -787,7 +802,7 @@ async function resumeBridgeSession(saved: string, load: string): Promise<{ repor
 		});
 		const reported = new Promise<string>((resolveDone, rejectDone) => {
 			const timer = setTimeout(() => rejectDone(new Error(`bridge timed out (load=${load})`)), 15_000);
-			createInterface({ input: child.stdout }).on("line", (line) => {
+			records(child.stdout, (line) => {
 				if (!line.trim()) return;
 				const rec = JSON.parse(line) as { type?: string; command?: string; data?: { sessionFile?: string } };
 				if (rec.type === "agent_settled") child.stdin.write(`${JSON.stringify({ id: "2", type: "get_state" })}\n`);
@@ -840,4 +855,114 @@ test("ACP bridge resumes a saved session it can load, in the same file", async (
 	const { reported, after } = await resumeBridgeSession(saved, "ok");
 	assert.ok(reported.endsWith("/saved-session"), `the resumed file: ${reported}`);
 	assert.equal(after, saved);
+});
+
+/**
+ * Runs the bridge on `fake_acp.py` in `mode`, writes `input` to its stdin in the pieces given (each a separate
+ * write, a few ms apart), and answers every question with `answer`. Returns what the bridge wrote, read one record
+ * per LF.
+ */
+async function driveBridge(mode: string, input: Buffer[], answer: string): Promise<Array<Record<string, unknown>>> {
+	const ws = mkdtempSync(join(tmpdir(), "tower-acp-lf-"));
+	try {
+		const child = spawn(process.execPath, [ACP_SCRIPT, "--session-dir", join(ws, "sessions")], {
+			cwd: ws,
+			env: {
+				...process.env,
+				TOWER_WORKSPACE: ws,
+				TOWER_ENGINE: "claude-code",
+				TOWER_ACP_AGENT: `python3 ${shellQuote(FAKE_ACP)}`,
+				FAKE_ACP_MODE: mode,
+				PYTHONUTF8: "1",
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+			// Its own process group: the agent and its MCP server go with it, even when the test fails.
+			detached: true,
+		});
+		const exited = new Promise<void>((res) => child.on("exit", () => res()));
+		const events: Array<Record<string, unknown>> = [];
+		const settled = new Promise<void>((resolveDone, rejectDone) => {
+			const timer = setTimeout(
+				() => rejectDone(new Error(`bridge timed out in mode=${mode}; saw ${JSON.stringify(events.map((e) => e.type))}`)),
+				15_000,
+			);
+			records(child.stdout, (line) => {
+				if (!line.trim()) return;
+				const rec = JSON.parse(line) as Record<string, unknown>;
+				events.push(rec);
+				if (rec.type === "extension_ui_request") {
+					child.stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: rec.id, value: answer })}\n`);
+				}
+				if (rec.type === "agent_settled") {
+					clearTimeout(timer);
+					resolveDone();
+				}
+			});
+			child.on("exit", (code) => {
+				if (!events.some((e) => e.type === "agent_settled")) {
+					clearTimeout(timer);
+					rejectDone(new Error(`bridge exited early (${code}) in mode=${mode}`));
+				}
+			});
+		});
+		for (const piece of input) {
+			child.stdin.write(piece);
+			await new Promise((res) => setTimeout(res, 20));
+		}
+		try {
+			await settled;
+		} finally {
+			try {
+				process.kill(-(child.pid as number), "SIGKILL");
+			} catch {
+				// already gone
+			}
+			await exited;
+		}
+		return events;
+	} finally {
+		rmSync(ws, { recursive: true, force: true });
+	}
+}
+
+/**
+ * F-033 (ENG-03): JSON leaves U+2028 and U+2029 unescaped (JSON.stringify, serde_json), and Node's readline ends a
+ * line at each. Every channel of the bridge reads records one per LF: Tower's command (sent in two writes that split
+ * U+2028's bytes, ended by CRLF), the agent's own messages, its call to Tower's MCP server, the tool's result, the
+ * question and the human's answer, and the hand-in all arrive whole.
+ */
+test("ACP bridge carries U+2028 and U+2029 through every channel intact", async () => {
+	const message = "p q r";
+	const line = Buffer.from(`${JSON.stringify({ id: "1", type: "prompt", message })}\r\n`, "utf8");
+	const cut = line.indexOf(Buffer.from(" ", "utf8")) + 1;
+	const events = await driveBridge("u2028", [line.subarray(0, cut), line.subarray(cut)], "ans wer");
+
+	const started = events.find((e) => e.type === "response" && e.command === "prompt") as { success?: boolean } | undefined;
+	assert.equal(started?.success, true, "Tower's prompt reached the bridge");
+	const said = (events.find((e) => e.type === "message_end") as { message: { content: Array<{ text: string }> } }).message
+		.content[0].text;
+	assert.ok(said.includes(`echo:${message}\n`), `the prompt reached the agent whole: ${JSON.stringify(said)}`);
+	const ran = events.find((e) => e.type === "tool_execution_end" && e.toolName === "bash") as
+		| { result: { content: Array<{ text: string }> } }
+		| undefined;
+	assert.ok(ran?.result.content[0].text.startsWith("out put end"), `the tool's result: ${JSON.stringify(ran)}`);
+	assert.ok(said.includes("ran:out put end"), "the agent got the result");
+	const asked = events.find((e) => e.type === "extension_ui_request") as { title?: string } | undefined;
+	assert.ok(asked?.title?.includes('"question":"q x"') && asked.title.includes('"a b"'), `the question: ${asked?.title}`);
+	assert.ok(said.includes("asked:The human answered: ans wer"), `the answer reached the agent: ${JSON.stringify(said)}`);
+	const submit = events.find((e) => e.type === "tool_execution_start" && e.toolName === "submit") as
+		| { args?: { summary?: string } }
+		| undefined;
+	assert.equal(submit?.args?.summary, "s t", "the hand-in reached Tower");
+});
+
+/** F-033: the same with a plain prompt, so only the agent's side holds U+2028 (its MCP call, the output, the answer). */
+test("ACP bridge carries U+2028 from the agent's side intact", async () => {
+	const events = await driveBridge("u2028", [Buffer.from(`${JSON.stringify({ id: "1", type: "prompt", message: "plain" })}\n`)], "ans wer");
+	const said = (events.find((e) => e.type === "message_end") as { message: { content: Array<{ text: string }> } }).message
+		.content[0].text;
+	assert.ok(said.includes("echo:plain\n") && said.includes("ran:out put end"), JSON.stringify(said));
+	assert.ok(said.includes("asked:The human answered: ans wer"), JSON.stringify(said));
+	const ended = events.filter((e) => e.type === "tool_execution_end").map((e) => e.toolName);
+	assert.deepEqual(ended, ["bash", "ask_user", "submit"]);
 });

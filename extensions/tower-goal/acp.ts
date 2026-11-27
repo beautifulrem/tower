@@ -28,7 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { type Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import { ACP_TOOLS, type ImageInput, type Json, buildPromptBlocks, parseImages } from "./acp_tools.ts";
@@ -58,10 +58,27 @@ interface QueuedTurn {
 	images: ImageInput[];
 }
 
+/**
+ * Calls `onLine` with each record of `stream`: one per LF, and nothing else
+ * ends one (F-033). JSON text never holds a raw LF, but it does hold U+2028
+ * and U+2029 unescaped (JSON.stringify, serde_json), which Node's readline
+ * takes for line ends: a record cut there is unreadable and was dropped.
+ * A CR before the LF is dropped, a last record without its LF still counts,
+ * and a character split across two chunks arrives whole.
+ */
 function lines(stream: NodeJS.ReadableStream, onLine: (line: string) => void) {
-	createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (l) => {
-		if (l.trim()) onLine(l);
-	});
+	const decoder = new StringDecoder("utf8");
+	let rest = "";
+	const take = (text: string, end: boolean) => {
+		const parts = (rest + text).split("\n");
+		rest = end ? "" : (parts.pop() ?? "");
+		for (const part of parts) {
+			const l = part.endsWith("\r") ? part.slice(0, -1) : part;
+			if (l.trim()) onLine(l);
+		}
+	};
+	stream.on("data", (chunk: Buffer | string) => take(typeof chunk === "string" ? chunk : decoder.write(chunk), false));
+	stream.on("end", () => take(decoder.end(), true));
 }
 
 function parse(line: string): Json | null {

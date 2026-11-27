@@ -261,8 +261,14 @@ impl Supervisor {
         for id in runs {
             let _ = run::pause(&self.inner, &id, PauseReason::AppQuit, &note).await;
         }
-        for (_, c) in self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).drain() {
-            c.cancel();
+        {
+            // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
+            // here does not start once they have wound down (the next start verifies what needs it).
+            let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            for (_, c) in verifications.drain() {
+                c.cancel();
+            }
         }
         // Nothing an agent or a verification started outlives Tower.
         let paths = self.inner.paths.clone();

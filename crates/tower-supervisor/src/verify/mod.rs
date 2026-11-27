@@ -200,7 +200,10 @@ pub fn preflight(inner: Arc<Inner>, goal: String) {
         }
         .await;
         forget(&inner.verifications, &goal, &cancel);
-        run_again_if_asked(&inner, &goal);
+        // Cut off (a pause, an abandon, a quit): what waited behind it is not started by it.
+        if !cancel.is_cancelled() {
+            run_again_if_asked(&inner, &goal);
+        }
         let problem = match found {
             Ok(p) => p,
             Err(e) => {

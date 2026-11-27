@@ -308,6 +308,14 @@ fn write_hardening_rules(s: &mut String, workspace: &Path) {
 /// could replace), `commondir` (which names another directory whose config
 /// git then reads) and the per-worktree config. Case-insensitively, as the
 /// disk is: git would read `.git/COMMONDIR` too.
+///
+/// Also what would let that git see another tree than the one on disk
+/// (defence in depth beside Tower's git ignoring it): replacement objects
+/// (`refs/replace/`), repository-wide attributes, grafts, alternate object
+/// stores and the shallow list — and the directories that hold them, so
+/// none arrives inside a directory renamed into place. Only these: the
+/// agent's own `git gc` and `repack` write `objects/info/packs`, the commit
+/// graph and `info/refs`.
 fn git_rules(s: &mut String, workspace: &Path) {
     let ws = regex_escape(workspace.to_string_lossy().trim_end_matches('/'));
     let ci = |name: &str| -> String {
@@ -320,8 +328,23 @@ fn git_rules(s: &mut String, workspace: &Path) {
             .collect()
     };
     let git = ci(".git");
-    let files = ["config", "config.lock", "commondir", "config.worktree"].map(ci).join("|");
-    let dirs = ["hooks", "tower-empty-hooks"].map(ci).join("|");
+    let files = [
+        "config",
+        "config.lock",
+        "commondir",
+        "config.worktree",
+        "info/attributes",
+        "info/grafts",
+        "objects/info/alternates",
+        "shallow",
+        "refs",
+        "info",
+        "objects",
+        "objects/info",
+    ]
+    .map(ci)
+    .join("|");
+    let dirs = ["hooks", "tower-empty-hooks", "refs/replace"].map(ci).join("|");
     s.push_str(&format!(
         "(deny file-write*\n  (regex #\"^{ws}/{git}$\")\n  (regex #\"^{ws}/{git}/({files})$\")\n  \
          (regex #\"^{ws}/{git}/({dirs})(/|$)\"))\n"

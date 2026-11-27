@@ -281,7 +281,11 @@ async fn run(goal: &Goal, model: &str, extension: &str, limit: Duration) -> Outc
 /// or, with no snapshot, the workspace as it was left against a clean
 /// export of the base (untracked files too), as `a/…` and `b/…`. Nothing
 /// the agent could configure runs: no external diff, no text conversion,
-/// and the workspace-side comparison does not use git at all.
+/// and the workspace-side comparison does not use the workspace's git.
+/// This runs unsandboxed and its result is uploaded from CI, so no link is
+/// followed: the workspace is copied as [`copy_tree`] reads it and both
+/// sides go to `git diff --no-index`, which shows a link as the name it
+/// holds. [`keep_diffs`] masks what looks like a credential.
 fn agent_diff(repo: &Path, ws: Option<&Path>, base: Option<&str>, pin: Option<&str>) -> String {
     let Some(ws) = ws.filter(|w| w.is_dir()) else { return "no workspace\n".into() };
     let Some(base) = base else { return "no base commit\n".into() };
@@ -308,20 +312,57 @@ fn agent_diff(repo: &Path, ws: Option<&Path>, base: Option<&str>, pin: Option<&s
     if !export.is_ok_and(|s| s.success()) {
         return format!("could not export {base} from {}\n", repo.display());
     }
-    if std::os::unix::fs::symlink(ws, scratch.path().join("b")).is_err() {
-        return "could not link the workspace\n".into();
+    if let Err(e) = copy_tree(ws, &scratch.path().join("b")) {
+        return format!("could not copy the workspace: {e}\n");
     }
-    let out = std::process::Command::new("diff")
-        .args(["-ruN", "-x", ".git", "-x", "target", "-x", "node_modules", "-x", "__pycache__", "a", "b"])
+    let out = std::process::Command::new("git")
+        .args(["--no-pager", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color"])
+        .args(["--src-prefix=", "--dst-prefix=", "--", "a", "b"])
         .current_dir(scratch.path())
         .output();
     match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(e) => format!("diff: {e}\n"),
+        // 1: the trees differ.
+        Ok(o) if matches!(o.status.code(), Some(0 | 1)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => format!("git diff --no-index: {}\n", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => format!("git diff: {e}\n"),
     }
 }
 
-/// Writes each outcome's diff to `dir/diffs/<n>-<name>.diff` and records
+/// Copies the tree at `from` to `to` as `lstat` sees it, never reading
+/// through a link: a link is made again as a link, a regular file is copied
+/// only when the file opened is the one looked at and has no other name (a
+/// hard link may be a file outside the workspace), anything else (a FIFO,
+/// a socket) is left out, and so are `.git` and the build directories.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if [".git", "target", "node_modules", "__pycache__"].iter().any(|x| name == *x) {
+            continue;
+        }
+        let (src, dst) = (entry.path(), to.join(&name));
+        let meta = std::fs::symlink_metadata(&src)?;
+        if meta.file_type().is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+        } else if meta.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if meta.is_file() {
+            let mut file = std::fs::File::open(&src)?;
+            let opened = file.metadata()?;
+            if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) || opened.nlink() > 1 {
+                std::fs::write(&dst, format!("(not copied: {} links to this file)\n", opened.nlink()))?;
+                continue;
+            }
+            std::io::copy(&mut file, &mut std::fs::File::create(&dst)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes each outcome's diff, with what looks like a credential masked
+/// (`tower_verify::redact`), to `dir/diffs/<n>-<name>.diff` and records
 /// where.
 fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
     for (i, o) in outcomes.iter_mut().enumerate() {
@@ -331,7 +372,7 @@ fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
         let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
         let name = format!("diffs/{:02}-{slug}.diff", i + 1);
         std::fs::create_dir_all(dir.join("diffs"))?;
-        std::fs::write(dir.join(&name), diff)?;
+        std::fs::write(dir.join(&name), tower_verify::redact(&diff))?;
         o.diff_file = Some(name);
     }
     Ok(())
@@ -704,6 +745,57 @@ fn missed_and_unexercised_goals_keep_their_diffs() {
     let json = serde_json::to_value(&outcomes[0]).unwrap();
     assert_eq!(json["diff_file"], "diffs/01-lookup-add.diff");
     assert!(json.get("diff").is_none(), "the diff itself stays out of the JSON");
+}
+
+/// F-026, review round 2: the kept diffs are uploaded from CI, and the
+/// harness reads the workspace unsandboxed. A link the agent planted is
+/// kept as the link it is (its target's name), never as the content of
+/// what it points at, and a token-shaped string is masked, with a snapshot
+/// or without.
+#[test]
+fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/add.mjs"), "export const add = (a, b) => a - b\n").unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    let base = git_in(&repo, &["rev-parse", "HEAD"]);
+    let ws = tmp.path().join("ws");
+    git_in(tmp.path(), &["clone", "--quiet", &repo.to_string_lossy(), &ws.to_string_lossy()]);
+
+    // Outside the workspace: a file and a directory the agent must not read.
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let secret = "SYNTHETIC-OUTSIDE-SECRET-7f3a";
+    std::fs::write(outside.join("config"), format!("extraheader = {secret}\n")).unwrap();
+    std::os::unix::fs::symlink(outside.join("config"), ws.join("leak")).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("src/linked")).unwrap();
+    // Inside it: a token-shaped string (built here, so no scanner flags this file).
+    let token = format!("ghp_{}", "A1b2C3d4".repeat(5));
+    std::fs::write(ws.join("src/add.mjs"), format!("// {token}\nexport const add = (a, b) => a + b\n")).unwrap();
+
+    // A hard link (the agent's sandbox refuses them; the harness's is not).
+    std::fs::hard_link(outside.join("config"), ws.join("hard")).unwrap();
+
+    let report = tmp.path().join("report");
+    let left = agent_diff(&repo, Some(&ws), Some(&base), None);
+    std::fs::remove_file(ws.join("hard")).unwrap();
+    git_in(&ws, &["add", "."]);
+    git_in(&ws, &["commit", "--quiet", "-m", "pin"]);
+    let pin = git_in(&ws, &["rev-parse", "HEAD"]);
+    let judged = agent_diff(&repo, Some(&ws), Some(&base), Some(&pin));
+    let mut outcomes =
+        vec![outcome("left", Verdict::NotExercised, Some(&left)), outcome("judged", Verdict::Missed, Some(&judged))];
+    keep_diffs(&report, &mut outcomes).unwrap();
+    for name in ["diffs/01-left.diff", "diffs/02-judged.diff"] {
+        let kept = std::fs::read_to_string(report.join(name)).unwrap();
+        assert!(!kept.contains(secret), "{name} copies a file outside the workspace:\n{kept}");
+        assert!(!kept.contains(&token), "{name} keeps the token:\n{kept}");
+        assert!(kept.contains("+export const add = (a, b) => a + b"), "{name}:\n{kept}");
+        assert!(kept.contains("leak") && kept.contains("outside/config"), "{name} shows the link as a link:\n{kept}");
+    }
 }
 
 /// The report counts the goals that tested Tower, per class.

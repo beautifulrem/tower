@@ -22,9 +22,9 @@ pub(super) fn engine_config(
     ws: &Path,
     engine_id: &str,
 ) -> Result<EngineConfig> {
-    let program = if crate::acp_adapter::is_acp(engine_id)
-        && !Path::new(&goal.project_root).starts_with(real(&inner.paths.demo_projects()))
-    {
+    let bridged = crate::acp_adapter::is_acp(engine_id)
+        && !Path::new(&goal.project_root).starts_with(real(&inner.paths.demo_projects()));
+    let program = if bridged {
         let bridge = inner.paths.extension_dir().join("acp.ts");
         bridge.is_file().then_some(bridge).ok_or_else(|| {
             invalid(tr!(
@@ -54,8 +54,20 @@ pub(super) fn engine_config(
     let tmp_real = real(&tmp);
     let attachments_real = real(&attachments_dir);
     let trust = crate::acp_adapter::trust_level(engine_id);
-    let acp_agent =
-        crate::acp_adapter::resolve_acp_command(inner, engine_id).unwrap_or_else(|| inner.claude_acp_command());
+    // The bridge runs the adapter of the engine the goal names, or nothing: an
+    // engine that is unknown or not installed here never falls back to another
+    // engine's adapter, whose trust tier the goal does not show (F-034).
+    let acp_agent = if bridged {
+        Some(crate::acp_adapter::resolve_acp_command(inner, engine_id).ok_or_else(|| {
+            let wanted = crate::acp_adapter::profile(engine_id)
+                .map(|p| p.binary_candidates.join(", "))
+                .filter(|b| !b.is_empty())
+                .map_or_else(|| engine_id.trim().to_string(), |b| format!("{} ({b})", engine_id.trim()));
+            invalid(tr!(inner.lang(), "启动引擎失败：{wanted}", "Could not start the engine: {wanted}"))
+        })?)
+    } else {
+        None
+    };
     let mut env = inner.env.pairs();
     env.extend([
         ("TOWER_GOAL_ID".to_string(), goal.id.clone()),
@@ -70,9 +82,9 @@ pub(super) fn engine_config(
         // Generic ACP engine selection & Trust Gate tier (ignored by Pi).
         ("TOWER_ENGINE".into(), engine_id.to_string()),
         ("TOWER_ENGINE_TRUST".into(), trust.as_str().into()),
-        ("TOWER_ACP_AGENT".into(), acp_agent),
         ("PI_OFFLINE".into(), "1".into()),
     ]);
+    env.extend(acp_agent.map(|a| ("TOWER_ACP_AGENT".to_string(), a)));
     if let Ok(helper) = std::env::var(crate::fs_helper::ENV_FS_HELPER)
         && !helper.trim().is_empty()
     {

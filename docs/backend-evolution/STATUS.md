@@ -24,9 +24,9 @@
 | Phase 1 审计 / Phase 2 调研 | DONE：7 条审计线 + 2 条调研线，107 条发现，中等以上的逐条做了对抗式复核（`AUDIT.md`、`RESEARCH.md`、`FINDINGS.md`） |
 | Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施与集成中又登记 F-085–F-100、F-102–F-116，F-101 未使用）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP4c、WP6a、WP6b、WP7–WP9）、ADR-241–252（`docs/15-decision-log.md`） |
 | Phase 5 实施，第一批 | DONE：五个工作包、第一轮跨工作包测试（`evidence/XWP.md`，直接提交，没有合并提交）与文档整合（`wp/docs-1`，`54f8ad4`）都已合入 |
-| Phase 5 实施，第二批 | 截至 `0ef839c`，除第二轮跨工作包测试 XWP-2 外 DONE：六个工作包（WP4c、WP6a、WP6b、WP7、WP8、WP9）都已合入；文档整合 `wp/docs-2`（`e4eff29`，WP8 以外）；WP8 第 3、4 轮修正重新合入（`60ad74b`），文档 `wp/docs-3`（`3a90f86`）。XWP-2 从 `c8040e9` 分出，早于 WP8 第 3、4 轮（`60ad74b`），它的测试写在没有那两轮改动的代码上；在 `0ef839c` 时还在进行，之后合入 `5a5600b`（git 记录，不在本分支上，它的证据本文件不复述） |
+| Phase 5 实施，第二批 | DONE：六个工作包（WP4c、WP6a、WP6b、WP7、WP8、WP9）都已合入；文档整合 `wp/docs-2`（`e4eff29`，WP8 以外）；WP8 第 3、4 轮修正重新合入（`60ad74b`），文档 `wp/docs-3`（`3a90f86`）；第二轮跨工作包测试 XWP-2 合入（`5a5600b`，从 `c8040e9` 分出，早于 `60ad74b`，合入后在集成树上重跑，见收尾一行），文档 `wp/docs-5`（`98ca281`）；登记表 `wp/docs-4`（`a934d9e`） |
 | Linux 验证 | DONE（`evidence/LINUX.md`）：Modal（CPU，只上传公开源码树）上的 Debian trixie、git 2.47、node 24 跑后端 crate。clippy 在基线与 `32901b9` 失败，`c8040e9` 起通过（F-115）；测试失败数：基线 `36e00fe` root 8，`c8040e9` root 10，`292019c` 非 root 5，`b2d28f4`（含 `88ad2d7`，F-114）非 root 4，剩下的都是 macOS 专用能力或已登记的 Linux 缺口，基线上同样失败。登记 F-113（`/usr/sbin/lsof`，DEFERRED）。WP8 第 3、4 轮也在 node 24 上跑过 |
-| Phase 6 收尾 | IN_PROGRESS：登记表、路线图与本文件按集成结果更新（`wp/docs-4`）。还剩：第二轮跨工作包测试 XWP-2（`0ef839c` 时进行中，`wp/xwp-2` · `../tower-xwp2`，从 `c8040e9` 分出，早于 `60ad74b`；之后合入 `5a5600b`）；完整门禁（`tools/pre-push.sh`，含 e2e）；不稳定测试的重跑；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md` |
+| Phase 6 收尾 | IN_PROGRESS：登记表、路线图与本文件已按集成结果更新（`wp/docs-4`，`a934d9e`；F-117–F-119 随后补入）；独立红灯的原始结果抄进 `evidence/RED-CHECKS.md`。还剩：完整门禁（`tools/pre-push.sh`，含 e2e）；时序敏感测试在集成树上各跑 5 次；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md` |
 
 ## 工作包
 
@@ -50,11 +50,11 @@
 | docs-2 | 第二批（WP8 以外）与 XWP 的文档整合，ADR-245–251 | `wp/docs-2` | 已合入（`e4eff29`） |
 | docs-3 | WP8 的文档整合 | `wp/docs-3` | 已合入（`3a90f86`），经独立文档审查 |
 | Linux | 后端 crate 的 Linux 验证（F-113–F-115） | Modal | DONE（`evidence/LINUX.md`）；修复 `c8040e9`、`88ad2d7`，测试修正 `292019c` |
-| XWP-2 | 第二轮跨工作包测试 | `wp/xwp-2` · `../tower-xwp2`（从 `c8040e9` 分出，早于 WP8 第 3、4 轮的 `60ad74b`） | `0ef839c` 时进行中；之后合入 `5a5600b`（不在本分支上） |
+| XWP-2 | 第二轮跨工作包测试 | `wp/xwp-2` · `../tower-xwp2`（从 `c8040e9` 分出，早于 WP8 第 3、4 轮的 `60ad74b`） | 已合入（`5a5600b`）：五个交互、20 个测试，发现并修了两个集成缺陷（F-117、F-118），另记一条只读代码得出的观察（F-119）；评审通过，四条小问题已修；独立红灯见 `evidence/RED-CHECKS.md`；文档 `wp/docs-5`（`98ca281`），ADR-242/245 的修订（`587f600`） |
 | docs-4 | 登记表、路线图与本文件按集成结果更新 | `wp/docs-4` · `../tower-docs` | 待合入 |
 
 ## 接手时先看
 
-- 集成分支上的未完成事项（截至 `0ef839c`）：第二轮跨工作包测试 XWP-2（当时进行中，`wp/xwp-2` · `../tower-xwp2`，从 `c8040e9` 分出，早于 `60ad74b`；之后合入 `5a5600b`）；完整门禁 `tools/pre-push.sh`（含 e2e）；不稳定测试的重跑；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md`。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
+- 集成分支上的未完成事项：完整门禁 `tools/pre-push.sh`（含 e2e）；不稳定测试的重跑；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md`。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
 - 合并时的冲突处理写在各合并提交的说明里（`git log --merges 36e00fe..`）。ADR-252（哈希证据存储）已在 `32901b9` 写入。
 - 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查（或最后一次复审通过）、已合入的文档整合与已合入的修复的发现；缺一项记 `IMPLEMENTED`，并在 `FINDINGS.md` 的处置里写明缺哪一项；怎样算评审通过、剩余何时算部分修好，按 `FINDINGS.md`“处置”一节的两条规则。

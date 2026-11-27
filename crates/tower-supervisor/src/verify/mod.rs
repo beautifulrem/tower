@@ -80,11 +80,20 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
             tracing::warn!(goal = %goal, error = %e, "verification failed to run");
             let message = tr!(inner.lang(), "验证没能完成：{e}", "Verification could not finish: {e}");
             let r = inner
-                .append(&goal, EventKind::EngineError { message })
+                .append(&goal, EventKind::EngineError { message: message.clone() })
                 .and_then(|_| inner.set_mode(&goal, Mode::Idle))
-                .and_then(|_| to_paused(&inner, &goal, PauseReason::VerifyEnvError, &e.to_string()));
+                .and_then(|_| match inner.store(|s| s.goal(&goal))?.state {
+                    // Accepted work whose verification never began stays accepted (it has no pause): said, not hidden.
+                    LifecycleState::Accepted => {
+                        inner.toast(&goal, crate::ToastLevel::Error, message);
+                        Ok(())
+                    }
+                    _ => to_paused(&inner, &goal, PauseReason::VerifyEnvError, &e.to_string()),
+                });
             run::report(&inner, &goal, r).await;
         }
+        // A merge-queue entry this verification was retesting says how it ended (F-031).
+        crate::merge_queue::after_verification(&inner, &goal).await;
     });
 }
 
@@ -258,12 +267,38 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Whether a verification judges accepted work again (the merge queue's "verify again", F-031): it starts from
+/// accepted, or, resumed after Tower quit, the goal entered verifying from accepted.
+fn of_accepted_work(inner: &Inner, rec: &tower_store::GoalRecord) -> Result<bool> {
+    Ok(match rec.state {
+        LifecycleState::Accepted => true,
+        LifecycleState::Verifying => matches!(
+            inner.store(|s| s.last_event(&rec.id, "state_changed"))?.map(|e| e.event),
+            Some(EventKind::StateChanged { from: LifecycleState::Accepted, to: LifecycleState::Verifying, .. })
+        ),
+        _ => false,
+    })
+}
+
+/// Where a pass leads: back to accepted when it verified accepted work again and found the snapshot and contract
+/// version that were accepted (`carried`, ADR-245); to review, for a human to look at, otherwise.
+fn passed(inner: &Arc<Inner>, goal: &str, carried: bool, note: &str) -> Result<()> {
+    if carried {
+        return inner.transition(goal, Transition::AcceptanceCarried, None, note);
+    }
+    inner.transition(goal, Transition::VerifyPassed, None, note)?;
+    review_ready(inner, goal, "")
+}
+
 async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
     let lang = inner.lang();
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
         return Err(invalid(tr!(lang, "没有工作区，无法验证", "There is no workspace to verify")));
     };
+    // Accepted work verified again: what the human accepted (the verified snapshot, for this contract version).
+    let reverify = of_accepted_work(inner, &rec)?;
+    let accepted = rec.verified_pin.clone().filter(|_| reverify && rec.verified_version == Some(rec.contract.version));
     inner.set_mode(goal, Mode::Verifying)?;
 
     // 1. Pin the workspace.
@@ -284,6 +319,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if rec.state != LifecycleState::Verifying {
         inner.transition(goal, Transition::VerifyStarted, None, "")?;
     }
+    let carried = accepted.as_deref() == Some(snap.pin.as_str());
     // What this verification judges is the contract as it is now (ADR-242): an amendment while it runs is not
     // verified by it.
     let version = Some(rec.contract.version);
@@ -386,9 +422,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             "未经机器验证：合同没有可执行的标准",
             "Not machine-verified: the contract has no executable criteria"
         );
-        inner.transition(goal, Transition::VerifyPassed, None, &note)?;
-        review_ready(inner, goal, "")?;
-        return Ok(());
+        return passed(inner, goal, carried, &note);
     }
 
     // A checkout plus a cache clone can take gigabytes; a full disk would
@@ -470,8 +504,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         }
         Outcome::Passed => {
             inner.append(goal, finished(true, false))?;
-            inner.transition(goal, Transition::VerifyPassed, None, "")?;
-            review_ready(inner, goal, "")?;
+            passed(inner, goal, carried, "")?;
         }
         Outcome::EnvError(detail) => {
             inner.append(goal, finished(false, true))?;
@@ -527,7 +560,9 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         Outcome::Failed(failures) => {
             inner.append(goal, finished(false, false))?;
             let rec = inner.store(|s| s.goal(goal))?;
-            let can_rework = rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
+            // Accepted work is never handed back to the agent on Tower's own: you decide, from the card.
+            let can_rework =
+                !reverify && rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
             if can_rework {
                 let note = tr!(lang, "自动返工", "Automatic rework");
                 inner.transition(goal, Transition::VerifyFailed { rework: true }, None, &note)?;

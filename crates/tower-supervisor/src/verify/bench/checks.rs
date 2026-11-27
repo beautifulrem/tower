@@ -35,10 +35,13 @@ pub(in crate::verify) async fn confirmed_refusal(output: &str, profile: Option<&
         } else {
             format!("/usr/bin/head -c 1 {}", shell_quote(&path))
         };
+        // The path is the run's to name, and `/dev/stdin` is readable in the profile: the probe must not hold
+        // Tower's own input (tokio's `output()` leaves it inherited; your terminal when Tower runs from one).
         let out = tokio::process::Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
             .arg(profile)
             .args(["/bin/sh", "-c", &probe])
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .output()

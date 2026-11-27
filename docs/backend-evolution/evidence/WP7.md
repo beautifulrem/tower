@@ -693,9 +693,13 @@ one evidence read, after (5 confined git calls): median 520.0 ms, p95 887.7
 paired extra: median 395.4 ms, p95 787.5
 ```
 
-The extra time is process start-up under the profile (four more confined calls) plus packing the change's objects. An
-evidence read happens per snapshot (its stats), per verification (the diff), and when you open the review or compare
-snapshots; nothing polls it.
+Both runs were under heavy load (other agents compiling; the load average shown is a lagging figure) and the machine
+could not be measured idle: about 200 to 400 ms more per evidence read, median, under that load. The extra time is
+process start-up under the profile (four more confined calls) plus packing the change's objects. When an evidence
+read happens (every `snapshot` computes its stats; call sites checked): once at each run's start (rollback point), in
+each verification (`snapshot`, then the diff), at acceptance, in the review's actions (`edits.rs`, `control.rs`:
+compare snapshots, revert a hunk, diff two revisions), and in the anti-probing check after five sandbox denials
+without progress (`run/events.rs`). Nothing polls it (the overlap radar's `touched` is not an evidence read).
 
 ### Issue 2 (major): a NUL byte in program code still blinds the source sentinels: fixed (`d842649`)
 
@@ -703,8 +707,9 @@ Valid. Every consumer of `added_lines`/`removed_lines`/`edited_pairs` and of hun
 `sentinel/exits.rs`, `review.rs`, `edits.rs`): besides `holds_tests` files, line-reading rules read `Role::Source`
 files (`source_patches_tests` HIGH, `source_touches_tests`, `source_exits_process`, `source_loads_test_library`,
 `special_cases`, review's `TouchesTests` risk) and `package.json` (`test_command_changed`), `pyproject.toml` and
-`Cargo.toml` (`test_config_changed`). New `tower_core::sentinel::reads_lines(path)` names exactly those (next to the
-rules it serves); `diff::may_hide_tests` became `may_hide_lines` and uses it, still skipping binary-format
+`Cargo.toml` (`test_config_changed`). `instructions::at_pin`, which `verify` also runs on this diff, reads paths only,
+not lines; review's move detection reads every file's lines but is not a sentinel and holds nothing. New
+`tower_core::sentinel::reads_lines(path)` names exactly those files (next to the rules it serves); `diff::may_hide_tests` became `may_hide_lines` and uses it, still skipping binary-format
 extensions, still keeping `binary: true` for display (the UI shows binary files without hunks).
 
 Red test, `crates/tower-git/tests/evidence_text.rs::a_source_file_with_a_nul_byte_still_meets_the_sentinels`

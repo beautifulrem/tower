@@ -67,7 +67,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
         EventKind::WorkspaceRemoved => {
             tx.execute("UPDATE goals SET workspace = NULL WHERE id = ?1", [goal_id])?;
         }
-        EventKind::SessionAttached { session_file } => {
+        EventKind::SessionAttached { session_file, .. } => {
             tx.execute("UPDATE goals SET session_file = ?2 WHERE id = ?1", params![goal_id, session_file])?;
         }
         EventKind::RunStarted { run_no, purpose, start_pin } => {
@@ -404,6 +404,21 @@ impl Store {
     }
 
     /// The most recent event of a kind, used e.g. to find the last failure.
+    /// The contract version of the last goal brief Tower sent the goal's agent (`Injected::brief`, ADR-243).
+    pub fn last_brief(&self, goal_id: &str) -> Result<Option<u32>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.brief') FROM events INDEXED BY events_goal_kind
+                 WHERE goal_id = ?1 AND kind = 'injected' AND json_extract(payload, '$.brief') IS NOT NULL
+                 ORDER BY seq DESC LIMIT 1",
+                [goal_id],
+                |r| r.get::<_, u32>(0),
+            )
+            .optional()?)
+    }
+
     pub fn last_event(&self, goal_id: &str, kind: &str) -> Result<Option<TraceEntry>> {
         use rusqlite::OptionalExtension;
         Ok(self
@@ -441,6 +456,20 @@ mod tests {
         })
         .unwrap()
         .id
+    }
+
+    /// ADR-243: the last brief is the newest prompt that carried one, whatever was injected after it.
+    #[test]
+    fn the_last_brief_is_the_newest_injected_brief() {
+        let (mut s, _) = store();
+        let id = goal(&mut s);
+        assert_eq!(s.last_brief(&id).unwrap(), None);
+        let injected = |text: &str, brief| EventKind::Injected { channel: "prompt".into(), text: text.into(), brief };
+        s.append(&id, injected("# Goal v1", Some(1))).unwrap();
+        s.append(&id, injected("# Goal v2", Some(2))).unwrap();
+        s.append(&id, injected("rework", None)).unwrap();
+        s.append(&id, EventKind::Injected { channel: "steer".into(), text: "faster".into(), brief: None }).unwrap();
+        assert_eq!(s.last_brief(&id).unwrap(), Some(2));
     }
 
     /// Iteration 24: an event with no row of its own reaches the desk with its words, read back or just appended, in

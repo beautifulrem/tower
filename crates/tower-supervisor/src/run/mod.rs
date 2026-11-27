@@ -217,28 +217,12 @@ async fn schedule_inner(inner: &Arc<Inner>) {
                 continue;
             }
         }
-        let goal_dir = inner.paths.goal_dir(&g.id);
-        let prompt_atts: Vec<prompts::PromptAttachment> = g
-            .contract
-            .attachments
-            .iter()
-            .map(|a| prompts::PromptAttachment {
-                path: a.path.clone(),
-                mime_type: a.mime.clone(),
-                label: Some(a.name.clone()),
-            })
-            .collect();
-        let (purpose, message, images) = if g.run_no == 0 {
-            let msg = prompts::initial_with_attachments(&g.title, &agent_contract(inner, &g), &prompt_atts);
-            let att_dir = goal_dir.join("attachments");
-            let imgs = prompts::load_image_attachments(&prompt_atts, &[&att_dir, &goal_dir]);
-            ("initial", msg, imgs)
+        // The goal brief (and the contract's images) go before this message
+        // whenever the run's session does not know the contract (`launch`).
+        let (purpose, message) = if g.run_no == 0 {
+            ("initial", prompts::first_run(&[]))
         } else {
-            (
-                "resume",
-                prompts::resume("waiting for a free slot", &human_notes_since_last_run(inner, &g.id), &[]),
-                Vec::new(),
-            )
+            ("resume", prompts::resume("waiting for a free slot", &human_notes_since_last_run(inner, &g.id), &[]))
         };
         // Re-read: the goal may have been paused or abandoned since the list
         // was taken, and the scheduler must never start what a human stopped.
@@ -250,7 +234,7 @@ async fn schedule_inner(inner: &Arc<Inner>) {
         let inner = inner.clone();
         tokio::spawn(async move {
             let id = g.id;
-            let r = start_scheduled(&inner, &id, purpose, message, images, starting).await;
+            let r = start_scheduled(&inner, &id, purpose, message, starting).await;
             if let Err(e) = &r {
                 tracing::warn!(goal = %id, error = %e, "could not start run");
             }
@@ -327,10 +311,9 @@ fn start_scheduled<'a>(
     goal_id: &'a str,
     purpose: &'a str,
     message: String,
-    images: Vec<ImageAttachment>,
     starting: Starting,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    Box::pin(start_run_inner(inner, goal_id, purpose, message, images, true, starting))
+    Box::pin(start_run_inner(inner, goal_id, purpose, message, Vec::new(), true, starting))
 }
 
 /// `only_if_ready`: the scheduler's starts, which must not start a goal that
@@ -404,13 +387,14 @@ async fn start_run_inner(
         return Err(e);
     }
 
-    let cfg = match engine_config(inner, &goal, &ws) {
+    let cfg = match engine_config(inner, &goal, &ws, &engine_id) {
         Ok(c) => c,
         Err(e) => {
             fail_to_start(inner, goal_id, &e.to_string())?;
             return Err(e);
         }
     };
+    let session = session::Session { engine: engine_id, resume: cfg.resume_session.clone() };
     let (engine, rx) = match Engine::spawn(&cfg) {
         Ok(x) => x,
         Err(e) => {
@@ -464,7 +448,7 @@ async fn start_run_inner(
         inner.append(goal_id, EventKind::tower_note(text))?;
         return Ok(());
     }
-    launch(inner, &goal, &run, rx, message, &images).await
+    launch(inner, &goal, &run, rx, message, images, session).await
 }
 
 /// A run that has begun: its engine gets its readers and its first message.
@@ -474,7 +458,8 @@ async fn launch(
     run: &Arc<Run>,
     rx: tokio::sync::mpsc::UnboundedReceiver<tower_pi::EngineOutput>,
     message: String,
-    images: &[ImageAttachment],
+    images: Vec<ImageAttachment>,
+    session: session::Session,
 ) -> Result<()> {
     let (goal_id, lang) = (goal.id.as_str(), inner.lang());
     // A pause or abandon from here on finds the run and stops it, marking it
@@ -494,16 +479,16 @@ async fn launch(
         drop(flags);
     }
 
-    if let Ok(state) = run.engine.state().await
-        && let Some(file) = state.get("sessionFile").and_then(Value::as_str)
-        && goal.session_file.as_deref() != Some(file)
-    {
-        inner.append(goal_id, EventKind::SessionAttached { session_file: file.into() })?;
-    }
+    // Which session the engine runs: the one it was asked to resume, or a new
+    // one (it could not load that one, or was asked for none).
+    let state = run.engine.state().await.ok();
+    let reported = state.as_ref().and_then(|s| s.get("sessionFile")).and_then(Value::as_str);
+    let resumed = session::attach(inner, goal, &session, reported)?;
     if run.flags().stopping.is_some() {
         return Ok(());
     }
-    inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone() })?;
+    let (message, images, brief) = session::opening(inner, goal, resumed, message, images);
+    inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone(), brief })?;
     // The run thinks from the moment its message goes. Written before it is sent: written after, it landed over a call
     // the engine had already started (iteration 20, one flow run in ten). Under the mode's lock, like every write of
     // the mode once the engine runs, and not over a stop recorded first, nor over a question an extension opened while
@@ -515,7 +500,7 @@ async fn launch(
             inner.set_mode(goal_id, Mode::Thinking)?;
         }
     }
-    if let Err(e) = run.engine.prompt_with_images(&message, images).await {
+    if let Err(e) = run.engine.prompt_with_images(&message, &images).await {
         if run.flags().stopping.is_some() {
             // Stopped while the message was on its way: whoever stopped it
             // has recorded why.
@@ -660,6 +645,7 @@ fn fail_to_start(inner: &Arc<Inner>, goal_id: &str, detail: &str) -> Result<()> 
 mod asks;
 mod config;
 mod events;
+mod session;
 mod slots;
 pub(crate) use asks::{between, settle_held, settle_mode};
 use asks::{on_ui_request, report_mode};
@@ -830,7 +816,10 @@ done"#;
         let workspace = repo.display().to_string();
         inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base }).unwrap();
         let goal = inner.store(|s| s.goal(&id)).unwrap();
-        let (engine, rx) = Engine::spawn(&engine_config(inner, &goal, &repo).unwrap()).unwrap();
+        let engine_id = inner.engine_of(&goal);
+        let cfg = engine_config(inner, &goal, &repo, &engine_id).unwrap();
+        let session = session::Session { engine: engine_id, resume: cfg.resume_session.clone() };
+        let (engine, rx) = Engine::spawn(&cfg).unwrap();
         let run = Arc::new(Run {
             goal_id: id.clone(),
             run_no: 1,
@@ -843,7 +832,7 @@ done"#;
         });
         assert!(begin(inner, &run, LifecycleState::Ready, "initial", None).unwrap());
         pause(inner, &id, PauseReason::Human, "").await.unwrap();
-        launch(inner, &goal, &run, rx, "go".into(), &[]).await.unwrap();
+        launch(inner, &goal, &run, rx, "go".into(), Vec::new(), session).await.unwrap();
 
         let rec = inner.store(|s| s.goal(&id)).unwrap();
         assert_eq!((rec.state, rec.mode), (LifecycleState::Paused, Mode::Idle));

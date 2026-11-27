@@ -1,0 +1,100 @@
+//! What a run's engine session already knows, and the goal brief for what it
+//! does not (ADR-243). A session handle belongs to the engine that wrote it;
+//! a run's first message carries the brief whenever its session is new or
+//! was briefed on another version of the contract. The goal, not the
+//! engine's transcript, is what the agent works from.
+
+use tower_core::Contract;
+use tower_core::i18n::pause_label;
+use tower_store::GoalRecord;
+
+use super::*;
+
+/// The engine a run starts and the session file it was asked to resume.
+#[derive(Debug, Clone)]
+pub(super) struct Session {
+    pub engine: String,
+    pub resume: Option<PathBuf>,
+}
+
+/// The session file `engine` may resume: the goal's latest, when that engine
+/// wrote it and it is still there. A handle recorded before engines were
+/// (no engine) is resumed by none: that run starts a new session, briefed.
+pub(super) fn resumable(inner: &Inner, goal: &GoalRecord, engine: &str) -> Option<PathBuf> {
+    let file = goal.session_file.as_deref()?;
+    (session_engine(inner, &goal.id).as_deref() == Some(engine)).then(|| PathBuf::from(file)).filter(|p| p.exists())
+}
+
+/// The engine of the goal's latest session handle, when it was recorded.
+fn session_engine(inner: &Inner, goal: &str) -> Option<String> {
+    match inner.store(|s| s.last_event(goal, "session_attached")).ok()??.event {
+        EventKind::SessionAttached { engine, .. } => engine,
+        _ => None,
+    }
+}
+
+/// Records the session the engine reports when it is not the goal's latest
+/// handle, or that handle is not this engine's. Returns whether the engine
+/// resumed the session it was asked to: it reports the same file.
+pub(super) fn attach(inner: &Inner, goal: &GoalRecord, session: &Session, reported: Option<&str>) -> Result<bool> {
+    if let Some(file) = reported
+        && (goal.session_file.as_deref() != Some(file)
+            || session_engine(inner, &goal.id).as_deref() != Some(session.engine.as_str()))
+    {
+        let engine = Some(session.engine.clone());
+        inner.append(&goal.id, EventKind::SessionAttached { session_file: file.into(), engine })?;
+    }
+    Ok(session.resume.as_deref().is_some_and(|r| reported.is_some_and(|f| Path::new(f) == r)))
+}
+
+/// A run's first message: `message`, after the goal brief when the session
+/// does not know the current contract (the first run, a new session, a
+/// contract amended since the last brief). Returns the text, the images to
+/// send with it and the contract version it briefs, if it does.
+pub(super) fn opening(
+    inner: &Inner,
+    goal: &GoalRecord,
+    resumed: bool,
+    message: String,
+    images: Vec<ImageAttachment>,
+) -> (String, Vec<ImageAttachment>, Option<u32>) {
+    let visible = agent_contract(inner, goal);
+    let briefed = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
+    if goal.run_no > 0 && resumed && briefed == Some(visible.version) {
+        return (message, images, None);
+    }
+    let facts = facts(inner, goal, &visible, briefed);
+    let text = prompts::with_brief(&prompts::brief(&goal.title, &visible, &facts), &message);
+    // A new session gets the contract's images too; a resumed one has them.
+    let mut all = if resumed { Vec::new() } else { contract_images(inner, goal, &visible) };
+    all.extend(images);
+    (text, all, Some(visible.version))
+}
+
+/// What Tower recorded about the goal, for its brief: results of Tower's
+/// verification on the current snapshot, for the criteria the agent may see,
+/// and the pause the goal is leaving. Nothing the agent said.
+fn facts(inner: &Inner, goal: &GoalRecord, visible: &Contract, briefed: Option<u32>) -> prompts::BriefFacts {
+    let mut facts = prompts::BriefFacts {
+        amended_from: briefed.filter(|v| *v != visible.version),
+        last_stop: goal
+            .pause_reason
+            .filter(|_| goal.state == LifecycleState::Paused)
+            .map(|r| pause_label(r, tower_core::Lang::En).to_string()),
+        ..Default::default()
+    };
+    let criteria = inner.read_store(|s| s.detail(&goal.id)).map(|d| d.criteria).unwrap_or_default();
+    for c in &visible.criteria {
+        let result = criteria.iter().find(|v| v.criterion.id == c.id).and_then(|v| v.verified.as_ref());
+        let Some(r) = result.filter(|r| !r.stale && goal.pin.as_deref() == Some(r.pin.as_str())) else { continue };
+        if r.passed { &mut facts.passed } else { &mut facts.failed }.push(c.id.clone());
+    }
+    facts
+}
+
+/// The contract's images, loaded only from the goal's own folders.
+fn contract_images(inner: &Inner, goal: &GoalRecord, c: &Contract) -> Vec<ImageAttachment> {
+    let goal_dir = inner.paths.goal_dir(&goal.id);
+    let att_dir = goal_dir.join("attachments");
+    prompts::load_image_attachments(&prompts::contract_attachments(c), &[&att_dir, &goal_dir])
+}

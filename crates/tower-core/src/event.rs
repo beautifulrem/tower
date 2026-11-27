@@ -81,6 +81,12 @@ pub enum EventKind {
     },
     SessionAttached {
         session_file: String,
+        /// The engine whose session this is: only that engine resumes it
+        /// (ADR-243). Absent in events written before it was recorded; no
+        /// engine resumes such a session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<String>,
     },
     /// The satellite and scratch directories were deleted to free disk space.
     WorkspaceRemoved,
@@ -111,6 +117,11 @@ pub enum EventKind {
     Injected {
         channel: String,
         text: String,
+        /// The text carries the goal brief built from this contract version
+        /// (ADR-243): the agent's session has been told this contract.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        brief: Option<u32>,
     },
     ToolStarted {
         call_id: String,
@@ -530,6 +541,28 @@ mod tests {
             serde_json::to_value(plain).unwrap(),
             serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})
         );
+    }
+
+    /// ADR-243: a session's engine and a brief's contract version are optional both ways, as the end pin is: a
+    /// session an older Tower attached has no engine (no engine resumes it), and a prompt without a brief reads the
+    /// same in an older Tower.
+    #[test]
+    fn a_sessions_engine_and_a_briefs_version_are_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "session_attached", "session_file": "s.jsonl"})).unwrap();
+        assert_eq!(older, EventKind::SessionAttached { session_file: "s.jsonl".into(), engine: None });
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "injected", "channel": "steer", "text": "x"})).unwrap();
+        assert_eq!(older, EventKind::Injected { channel: "steer".into(), text: "x".into(), brief: None });
+        let plain = EventKind::Injected { channel: "steer".into(), text: "x".into(), brief: None };
+        assert_eq!(
+            serde_json::to_value(plain).unwrap(),
+            serde_json::json!({"kind": "injected", "channel": "steer", "text": "x"})
+        );
+        let briefed = EventKind::Injected { channel: "prompt".into(), text: "# Goal".into(), brief: Some(3) };
+        assert_eq!(serde_json::to_value(&briefed).unwrap()["brief"], 3);
+        let attached = EventKind::SessionAttached { session_file: "a.json".into(), engine: Some("claude-code".into()) };
+        assert_eq!(serde_json::to_value(&attached).unwrap()["engine"], "claude-code");
     }
 
     #[test]

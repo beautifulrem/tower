@@ -15,9 +15,14 @@ pub(crate) fn agent_contract(inner: &Inner, goal: &tower_store::GoalRecord) -> t
     c
 }
 
-pub(super) fn engine_config(inner: &Inner, goal: &tower_store::GoalRecord, ws: &Path) -> Result<EngineConfig> {
-    let engine_id = inner.engine_of(goal);
-    let program = if crate::acp_adapter::is_acp(&engine_id)
+/// `engine_id`: the engine this run starts (`Inner::engine_of`).
+pub(super) fn engine_config(
+    inner: &Inner,
+    goal: &tower_store::GoalRecord,
+    ws: &Path,
+    engine_id: &str,
+) -> Result<EngineConfig> {
+    let program = if crate::acp_adapter::is_acp(engine_id)
         && !Path::new(&goal.project_root).starts_with(real(&inner.paths.demo_projects()))
     {
         let bridge = inner.paths.extension_dir().join("acp.ts");
@@ -48,9 +53,9 @@ pub(super) fn engine_config(inner: &Inner, goal: &tower_store::GoalRecord, ws: &
     let ws_real = real(ws);
     let tmp_real = real(&tmp);
     let attachments_real = real(&attachments_dir);
-    let trust = crate::acp_adapter::trust_level(&engine_id);
+    let trust = crate::acp_adapter::trust_level(engine_id);
     let acp_agent =
-        crate::acp_adapter::resolve_acp_command(inner, &engine_id).unwrap_or_else(|| inner.claude_acp_command());
+        crate::acp_adapter::resolve_acp_command(inner, engine_id).unwrap_or_else(|| inner.claude_acp_command());
     let mut env = inner.env.pairs();
     env.extend([
         ("TOWER_GOAL_ID".to_string(), goal.id.clone()),
@@ -63,7 +68,7 @@ pub(super) fn engine_config(inner: &Inner, goal: &tower_store::GoalRecord, ws: &
         // Whether the agent's shell keeps proxy variables (off: stripped).
         ("TOWER_NETWORK".into(), if goal.contract.network { "1" } else { "0" }.into()),
         // Generic ACP engine selection & Trust Gate tier (ignored by Pi).
-        ("TOWER_ENGINE".into(), engine_id),
+        ("TOWER_ENGINE".into(), engine_id.to_string()),
         ("TOWER_ENGINE_TRUST".into(), trust.as_str().into()),
         ("TOWER_ACP_AGENT".into(), acp_agent),
         ("PI_OFFLINE".into(), "1".into()),
@@ -109,7 +114,9 @@ pub(super) fn engine_config(inner: &Inner, goal: &tower_store::GoalRecord, ws: &
         program,
         cwd: ws.to_path_buf(),
         session_dir: inner.paths.sessions(&goal.id),
-        resume_session: goal.session_file.as_ref().map(PathBuf::from).filter(|p| p.exists()),
+        // Only the engine that wrote a session resumes it (ADR-243): Pi's
+        // transcript is not the ACP bridge's to load or write, nor the reverse.
+        resume_session: super::session::resumable(inner, goal, engine_id),
         extensions: inner.extensions(&settings),
         load_user_extensions: settings.load_user_extensions,
         model,

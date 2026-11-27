@@ -103,3 +103,4 @@
 | F-081 | DOC-06 | 低 | 路径已证，复核确认 | `tools/security-tests.mjs:33` | SECURITY.md 表里的测试在环境缺失时静默通过；门禁只检查名字与 #[ignore] | DEFERRED | DEFERRED |
 | F-082 | DOC-09, R1-pin-drift | 低 | 路径已证，未复核（低/信息级） | `.github/workflows/ci.yml:57` | Pi 版本漂移：docs/00 写 1.2.0，CI 固定 1.4.0，README 与 Homebrew 安装最新版 | 文档修正随 WP 收尾 | PENDING |
 | F-083 | DOC-10, DOC-11, DOC-12, DOC-13, DOC-14, DOC-15, DOC-16 | 低 | 路径已证，未复核（低/信息级） | `SECURITY.md:50` | 文档与代码的其他不一致、死代码、引擎注册表 Rust/TS 重复、手机决策门是黑名单、headless 示例自动允许审批、发布流水线细节、ship 的已记录绕过 | DEFERRED | DEFERRED |
+| F-084 | CRIT-perf-scale | 中 | 未检查（完整性评审） | `crates/tower-store/src/lib.rs:83` | 后端性能与规模未经审计：WAL 从不 checkpoint，`touched()` 每 15 s 对所有未合并 Goal 做 git diff，大 diff 与长评审没有测量 | DEFERRED：先补测量，再判断是否有瓶颈 | DEFERRED |

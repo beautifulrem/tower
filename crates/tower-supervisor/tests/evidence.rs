@@ -1072,6 +1072,38 @@ async fn a_new_binary_in_the_place_of_the_tested_one_is_held() {
     assert!(hit.detail.contains("calc/Cargo.toml: bin"), "{}", hit.detail);
 }
 
+/// F-020, review round 2b: in a workspace whose root is a package, cargo
+/// tests only the root once `default-members` is gone. Deleting the line
+/// leaves the member's failing test unrun; no line rule names it, so the
+/// TOML reading has to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_packages_default_members_removed_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let root = format!("{CALC_TOML}\n[workspace]\nmembers = [\"crates/a\"]\ndefault-members = [\".\", \"crates/a\"]\n");
+    let edited = root.replace("default-members = [\".\", \"crates/a\"]\n", "");
+    let member = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let member_rs = "pub fn double(n: i64) -> i64 {\n    n\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn doubles() {\n        assert_eq!(super::double(2), 4);\n    }\n}\n";
+    let h = harness_with_edits_env(
+        &[
+            ("Cargo.toml", &root),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("crates/a/Cargo.toml", member),
+            ("crates/a/src/lib.rs", member_rs),
+        ],
+        &[("Cargo.toml", &edited)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("Cargo.toml: workspace.default-members"), "{}", hit.detail);
+}
+
 const CHECK_SH: &str = "grep -q 'a + b' src/add.js || { echo 'add is wrong'; exit 1; }\necho ok\n";
 
 /// F-021: a failing check piped to `tail` used to pass, on the base and on

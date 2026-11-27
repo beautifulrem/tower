@@ -18,6 +18,7 @@
 - `39ad994` fix: the agent's listener on the other loopback family no longer opens your port（F-008）
 - `88eb8ae` fix: instruction files renamed into the workspace stop the goal（F-009）
 - `6eb7be9` refactor: keep the F-008 owner split beside the jail that uses it（无行为变化：把 `split_by_owner` 从 `sandbox/ports.rs` 挪进 `jail.rs`，让 F-008 的修法不再碰 F-007 也改的 `sandbox/mod.rs`）
+- `bd3b0f8` fix: an instruction-file record, once written, is always the reference（F-009 加固：已有记录时不再因 `run_no == 0` 只记录不比较；目前 `run_no` 在引擎启动前已是 1，所以原来也没有漏，但不再依赖这一点）
 
 ## 复核方法（独立检查者）
 
@@ -37,7 +38,7 @@ cargo test -p tower-supervisor --test isolation -- the_other_loopback_family a_p
 git checkout HEAD -- "${F[@]}" crates/tower-supervisor/src/instructions.rs
 ```
 
-我按这几条在最终的树上跑过一遍（下面各节的红输出就是这一遍的），测试在基线源码上都能编译、都失败；两个“正常工具仍可用”的测试在基线上通过，本来就该如此。每条发现也可以只还原它自己那一列的文件单独复核，结果相同。
+我按这几条在 `6eb7be9` 的树上跑过一遍（下面各节的红输出就是这一遍的），测试在基线源码上都能编译、都失败；两个“正常工具仍可用”的测试在基线上通过，本来就该如此。在最终的树（`bd3b0f8`）上又逐条只还原各自那一列的文件分别跑过：F-007 + 纵深防御（`sandbox/mod.rs`、`seatbelt_base.sbpl`）2 failed / 2 passed，F-008（`jail.rs`、`ports_pool.rs`）3 failed，F-009（`run/mod.rs`、`verify/mod.rs`、`lib.rs`、`tower-core/src/i18n.rs`）2 failed，都能编译。
 
 ## F-007：别的终端
 
@@ -146,26 +147,28 @@ test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 10 filtered out;
 
 - 名字规则 `is_instruction` 与配置禁写的名字一致（大小写不敏感）：任一路径段是 `.pi` 或 `.agents`，或最后一段是 `agents*.md` / `claude*.md`。
 - **取 pin 时**（`verify/mod.rs` 只加一行 `hits.extend(crate::instructions::at_pin(&files, lang));`）：base→pin 的差异里，新增、改动、删除或改名（看 `path` 与 `old_path`）的指令文件产生高严重度哨兵 `instruction_files_changed`，详情逐行列出路径。高哨兵让 Goal 暂停为 `SentinelHigh`，不会自己进评审。
-- **每次运行开始、引擎启动前**（`run/mod.rs` 在安装 ACP 适配器之前加一处 `stop_before_run` 调用，连注释 4 行）：遍历工作区（含被 ignore 的文件，跳过 `.git`，跟随指向工作区外目录的链接，最多看 10 000 项，超出就记录链接本身）求每个指令文件内容的 sha256（链接记目标），与上次看到的记录（`goals/<id>/instruction-files.json`，Agent 不可写的 Goal 目录，原子写入）比较。第一次运行开始只记录：那时 Agent 还没跑过，工作区里只有你的基线、本地文件和 setup 的产物。之后有任何新增、改动、删除，就以“启动失败”暂停（`PrepareFailed`，选项“重试/放弃”），卡片正文是哨兵标题加路径。记录随即更新，所以你点重试就继续，重试是你的决定。没有记录的旧 Goal（`run_no > 0`）以基线中的同名文件为参照。
+- **每次运行开始、引擎启动前**（`run/mod.rs` 在安装 ACP 适配器之前加一处 `stop_before_run` 调用，连注释 4 行）：遍历工作区（含被 ignore 的文件，跳过 `.git`，跟随指向工作区外目录的链接，最多看 10 000 项，超出就记录链接本身）求每个指令文件内容的 sha256（链接记目标），与上次看到的记录（`goals/<id>/instruction-files.json`，Agent 不可写的 Goal 目录，原子写入）比较。已有记录时总以记录为参照；还没有记录时，第一次运行开始只记录：那时 Agent 还没跑过，工作区里只有你的基线、本地文件和 setup 的产物。之后有任何新增、改动、删除，就以“启动失败”暂停（`PrepareFailed`，选项“重试/放弃”），卡片正文是哨兵标题加路径。记录随即更新，所以你点重试就继续，重试是你的决定。没有记录的旧 Goal（`run_no > 0`）以基线中的同名文件为参照。
 - 为什么运行开始的暂停不用 `SentinelHigh`：那个暂停的“我已检查，进入评审”会把上一个已验证快照送去评审，而这次没开始的运行什么也没验证。用启动失败的暂停，不降低验证保证。
 - 新增的后端字符串只有一对哨兵标题（`tower-core/src/i18n.rs` 的 `sentinel_title`，中英各一）；前端没有改动，没有新的 UI 字符串。
 
 **绿**：两个流程测试与单元测试 `instructions::tests::instruction_names_follow_the_profiles_rules`、`instructions::tests::every_change_since_the_last_look_is_named` 通过；flow 全套 50/50、evidence 12/12、demo 1/1 在改用 `PrepareFailed` 之后重跑通过（没有误暂停）。另外手动核对过：在沙箱里 `npm install` 一个带 `CLAUDE.md` 的包时，npm 是直接解包而不是改名，`CLAUDE.md` 被内核拒写（npm 跳过该文件），不会误报暂停。
 
-## 跑过的测试（最终树，`6eb7be9`，`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`）
+## 跑过的测试（`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`；除注明外在 `6eb7be9` 上，`bd3b0f8` 只改了 `instructions.rs` 的一个 match 分支顺序，之后重跑了 isolation、flow 与 `instructions::` 单元测试）
 
 | 命令 | 结果 |
 |---|---|
 | `cargo test -p tower-supervisor --lib` | 167 passed（含 `sandbox::tests::boundary::*` 4 个、`jail::tests::*`、`instructions::tests::*`、`ports_pool::tests::*`） |
-| `cargo test -p tower-supervisor --test isolation` | 15 passed |
-| `cargo test -p tower-supervisor --test flow` | 50 passed |
+| `cargo test -p tower-supervisor --test isolation` | 15 passed（`6eb7be9` 与 `bd3b0f8` 各一次） |
+| `cargo test -p tower-supervisor --test flow` | 50 passed（`6eb7be9` 与 `bd3b0f8` 各一次） |
+| `cargo test -p tower-supervisor --lib instructions::`（`bd3b0f8`） | 2 passed |
 | `cargo test -p tower-supervisor --test evidence --test demo` | 12 + 1 passed |
 | `cargo test -p tower-core` | 137 + 4 passed |
-| 上面“复核方法”的红跑（基线源码） | lib：2 failed / 2 passed（预期）；isolation：5 failed（预期） |
+| 上面“复核方法”的红跑（基线源码，全部一起还原） | lib：2 failed / 2 passed（预期）；isolation：5 failed（预期） |
+| 逐条只还原各自源码的红跑（`bd3b0f8`） | F-007+纵深防御 2 failed / 2 passed；F-008 3 failed；F-009 2 failed（都预期） |
 | `cargo fmt --all --check` | 通过 |
 | `cargo clippy -p tower-supervisor --all-targets -- -D warnings`，`-p tower-core` 同 | 无告警 |
 | `tools/line-limit.sh` | 通过（`run/mod.rs` 非测试行 796/800；`jail.rs` 连测试共 336 行） |
-| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them（fmt、两个 clippy、line-limit 与它在 `bd3b0f8` 上一起重跑，均通过） |
 | 同脚本对加了下面四行的 SECURITY.md 副本（临时目录里，未改仓库文件） | all 129 tests SECURITY.md names exist and CI runs them |
 
 `src/gen` 无变化（没有改 UI 可见的 Rust 类型），前端、扩展、数据库迁移都没有改动。

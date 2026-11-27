@@ -1,5 +1,13 @@
-//! git in directories the agent can write: its workspace, and a
+//! git in directories the agent can write (`ADR-241`): its workspace, and a
 //! verification checkout its criteria ran in.
+//!
+//! Tower's git runs outside the sandbox, so nothing there may choose what it
+//! runs or what it shows. It sees configuration as the agent's own git does
+//! in its sandbox (no global or system file, so none of your filters, LFS,
+//! excludes or attributes), never looks inside a nested repository, never
+//! follows a replace ref (`Git::command`), and reads the evidence (a pin's
+//! stats and diff) with no attributes from anywhere the agent can write.
+//! Snapshots use an index of their own in a temporary directory of Tower's.
 
 use std::path::Path;
 use std::process::Command;
@@ -8,21 +16,42 @@ use tower_core::view::{DiffFile, DiffStat};
 
 use crate::{AGENT_EMAIL, AGENT_NAME, Git, GitError, PLAIN_A, PLAIN_B, Result, SNAPSHOT_DATE, Snapshot};
 
+/// How the agent's git sees configuration in its sandbox (`caches::env` in
+/// the supervisor), plus what git would otherwise read from your home
+/// directory without any configuration naming it (`~/.config/git/ignore`
+/// and `attributes`), plus never a look inside a nested repository (git
+/// runs `status` there, under that repository's own configuration).
+const ISOLATED: &[&str] = &[
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "diff.ignoreSubmodules=all",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "status.submoduleSummary=false",
+];
+
 impl Git {
-    /// git in a directory the agent can write: its workspace, or a
-    /// verification checkout its criteria ran in. Tower's git runs outside
-    /// the sandbox, so nothing there may choose what it runs: `.git` must be
-    /// the repository itself (not a `gitdir:` file or a link to one the agent
-    /// made), no hooks run, and only the user's global configuration and the
-    /// repository's own (which the sandbox keeps read-only) apply.
+    /// git with the agent's view of configuration ([`ISOLATED`]).
+    pub(crate) fn isolated(&self, cwd: &Path) -> Command {
+        let mut c = self.command(cwd);
+        c.args(ISOLATED);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ATTR_NOSYSTEM", "1");
+        c
+    }
+
+    /// git in a directory the agent can write. `.git` must be the
+    /// repository itself (not a `gitdir:` file or a link to one the agent
+    /// made), no hooks run, and only the repository's own configuration
+    /// (which the sandbox keeps read-only) applies.
     pub(crate) fn satellite(&self, dir: &Path) -> Result<Command> {
-        let git = dir.join(".git");
-        if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
-            return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
-        }
-        crate::refuse_redirect(dir)?;
-        let mut c = self.command(dir);
-        c.args(["-c", "core.hooksPath=/dev/null"]).env("GIT_CONFIG_NOSYSTEM", "1");
+        is_repository_dir(dir)?;
+        let mut c = self.isolated(dir);
         // This repository and no other: were `.git` broken (its HEAD
         // deleted), git would otherwise search the directories above.
         c.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
@@ -143,13 +172,14 @@ impl Git {
 
     /// Whether the workspace has uncommitted or untracked changes.
     pub fn has_changes(&self, ws: &Path) -> Result<bool> {
-        Ok(!self.ws_run(ws, &["status", "--porcelain"])?.trim().is_empty())
+        Ok(!self.ws_run(ws, &["status", "--porcelain", "--ignore-submodules=all"])?.trim().is_empty())
     }
 
     /// Files the working tree of `workspace` changes relative to `base`,
     /// including new untracked files. Cheap enough to poll.
     pub fn touched(&self, workspace: &Path, base: &str) -> Result<Vec<String>> {
-        let tracked = self.ws_run(workspace, &["diff", "--name-only", "-z", "--no-renames", base])?;
+        let tracked =
+            self.ws_run(workspace, &["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", base])?;
         let untracked = self.ws_run(workspace, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut files: Vec<String> =
             tracked.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(String::from).collect();
@@ -223,4 +253,13 @@ impl Git {
         let apply = ["apply", "-R", "--whitespace=nowarn", "-"];
         Self::exec_input(self.satellite(ws)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
     }
+}
+
+/// `dir/.git` is a directory, and not one that redirects git elsewhere.
+fn is_repository_dir(dir: &Path) -> Result<()> {
+    let git = dir.join(".git");
+    if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
+    }
+    crate::refuse_redirect(dir)
 }

@@ -50,6 +50,27 @@ pub struct GoalRecord {
     pub run_started_at: Option<Millis>,
 }
 
+impl GoalRecord {
+    /// Whether evidence recorded under contract `version` (a result's, a verification's) is of the contract as it
+    /// is now (ADR-242). Evidence an older Tower recorded has none: it stands as recorded only for a goal that Tower
+    /// accepted, and for no contract otherwise.
+    pub(crate) fn of_this_contract(&self, version: Option<u32>) -> bool {
+        match version {
+            Some(v) => v == self.contract.version,
+            None => self.accepted_before_versions(),
+        }
+    }
+
+    /// Accepted by a Tower that kept no contract versions: its seal is written, and the history is shown as it was
+    /// accepted. Only while it stays accepted (or integrated): sent back, it is verified again like any other. A goal
+    /// accepted since has a verified version (accept requires one), and an amendment clears both.
+    fn accepted_before_versions(&self) -> bool {
+        matches!(self.state, LifecycleState::Accepted | LifecycleState::Integrated)
+            && self.verified_pin.is_some()
+            && self.verified_version.is_none()
+    }
+}
+
 pub(crate) fn parse_state(s: &str) -> rusqlite::Result<LifecycleState> {
     LifecycleState::parse(s).ok_or_else(|| bad_value("state", s))
 }
@@ -243,7 +264,13 @@ impl Store {
         let mut out = std::collections::HashSet::new();
         for row in rows {
             let (c, checked, pin, version) = row?;
-            if checked && pin.is_some() && pin == rec.pin && version == Some(rec.contract.version) {
+            let judged = match (pin, version) {
+                (Some(pin), Some(_)) => rec.pin.as_deref() == Some(pin.as_str()) && rec.of_this_contract(version),
+                // Made before checks kept their snapshot and version.
+                (None, None) => rec.of_this_contract(None),
+                _ => false,
+            };
+            if checked && judged {
                 out.insert(c);
             }
         }
@@ -297,7 +324,7 @@ impl Store {
             let ((c, version, superseded), mut v) = row?;
             // Of another snapshot, of another contract version, or of a verification after which another started
             // (ADR-242): it needs verifying again.
-            v.stale = rec.pin.as_deref() != Some(v.pin.as_str()) || version != Some(rec.contract.version) || superseded;
+            v.stale = rec.pin.as_deref() != Some(v.pin.as_str()) || !rec.of_this_contract(version) || superseded;
             results.insert(c, v);
         }
         // Only a baseline of the command the criterion has now counts.

@@ -650,6 +650,36 @@ mod tests {
         assert!(!d.criteria[1].human_checked);
     }
 
+    /// Migration 26, the other side: a goal an older Tower verified and accepted (its seal, `Tower-Verified`, is
+    /// written in your repository) is shown as it was accepted, not as unverified history. Nothing is backfilled;
+    /// what is read is what that Tower recorded, and only while the goal stays accepted.
+    #[test]
+    fn a_goal_accepted_before_contract_versions_keeps_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tower.db");
+        v1_database(&path);
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_to(&mut conn, 25);
+        conn.execute_batch(
+            "UPDATE goals SET state = 'accepted', pause_reason = NULL, pin = 'p1', verified_pin = 'p1'
+             WHERE id = 'G-0001';
+             INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);
+             INSERT INTO human_checks (goal_id, criterion, checked, at) VALUES ('G-0001', 'C2', 1, 3000);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let s = Store::open(&path).unwrap();
+        let summary = s.summary("G-0001").unwrap();
+        assert_eq!(summary.verified_pin.as_deref(), Some("p1"), "accepted as verified");
+        assert_eq!((summary.progress.verified, summary.progress.human_done), (1, 1));
+        let d = s.detail("G-0001").unwrap();
+        let v = d.criteria[0].verified.as_ref().expect("the result");
+        assert!(v.passed && !v.stale, "{v:?}");
+        assert!(d.criteria[1].human_checked);
+    }
+
     #[test]
     fn a_database_from_a_newer_tower_is_not_opened() {
         let dir = tempfile::tempdir().unwrap();

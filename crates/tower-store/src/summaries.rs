@@ -185,6 +185,9 @@ impl Store {
     fn build_summary(&self, row: SummaryRow, board: &Board) -> Result<GoalSummary> {
         let SummaryRow { rec, project_name, live_line, diffstat, created_at, updated_at, last_viewed_at, .. } = row;
         let progress = self.progress(&rec)?;
+        // Verified for this contract only (ADR-242): one an older Tower verified, with no version, is not, unless it
+        // accepted it.
+        let verified_for_this = rec.of_this_contract(rec.verified_version);
         let depends_on = match &board.depends_on {
             Some(deps) => deps.get(&rec.id).cloned().unwrap_or_default(),
             None => rec.contract.depends_on.clone(),
@@ -212,8 +215,7 @@ impl Store {
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,
             max_rework: rec.contract.max_rework,
-            // Verified for this contract only (ADR-242): one an older Tower verified, with no version, is not.
-            verified_pin: rec.verified_pin.filter(|_| rec.verified_version == Some(rec.contract.version)),
+            verified_pin: rec.verified_pin.filter(|_| verified_for_this),
             branch: rec.branch,
             created_at,
             updated_at,
@@ -263,8 +265,7 @@ impl Store {
             let tampered = canary.as_deref() == Some("tampered") && canary_pin.as_deref() == Some(pin.as_str());
             // Evidence of this snapshot under this contract version, from the latest verification, whose findings
             // `hits` are (ADR-242).
-            let current =
-                rec.pin.as_deref() == Some(pin.as_str()) && version == Some(rec.contract.version) && !superseded;
+            let current = rec.pin.as_deref() == Some(pin.as_str()) && rec.of_this_contract(version) && !superseded;
             if passed && (tampered || held) && current {
                 p.not_evidence = Some(true);
             }

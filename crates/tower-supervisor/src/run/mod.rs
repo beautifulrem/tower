@@ -515,9 +515,14 @@ async fn launch(
         }
     }
     let sent = run.engine.prompt_with_images(&message, &images).await;
-    if sent.is_ok() && brief.is_some() {
-        // Taken: a session that resumes this one knows the contract.
-        run.flags().briefed = brief;
+    if sent.is_ok() {
+        let mut f = run.flags();
+        // The engine may be spending from here (F-039).
+        f.ledger.begin();
+        if brief.is_some() {
+            // Taken: a session that resumes this one knows the contract.
+            f.briefed = brief;
+        }
     }
     if let Err(e) = sent {
         if run.flags().stopping.is_some() {

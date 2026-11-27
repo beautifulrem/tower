@@ -2,7 +2,7 @@
 
 use tower_core::lifecycle::Transition;
 use tower_core::view::InboxKind;
-use tower_core::{LifecycleState, PauseReason, tr};
+use tower_core::{EventKind, LifecycleState, PauseReason, tr};
 
 use crate::{Supervisor, control, run, verify};
 
@@ -24,6 +24,14 @@ impl Supervisor {
             let ran_ms = run::ran_ms_from_trace(inner, &g.id);
             if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None, ran_ms).await {
                 tracing::warn!(goal = %g.id, "could not close a run left running: {e}");
+            }
+            // Nothing read what its engine spent after the last count, and the
+            // engine is gone: that spend is unknown, not none (F-039).
+            if !g.cost_unmeasured {
+                let unknown = EventKind::CostUpdated { total_usd: g.cost_usd, unmeasured: Some(true) };
+                if let Err(e) = inner.append(&g.id, unknown) {
+                    tracing::warn!(goal = %g.id, "could not mark a cut-short run's spend unknown: {e}");
+                }
             }
             // Cards, mode and the pause in one write: a refused transition
             // leaves the goal as it was, for the next start to recover.

@@ -41,8 +41,12 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
     match e {
         PiEvent::AgentStart | PiEvent::TurnStart => {
             // A new turn is a new request: an earlier turn's provider error
-            // is no longer why the agent might stop.
-            run.flags().last_error = None;
+            // is no longer why the agent might stop. It may be spending.
+            {
+                let mut f = run.flags();
+                f.last_error = None;
+                f.ledger.begin();
+            }
             // Thinking, unless a question is open (it waits on you until answered) or a call is still at work: under
             // the mode's lock, like every write of the mode beside the engine's events (review 20, record only).
             settle_mode(inner, run)?
@@ -499,6 +503,7 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
         run.flags().nudged = true;
         inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into(), brief: None })?;
         run.engine.prompt(prompts::NUDGE).await?;
+        run.flags().ledger.begin();
         return Ok(());
     }
     let inner = inner.clone();
@@ -563,7 +568,12 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
     let detail = tr!(lang, "pi 意外退出（{how}）{tail}", "Pi exited unexpectedly ({how}){tail}");
     // What the crashed run left is its own: pinned before the pause, so a
     // resume tells the human's later edits from the agent's (F-030).
-    let r = match budget::end(inner, run, "crashed").await {
+    // A call it was making when it died was never priced (F-039).
+    let r = match budget::crashed(inner, run) {
+        Ok(()) => budget::end(inner, run, "crashed").await,
+        Err(e) => Err(e),
+    };
+    let r = match r {
         Ok(()) => inner
             .append(g, EventKind::EngineError { message: detail.clone() })
             .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
@@ -609,6 +619,8 @@ pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
         run.flags().stopping = Some(why);
     }
     let _ = tokio::time::timeout(Duration::from_secs(3), run.engine.abort()).await;
+    // What it spent up to the stop, before its input closes (F-039).
+    budget::stopped(inner, run).await;
     run.engine.shutdown(Duration::from_secs(5)).await;
     remove_run(inner, run);
     let outcome = match why {

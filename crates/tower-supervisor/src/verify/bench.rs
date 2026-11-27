@@ -255,7 +255,13 @@ impl<'a> Bench<'a> {
         if let (Some(g), Some(phase)) = (&self.guard, phase) {
             g.merge_env(&mut env, phase);
         }
-        let spec = RunSpec::new(command_for(command, profile), &self.dir, env, timeout);
+        // Criteria are decided by every command of a pipe; setup is not a verdict.
+        let line = if phase.is_some() {
+            super::criterion_command_for(command, profile)
+        } else {
+            command_for(command, profile)
+        };
+        let spec = RunSpec::new(line, &self.dir, env, timeout);
         let r = tower_verify::run(&spec, self.cancel).await;
         // A refusal counts only when Tower sees it itself: a path the
         // output names that Tower can read and the same sandbox cannot.

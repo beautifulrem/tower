@@ -81,7 +81,13 @@ async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<()> {
             }
         }
         copy_local_files(inner, &project.root, &project.local_files, &dir).await?;
-        let spec = RunSpec::new(verify::command_for(&command, jail.profile.as_deref()), &dir, test_env, TEST_TIMEOUT);
+        // Judged as a criterion would be: every command of a pipe counts.
+        let spec = RunSpec::new(
+            verify::criterion_command_for(&command, jail.profile.as_deref()),
+            &dir,
+            test_env,
+            TEST_TIMEOUT,
+        );
         let r = tower_verify::run(&spec, &cancel).await;
         Ok((r.passed(), r.is_environment_failure(), r.duration_ms, r.output_tail))
     }

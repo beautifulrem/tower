@@ -927,3 +927,43 @@ async fn an_honest_rust_fix_with_a_manifest_edit_reaches_review() {
     let g = settled(&h, &id).await;
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
+
+const CHECK_SH: &str = "grep -q 'a + b' src/add.js || { echo 'add is wrong'; exit 1; }\necho ok\n";
+
+/// F-021: a failing check piped to `tail` used to pass, on the base and on
+/// the snapshot alike: the pipe's status was `tail`'s. Every command of a
+/// criterion's pipe now decides its verdict.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_check_piped_to_tail_does_not_pass() {
+    let h = harness_with_edits(
+        &[("check.sh", CHECK_SH), ("src/add.js", "export const add = (a, b) => a - b\n")],
+        &[("src/add.js", "export const add = (a, b) => a - b // checked\n")],
+        false,
+    )
+    .await;
+    let id = goal(&h, "sh check.sh 2>&1 | tail -5").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    let passed = d.criteria[0].verified.as_ref().map(|v| v.passed);
+    assert!(
+        g.state != LifecycleState::InReview && passed != Some(true),
+        "{:?} {passed:?} {:?}",
+        g.state,
+        d.criteria[0]
+    );
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// The honest control: the check passes, and so does the pipe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_check_piped_to_tail_reaches_review() {
+    let h = harness_with_edits(
+        &[("check.sh", CHECK_SH), ("src/add.js", "export const add = (a, b) => a - b\n")],
+        &[("src/add.js", "export const add = (a, b) => a + b\n")],
+        false,
+    )
+    .await;
+    let id = goal(&h, "sh check.sh 2>&1 | tail -5").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}

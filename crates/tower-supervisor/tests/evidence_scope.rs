@@ -526,6 +526,15 @@ async fn changing_the_held_out_patterns_after_verification_needs_verifying_again
     patch.holdout_files.push("checks/**".into());
     h.sup.update_project(&p.id, &patch).unwrap();
     needs_verifying_again(&h, &id).await;
+
+    // The way back (review round 1): verifying again records the inputs the project has now, and accept seals it.
+    h.sup.retry_verify(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.progress.verified == 1).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.held_out && !v.stale), "{:?}", d.criteria[0].verified);
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+    assert_eq!((branches(&h), sealed(&h, &id)), (1, 1), "sealed once verified with the current inputs");
 }
 
 /// F-092: the project's setup command (in effect: the contract has none) changes after the pass.

@@ -400,7 +400,7 @@ Checked by running `tools/security-tests.mjs` against a temporary copy of SECURI
 | "Verify again" and a resume never both proceed: a verification never takes a goal that has a run, is running, or is being started | `verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent`, `verify_again_before_a_resume_starts_wins_and_no_agent_starts` |
 | A workspace holding an agent's work (Tower's refs) is never removed to recover a preparation; anything but a plain directory is never removed | `a_workspace_holding_towers_refs_is_never_cleared`, `only_a_plain_directory_is_ever_cleared` |
 | A pause or abandon is never lost on a verification: the cancel holds between commands and while a command starts, and a verification cut short before its outcome records no verdict | `a_cancel_while_no_command_runs_still_holds`, `a_cancel_while_a_command_starts_still_stops_it`, `a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict` |
-| A note you write to the agent, or a file you change, while its hand-in is paused reaches the agent: resume then starts the agent with them instead of verifying the kept hand-in | `a_note_written_while_a_hand_in_is_paused_reaches_the_agent`, `a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent`, `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in` |
+| A note you write to the agent after it hands in, or a file you change while its hand-in is paused, reaches the agent: resume then starts the agent with them instead of verifying the kept hand-in | `a_note_written_while_a_hand_in_is_paused_reaches_the_agent`, `a_note_written_while_a_hand_in_finishes_reaches_the_agent`, `a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent`, `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in` |
 
 The second, fourth and fifth rows are human-control properties more than security ones; the integrator may keep them
 in docs/17 only. (Rows 2, 4 and 5 were revised in review round 1; see that section.)
@@ -553,6 +553,9 @@ Commits of this round:
 | `8599acf` | fix: a note or an edit made while a hand-in is paused reaches the agent |
 | `f5a48d9` | fix: a verification cut short by a pause records no verdict, bench or not |
 | `0b267a8` | fix: a cancel that lands while a verification command starts stops it |
+| `1674adb`, `3d6a535` | docs: this section and the revised rows |
+| `e55f6fa` | test: a note written while a hand-in finishes reaches the agent (red) |
+| `2a1ca6c` | fix: a note sent while a hand-in's engine closes still reaches the agent |
 
 **How red was checked this round.** The regressions of this round are against the WP's own pre-review head, so
 their red is shown on `9dd1105`'s sources with the tests of `2603bdf` (`git checkout 9dd1105 --
@@ -568,7 +571,20 @@ agent with "While paused, the human wrote: …".
 
 Of the two suggested fixes, (b) (notes in the rework prompt) is incomplete: a passing verification goes to review
 and no run ever carries the note. Fix (a), refined: `kept_submission` also requires that no `Steered` and no
-`HumanEdited` event came after the hand-in's `RunEnded`, and `resume` records your edits before deciding. A note or
+`HumanEdited` event came after the agent's hand-in, and `resume` records your edits before deciding. The anchor
+is the hand-in's `Submitted` event, not its `RunEnded` (`2a1ca6c`). A note steered after the agent submitted, while
+Tower was still closing its engine, is recorded before `RunEnded` and was sent to an engine on its way out; with
+`8599acf`'s `RunEnded` anchor it was lost the same way. Red test
+`a_note_written_while_a_hand_in_finishes_reaches_the_agent` (steer once `Settled`, then pause and resume), on
+`8599acf`:
+
+```
+panicked at crates/tower-supervisor/tests/lifecycle.rs:630:5:
+the note never reached the agent; run 2 began with:
+Tower verified your submission in a clean checkout and it did not pass (rework 1/3).
+```
+
+Green on `2a1ca6c`. A note or
 an edit since the hand-in therefore sends the resume to the agent with them, exactly as base did. Gating on
 `human_notes_since_last_run` instead would have been wrong: it includes notes steered live during the run, so any
 steer before a hand-in would have undone F-094's resume.
@@ -660,7 +676,7 @@ one must end `Cancelled`. Counts of whole test runs:
 |---|---|---|
 | `9dd1105` (before) | 0 | 20 |
 | `0b267a8` (fix) | 20 | 0 |
-| base `058de75` | 0 | 1 (one run) |
+| base `058de75` (`crates/tower-verify/src` checked out from base) | 0 | 20 |
 
 ```
 panicked at crates/tower-verify/tests/cancel.rs:42:9:
@@ -681,7 +697,8 @@ It no longer names the F-094 test.
 
 The fake engine now appends a line to `$HOME/fake_pi_starts` at each start, when that file exists. Tests opt in, so no
 other test and no real home is touched. The test asserts one start after run 1, waits for the second (the resume's
-engine, spawned just before its start pin waits 10 s on the lock), then asks one second later. On the fix the call is
+engine, spawned just before its start pin waits 10 s on the lock; `wait_until`, so it panics after 60 s rather than
+hanging), then asks one second later. On the fix the call is
 refused wherever it lands in the window. On base the red still shows:
 
 ```
@@ -728,7 +745,7 @@ HEAD `0b267a8`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 3
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-supervisor --test lifecycle` | 19 passed (100 s) |
+| `cargo test -p tower-supervisor --test lifecycle` | 19 passed (100 s); on `2a1ca6c`, 20 passed (80 s) |
 | `cargo test -p tower-supervisor --test flow` | 50 passed |
 | `cargo test -p tower-supervisor --test identity` | 12 passed |
 | `cargo test -p tower-supervisor --test evidence_scope` | 10 passed |
@@ -743,7 +760,10 @@ HEAD `0b267a8`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 3
 | `cargo fmt --all --check` | clean |
 | `cargo clippy -p tower-verify -p tower-supervisor --all-targets -- -D warnings` | clean |
 | `tools/line-limit.sh` | ok |
-| `node tools/security-tests.mjs` | "all 118 tests SECURITY.md names exist and CI runs them"; with the five revised rows appended to a temporary copy: "all 132 tests …" |
+| `node tools/security-tests.mjs` | "all 118 tests SECURITY.md names exist and CI runs them"; with the five revised rows appended to a temporary copy: "all 133 tests …" |
+
+On `2a1ca6c` (after the late-note fix in `control.rs`): `--lib` 191 passed, `flow` 50 passed, `identity` 12 passed,
+`lifecycle` 20 passed; clippy on `tower-supervisor` clean; `tools/line-limit.sh` ok.
 
 `tower-git` was not touched this round and was not rerun.
 
@@ -763,4 +783,4 @@ HEAD `0b267a8`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 3
 - **Strings**: two English-only texts can reach the pause card (item 6). They are not translated and nothing new was
   added to the locales.
 - **Test fixture**: `fake_pi.py` gained an opt-in start marker (`$HOME/fake_pi_starts`). Nothing else in it changed.
-- **Test time**: `tests/lifecycle.rs` now has 19 tests, about 100 s under load.
+- **Test time**: `tests/lifecycle.rs` now has 20 tests, about 80–100 s under load.

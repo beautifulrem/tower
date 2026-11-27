@@ -264,14 +264,13 @@ fn human_edited(sup: &Supervisor, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// What the interface draws as verified (the green check and seal: `machineVerified` and `toneOf` in
-/// `apps/desktop/src/components/Glyph.tsx` and `lib/labels.ts`, the phone page's `remote.html`): a goal in review or
-/// past it, a machine criterion, a verified pin, and a pass that is evidence.
+/// What the interface draws as verified, in any state: `machineVerified` in `apps/desktop/src/lib/labels.ts` (a
+/// machine criterion and a verified pin), with the plain seal (`Seal` in `components/Glyph.tsx`, not its "not
+/// evidence" form) only for a pass that is evidence. The goal page and the peek drawer draw the seal from
+/// `verified_pin` whatever the state, running and paused included; the phone page (`remote.html`) draws the same
+/// verdict, only for goals ready to accept.
 fn shown_verified(g: &GoalSummary) -> bool {
-    matches!(g.state, LifecycleState::InReview | LifecycleState::Accepted | LifecycleState::Integrated)
-        && g.progress.machine > 0
-        && g.verified_pin.is_some()
-        && g.progress.not_evidence != Some(true)
+    g.progress.machine > 0 && g.verified_pin.is_some() && g.progress.not_evidence != Some(true)
 }
 
 /// The sealed commit on `branch` holds exactly the tree of `pin` (a commit of the workspace `ws`) and says it was

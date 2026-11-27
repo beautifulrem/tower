@@ -15,8 +15,10 @@ use super::*;
 pub struct Count {
     /// Its running count (none: it cannot price what it spends).
     pub usd: Option<f64>,
-    /// Whether the count may leave out a call that was cut short, when the
-    /// engine says (the ACP bridge does; Pi does not).
+    /// Whether the count may leave out a call, when the engine says (the ACP
+    /// bridge does; Pi does not). Read when the run stops: a call cut short
+    /// then that the engine did not price. At a message end it is the next
+    /// call, already sent and priced when it ends.
     pub short: Option<bool>,
 }
 
@@ -75,17 +77,15 @@ impl Ledger {
             self.measured = true;
             self.spent = self.spent.max(c - self.base.unwrap_or(0.0));
         }
-        if count.short == Some(true) {
-            self.lost = true;
-        }
         self.open = false;
         self.total()
     }
 
     /// The engine's count once it was told to stop (none: it did not answer).
-    /// A call under way then is in the count only if the engine says so (the
-    /// bridge), or, for an engine that does not say, if the count grew: an
-    /// engine prices a call when it ends, and one cut short may never be.
+    /// A call it cut short is in the count only if the engine says so (the
+    /// bridge, also for a call whose end was read before the stop), or, for
+    /// an engine that does not say, if the count grew: an engine prices a call
+    /// when it ends, and one cut short may never be.
     pub fn stopped(&mut self, count: Option<Count>) {
         let open = self.open;
         let Some(count) = count else {
@@ -95,14 +95,11 @@ impl Ledger {
         let before = self.spent;
         if count.usd.is_some() || open {
             self.observe(count);
-        } else if count.short == Some(true) {
-            self.lost = true;
         }
-        let priced = match count.short {
-            Some(short) => !short,
-            None => self.spent > before,
+        self.lost |= match count.short {
+            Some(short) => short,
+            None => open && self.spent <= before,
         };
-        self.lost |= open && !priced;
     }
 
     /// The engine died: a call under way was never priced.

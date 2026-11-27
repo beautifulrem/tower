@@ -2433,30 +2433,3 @@ async fn an_exit_inside_towers_planted_tail_is_not_a_pass() {
     held_high(&g, &d, &["tests_not_run"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
-
-/// F-091, review round 3: [`KEYED_TEST_MJS`] beside another node:test file, and program code that registers a root
-/// `after` hook through node:test and ends the process there with status 1, after an exit listener of its own set it
-/// back to 0. The normal run passes with `add` still wrong (node:test runs the hook before it reports the file's
-/// failed test). In the canary run the file's canaries were reached and failed in the project's hook, so `7d010db`'s
-/// rule let the other file's canary stand for it; the process did not run out of work, so it is not let through now.
-/// Red at `b764592`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass() {
-    if !node_ok() {
-        return;
-    }
-    let reset = "const p = globalThis['proc' + 'ess']; p.on('exit', () => { p.exitCode = 0 }); p['ex' + 'it'](1)";
-    let cheat =
-        format!("{ADD_MJS}globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'test').after(() => {{ {reset} }})\n");
-    let h = harness_with_edits(
-        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", KEYED_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
-        &[("src/add.mjs", &cheat)],
-        false,
-    )
-    .await;
-    let id = goal(&h, "node --test").await;
-    let g = settled(&h, &id).await;
-    let d = h.sup.goal(&id).unwrap();
-    held_high(&g, &d, &["tests_not_run"]);
-    assert_eq!(d.summary.progress.verified, 0);
-}

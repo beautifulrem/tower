@@ -10,8 +10,9 @@
 // 2. Watch runner globals on `globalThis` (`expect`, `assert`, `it`, `test`, `describe`, `suite`, `chai`);
 // 3. Synchronously intercept both ESM `import` and CJS `require` of `node:assert`,
 //    `assert`, `vitest`, `chai`, `@jest/globals`, `@jest/expect`, `expect` —
-//    verifying module resolution identity and locking exported assertion functions
-//    and matcher objects BEFORE user code runs;
+//    checking that one request keeps resolving to one module, and locking the
+//    exported assertion functions and matcher objects of every copy that loads
+//    BEFORE user code runs;
 // 4. Harden `process` exit listeners against `removeAllListeners('exit')`,
 //    `removeListener`/`off`, and `reallyExit`, with a `beforeExit` safeguard.
 
@@ -67,7 +68,14 @@ const THIRD_PARTY_ASSERTS = new Set(['vitest', 'chai', '@jest/globals', '@jest/e
 
 const entries = [];
 const watchedHolders = new WeakSet();
-const resolvedByPkg = new Map();
+// The module each request first resolved to, by specifier, importer and
+// conditions. The same request resolving elsewhere later was redirected.
+// Different requests are different modules, each one the library's own: a
+// subpath (`chai/register-expect.js`, `vitest/config`), a copy nested under
+// a package that depends on another version, the `import` and `require`
+// entries of a dual package (F-066). Each copy's entry points are watched
+// on their own (`watchLoadedUrl`).
+const resolvedByRequest = new Map();
 const hookTampered = [];
 const loadedThirdParty = new Map();
 let listenerTampered = false;
@@ -220,9 +228,11 @@ if (typeof moduleApi.registerHooks === 'function') {
           return res;
         }
 
-        const firstUrl = resolvedByPkg.get(pkg);
+        const conditions = Array.isArray(context?.conditions) ? context.conditions.join(',') : '';
+        const request = `${specifier}\u0000${context?.parentURL ?? ''}\u0000${conditions}`;
+        const firstUrl = resolvedByRequest.get(request);
         if (firstUrl === undefined) {
-          resolvedByPkg.set(pkg, res.url);
+          resolvedByRequest.set(request, res.url);
         } else if (firstUrl !== res.url) {
           hookTampered.push(`resolve:${pkg}`);
         }

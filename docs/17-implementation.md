@@ -29,22 +29,22 @@ crates/tower-core        领域模型（纯逻辑，无 I/O）
   view.rs                给界面的读模型（ts-rs 导出 TypeScript 类型）
 crates/tower-ast         tree-sitter AST 分析：多语言内联测试定位、断言/分支哨兵、语义移动块识别
 crates/tower-store       单写者 SQLite WAL 事件存储、并发读池与投影（含学习、定时、合并队列）
-  backup.rs              打开时 `PRAGMA quick_check`，损坏则拒绝打开；有待执行的迁移时先 `VACUUM INTO` 到 `db-backups/pre-migrate-v<N>.db`（保留最新三份）
+  backup.rs              打开时 PRAGMA quick_check，损坏则拒绝打开；有待执行的迁移时先 VACUUM INTO 到 db-backups/pre-migrate-v<N>.db（保留最新三份）
 crates/tower-pi          Pi RPC 适配器：分帧、命令与回应的关联、多模态图片附件、事件解析与进程组终止
 crates/tower-git         卫星仓库、内容寻址快照、时间线对比、干净检出、封装分支、合并队列预判
-  satellite.rs           Agent 可写目录（工作区、验证检出）里的 git：与 Agent 沙箱里的 git 相同的配置视图（另设 `core.commitGraph=false`）、只取基线历史的准备（在旁边建好再移入，`prepare_workspace`；清掉没有准备记录的目录，`clear_unrecorded_workspace`）、快照、作为证据的 diff（ADR-241）；工作区的读取（`ws_file_at`、`ws_ls_files`、`ws_resolve`）；git 判为二进制、哨兵要读其行的文件（`tower_core::sentinel::reads_lines`）用 `--text` 再取一次（`diff_text`，ADR-249）
-  confine.rs             macOS 上 Tower 在 Agent 可写仓库里的每个 git 调用都经 `sandbox-exec` 运行：只能写该仓库、这次调用的临时目录与 `/dev/null`，不能建硬链接；仓库根每次调用重算，必须是目录而不是链接（ADR-244）
-  hashed.rs              证据读取先把这次变化涉及的对象经 `pack-objects` → `index-pack` 复制进 Tower 自己的临时对象库、按内容哈希命名，再只从那里读；被换掉的对象缺失，读取失败而不是少显示
-  lib.rs                 封存：`seal_snapshot`/`seal_update_snapshot` 接 `ToSeal`（pin 与验证跑过的树），工作区里该快照的树与之不同则拒绝（`GitError::NotVerified`，ADR-248）
+  satellite.rs           Agent 可写目录（工作区、验证检出）里的 git：与 Agent 沙箱里的 git 相同的配置视图（另设 core.commitGraph=false）、只取基线历史的准备（在旁边建好再移入，prepare_workspace；清掉没有准备记录的目录，clear_unrecorded_workspace）、快照、作为证据的 diff（ADR-241）；工作区的读取（ws_file_at、ws_ls_files、ws_resolve）；git 判为二进制、哨兵要读其行的文件（tower_core::sentinel::reads_lines）用 --text 再取一次（diff_text，ADR-249）
+  confine.rs             macOS 上 Tower 在 Agent 可写仓库里的每个 git 调用都经 sandbox-exec 运行：只能写该仓库、这次调用的临时目录与 /dev/null，不能建硬链接；仓库根每次调用重算，必须是目录而不是链接（ADR-244）
+  hashed.rs              证据读取先把这次变化涉及的对象经 pack-objects → index-pack 复制进 Tower 自己的临时对象库、按内容哈希命名，再只从那里读；被换掉的对象缺失，读取失败而不是少显示
+  lib.rs                 封存：seal_snapshot/seal_update_snapshot 接 ToSeal（pin 与验证跑过的树），工作区里该快照的树与之不同则拒绝（GitError::NotVerified，ADR-248）
 crates/tower-verify      验收命令执行器：进程组、超时、取消（一经发出就保存，命令开始前先订阅再看当前值）、输出截尾与脱敏
 crates/tower-supervisor  Supervisor：生命周期、沙箱后端、常驻 FS 辅助、端口池、学习/定时/远程 SSE
   instructions.rs        改名带进工作区的指令文件：取 pin 时的高严重度哨兵，每次运行开始、引擎启动前与上次所见比对
   run/config.rs          引擎的启动配置：Agent 看到的合同、环境、沙箱、模型与会话；只运行 Goal 所写引擎自己的适配器
-  run/mod.rs             运行的结束只有一个主人：第一个写 `stopping` 的停止记录结束（`EndOwner`），后到的等 `Flags.ended`（ADR-250）
-  run/budget.rs          Goal 的预算：每次运行的账本（引擎计数的基线与增长）、上限检查、运行结束时记下 `ran_ms`（ADR-247）
-  verify/mod.rs          验证一开始就把 Goal 带进验证中（`claim`）；对已验收的工作再验证时判断验收是否延续（ADR-245）
+  run/mod.rs             运行的结束只有一个主人：第一个写 stopping 的停止记录结束（EndOwner），后到的等 Flags.ended（ADR-250）
+  run/budget.rs          Goal 的预算：每次运行的账本（引擎计数的基线与增长）、上限检查、运行结束时记下 ran_ms（ADR-247）
+  verify/mod.rs          验证一开始就把 Goal 带进验证中（claim）；对已验收的工作再验证时判断验收是否延续（ADR-245）
   merge_queue.rs         合并队列：只放已验收的工作，每次验证结束时按 Goal 的去向结算条目（ADR-245）
-  paths.rs               数据目录布局与 `tower.lock`：同一数据目录同一时间只给一个 Tower
+  paths.rs               数据目录布局与 tower.lock：同一数据目录同一时间只给一个 Tower
   run/session.rs         会话属于哪个引擎、它是否已接受当前合同的简报，以及简报本身（ADR-243）
   verify/manifest.rs     按 TOML 逐项比较 Cargo 清单里决定哪些测试被构建的设置
   verify/bench/canary_step.rs  验证第 5 步：必败金丝雀，以及“测试没有运行”的判定（标记在投递箱里）
@@ -54,7 +54,7 @@ apps/desktop/src-tauri   Tauri 命令（一一对应 Supervisor 方法）、自�
 apps/desktop/src         界面：反聊天控制台（views/、components/、lib/、styles/）；状态标记与图标是 components/Glyph.tsx 里的一套绘制图形
 apps/desktop/e2e         界面的端到端测试（WebKit，数据是从真实 Supervisor 导出的视图）与截图（shots.spec.ts）
 apps/desktop/*.md        界面的产品与设计记录（英文）：PRODUCT.md、DESIGN.md，以及 2026-11 设计迭代的评审、路线与交付记录（DESIGN_*.md）
-extensions/tower-goal    Pi 与 ACP 扩展：三个工具、POSIX shell 策略门禁、常驻沙箱 FS 与 bash；ACP 信任闸门按结构化工具名、`kind` 与 `rawInput` 判定（`policy.ts`，ADR-246）
+extensions/tower-goal    Pi 与 ACP 扩展：三个工具、POSIX shell 策略门禁、常驻沙箱 FS 与 bash；ACP 信任闸门按结构化工具名、kind 与 rawInput 判定（policy.ts，ADR-246）
 tools/demo-engine        不调用模型的脚本化 Pi，用来演示与测试
 ```
 

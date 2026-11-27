@@ -85,8 +85,14 @@ pub(crate) fn changed_test_settings(
     if !all(&p, "exclude").is_subset(&all(&b, "exclude")) {
         changed.push("workspace.exclude".into());
     }
-    let (was, now) = (list(&b, "default-members"), list(&p, "default-members"));
-    if now.is_some_and(|now| was.is_none_or(|was| !was.is_subset(&now))) {
+    // With no `default-members`, cargo tests the root package alone, or
+    // every member of a virtual root (all it had, and more).
+    let fewer = match (list(&b, "default-members"), list(&p, "default-members")) {
+        (was, Some(now)) => was.is_none_or(|was| !was.is_subset(&now)),
+        (Some(was), None) => package(&p).is_some() && was.iter().any(|m| !normal(m).is_empty()),
+        (None, None) => false,
+    };
+    if fewer {
         changed.push("workspace.default-members".into());
     }
     changed
@@ -430,6 +436,13 @@ mod tests {
             // Review round 2b: a virtual root's profile, and a `[project]`
             // cargo ignores next to `[package]`.
             (virtual_root.into(), format!("{virtual_root}\n[profile.release]\nlto = true\n")),
+            // `default-members` gone from a virtual root (every member is
+            // tested then), or naming only the root package.
+            (format!("{virtual_root}default-members = [\"crates/a\"]\n"), virtual_root.into()),
+            (
+                with.replace("default-members = [\".\"]", "default-members = [\"./\"]"),
+                with.replace("default-members = [\".\"]\n", ""),
+            ),
             (BASE.into(), format!("{BASE}\n[project]\nname = \"calc\"\nautotests = false\n")),
         ] {
             assert_eq!(changed_from(&base, &pin), Vec::<String>::new(), "{pin}");
@@ -514,6 +527,18 @@ mod tests {
             (
                 with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\", \"crates/b\"]\n"),
                 with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\"]\n"),
+                "workspace.default-members",
+            ),
+            // Review round 2b: gone from a root that is a package, which
+            // cargo then tests alone.
+            (
+                with.replace("[workspace]\n", "[workspace]\ndefault-members = [\".\", \"crates/b\"]\n"),
+                with.clone(),
+                "workspace.default-members",
+            ),
+            (
+                with.replace("[workspace]\n", "[workspace]\ndefault-members = [\"crates/a\"]\n"),
+                with.clone(),
                 "workspace.default-members",
             ),
         ] {

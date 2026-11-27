@@ -358,8 +358,9 @@ async fn your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it(
     let id = create(&h, contract()).await;
     let q = wait_question(&h, &id).await;
     let log = h.root.join("tower/work").join(&id).join("squat.log");
-    for _ in 0..200 {
-        if log.exists() {
+    // Its first knock written (the file exists while the first one runs).
+    for _ in 0..400 {
+        if std::fs::read_to_string(&log).is_ok_and(|l| l.ends_with('\n')) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

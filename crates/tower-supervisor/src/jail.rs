@@ -25,7 +25,7 @@ pub(crate) struct Jail {
 pub(crate) struct Net {
     pub network: bool,
     pub ports: Vec<u16>,
-    /// Reached over TCP only: the agent's own (see `sandbox::Spec::tcp_only`).
+    /// Reached over TCP only: the agent's own (see `Loopback::Agent`).
     pub tcp: Vec<u16>,
     pub open: bool,
 }
@@ -311,7 +311,7 @@ fn jail(
             closed.retain(|p| !net.ports.contains(p) && !net.tcp.contains(p));
             Loopback::AllBut(closed)
         } else {
-            Loopback::Only(net.ports.clone())
+            Loopback::Agent { ports: net.ports.clone(), tcp: net.tcp.clone() }
         };
         let spec = sandbox::Spec {
             workspace: real(dir),
@@ -327,7 +327,6 @@ fn jail(
             home,
             network: net.network,
             loopback,
-            tcp_only: net.tcp.clone(),
             proxy_ports: proxies,
         };
         // Replaced whole: a command starting meanwhile reads the old or the

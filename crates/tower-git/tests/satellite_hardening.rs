@@ -357,6 +357,27 @@ fn tracked_files_your_ignore_rules_match_survive_a_snapshot() {
     }
 }
 
+// Not a finding: the guard for what the F-003 fix changes. Your global
+// excludes no longer apply in the workspace, and a local file (`.env`) may
+// be ignored by nothing else; copied in, it still never reaches a pin.
+#[test]
+fn local_files_only_your_global_excludes_ignore_stay_out_of_the_pin() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "one\n")]);
+    lab.your_default("ignore", ".env.local\n*.secret\n");
+    write(&repo, ".env.local", "TOKEN=1\n");
+    write(&repo, "conf/[x] a.secret", "TOKEN=2\n");
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    let copied = git.copy_local_files(&repo, &ws, &[".env.local".into(), "conf/*".into()]).unwrap();
+    assert_eq!(copied, [".env.local", "conf/[x] a.secret"]);
+    let snap = git.snapshot(&ws, &base).unwrap();
+    assert!(snap.changed.is_empty(), "a local file reached the pin: {:?}", snap.changed);
+    write(&ws, "new.txt", "x\n");
+    assert_eq!(git.snapshot(&ws, &base).unwrap().changed, ["new.txt"], "other new files still do");
+}
+
 // F-004 (PST-06): snapshots of one workspace running at once (a verification
 // and an open review) neither fail nor pin an empty tree.
 #[test]

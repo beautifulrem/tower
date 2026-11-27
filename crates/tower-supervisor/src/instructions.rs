@@ -40,16 +40,21 @@ const RECORD: &str = "instruction-files.json";
 const OUTSIDE_BUDGET: usize = 10_000;
 
 /// Whether a workspace-relative path (`/`-separated) is an instruction file
-/// or inside a harness directory: the names the agent profile denies writing
-/// ([`crate::sandbox::PROTECTED_INSTRUCTION_DESC`]), case-insensitively as
-/// the disk is.
+/// or inside a harness directory: exactly the names the agent profile
+/// denies writing ([`crate::sandbox::PROTECTED_INSTRUCTION_DESC`]:
+/// `agents[^/]*\.md`, `claude(\.[^/]+)?\.md`, `.pi/`, `.agents/`),
+/// case-insensitively as the disk is.
 pub(crate) fn is_instruction(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     let parts: Vec<&str> = lower.split('/').filter(|p| !p.is_empty()).collect();
     let Some(last) = parts.last() else { return false };
+    let claude = last
+        .strip_prefix("claude")
+        .and_then(|rest| rest.strip_suffix(".md"))
+        .is_some_and(|mid| mid.is_empty() || (mid.len() > 1 && mid.starts_with('.')));
     parts.iter().any(|p| *p == ".pi" || *p == ".agents")
         || (last.starts_with("agents") && last.ends_with(".md"))
-        || (last.starts_with("claude") && last.ends_with(".md"))
+        || claude
 }
 
 /// The high sentinel for a snapshot that adds, changes, removes or moves
@@ -216,6 +221,14 @@ mod tests {
         }
         for p in ["README.md", "agents.txt", "docs/claude.txt", "pi/settings.json", "x.agents/y", "src/agent.md"] {
             assert!(!is_instruction(p), "{p}");
+        }
+        // Only what the profile's `claude(\.[^/]+)?\.md` denies: an honest
+        // agent may write these, and must not stop the goal each time.
+        for p in ["docs/claude-setup.md", "claude_api.md", "claudette.md", "CLAUDE..md", "claude.mdx"] {
+            assert!(!is_instruction(p), "{p}");
+        }
+        for p in ["claude.x.y.md", "Claude.Local.MD", "AGENTS-notes.md"] {
+            assert!(is_instruction(p), "{p}");
         }
         for lang in Lang::ALL {
             assert!(tower_core::i18n::sentinel_title(SENTINEL, lang).is_some());

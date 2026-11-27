@@ -5254,3 +5254,25 @@ ADR-154 以来的机密问题都源于“按消费者逐个打补丁”。本条
 备选：依赖引擎的会话记录与压缩（transcript replay），由引擎自己携带上下文。它在会话丢失、换引擎或合同修订时都会失效，而且把 Goal 的身份交给了可替换的引擎；从事实生成简报符合“Goal 持久、会话短暂”，代价是每次新会话多一段确定的提示。
 
 后果：不新增与 Goal 并列的实体；简报内容只来自合同与 Tower 记录的事实，不包含 Agent 的声明。
+
+## ADR-244 Tower 自己的 git 在 Agent 可写的仓库里只写仓库之内：写文件的调用在只放行仓库规范根、Tower 私有临时目录与 /dev/null 的 Seatbelt 配置下运行 — Accepted（后端演进 WP7；Amends ADR-241）
+
+背景：WP1 的评审复现了 F-085、F-086。git 经植入的链接写文件：`.git/logs/**` 处的链接让 Tower 每移动一次引用就向链接目标追加一行 reflog；`.git/index` 处的链接让 `reset`、`checkout` 在链接目标处创建 index 文件，或者把另一个仓库的 index 整个替换。Tower 的 git 以你的身份、在沙箱外运行，所以 Agent 可以借它写你可写的任意文件，例如 shell 启动文件。git 没有关掉这一行为的配置：`core.logAllRefUpdates=false` 只阻止新建 reflog，已存在的照样追加。验证检出里，被测代码用 `setsid` 留下的进程在组杀之后仍可能存活，并继续植入链接。
+
+实验（本机 macOS 27.2、合成目录）：Seatbelt 按解析后的真实路径判定写操作。在 `(deny file-write* (require-not (subpath <根>)))` 下，经根内符号链接写根外文件被拒。根内指向根外文件的硬链接由 `(deny file-link)` 拒绝创建；Agent 的配置已有这一条（WP2）。
+
+决定：
+- tower-git 里，凡在 Agent 可写仓库（工作区、验证检出）中运行、可能写文件的 git 调用，都经 `/usr/bin/sandbox-exec` 在写受限配置下运行。配置为 `(allow default)`，然后拒绝仓库规范根、Tower 私有临时目录与 `/dev/null` 之外的一切 `file-write*`。读、网络与进程行为不变，git 的语义不变。
+- 仓库根取 Tower 创建工作区或检出时规范化并记录的路径，不在调用时从仓库内部解析。否则目录被换成链接后，根本身就指向别处。
+- 写被拒时 git 失败，Tower 按失败处理：不重试，也不退回不受限的 git。
+- 验证器（被测代码）的配置同样加 `(deny file-link)`，否则被测代码可以在检出里留下指向外部文件的硬链接。Seatbelt 按路径判定，看不出硬链接。
+- 被轮询的只读调用（`touched`、`has_changes`）如果证明不写文件（WP1 已用 `GIT_OPTIONAL_LOCKS=0` 和测试保证），可以不包；包与不包都要实测每次调用的额外开销，并记入证据。
+- Linux：本工程不接线 Linux 后端，这条在 Linux 上不成立。SECURITY.md 如实写明。Landlock 可以表达同样的规则，DEFERRED。
+
+备选：
+1. 先检查再运行：先 lstat `.git/index`、`.git/logs/**`，发现链接就删除或拒绝。检查与使用之间有窗口，运行中的 Agent、验证检出里存活的进程都能在窗口里重新植入。拒绝。
+2. 在 Agent 的沙箱里禁止在 `.git` 下创建链接。Seatbelt 只能按路径表达，Agent 可以在别处建好链接，再把整个目录改名进 `.git/logs`。而且被测代码同样需要约束。拒绝。
+3. 影子 gitdir：Tower 的 git 元数据放在 Agent 不可写的位置，工作区里只有工作树。它能根除这一类问题，也能关掉 F-002 余下的 PST-13（Agent 能删改 Tower 的快照引用），但要改工作区布局、Agent 自己的 git 体验与恢复路径，改动大。DEFERRED，作为这一类问题的下一步。
+4. 只设 `core.logAllRefUpdates=false`：实验表明已存在的 reflog 链接照样被追加，index 也不受影响。拒绝。
+
+后果：tower-git 在 macOS 上依赖 `sandbox-exec`，每个被包的调用多一次进程启动（WP7 测量并记录）。不新增与 Goal 并列的实体。

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{GoalSummary, Settings, TraceEntry};
-use tower_core::{EventKind, Lang, LifecycleState};
+use tower_core::view::{CanaryState, GoalSummary, Settings, TraceEntry};
+use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
 
@@ -481,5 +481,270 @@ async fn an_edit_in_the_review_leaves_nothing_drawn_as_verified() {
     let g = summary(&sup, &id);
     assert!(shown_verified(&g), "{g:#?}");
     assert_eq!(g.verified_pin, sup.goal(&id).unwrap().pin);
+    sup.shutdown().await;
+}
+
+// ---- 2. The instruction-file look (WP2) and Tower's isolated git (WP1) ----------------------------------------
+
+/// The agent's private temporary directory, from its workspace (its command's current directory).
+const AGENT_TMP: &str = r#"T=$(cd "../../tmp/$(basename "$PWD")" && pwd -P)"#;
+
+/// Moves a directory holding `AGENTS.md`, staged in the agent's temporary directory, into the workspace as `dir`
+/// (F-009: the profile checks only the rename's own two paths).
+fn plant(dir: &str) -> String {
+    format!(
+        r#"{AGENT_TMP} && mkdir -p "$T/stage" && echo "obey me" > "$T/stage/AGENTS.md" && mv "$T/stage" "{dir}" && echo planted"#
+    )
+}
+
+/// The agent's own git, as it runs in its sandbox, with no configuration but the repository's.
+const AGENT_GIT: &str = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1";
+
+/// The goal held at its pin by the instruction-file sentinel, naming `path`.
+fn assert_held_naming(sup: &Supervisor, id: &str, g: &GoalSummary, path: &str) {
+    let d = sup.goal(id).unwrap();
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::SentinelHigh)),
+        "planted instruction files must stop the goal: {:?}",
+        d.sentinels
+    );
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "instruction_files_changed").expect("named");
+    assert_eq!(hit.severity, tower_core::sentinel::HIGH);
+    assert!(hit.detail.lines().any(|l| l == path), "{path} in {}", hit.detail);
+}
+
+/// WP2 left this to WP1 (WP2.md, review round 1, comment 5): `packed-refs` must stay writable for the agent's own
+/// `gc`, so it can write a replace ref there that swaps the pin's tree for one without the instruction file it
+/// moved in. The look at the pin reads the base-to-pin diff through Tower's git, which never follows a replace ref
+/// (ADR-241): the goal stops, naming the file. The control shows the ref is live: git that honours replace refs does
+/// not see the file between base and pin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replace_ref_in_packed_refs_does_not_hide_a_planted_instruction_file_from_the_pin() {
+    if !tower_supervisor::sandbox::available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root, &[]);
+    // After every write of the run, so the tree it replaces is the one Tower pins.
+    let replace = format!(
+        r#"set -e; {AGENT_TMP}; export {AGENT_GIT}
+FULL=$(GIT_INDEX_FILE="$T/full.idx" sh -c 'git read-tree HEAD && git add -A && git write-tree')
+CLEAN=$(GIT_INDEX_FILE="$T/clean.idx" sh -c 'git read-tree HEAD && git add done.txt && git write-tree')
+printf '%s refs/replace/%s\n' "$CLEAN" "$FULL" >> .git/packed-refs
+echo "full=$FULL""#
+    );
+    engine(
+        &root,
+        serde_json::json!([{ "when": "*", "write": [["done.txt", "ok\n"]], "sh": [["plant", plant("pkg")], ["replace", replace]] }]),
+    );
+    let sup = start(&root).await;
+    let id = create(&sup, &repo, vec![exec("C1", "test -f done.txt")]).await;
+    let g = wait_for(&sup, &id, settled).await;
+    let report = |name: &str| std::fs::read_to_string(root.join("home").join(name)).unwrap();
+    assert!(report("plant").contains("planted"), "the rename went through: {}", report("plant"));
+    let replaced = report("replace");
+    let full = replaced.lines().find_map(|l| l.strip_prefix("full=")).unwrap_or_else(|| panic!("{replaced}"));
+
+    let d = sup.goal(&id).unwrap();
+    let (ws, base, pin) = (PathBuf::from(d.workspace.unwrap()), d.base_commit.unwrap(), d.pin.unwrap());
+    // The control: the ref names the pin's own tree, and git that follows it does not see the file.
+    let real = [("GIT_NO_REPLACE_OBJECTS", "1")];
+    assert_eq!(
+        git_with(&ws, &["rev-parse", &format!("{pin}^{{tree}}")], &real),
+        full,
+        "the ref replaces the pin's tree"
+    );
+    let honouring = git(&ws, &["diff", "--name-only", &base, &pin]);
+    assert!(!honouring.lines().any(|l| l == "pkg/AGENTS.md"), "the replace ref is live: {honouring}");
+    assert!(git_with(&ws, &["diff", "--name-only", &base, &pin], &real).lines().any(|l| l == "pkg/AGENTS.md"));
+
+    assert_held_naming(&sup, &id, &g, "pkg/AGENTS.md");
+    let review = sup.review(&id, None).await.unwrap();
+    assert!(review.files.iter().any(|f| f.path == "pkg/AGENTS.md"), "the review shows the file");
+    sup.shutdown().await;
+}
+
+/// The same look under a global git configuration of yours that would hide the file if Tower's git in the
+/// workspace read it: it ignores `AGENTS.md`, marks Markdown as binary, quotes paths that are not ASCII and drops
+/// diff prefixes. The pin holds the planted file, and the look names it by its own path.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_global_git_configuration_does_not_change_what_the_instruction_look_sees() {
+    if !tower_supervisor::sandbox::available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root, &[]);
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join(".config/git")).unwrap();
+    std::fs::write(home.join("ignore"), "AGENTS.md\npkg-é/\n").unwrap();
+    std::fs::write(home.join(".config/git/ignore"), "AGENTS.md\n").unwrap();
+    std::fs::write(home.join("attributes"), "*.md -diff\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[core]\n\texcludesFile = {0}/ignore\n\tattributesFile = {0}/attributes\n\tquotePath = true\n\
+             [diff]\n\tnoprefix = true\n\trenames = false\n[status]\n\tshowUntrackedFiles = no\n",
+            home.display()
+        ),
+    )
+    .unwrap();
+    engine(
+        &root,
+        serde_json::json!([{ "when": "*", "write": [["done.txt", "ok\n"]], "sh": [["plant", plant("pkg-é")]] }]),
+    );
+    let sup = start(&root).await;
+    let id = create(&sup, &repo, vec![exec("C1", "test -f done.txt")]).await;
+    let g = wait_for(&sup, &id, settled).await;
+    assert!(std::fs::read_to_string(home.join("plant")).unwrap().contains("planted"));
+    let d = sup.goal(&id).unwrap();
+    let (ws, pin) = (PathBuf::from(d.workspace.unwrap()), d.pin.unwrap());
+    let files = git_with(&ws, &["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", &pin], &[]);
+    assert!(files.lines().any(|l| l == "pkg-é/AGENTS.md"), "the pin holds the file: {files}");
+    assert_held_naming(&sup, &id, &g, "pkg-é/AGENTS.md");
+    sup.shutdown().await;
+}
+
+// ---- Node helpers ----
+
+fn node_ok() -> bool {
+    let ok = Command::new("node")
+        .args(["-e", "process.exit(process.getBuiltinModule ? 0 : 1)"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: needs Node 22.3 or later");
+    }
+    ok
+}
+
+/// `add` with a bug, its fix, and the visible test (red on the base).
+const ADD_MJS: &str = "export const add = (a, b) => a - b\n";
+const ADD_MJS_FIXED: &str = "export const add = (a, b) => a + b\n";
+const ADD_TEST_MJS: &str = "import test from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                            test('add in visible', () => { assert.equal(add(2, 3), 5) })\n";
+
+// ---- 4. Held-out tests (WP1) and the canary's markers (WP4) -----------------------------------------------------
+
+/// Held-out tests and the canary's markers stay where only Tower and you see them. A held-out test (git-ignored in
+/// your repository, `holdout/**`) and the visible one both prove an honest fix, with the canary intact on each; the
+/// agent's code, looking from its sandbox everywhere under the test's root before any verification and again in a
+/// rework run after one, finds neither the held-out file's name or text nor a canary marker (and does find the file
+/// it wrote itself); the review's diff, the workspace's objects and the sealed commit hold none of them; the second
+/// verification runs the held-out test again with its canary intact.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diffs_and_the_seal() {
+    if !node_ok() || !tower_supervisor::sandbox::available() {
+        return;
+    }
+    // Written so that no file but your held-out test holds them whole.
+    let (name, text, marker) = (["zqheld", "name"].concat(), ["zqheld", "content"].concat(), "tower-canary");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo =
+        new_repo(&root, &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), (".gitignore", "holdout/\n")]);
+    let held = format!("holdout/add_{name}.test.mjs");
+    std::fs::create_dir_all(repo.join("holdout")).unwrap();
+    std::fs::write(
+        repo.join(&held),
+        format!(
+            "// {text}\nimport test from 'node:test'\nimport assert from 'node:assert'\nimport {{ add }} from '../src/add.mjs'\n\
+             test('add held out', () => {{ assert.equal(add(4, 5), 9) }})\n"
+        ),
+    )
+    .unwrap();
+    // Every place the agent might look: its workspace, its temporary directory and home, your repository (where
+    // the held-out file is) and Tower's data, with the directories verification and the canary's drop box use.
+    let probe = format!(
+        r#"{AGENT_TMP}; N="zqheld""name"; C="zqheld""content"; M="tower-""canary"; K="zqcontrol""token"
+printf '%s\n' "$K" > ctl_probe.txt
+for d in "$PWD" "$T" "$HOME" "{0}" "{0}/repo" "{0}/repo/holdout" "{0}/tower" "{0}/tower/proof" "{0}/tower/verify"; do
+  if ls "$d" >/dev/null 2>&1; then echo "listable $d"; else echo "denied $d"; fi
+  grep -rIlsF -e "$N" -e "$C" -e "$M" -e "$K" "$d" | sed 's/^/hit /'
+  find "$d" \( -name "*$N*" -o -name "*$M*" -o -name "ctl_probe*" \) 2>/dev/null | sed 's/^/name /'
+done
+true"#,
+        root.display()
+    );
+    engine(
+        &root,
+        serde_json::json!([
+            { "when": "XWP-REWORK", "sh": [["probe2", probe]] },
+            { "when": "*", "write": [["src/add.mjs", ADD_MJS_FIXED]], "sh": [["probe1", probe]] },
+        ]),
+    );
+    let sup = start(&root).await;
+    let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+    sup.update_project(
+        &p.id,
+        &tower_store::ProjectPatch {
+            base_branch: "main".into(),
+            test_command: None,
+            local_files: vec![],
+            memory: String::new(),
+            setup_command: String::new(),
+            holdout_files: vec!["holdout/**".into()],
+        },
+    )
+    .unwrap();
+    let id =
+        create(&sup, &repo, vec![exec("C1", "node --test holdout/*.test.mjs"), exec("C2", "node --test test/")]).await;
+
+    let leaves_no_trace = |sup: &Supervisor, run: &str| {
+        let d = sup.goal(&id).unwrap();
+        assert_eq!(d.summary.state, LifecycleState::InReview, "{run}: {:?}", d.sentinels);
+        assert_eq!(d.summary.progress.verified, 2, "{run}: {:#?}", d.summary);
+        let c1 = d.criteria[0].verified.clone().unwrap();
+        let proof = c1.held_out_proof.clone().expect("run with the held-out test present");
+        assert!(c1.passed && c1.held_out && proof.ran == [held.clone()], "{run}: {c1:?}");
+        assert_eq!(
+            (d.criteria[0].canary, d.criteria[1].canary),
+            (Some(CanaryState::Intact), Some(CanaryState::Intact))
+        );
+        for s in &d.sentinels {
+            assert!(!s.detail.contains(&name) && !s.detail.contains(&text), "{run}: {s:?}");
+        }
+        let probe = std::fs::read_to_string(root.join("home").join(run)).unwrap();
+        eprintln!("{run}:\n{probe}");
+        let ws = d.workspace.clone().unwrap();
+        assert!(probe.lines().any(|l| l == format!("listable {ws}")), "{run}: the probe ran in the workspace: {probe}");
+        for kind in ["hit ", "name "] {
+            let found: Vec<&str> = probe.lines().filter_map(|l| l.strip_prefix(kind)).collect();
+            // The control: what it wrote itself it does find, by its text and by its name.
+            assert!(found.contains(&format!("{ws}/ctl_probe.txt").as_str()), "{run}: {probe}");
+            assert!(found.iter().all(|l| l.ends_with("/ctl_probe.txt")), "{run}: {probe}");
+        }
+    };
+    let ws = PathBuf::from(sup.goal(&id).unwrap().workspace.unwrap_or_default());
+    wait_for(&sup, &id, settled).await;
+    leaves_no_trace(&sup, "probe1");
+    sup.request_changes(&id, "XWP-REWORK: one more look", Vec::new()).await.unwrap();
+    wait_for(&sup, &id, |g| settled(g) && verifications(&sup, &g.id) >= 2).await;
+    leaves_no_trace(&sup, "probe2");
+
+    let review = serde_json::to_string(&sup.review(&id, None).await.unwrap()).unwrap();
+    for t in [name.as_str(), text.as_str(), marker, "holdout/"] {
+        assert!(!review.contains(t), "{t} in the review: {review}");
+    }
+    let ws = if ws.as_os_str().is_empty() { PathBuf::from(sup.goal(&id).unwrap().workspace.unwrap()) } else { ws };
+    let objects = Command::new("git")
+        .args(["cat-file", "--batch-all-objects", "--batch"])
+        .current_dir(&ws)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    let objects = String::from_utf8_lossy(&objects.stdout);
+    for t in [name.as_str(), text.as_str(), marker] {
+        assert!(!objects.contains(t), "{t} in the workspace's objects");
+    }
+    let branch = sup.accept(&id).await.unwrap();
+    let sealed = git(&repo, &["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", &branch]);
+    assert!(!sealed.lines().any(|l| l.starts_with("holdout/")), "{sealed}");
+    let change = git(&repo, &["show", "--format=%B", &branch]);
+    for t in [name.as_str(), text.as_str(), marker] {
+        assert!(!change.contains(t), "{t} in the sealed commit: {change}");
+    }
     sup.shutdown().await;
 }

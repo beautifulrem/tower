@@ -127,6 +127,9 @@ impl Cancel {
 pub async fn run(spec: &RunSpec, cancel: &Cancel) -> RunResult {
     let started = Instant::now();
     let elapsed = |s: Instant| s.elapsed().as_millis() as i64;
+    // Listening before the first look: a cancel that lands while the command starts is still heard (`wait_for` sees
+    // the value as it is, not only a later change).
+    let mut cancel_rx = cancel.subscribe();
     if cancel.is_cancelled() {
         return RunResult {
             termination: Termination::Cancelled,
@@ -191,14 +194,13 @@ pub async fn run(spec: &RunSpec, cancel: &Cancel) -> RunResult {
         (tail, truncated)
     });
 
-    let mut cancel_rx = cancel.subscribe();
     let termination = tokio::select! {
         status = child.wait() => match status {
             Ok(s) => s.code().map(Termination::Exited).unwrap_or(Termination::Signaled),
             Err(e) => Termination::SpawnFailed(e.to_string()),
         },
         _ = tokio::time::sleep(spec.timeout) => Termination::TimedOut,
-        _ = async { while cancel_rx.changed().await.is_ok() { if *cancel_rx.borrow() { break; } } } => Termination::Cancelled,
+        Ok(_) = cancel_rx.wait_for(|cancelled| *cancelled) => Termination::Cancelled,
     };
     // Whatever happened, nothing the command started may survive it.
     kill_group(pid);

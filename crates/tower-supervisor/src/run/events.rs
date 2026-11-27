@@ -574,8 +574,8 @@ pub(crate) fn format_blocked_detail(blocked: &BlockedReport, lang: tower_core::L
 async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
-    // No end pin: verification pins the submission first thing, after this.
-    inner.append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "submitted".into(), end_pin: None })?;
+    // What the run left, for a pause before its verification pins it.
+    end_run(inner, g, run.run_no, "submitted").await?;
     inner.transition(g, Transition::Submitted, None, "")?;
     verify::spawn(inner.clone(), g.to_string());
     schedule(inner).await;

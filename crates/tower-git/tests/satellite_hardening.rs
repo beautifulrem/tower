@@ -473,3 +473,33 @@ fn a_fix_that_reverts_a_file_is_not_integration() {
     plain(&repo, &["commit", "--quiet", "-m", "squash"]);
     assert!(git.is_integrated(&repo, "main", &c2), "a squash merge is integration");
 }
+
+// Not one of the audit's findings, the same class: git writes
+// `.git/FETCH_HEAD` by opening it, following a link. A link the agent
+// plants there (or code under test plants in the verification checkout)
+// must not make Tower's fetch overwrite a file of yours.
+#[test]
+fn fetching_into_an_agent_writable_repository_writes_through_no_planted_link() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "a\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    let victim = lab.path("dot-zshrc");
+    fs::write(&victim, "mine\n").unwrap();
+
+    write(&ws, "a.txt", "a2\n");
+    let s1 = git.snapshot(&ws, &base).unwrap();
+    let (branch, c1) = git.seal(&repo, &ws, &base, &s1.pin, "tower/g-1", "first").unwrap();
+    std::os::unix::fs::symlink(&victim, ws.join(".git/FETCH_HEAD")).unwrap();
+    write(&ws, "a.txt", "a3\n");
+    let s2 = git.snapshot(&ws, &base).unwrap();
+    git.seal_update(&repo, &ws, &c1, &s2.pin, &branch, "fix").unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n", "a fix's seal wrote through the agent's link");
+
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    std::os::unix::fs::symlink(&victim, vdir.join(".git/FETCH_HEAD")).unwrap();
+    git.switch_to_pin(&vdir, &ws, &s2.pin).unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n", "the verification checkout wrote through a link");
+}

@@ -273,7 +273,9 @@ impl Git {
     /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
     /// untracked and ignored files (installed dependencies).
     pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<()> {
-        self.ws_run(dir, &["fetch", "--quiet", "--no-tags", &ws.to_string_lossy(), "+refs/tower/pin:refs/tower/pin"])?;
+        // No FETCH_HEAD: code under test may have planted a link there.
+        let refspec = "+refs/tower/pin:refs/tower/pin";
+        self.ws_run(dir, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &ws.to_string_lossy(), refspec])?;
         let fetched = self.ws_run_trim(dir, &["rev-parse", "refs/tower/pin"])?;
         if fetched != pin {
             return Err(GitError::Invalid(format!("the workspace's snapshot moved ({fetched} is not {pin})")));

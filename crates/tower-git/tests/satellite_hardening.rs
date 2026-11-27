@@ -702,3 +702,63 @@ fn polling_writes_no_index_through_a_planted_link() {
     let _ = git.has_changes(&ws);
     assert!(fs::read(&index).unwrap() == before, "has_changes (the dirty check) wrote through the link");
 }
+
+// WP7, found probing F-088 (PST-01's class): the agent's own `git gc`
+// writes `.git/objects/info/commit-graph`, so the sandbox leaves it
+// writable, and git takes a commit's tree from that file instead of the
+// commit. A graph that names the base's tree for the pin must not hide the
+// pin's changes from the evidence (the stats and the diff the sentinels
+// and the review read), nor change the tree acceptance seals.
+#[test]
+fn a_commit_graph_cannot_hide_the_pins_tree_from_the_evidence() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE)]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    write(&ws, "t.js", TEST_AFTER);
+    let snap = git.snapshot(&ws, &base).unwrap();
+    let real = plain(&ws, &["rev-parse", &format!("{}^{{tree}}", snap.pin)]);
+    let decoy = plain(&ws, &["rev-parse", &format!("{base}^{{tree}}")]);
+
+    // The agent writes a graph, then makes it name the base's tree for the pin.
+    plain(&ws, &["commit-graph", "write", "--reachable"]);
+    let graph = ws.join(".git/objects/info/commit-graph");
+    let mut bytes = fs::read(&graph).unwrap();
+    point_graph_at(&mut bytes, &snap.pin, &decoy);
+    fs::remove_file(&graph).unwrap();
+    fs::write(&graph, bytes).unwrap();
+    assert_eq!(plain(&ws, &["log", "-1", "--format=%T", &snap.pin]), decoy, "git reads the planted graph");
+
+    let again = git.snapshot(&ws, &base).unwrap();
+    let files = git.diff(&ws, &base, &snap.pin).unwrap();
+    let (branch, _) = git.seal(&repo, &ws, &base, &snap.pin, "tower/g-1", "g-1").unwrap();
+    let sealed = plain(&repo, &["rev-parse", &format!("{branch}^{{tree}}")]);
+    assert!(
+        again.changed == ["t.js"] && deleted_lines(&files, "t.js") == ["assert(add(2,2)===4)"] && sealed == real,
+        "the evidence shows {:?} changed, the diff removes {:?}; sealed {sealed}, the pin holds {real}",
+        again.changed,
+        deleted_lines(&files, "t.js"),
+    );
+}
+
+/// Rewrites the root tree `commit` has in a commit-graph file (its `CDAT`
+/// entry), as an agent can.
+fn point_graph_at(graph: &mut [u8], commit: &str, tree: &str) {
+    let hex =
+        |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+    let (commit, tree) = (hex(commit), hex(tree));
+    assert_eq!(&graph[..4], b"CGPH");
+    let chunk = |id: &[u8]| {
+        (0..=graph[6] as usize)
+            .map(|i| 8 + 12 * i)
+            .find(|&o| &graph[o..o + 4] == id)
+            .map(|o| u64::from_be_bytes(graph[o + 4..o + 12].try_into().unwrap()) as usize)
+            .unwrap()
+    };
+    let (oids, data) = (chunk(b"OIDL"), chunk(b"CDAT"));
+    let n = (data - oids) / commit.len();
+    let k = (0..n).find(|&k| graph[oids + k * commit.len()..oids + (k + 1) * commit.len()] == commit[..]).unwrap();
+    let at = data + k * (commit.len() + 16);
+    graph[at..at + tree.len()].copy_from_slice(&tree);
+}

@@ -228,6 +228,8 @@ async fn a_retried_first_start_brings_the_goal_brief() {
 
     let first = prompt_of_start(&h.sup, &id, 0).await;
     assert!(first.contains("# Goal: 创建文件"), "{first}");
+    // The agent never ran: there is nothing to continue from.
+    assert!(!first.contains("Continue from where you stopped"), "{first}");
     assert!(first.contains("## Intent\n创建 done.txt"), "{first}");
     assert!(first.contains("C1 done.txt 存在: `test -f done.txt` exits 0"), "{first}");
     wait_for(&h.sup, &id, |g| g.state == LifecycleState::InReview).await;

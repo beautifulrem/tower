@@ -673,3 +673,32 @@ fn a_failed_preparation_leaves_nothing_behind() {
     git.prepare_workspace(&repo, "main", &ws, "g-1").expect("starting again works");
     git.trusted_checkout(&repo, &base, &vdir).expect("checking out again works");
 }
+
+// Review of WP1 (the class of the reflog issue): git locks the index
+// through a link (`.git/index` planted by the agent, pointing at the index
+// of a repository of yours) and writes it back after a refresh. Tower's
+// polling (`touched`, `has_changes`) needs no refreshed index, so it writes
+// none. (Calls that must write the index still follow such a link; see the
+// WP1 evidence, open issues.)
+#[test]
+fn polling_writes_no_index_through_a_planted_link() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "a\n"), ("y.txt", "y\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    let other = lab.repo("other", &[("a.txt", "a\n"), ("y.txt", "y\n")]);
+    let index = other.join(".git/index");
+    // Written after a second so every entry's time differs from the file's.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(&ws, "a.txt", "a\n");
+    write(&ws, "y.txt", "y\n");
+    let before = fs::read(&index).unwrap();
+    fs::remove_file(ws.join(".git/index")).unwrap();
+    std::os::unix::fs::symlink(&index, ws.join(".git/index")).unwrap();
+
+    let _ = git.touched(&ws, &base);
+    assert!(fs::read(&index).unwrap() == before, "touched (the background refresh) wrote through the link");
+    let _ = git.has_changes(&ws);
+    assert!(fs::read(&index).unwrap() == before, "has_changes (the dirty check) wrote through the link");
+}

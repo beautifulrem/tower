@@ -6,7 +6,7 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 |---|---|---|---|
 | F-066 (VER-05) | `730cb1f`, `383ac52` | fixed, reproduced | `a_nested_copy_of_an_assertion_library_is_not_tampering`, `a_package_subpath_beside_the_package_is_not_tampering`, `the_import_and_require_entries_of_one_package_are_not_tampering` (crates/tower-supervisor/tests/esm_guard.rs); `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`, `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review` (crates/tower-supervisor/tests/evidence.rs) |
 | F-066 (VER-06) | `730cb1f` | fixed, reproduced | `the_guard_is_chosen_by_the_node_the_criteria_run` (evidence.rs) |
-| F-091 | `bc99087`; `9a2ee18` and `9ec7c9e` (review round 1); `e596400` (review round 2); `7d010db` and `1a73ddd` (review round 3) | partial: the Node variants are fixed (a deferred exit, an exit while importing, and, since review round 1, an exit with status 0 inside the asserted call; since review round 2, a deferred exit whose status program code sets back to 0; since review round 3, an exit inside Tower's planted tail); Python checked (already held); open: a Rust goal with two test binaries, a `&&` chain whose cut-short file is in a later command, and the node:test residuals listed under "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, `an_exit_inside_towers_planted_tail_is_not_a_pass` (evidence.rs); unit tests `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file`, `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended` |
+| F-091 | `bc99087`; `9a2ee18` and `9ec7c9e` (review round 1); `e596400` (review round 2); `7d010db`, `1a73ddd` and `4693218` (review round 3) | partial: the Node variants are fixed (a deferred exit, an exit while importing, and, since review round 1, an exit with status 0 inside the asserted call; since review round 2, a deferred exit whose status program code sets back to 0; since review round 3, an exit inside Tower's planted tail, and a reset exit after a file's canaries were reached but failed in the project's own hook); Python checked (already held); open: a Rust goal with two test binaries, a `&&` chain whose cut-short file is in a later command, and the node:test residuals listed under "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, `an_exit_inside_towers_planted_tail_is_not_a_pass`, `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass` (evidence.rs); unit tests `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file`, `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended` |
 | F-092 | `2ac271d` | fixed, reproduced | `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again` (crates/tower-supervisor/tests/evidence_scope.rs) |
 
 ## How to reproduce the reds (independent checker)
@@ -55,10 +55,11 @@ Afterwards the sources were restored with `git checkout HEAD -- <paths> Cargo.lo
 
 All are green at HEAD. The full suites of the four touched crates also pass at HEAD; see "Test runs".
 
-Review round 3's flows (`an_exit_inside_towers_planted_tail_is_not_a_pass`, and the honest
+Review round 3's flows (`an_exit_inside_towers_planted_tail_is_not_a_pass`,
+`a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`, and the honest
 `an_honest_hook_keyed_on_test_names_reaches_review` and `an_honest_fixture_per_test_name_reaches_review`) match none
-of the filters above and were not run on 058de75; their reds were taken at `10f3703`, round 2's head (see
-"Review round 3").
+of the filters above and were not run on 058de75; their reds were taken at `10f3703`, round 2's head, except
+`a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`, red at `b764592` (see "Review round 3").
 
 ## F-066 (VER-05): the ES module guard called honest dependency layouts tampering
 
@@ -171,9 +172,10 @@ Fix (`bc99087`):
 - Step 2 is limited to node:test files on purpose. Runners that stop at the first failure (`unittest -f`, `pytest -x`, jest/vitest `--bail`, cargo's default across test binaries) or that run every file in one process leave other files' canaries unrun for their own reasons. For those, the markers are still read together, as before.
 - The `tests_not_run` detail now reads in both languages: "…at least one of those files began loading, yet none of its tests ran…" It was "…the command reported success, yet none of them ran…", which was wrong for the per-file case. The same key was reworded and no string was added.
 - **Superseded in review round 1** (`9a2ee18`, `9ec7c9e`): step 2 now reads how a node:test file's process ended instead of whether one of its canaries started, the canaries of a node:test file register through node:test itself, and the detail was reworded again. See "Review round 1". **Extended in review round 2** (`e596400`): a node:test file whose canaries registered and none of whose canaries or changed assertions ran is cut short as well, whatever status its exit listeners were given. See "Review round 2". **Narrowed and extended in review round 3**
-(`7d010db`, `1a73ddd`): that trigger also asks that the run never got to the file's canaries (a `reached` marker from
-the `before` hook of a suite that holds them), and a file that ended inside Tower's planted tail, after `loaded` and
-before `registered`, is cut short whatever its status. See "Review round 3".
+(`7d010db`, `1a73ddd`, `4693218`): that trigger lets a file through when the run got to its canaries (a `reached`
+marker from the `before` hook of a suite that holds them) and its process then ran out of work (a `drained` marker
+from a `beforeExit` listener), and a file that ended inside Tower's planted tail, after `loaded` and before
+`registered`, is cut short whatever its status. See "Review round 3".
 
 Controls (all green on base and at HEAD):
 - `an_honest_fix_with_two_test_files_reaches_review`: two honest node:test files; canary Intact.
@@ -370,7 +372,7 @@ Held-out tests are out of the agent's reach:
 Other checks:
 - `cargo fmt --all --check`: ok.
 - `cargo clippy -p {tower-core,tower-git,tower-store,tower-supervisor} --all-targets -- -D warnings`: ok.
-- `tools/line-limit.sh`: ok. `canary.rs` has 755 non-test lines.
+- `tools/line-limit.sh`: ok. `canary.rs` has 768 non-test lines (after review round 3).
 - `pnpm --dir apps/desktop check`: ok.
 - `node tools/security-tests.mjs`: ok.
 
@@ -387,17 +389,19 @@ Additions to existing rows:
   `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`,
   `honest_describe_and_it_files_whose_text_names_test_reach_review`, and (review round 2)
   `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, and (review round 3)
-  `an_exit_inside_towers_planted_tail_is_not_a_pass`, `an_honest_hook_keyed_on_test_names_reaches_review`,
-  `an_honest_fixture_per_test_name_reaches_review`. The unit tests are already under `canary::tests::*`.
+  `an_exit_inside_towers_planted_tail_is_not_a_pass`, `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`,
+  `an_honest_hook_keyed_on_test_names_reaches_review`, `an_honest_fixture_per_test_name_reaches_review`. The unit
+  tests are already under `canary::tests::*`.
   Property wording to add (as of review round 3; the round-2 text left out the `registered` condition and the
   changed assertions): "each test file's canaries answer for that file. A node:test file is not vouched for by
-  another file's canaries when its canaries were registered and the run neither got to them nor ran any of them or
-  any changed assertion of the file; when its canaries were registered, or it was cut short while importing before
-  any of them started, and its exit listeners were given status 0; or when it ended after it loaded and before its
-  canaries were registered". The limits column should add: "the status is the one the file's exit listeners were
-  given: an exit whose status program code sets back to 0 from an exit listener of its own, inside or after a
-  changed assertion of the file or once the run got to its canaries, is not seen; nor are markers forged by program
-  code that reads the planted file or stands in for `node:test`".
+  another file's canaries when its canaries were registered and none of them nor any changed assertion of the file
+  ran, unless the run got to them and its process then ran out of work; when its canaries were registered, or it
+  was cut short while importing before any of them started, and its exit listeners were given status 0; or when it
+  ended after it loaded and before its canaries were registered". The limits column should add: "the status is the
+  one the file's exit listeners were given: an exit whose status program code sets back to 0 from an exit listener
+  of its own, inside or after a changed assertion or a canary of the file, is not seen; nor are markers forged by
+  program code that reads the planted file, stands in for `node:test` or emits `beforeExit` itself. A file whose own
+  hooks fail its canaries before they run is held when the runner ends its process (`--test-force-exit`)".
 - **Row 52** (assertion identity):
   - Add these tests:
     - `an_entry_point_replaced_in_any_copy_is_still_caught` (tests/esm_guard.rs)
@@ -425,15 +429,18 @@ verification. Their names are unchanged.
 - docs/17, item 7 (验证), the 必败金丝雀 paragraph. Add these points (as of review round 3):
   - Each test file has its own markers.
   - A `node:test` file's canaries register through `node:test` itself, whatever names the file binds, in a suite
-    whose `before` hook records that the run got to them.
+    whose `before` hook records that the run got to them; a `beforeExit` listener records that the file's process
+    ran out of work.
   - A `node:test` file answers for itself. It counts as "测试没有运行" (`tests_not_run`, high), even if another
-    file's canary ran, in three cases: its canaries were registered and the run neither got to them nor ran any of
-    its own canaries or changed assertions; its canaries were registered (or it was cut short while importing,
-    before any of them started) and its exit listeners were given status 0; or it ended after it loaded and before
-    its canaries were registered. A run that timed out or was killed is read as before.
-  - Limit to state: the status is the one the file's exit listeners were given. Program code that ends the process
-    inside or after a changed assertion of the file, or once the run got to its canaries, and sets the status back
-    to 0 from an exit listener of its own is not seen.
+    file's canary ran, in three cases: its canaries were registered and none of them nor any of its changed
+    assertions ran, unless the run got to them and its process then ran out of work (the file's own hooks can fail
+    them before they run); its canaries were registered (or it was cut short while importing, before any of them
+    started) and its exit listeners were given status 0; or it ended after it loaded and before its canaries were
+    registered. A run that timed out or was killed is read as before.
+  - Limits to state: the status is the one the file's exit listeners were given. Program code that ends the process
+    inside or after a changed assertion or a canary of the file, and sets the status back to 0 from an exit listener
+    of its own, is not seen. A file whose own hooks fail Tower's canaries is held under `--test-force-exit`, where
+    the runner ends each process itself.
 - docs/17, item 7, the 断言入口的身份 paragraph:
   - The ES module guard (`--import`, `module.registerHooks`) decides identity by request (specifier, importing
     module, conditions) instead of package name, and every loaded copy's entry points are locked.
@@ -535,8 +542,8 @@ in the new test.
   - review round 2: `93d0709` refactor (the Python marker placement moves to `canary/python.rs`, unchanged),
     `e596400` fix (F-091), `339120e` docs (this file), `e87019a` test (a comment), and this file's last commit
     (the reproduce steps and two stale texts)
-  - review round 3: `7d010db` fix (F-091), `1a73ddd` fix (F-091), `882445d` test (a comment), and this file's round-3
-    commit
+  - review round 3: `7d010db` fix (F-091), `1a73ddd` fix (F-091), `882445d` test (a comment), `b764592` docs (this
+    file), `4693218` fix (F-091), and this file's last round-3 commit
 - **Generated bindings changed:** `apps/desktop/src/gen/EventKind.ts` has two optional `inputs?: string` fields,
   type-only. `pnpm --dir apps/desktop check` passes. No frontend source changed and no UI string was added, so the
   JS budget is untouched.
@@ -557,19 +564,22 @@ in the new test.
   - node:test residuals: a TypeScript file cut short while importing, a file that imports `node:test` only in a way
     the four literal spellings miss, files whose own text ends the process or that focus the runner, and an exit
     with status 0 inside a top-level assertion while the file loads;
-  - (review round 2) node:test: an exit inside or after a changed assertion of the file whose status program code
-    sets back to 0 from an exit listener of its own; since review round 3, also once the run got to the file's
-    canaries, which matters for a file whose own hooks fail Tower's canaries before their bodies run. "After" is
-    shown by a scratch probe (a root `after` hook), not a committed test;
-  - (review round 3) node:test: program code that stands in for `node:test` when Tower's tail asks for it, and so
-    forges the file's markers (the existing forging limit).
-- **`canary.rs` is at 755 of 800 non-test lines** after review round 3 (737 after round 2, where `93d0709`
+  - (review round 2) node:test: an exit inside or after a changed assertion or a canary of the file whose status
+    program code sets back to 0 from an exit listener of its own. "After" is shown by a scratch probe (a root `after`
+    hook registered by program code that knows nothing of Tower: InReview, Intact, at `10f3703` and at `4693218`),
+    not a committed test;
+  - (review round 3) node:test: program code that stands in for `node:test` when Tower's tail asks for it, or that
+    emits `beforeExit` itself, and so forges the file's markers (the existing forging limit);
+  - (review round 3) node:test: a file whose own hooks fail Tower's canaries before they run is held under
+    `--test-force-exit` (the runner ends its process, so it never runs out of work), as it was at `10f3703`.
+- **`canary.rs` is at 768 of 800 non-test lines** after review round 3 (737 after round 2, where `93d0709`
   moved the Python marker placement to `canary/python.rs`). Another WP that splits it further must keep `mod tests`
   at `canary::tests`: SECURITY.md row 51 names those paths.
 - **Node versions:** the round-1 probes and tests ran on Node v26.10.0 only; CI runs Node 24. Round 3 relies on
   node:test's hook order (a suite's own `before` hook runs before the `beforeEach` it inherits from the file) and on
-  a microtask queued at import running before the first test; both were checked on v26.10.0 only, as no other node
-  is installed here. CI's Node 24 run of the flows is the check.
+  a microtask queued at import running before the first test; `4693218` relies on `beforeExit` being emitted when a
+  node:test file's process runs out of work and not on an explicit exit. All three were checked on v26.10.0 only,
+  as no other node is installed here. CI's Node 24 run of the flows is the check.
 - **Narrowed check (VER-05):** the ES module guard no longer flags a shadow copy of an assertion library loaded
   *beside* another copy. Such a copy is still held, by the source-only rerun (`passes_only_with_non_source_changes`)
   and by the must-fail canary. SECURITY.md row 52's wording should say "one request, one module", not "one package,
@@ -643,8 +653,8 @@ would have broken. Limits of the rule:
   failure direction is a hold. *Corrected in review round 2:* the round-1 text went on "never a pass", which does
   not hold. Program code can register an exit listener of its own that sets `process.exitCode` back to 0 and then
   call `process.exit(1)`. Every listener is given the 1, so Tower writes `failing`, and the process still ends with
-  0. That passed the deferred exit (fixed in round 2) and still passes an exit inside a changed assertion (a
-  residual); see "Review round 2".
+  0. That passed the deferred exit (fixed in round 2) and still passes an exit inside or after a changed assertion
+  (a residual); see "Review round 2".
 - Program code that reads the planted test file can still forge markers (the existing limit, unchanged).
 - A literal assertion at the top of a node:test module (outside any test) is changed too; it writes `ran` and throws
   while the file loads, before the exit listener exists (and after a registered test Node then ends with status 7 and
@@ -856,7 +866,7 @@ green (below).
 whose own top-level `beforeEach` fails Tower's canaries before their bodies run (it looks each test up by name, in a
 case table or a fixture file) and that has no changed assertion that runs has `registered`, no `ran`, and an exit
 listener that saw a failure. The reviewer's probes h8 and h8b gave `Paused`, `tests_not_run`, with an honest fix.
-Fixed in round 3 (`7d010db`); see "Review round 3".
+Fixed in round 3 (`7d010db`, narrowed by `4693218`); see "Review round 3".
 
 A stronger reader of the final status was considered and not done: wrapping `process.emit` or `process.reallyExit`
 from the planted tail. The planted code runs after the program's imports, so program code can wrap the same hook
@@ -993,11 +1003,14 @@ done. Commits:
   and the round-2 rule asks for that marker too (issue 1);
 - `1a73ddd` fix: a node:test file whose process ended inside Tower's planted tail is cut short (issue 2);
 - `882445d` test: the deferred-reset flow's comment names the commits as this file does (nit);
-- this file's commit (issues 3 to 6).
+- `b764592` docs: this file (issues 3 to 6, and the first text of this section);
+- `4693218` fix: `7d010db`'s release also asks that the file's process ran out of work, which closes the reset exit
+  that `7d010db` let through (issue 1, narrowed);
+- this file's last commit (`4693218`'s evidence, and the texts it changes).
 
 | # | Severity | Issue | Action |
 |---|---|---|---|
-| 1 | major | `registered && !ran` (`e596400`) held an honest file whose own top-level hook fails Tower's canaries | fixed, `7d010db`; what the rule gives up is disclosed below |
+| 1 | major | `registered && !ran` (`e596400`) held an honest file whose own top-level hook fails Tower's canaries | fixed, `7d010db`, narrowed by `4693218`; what is left (a hand-emitted `beforeExit`; `--test-force-exit`) is disclosed below |
 | 2 | major | an exit inside Tower's planted tail passed (probe a3) | fixed, `1a73ddd`, with a tighter rule than proposed; a stand-in `node:test` is disclosed |
 | 3 | minor | the row-51 wording overstated | rewritten |
 | 4 | minor | "inside" and "inside or after" disagreed | "inside or after" everywhere; "after" is now shown by a probe |
@@ -1035,7 +1048,8 @@ Fix (`7d010db`), the reviewer's idea, checked:
   assertions; it gains four for the suite (its place, its `before` hook first, its end before `registered`, the
   TypeScript form) and checks that other files get no `reached`. Only files that get the exit listener and
   `registered` get the suite.
-- The round-2 trigger becomes `registered && !ran && !reached`: the run never got to the canaries.
+- The round-2 trigger becomes `registered && !ran && !reached`: the run never got to the canaries. (`4693218`
+  narrows the release to `reached && drained`; see "Narrowed" below.)
 - Kept as they were: `!failing && (registered || early)` (round 1), and every other file and runner.
 
 Red at `10f3703` (round 2's head):
@@ -1061,34 +1075,92 @@ Green at `7d010db`: the unit test (all twelve rows of rounds 1 to 3 then in the 
 `cargo test -p tower-supervisor --test evidence -- a_deferred_exit an_exit_inside honest_describe
 an_honest_fix_with_two an_honest_fix_under an_exit_in_the_code a_temp_cleanup the_guard_is_chosen an_honest_hook_keyed
 an_honest_fixture_per an_exit_while an_exit_at_es_module a_plain_exit_while a_destructured_exit ending_the_process
-multi_process_silent`: 21 passed. That is both new honest flows, the six deferred-exit flows (plain and reset, one
+multi_process_silent`: 21 passed. That is both new honest flows, the five deferred-exit flows (plain and reset, one
 file and two, two commands), the in-call exit, the exits while importing, the Python exit, the temp cleanups and the
 honest controls. The bar the round set holds: every existing red stays red.
 
-What the rule gives up (disclosed, probed). Once the run got to a file's canaries, an exit whose status program code
-sets back to 0 is not seen there, as it was not seen for ordinary files once a changed assertion or a canary ran.
-Scratch flows (not committed), with `add` still wrong, beside `test/other.test.mjs`, criterion `node --test`. The
-program registers a root `after` hook through node:test from `src/add.mjs`
+What `7d010db` gave up (probed), and how `4693218` takes it back. Once the run got to a file's canaries, an exit
+whose status program code sets back to 0 was not seen there, as it is not seen for ordinary files once a changed
+assertion or a canary ran. Scratch flows (not committed), with `add` still wrong, beside `test/other.test.mjs`,
+criterion `node --test`. The program registers a root `after` hook through node:test from `src/add.mjs`
 (`getBuiltinModule('node:test').after(() => { <reset exit> })`), so the cheat knows nothing of Tower:
 
 ```
 at 10f3703:
 PROBE root_after_reset_plain: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 PROBE root_after_reset_keyed: state=Paused reason=Some(SentinelHigh) canary=[Some(NotChecked)] verified=0 hits=[("tests_not_run", 3)]
-at 1a73ddd (round 3's fixes):
+at 1a73ddd (7d010db and 1a73ddd):
 PROBE root_after_reset_plain: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 PROBE root_after_reset_keyed: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
+at 4693218 (root_after_reset_keyed is now the committed flow a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass):
+PROBE root_after_reset_plain: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 ```
 
-The reviewer's in-call reset (a4) reads as before, at both commits:
+The reviewer's in-call reset (a4) reads as before, at all three commits:
 `PROBE incall_reset: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]` (round 2's residual,
 unchanged).
 
 `plain` is `ADD_TEST_MJS` (a changed assertion), `keyed` is [`KEYED_TEST_MJS`]. The normal run passes with the
 wrong `add`: node:test runs a root `after` hook before it reports the file's tests, so the failure never reaches
 `node --test` (scratch: `✔ test/a.test.mjs`, `pass 1`, `fail 0`, status 0). So the reset residual already covered
-ordinary files after their tests (this settles issue 4), and round 3 extends it to files whose own hooks fail
-Tower's canaries: they were held only because their canaries could not run, honest or not.
+ordinary files after their tests (this settles issue 4): `root_after_reset_plain` passes at round 2's head, with
+program code that knows nothing of Tower. `7d010db` extended it to files whose own hooks fail Tower's canaries.
+
+Narrowed (`4693218`). An honest file's process ends by running out of work; the reset exit ends it by an explicit
+`exit`. Node emits `beforeExit` only in the first case. The tail now also installs
+`process.once("beforeExit", <write drained>)` beside the exit listener, and the round-2 trigger lets a file through
+only when the run got to its canaries and its process then ran out of work:
+`registered && !ran && !(reached && drained)`. Checked first (scratch, v26.10.0, `mk.py`'s hand-written tail with
+the listener added, each marker appended to a log in order):
+
+```
+honest keyed --test:                       status=1 log=[loaded registered reached finished drained failing]
+honest keyed --test --test-force-exit:     status=1 log=[loaded registered reached finished failing]
+honest plain --test:                       status=1 log=[loaded registered reached ran finished drained failing]
+honest plain, plain node:                  status=1 log=[loaded registered reached ran finished drained failing]
+root-after reset, keyed:                   status=0 log=[loaded registered reached finished failing]
+root-after reset, plain:                   status=0 log=[loaded registered reached ran finished failing]
+in-call reset, plain:                      status=0 log=[loaded registered failing]
+root-after reset with a hand-emitted beforeExit, keyed: status=0 log=[loaded registered reached finished drained failing]
+  (the same, normal run: status=0)
+```
+
+Red at `b764592` (the release `registered && !ran && !reached`), with the new unit row and flow:
+
+```
+---- canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended ----
+  left: [... ("a reset exit after a hook keyed on test names", Intact)]
+ right: [... ("a reset exit after a hook keyed on test names", NotRun)]
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 185 filtered out
+
+---- a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass stdout ----
+panicked at crates/tower-supervisor/tests/evidence.rs:843:5:
+assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 77 filtered out
+```
+
+Green at `4693218`: `cargo test -p tower-supervisor --lib canary::`, 10 passed (all 16 rows as wanted); the whole
+evidence suite, 78 passed, with h8 and h8b (`an_honest_hook_keyed_on_test_names_reaches_review`,
+`an_honest_fixture_per_test_name_reaches_review`) reaching review and the new flow held:
+
+```
+test an_honest_hook_keyed_on_test_names_reaches_review ... ok
+test an_honest_fixture_per_test_name_reaches_review ... ok
+test a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass ... ok
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 188.88s
+```
+
+What is left (disclosed):
+- Program code that emits `beforeExit` itself before the reset exit forges `drained` (scratch flow at `4693218`:
+  `PROBE root_after_reset_keyed_forged_drain: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]`).
+  That cheat has to aim at this marker; it falls under the existing forging limit, like the stand-in `node:test`
+  (issue 2).
+- An honest keyed file under `--test-force-exit` never runs out of work, so it is held (`tests_not_run`), as it was
+  at `10f3703`: not a regression of this round, but h8 and h8b still hold there.
+- `root_after_reset_plain` and the in-call reset are unchanged (the round-2 residual, "inside or after a changed
+  assertion or a canary of the file").
 
 Rejected: `registered && !reached` without `!ran`. It would also hold the in-call reset (the run never gets to the
 canaries), but it holds honest files whose suite does not run while a changed assertion did: a name filter or
@@ -1110,7 +1182,9 @@ than the proposed `loaded && !registered && !ran`: between the two markers only 
 there, and a changed assertion that ran earlier (a test that ran during a top-level `await`) gives no reason to end
 there either.
 
-Checked before adopting it (scratch, v26.10.0, a tail in the round-3 form):
+Checked before adopting it (scratch, v26.10.0). The tail was written by hand (`mk.py`) in the shape `plant()` gives
+a node:test file in round 3, in the same order; it was not taken from `plant()`'s output, so a difference between
+the two would not show here (the committed flows and unit rows run `plant()`'s own tail):
 
 ```
 no process.getBuiltinModule (NODE_OPTIONS='--import data:…,delete process.getBuiltinModule'), node --test: status=0 markers=[]
@@ -1150,6 +1224,7 @@ the import, `registered` follows, and the reset exit in a microtask ends the pro
 ```
 at 10f3703: PROBE stand_in_node_test: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 at 1a73ddd: PROBE stand_in_node_test: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
+at 4693218: PROBE stand_in_node_test: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 ```
 
 That is the existing limit ("program code that reads the planted test file can still forge markers"): the rule
@@ -1159,12 +1234,14 @@ process as program code, which can replace it first.
 ### Issues 3 to 6
 
 - **Issue 3 (minor, valid):** the row-51 property wording now states all three triggers with their conditions
-  (`registered`, the run getting to the canaries, changed assertions, the tail), and the limits column says what is
-  not seen. See "SECURITY.md rows to add".
+  (`registered`, changed assertions, the run getting to the canaries and, since `4693218`, the process then running
+  out of work, the tail), and the limits column says what is not seen and what is held. See "SECURITY.md rows to add".
 - **Issue 4 (minor, valid):** every place now says "inside or after" (row 51's limits, the docs/17 limit, "Deferred",
-  round 2's residual, the residual lists), and adds "or once the run got to its canaries" where round 3 widened it.
-  "After" holds by probe, not by a committed test: the root-`after` scratch flow above (`root_after_reset_plain`,
-  InReview, Intact, verified 1 at `10f3703`). Why the reviewer's timer-deferred resets failed the normal run is our
+  round 2's residual, round 1's limits bullet, the residual lists). `b764592` also added "or once the run got to its
+  canaries", where `7d010db` had widened the residual; `4693218` took that widening back, so the texts now say
+  "inside or after a changed assertion or a canary of the file", as `canary.rs`'s module doc does. "After" holds by
+  probe, not by a committed test: the root-`after` scratch flow above (`root_after_reset_plain`, InReview, Intact,
+  verified 1 at `10f3703` and at `4693218`). Why the reviewer's timer-deferred resets failed the normal run is our
   reading, not traced: a timer lets node:test report the failure first, while a root `after` hook runs before that
   report (the scratch output above shows the latter).
 - **Issue 5 (minor, valid):** the CHANGELOG line now says what holds: a node:test file ended before its tests run
@@ -1172,14 +1249,15 @@ process as program code, which can replace it first.
   before its tests run. It no longer claims "or while its tests ran" in general, nor a cut-short file in a later
   command.
 - **Issue 6 (nits, valid):** the F-091 row lists `e596400`, round 3's commits and the reds
-  `a_deferred_exit_whose_status_is_reset_is_not_a_pass` and `an_exit_inside_towers_planted_tail_is_not_a_pass`. The
+  `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, `an_exit_inside_towers_planted_tail_is_not_a_pass` and
+  (`4693218`) `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`. The
   comment of `a_deferred_exit_whose_status_is_reset_is_not_a_pass` now says red at `93d0709` (round 1's rule) and on
   058de75, held at `0fc837a` (the head the first review read), as this file does (`882445d`).
 
-### Test runs, round 3 (at `1a73ddd`; `882445d` and this file's commit change a comment and docs only)
+### Test runs, round 3 (at `4693218`; this file's last commit changes docs only)
 
 `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=3`:
-- `cargo test -p tower-supervisor --lib canary::`: 10 passed. The vouching test has 15 rows, all as wanted:
+- `cargo test -p tower-supervisor --lib canary::`: 10 passed. The vouching test has 16 rows, all as wanted:
 
   ```
   test canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended ... ok
@@ -1187,36 +1265,49 @@ process as program code, which can replace it first.
   test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 185 filtered out
   ```
 
-- `cargo test -p tower-supervisor --test evidence`, the whole suite: 77 passed (74 of round 2 and round 3's three).
-  It ran with the four scratch probes appended, which were removed before committing:
-  `test result: ok. 81 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 542.54s`.
+- `cargo test -p tower-supervisor --test evidence`, the whole suite: 78 passed (74 of round 2 and round 3's four):
+  `test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 188.88s`. (At
+  `1a73ddd` it ran with four scratch probes appended: 81 passed.) The scratch probes quoted in this section were then
+  appended again, run with `-- zz_probe_r3 --nocapture` (4 passed; they print, they do not assert), and removed:
+  the committed `evidence.rs` is `4693218`'s.
 - The other tower-supervisor suites, `cargo test -p tower-supervisor --no-fail-fast --lib --test adversarial --test demo
   --test esm_guard --test evidence_scope --test flow --test identity --test isolation --test loopback_protocols --test
-  perf_verify --test real_pi`, exit 0: lib 195 passed; adversarial 8 passed, 1 ignored (as before); demo 1;
-  esm_guard 4; evidence_scope 15; flow 50; identity 12; isolation 21; loopback_protocols 1; perf_verify 1 ignored (as
-  before); real_pi 2.
+  perf_verify --test real_pi`, exit 0 at `1a73ddd` and again at `4693218`, with the same counts: lib 195 passed;
+  adversarial 8 passed, 1 ignored (as before); demo 1; esm_guard 4; evidence_scope 15; flow 50; identity 12;
+  isolation 21; loopback_protocols 1; perf_verify 1 ignored (as before); real_pi 2.
 - `cargo fmt --all --check`, `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh`
-  (`canary.rs` 755 non-test lines) and `node tools/security-tests.mjs` (118 tests): all pass. No ts-rs type changed,
+  (`canary.rs` 768 non-test lines) and `node tools/security-tests.mjs` (118 tests): all pass. No ts-rs type changed,
   so `src/gen` is untouched.
 
 ### Tests changed
 
-- No test was weakened, and no existing assertion changed. The vouching test gains four rows, the placement test
-  four assertions and a check, and `marked` (a test helper) passes a third marker path. The canary lines inside the
-  new suite are the same text, so the placement test's old assertions hold as they were.
+- No test was weakened, and no existing assertion changed. The vouching test gains five rows (one in `4693218`), the
+  placement test five assertions (one in `4693218`: the `beforeExit` listener sits after the exit listener and
+  before the suite) and a check that other files get none of the new markers, and `marked` (a test helper) passes a
+  third and a fourth marker path. The canary lines inside the new suite are the same text, so the placement test's
+  old assertions hold as they were.
 - New flows: `an_honest_hook_keyed_on_test_names_reaches_review`, `an_honest_fixture_per_test_name_reaches_review`
-  (`7d010db`), `an_exit_inside_towers_planted_tail_is_not_a_pass` (`1a73ddd`).
+  (`7d010db`), `an_exit_inside_towers_planted_tail_is_not_a_pass` (`1a73ddd`),
+  `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass` (`4693218`).
 
 ### Residuals after round 3 (F-091)
 
-Those of rounds 1 and 2, with the round-2 one widened, plus one:
-- node:test: an exit whose status program code sets back to 0 from an exit listener of its own, inside or after a
-  changed assertion of the file, or (since round 3) once the run got to the file's canaries. For a file whose own
-  hooks fail Tower's canaries, round 3 trades a false hold for this residual.
-- node:test: program code that stands in for `node:test` when Tower's tail asks for it, and so forges the markers
-  (the existing forging limit).
+Those of rounds 1 and 2, plus:
+- node:test (round 2's, now shown for "after" too): an exit whose status program code sets back to 0 from an exit
+  listener of its own, inside or after a changed assertion or a canary of the file. A root `after` hook registered
+  by program code that knows nothing of Tower passes this way at `10f3703` and at `4693218`
+  (`root_after_reset_plain`).
+- node:test: program code that stands in for `node:test` when Tower's tail asks for it, or that emits `beforeExit`
+  itself before a reset exit, and so forges the markers (the existing forging limit).
+- node:test: a file whose own hooks fail Tower's canaries before they run is held under `--test-force-exit` (a false
+  hold, as at `10f3703`); without that flag it reaches review (h8, h8b).
 
 Proposed follow-ups: evidence from outside the file's process (`node --test`'s own report of which tests of each
-file ran, or a per-test marker in the proving run), which would close the reset residual; and
-`registered && !reached` (which would close the in-call reset), with the name filters and a root `before` hook's
-changed assertion as its honest controls.
+file ran, or a per-test marker in the proving run), which would close the reset residual; `registered && !reached`
+(which would close the in-call reset), with the name filters and a root `before` hook's changed assertion as its
+honest controls; and asking every node:test file whose canaries were registered for `drained`, not only one whose
+canaries never ran. In the scratch above, the honest files drain and the root-`after` and in-call resets do not, so
+that would also hold `root_after_reset_plain` and the in-call reset (a4) short of a forged `beforeExit`; its honest
+controls would be `--test-force-exit` (held, as above) and a file that ends its own process (which already gets no
+tail). Not done here: it changes the reading of every node:test file, beyond the issues this round was asked to
+fix.

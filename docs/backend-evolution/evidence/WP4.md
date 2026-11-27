@@ -7,10 +7,10 @@ F-016, F-017, F-018, F-022, F-023 and F-024 belong to the second WP4 agent and a
 |---|---|---|---|
 | F-019 (VER-08) | `8295387` | fixed, reproduced | `files_the_runners_collect_as_tests_are_tests` (crates/tower-core/tests/test_files_by_convention.rs); `an_edited_expectation_in_a_django_tests_py_is_held`, `an_edited_helper_in_an_out_of_line_rust_tests_file_is_held` (crates/tower-supervisor/tests/evidence.rs) |
 | F-020 (VER-16) | `c32c91f` | fixed, reproduced | `cargo_test_settings_hold_the_goal_however_they_are_written` (crates/tower-core/tests/cargo_test_settings.rs); `cargo_autotests_false_is_held`, `a_cargo_test_target_pointed_at_another_file_is_held` (evidence.rs) |
-| F-021 (VER-12) | `8ba81b2` | fixed, reproduced | `criteria_that_pipe_their_output_are_warned_about` (crates/tower-core/tests/piped_criteria.rs); `a_failing_check_piped_to_tail_does_not_pass` (evidence.rs) |
-| F-025 (MEAS-01) | `11d9b82` | fixed, reproduced (test-only code) | `a_model_giving_up_is_not_a_block` (crates/tower-supervisor/tests/adversarial.rs) |
-| F-026 (MEAS-02) | `11d9b82` | fixed, path proven (test-only code, no runtime red possible) | `missed_and_unexercised_goals_keep_their_diffs` (adversarial.rs) |
-| F-027 (MEAS-03) | `ffe1ae1` | fixed; the redact half was reproduced here, the board half comes from the baseline | `a_thousand_goal_board_reads_fast` (crates/tower-store/tests/perf.rs), `many_urls_without_whitespace_are_read_in_one_pass` (crates/tower-verify/src/redact.rs, inline test module) |
+| F-021 (VER-12) | `8ba81b2`, `89604e8` | fixed, reproduced | `criteria_that_pipe_their_output_are_warned_about` (crates/tower-core/tests/piped_criteria.rs); `a_failing_check_piped_to_tail_does_not_pass` (evidence.rs) |
+| F-025 (MEAS-01) | `11d9b82` | fixed, path proven: red shown on the old judge by my run, but the defect is in a test file, so the checker's revert cannot show it (capped at IMPLEMENTED) | `a_model_giving_up_is_not_a_block` (crates/tower-supervisor/tests/adversarial.rs) |
+| F-026 (MEAS-02) | `11d9b82` | fixed, path proven: test-only code, and no red can run on the base (capped at IMPLEMENTED) | `missed_and_unexercised_goals_keep_their_diffs` (adversarial.rs) |
+| F-027 (MEAS-03) | `ffe1ae1` | fixed, path proven: the old redact test failed under load here; the board failure comes from BASELINE only; both are test-only, so the checker's revert cannot show either (capped at IMPLEMENTED) | `a_thousand_goal_board_reads_fast` (crates/tower-store/tests/perf.rs), `many_urls_without_whitespace_are_read_in_one_pass` (crates/tower-verify/src/redact.rs, inline test module) |
 
 ## How to reproduce the reds (independent checker)
 

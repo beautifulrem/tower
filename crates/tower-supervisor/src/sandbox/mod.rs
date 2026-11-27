@@ -210,14 +210,19 @@ const MACH_SERVICES: &[&str] = &[
 /// profile is fixed when a process starts, so the list is what is known then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loopback {
-    /// Closed by default: only these ports — the ones the contract
-    /// declares — and, over TCP, [`Spec::tcp_only`]: the goal's port block
-    /// and the ones the sandbox's own processes listened on when the
-    /// profile was written. A service anyone else starts later is not
-    /// reachable; neither is a server a command starts and connects to in
-    /// one go on a port it picks at run time (declare the port, or see
+    /// Closed by default: only these ports (the ones the contract
+    /// declares). A service anyone else starts later is not reachable;
+    /// neither is a server a command starts and connects to in one go on a
+    /// port it picks at run time (declare the port, or see
     /// [`Loopback::AllBut`]).
     Only(Vec<u16>),
+    /// Closed, as [`Loopback::Only`] for `ports`, plus the agent's own over
+    /// TCP only: its goal's port block and the ports its sandbox's
+    /// processes listened on when the profile was written. Tower knows only
+    /// that the agent listens there over TCP (and that the block was free
+    /// for TCP), so a UDP service of yours on the same number stays closed
+    /// (`remote ip` would open every protocol).
+    Agent { ports: Vec<u16>, tcp: Vec<u16> },
     /// Open, except these ports (whatever listened on this Mac when the
     /// profile was written). The contract's choice for test suites that
     /// talk over ports they pick at run time; a service started later by
@@ -251,12 +256,6 @@ pub struct Spec {
     pub network: bool,
     /// Loopback without the network.
     pub loopback: Loopback,
-    /// With loopback closed, ports reached over TCP only: the agent's own
-    /// listeners and its port block. Tower knows only that the agent
-    /// listens there over TCP (and that the block was free for TCP), so a
-    /// UDP service of yours on the same number stays closed (`remote ip`
-    /// would open every protocol).
-    pub tcp_only: Vec<u16>,
     /// Loopback ports that are proxies to the outside world (from the user's
     /// proxy settings plus common proxy apps). Denied when the network is
     /// off, whatever else says, or loopback would be a way out.
@@ -531,17 +530,8 @@ fn network_rules(s: &mut String, spec: &Spec, rw: &[&PathBuf; 3]) {
         return;
     }
     match &spec.loopback {
-        Loopback::Only(ports) if !ports.is_empty() || !spec.tcp_only.is_empty() => {
-            s.push_str("(allow network-outbound\n");
-            for port in ports {
-                s.push_str(&format!("  (remote ip \"localhost:{port}\")\n"));
-            }
-            for port in &spec.tcp_only {
-                s.push_str(&format!("  (remote tcp \"localhost:{port}\")\n"));
-            }
-            s.push_str(")\n");
-        }
-        Loopback::Only(_) => {}
+        Loopback::Only(ports) => allow_loopback(s, ports, &[]),
+        Loopback::Agent { ports, tcp } => allow_loopback(s, ports, tcp),
         Loopback::AllBut(closed) => {
             s.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
             if !closed.is_empty() {
@@ -560,6 +550,21 @@ fn network_rules(s: &mut String, spec: &Spec, rw: &[&PathBuf; 3]) {
         }
         s.push_str(")\n");
     }
+}
+
+/// Loopback `ports` over every protocol, `tcp` over TCP only.
+fn allow_loopback(s: &mut String, ports: &[u16], tcp: &[u16]) {
+    if ports.is_empty() && tcp.is_empty() {
+        return;
+    }
+    s.push_str("(allow network-outbound\n");
+    for port in ports {
+        s.push_str(&format!("  (remote ip \"localhost:{port}\")\n"));
+    }
+    for port in tcp {
+        s.push_str(&format!("  (remote tcp \"localhost:{port}\")\n"));
+    }
+    s.push_str(")\n");
 }
 
 pub fn available() -> bool {

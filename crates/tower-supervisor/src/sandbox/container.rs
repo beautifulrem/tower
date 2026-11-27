@@ -336,7 +336,6 @@ mod tests {
             drop: None,
             network: false,
             loopback: Loopback::Only(vec![]),
-            tcp_only: vec![],
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
         }
     }

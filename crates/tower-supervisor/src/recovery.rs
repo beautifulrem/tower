@@ -41,11 +41,15 @@ impl Supervisor {
                 verify::spawn(inner.clone(), g.id);
             }
         }
-        // A merge-queue entry left retesting by a verification the quit cut off before it began (F-031); one still
-        // verifying (above) settles its own when it ends.
+        // A merge-queue entry left retesting by a "verify again" the quit cut off before it began (F-031): it runs now,
+        // and its end settles the entry. One still verifying (above) settles its own when it ends; one whose goal has
+        // left acceptance leaves the queue.
         let queue = inner.store(|s| s.merge_queue(None)).unwrap_or_default();
         for e in queue.into_iter().filter(|e| e.status == MergeQueueStatus::Retesting) {
-            crate::merge_queue::after_verification(inner, &e.goal_id).await;
+            match inner.store(|s| s.goal(&e.goal_id)).map(|g| g.state) {
+                Ok(LifecycleState::Accepted) => verify::spawn_asked(inner.clone(), e.goal_id),
+                _ => crate::merge_queue::after_verification(inner, &e.goal_id).await,
+            }
         }
         let quit: Vec<_> = inner
             .store(|s| s.goals_in_state(LifecycleState::Paused))

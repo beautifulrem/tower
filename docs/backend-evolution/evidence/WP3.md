@@ -12,6 +12,7 @@
 | `8d3d997` | F-012 | fix: count a pass only with the findings of the verification that produced it |
 | `33ac801` | F-014 | fix: stop counting a verification's passes once a run starts after it |
 | `007e1e4` | F-013 | fix: keep the flaky flag on the result and stop counting a red criterion's rerun pass |
+| `3179672` | （测试） | test: write the store's flaky-projection result as a logged event |
 
 迁移：只加一个，`crates/tower-store/src/schema.rs` 的第 26 号（`MIGRATIONS[25]`，数据库 `user_version` 26），放在数组末尾：
 
@@ -47,7 +48,7 @@ cargo test -p tower-supervisor --test evidence_scope --test evidence --no-fail-f
 git checkout HEAD -- "${SRC[@]}"
 ```
 
-只跑上面这几个测试目标。`crates/tower-store/tests/wal_and_ops.rs` 里有一处 `CriterionResult` 结构体字面量补上了新字段，它在基线源码上不能编译，这是预期的（它不是红色测试）。测试夹具（`tests/fixtures/fake_pi.py` 的 `append`、`forge` 场景，`fake_acp.py` 的 `deny_once` 模式）属于测试文件，不回退。
+回退源码后 `cargo test -p tower-store --no-run` 与 `cargo test -p tower-supervisor --no-run` 都能编译（`3179672` 把 `tests/wal_and_ops.rs` 里唯一一处 `CriterionResult` 结构体字面量改成了 JSON 事件），所以按名字在包级别跑也可以，例如 `cargo test -p tower-store a_run_started_after_the_verification_makes_its_passes_stale`（基线上 FAILED，已核对）。测试夹具（`tests/fixtures/fake_pi.py` 的 `append`、`forge` 场景，`fake_acp.py` 的 `deny_once` 模式）属于测试文件，不回退。
 
 最后一次红色运行（全部修复提交之后，按上面的方法回退源码；输出原样摘录）：
 
@@ -239,7 +240,7 @@ assertion `left == right` failed: "create a file\n\ncreate done.txt\n\nAgent's s
 | 验证之后开始的运行使其通过不再计数 | store `a_run_started_after_the_verification_makes_its_passes_stale` |
 | Agent 摘要在封存信息与 PR 正文里逐行引用，不能伪造 Tower 的行 | flow `the_agents_summary_stays_quoted_in_the_seal_and_the_pull_request` |
 
-已有行 “A criterion whose base did not run keeps its canary; flaky visible criteria rerun once and preserve both outputs without burning rework” 建议补半句：“... without burning rework when the criterion passed on the base”。
+已有行 “A criterion whose base did not run keeps its canary; flaky visible criteria rerun once and preserve both outputs without burning rework” 必须补半句：“... without burning rework when the criterion passed on the base”，否则与 F-013 的行为不符。
 
 ## CHANGELOG `[Unreleased]`（英文，集成时写入）
 
@@ -266,7 +267,10 @@ assertion `left == right` failed: "create a file\n\ncreate done.txt\n\nAgent's s
 4. 修订合同不会自动开始验证；验收会被拒并提示再次验证，需要用户触发。
 5. 金丝雀、仅源码复跑、look 证据等其他验证产物仍只按 pin 记录，没有合同版本；它们只在有当前结果时才影响计数，方向是更保守（金丝雀被篡改使结果不算证据）。
 6. 基线上失败的标准“先失败后通过”记为失败时，没有专门的说明文字（本工作包不新增用户可见字符串）；结果输出保留两次尝试，轨迹里有 `CriterionFlaky`（“首次失败、复跑通过”），返工提示带合并后的输出。没有基线结果（基线没跑成）的标准同样不计重跑通过，比“红变绿”更严。
-7. F-015 只处理封存信息与 PR 正文这两个出站位置。应用内（评审收件箱正文、Goal 页、远程页）仍以纯文本显示摘要，并已标为 Agent 的声明，未改。
+7. F-015 只处理封存信息与 PR 正文这两个出站位置。应用内（评审收件箱正文、Goal 页、远程页）仍以纯文本显示摘要，并已标为 Agent 的声明，未改。封存信息与 PR 正文里出现的其他文字是标题、意图与标准标题，来自人批准的合同，原样插入；多行的标准标题（例如人批准了一份由模型起草的合同）仍可能在 PR 正文里排出像 Tower 标记的行。出站内容里没有其他 Agent 文字（未确认的假设只写进轨迹备注，不进封存信息）。
+8. 升级前已验收、已合入或已归档的 Goal，结果没有合同版本，升级后在历史里显示为 0 条已验证（只影响显示，不影响已写出的提交）。ADR-242 的“升级后需再次验证”只覆盖还没验收的 Goal；为旧结果补版本等于替它们声称一个不知道的事实，所以没有回填。
+9. F-014 的残留：`RunStarted` 之后进度不再计入旧的通过，但 `GoalSummary.verified_pin` 要到下一次验证结束才变，远程页（`remote.html` 第 588 行）的已验证标记只看 `!not_evidence && machine > 0 && verified_pin`，运行期间仍会画出来。桌面界面按进度显示，不受影响。
+10. 只有人工标准的 Goal 验收时不比较 `verified_pin`；它靠两点：人工勾选只对 `rec.pin` 有效，验收时现场快照必须等于 `rec.pin`。所以工作区漂移或 pin 变化后，旧勾选不能用于封存（已核对 `actions.rs` 的验收流程）。
 
 ## 延期
 

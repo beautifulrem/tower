@@ -505,6 +505,8 @@ impl Supervisor {
         if let Some(c) = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).get(id) {
             c.cancel();
         }
+        // Nothing queued behind it starts once it has wound down (RT-13).
+        self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         for _ in 0..200 {
             let running = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
                 || self.inner.live_verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id);

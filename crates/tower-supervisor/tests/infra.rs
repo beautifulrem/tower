@@ -408,3 +408,19 @@ async fn a_pause_drops_the_verification_queued_behind_the_one_it_cancels() {
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)), "{later:#?}");
     assert!(!later.iter().any(|e| e.name() == "verify_started"), "nothing verified it after the pause: {later:#?}");
 }
+
+/// Honest use: without a pause, a verification asked for while the preflight still runs is not lost; it runs once
+/// the preflight is done and the goal reaches review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_asked_for_while_another_runs_runs_after_it() {
+    let h = harness("pass").await;
+    let id = create_with(&h, contract_with("sleep 4; test -f done.txt")).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
+    h.sup.retry_verify(&id).await.unwrap();
+
+    let g = wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+
+    h.sup.shutdown().await;
+    assert_eq!(g.progress.verified, 1);
+    assert!(count(&h, &id, "verify_started") >= 1);
+}

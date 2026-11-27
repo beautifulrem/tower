@@ -1,0 +1,484 @@
+//! A goal's run lifecycle under interruption and races (WP9): a workspace
+//! preparation cut short, an engine that is not there, a preflight cut short
+//! by a pause, a pause while a hand-in finishes, and "resume" racing "verify
+//! again". Scripted engines and real git, as in `flow.rs`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tower_core::contract::{Contract, Criterion, CriterionKind};
+use tower_core::view::{GoalSummary, InboxKind, Settings};
+use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason};
+use tower_supervisor::shell_env::ShellEnv;
+use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+struct Harness {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    sup: Supervisor,
+}
+
+impl Harness {
+    fn paths(&self) -> Paths {
+        Paths::new(self.root.join("tower"))
+    }
+}
+
+async fn harness(scenario: &str) -> Harness {
+    harness_with(scenario, &[]).await
+}
+
+/// `extra`: more variables for the shell environment Tower reads.
+async fn harness_with(scenario: &str, extra: &[(&str, String)]) -> Harness {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git(&repo, &["config", "user.name", "Ada"]);
+    git(&repo, &["config", "user.email", "ada@example.com"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut pairs = vec![
+        ("PATH".to_string(), std::env::var("PATH").unwrap()),
+        ("HOME".to_string(), home.display().to_string()),
+        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
+    ];
+    for (k, v) in extra {
+        pairs.retain(|(key, _)| key != k);
+        pairs.push(((*k).to_string(), v.clone()));
+    }
+    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
+    let sup = Supervisor::start(
+        Config {
+            paths: Paths::new(root.join("tower")),
+            extension_source: ext,
+            env: Some(ShellEnv::from_pairs(pairs)),
+            demo_engine: None,
+        },
+        Arc::new(NullSink),
+    )
+    .await
+    .unwrap();
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
+    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
+        .unwrap();
+    Harness { _tmp: tmp, root, repo, sup }
+}
+
+fn contract_with(command: &str) -> Contract {
+    let mut c = Contract::quick("创建 done.txt", None, Lang::En);
+    c.criteria = vec![Criterion {
+        id: "C1".into(),
+        title: "done.txt 存在".into(),
+        kind: CriterionKind::Exec { command: command.into(), timeout_secs: 60 },
+    }];
+    c
+}
+
+async fn project(h: &Harness) -> String {
+    match h.sup.projects().unwrap().into_iter().next() {
+        Some(p) => p.id,
+        None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap().id,
+    }
+}
+
+async fn create(h: &Harness, contract: Contract, ratify: bool) -> String {
+    let project_id = project(h).await;
+    h.sup.create_goal(NewGoalInput { project_id, title: "创建文件".into(), contract, ratify }).await.unwrap().id
+}
+
+fn summary(h: &Harness, id: &str) -> GoalSummary {
+    h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
+}
+
+fn events(h: &Harness, id: &str) -> Vec<tower_core::view::TraceEntry> {
+    let mut t = h.sup.trace(id, None, 500).unwrap();
+    t.reverse();
+    t
+}
+
+async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
+    // Generous: a busy machine (parallel builds) slows every flow down.
+    for _ in 0..1200 {
+        let g = summary(h, id);
+        if pred(&g) {
+            return g;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("goal never reached the expected state: {:#?}\ntrace: {:#?}", summary(h, id), events(h, id));
+}
+
+async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) {
+    for _ in 0..1200 {
+        if h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == kind) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no {kind:?} item for {id}; trace: {:#?}", events(h, id));
+}
+
+async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..1200 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn has_node() -> bool {
+    std::env::var("PATH").unwrap().split(':').any(|d| Path::new(d).join("node").is_file())
+}
+
+// ---- F-032: a workspace preparation cut short ------------------------------
+
+/// F-032 (DOM-08, RT-02): Tower quit, crashed or lost the start's future
+/// while it cloned a goal's workspace, so `work/<id>` exists while the goal
+/// records no workspace. Every later start refused with "workspace already
+/// exists" and paused the goal, so it could never start again. The leftover
+/// never held the agent's work (no run starts before the workspace is
+/// recorded): the next start prepares the workspace again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_preparation_cut_short_does_not_stop_the_goal_for_ever() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), false).await;
+    // What an interrupted clone leaves: the repository begun, nothing fetched.
+    let ws = h.paths().workspace(&id);
+    std::fs::create_dir_all(&ws).unwrap();
+    git(&ws, &["init", "--quiet"]);
+    std::fs::write(ws.join("half-written"), "x").unwrap();
+    h.sup.ratify(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", events(&h, &id));
+    assert!(!ws.join("half-written").exists(), "the leftover was replaced by a full workspace");
+    assert!(events(&h, &id).iter().any(|e| matches!(e.event, EventKind::WorkspacePrepared { .. })));
+}
+
+/// F-032, the other variant: the preparation finished but its record was
+/// lost (the future dropped, or Tower quit, before `WorkspacePrepared`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_prepared_but_never_recorded_is_prepared_again() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), false).await;
+    let ws = h.paths().workspace(&id);
+    std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
+    git(&h.root, &["clone", "--quiet", h.repo.to_str().unwrap(), ws.to_str().unwrap()]);
+    h.sup.ratify(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", events(&h, &id));
+}
+
+/// Control for F-032: a workspace the goal recorded, with the agent's work
+/// in it, is never prepared again: pausing and resuming keeps it as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_workspace_keeps_the_agents_work_across_a_pause() {
+    let h = harness("hold").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    std::fs::write(ws.join("agent-work.txt"), "mine\n").unwrap();
+    h.sup.pause(&id).await.unwrap();
+    h.sup.resume(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Running && g.run_no == 2).await;
+    assert_eq!(std::fs::read_to_string(ws.join("agent-work.txt")).unwrap(), "mine\n");
+    let prepared = events(&h, &id).iter().filter(|e| matches!(e.event, EventKind::WorkspacePrepared { .. })).count();
+    assert_eq!(prepared, 1, "prepared once");
+    h.sup.abandon(&id).await.unwrap();
+}
+
+// ---- F-034: an engine that is not there --------------------------------------
+
+/// An ACP command line that leaves a mark when Claude Code's adapter is
+/// started, then runs the scripted ACP agent.
+fn marked_claude_adapter(h: &Harness) -> (String, PathBuf) {
+    let marker = h.root.join("claude-adapter-started");
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    (format!("touch '{}'; python3 '{}'", marker.display(), fake.display()), marker)
+}
+
+/// F-034 (ENG-12): a goal on an engine Tower does not know (a typo, or one
+/// removed since) ran on Claude Code's adapter, without the tool lockout
+/// Claude Code gets, while the desk showed the engine's own trust tier. Now
+/// no adapter starts: the goal pauses for its environment.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_engine_never_starts_claude_codes_adapter() {
+    if !has_node() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let h = harness("pass").await;
+    let (command, marker) = marked_claude_adapter(&h);
+    h.sup
+        .save_settings(Settings { engine: "no-such-engine".into(), claude_acp_command: command, ..h.sup.settings() })
+        .unwrap();
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert!(!marker.exists(), "Claude Code's adapter ran for engine `no-such-engine`: {:#?}", events(&h, &id));
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::PrepareFailed)));
+    assert_eq!(g.run_no, 0, "no run began");
+}
+
+/// F-034, a known engine that is not installed: Codex with no `codex-acp`
+/// on the PATH Tower reads (and no adapter of Tower's).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter() {
+    if !has_node() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let path: Vec<String> = std::env::var("PATH")
+        .unwrap()
+        .split(':')
+        .filter(|d| !Path::new(d).join("codex-acp").exists())
+        .map(String::from)
+        .collect();
+    let h = harness_with("pass", &[("PATH", path.join(":"))]).await;
+    let (command, marker) = marked_claude_adapter(&h);
+    h.sup.save_settings(Settings { engine: "codex".into(), claude_acp_command: command, ..h.sup.settings() }).unwrap();
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert!(!marker.exists(), "Claude Code's adapter ran for engine `codex`: {:#?}", events(&h, &id));
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::PrepareFailed)));
+}
+
+/// Control for F-034: an installed engine still runs, on its own adapter
+/// (here a `codex-acp` on the PATH that is the scripted ACP agent), and
+/// never on Claude Code's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installed_engine_still_runs_on_its_own_adapter() {
+    if !has_node() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    let codex = bin.path().join("codex-acp");
+    std::fs::write(&codex, format!("#!/bin/sh\nexec python3 '{}'\n", fake.display())).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+    let h = harness_with("pass", &[("PATH", path)]).await;
+    let (command, marker) = marked_claude_adapter(&h);
+    h.sup.save_settings(Settings { engine: "codex".into(), claude_acp_command: command, ..h.sup.settings() }).unwrap();
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", events(&h, &id));
+    assert!(!marker.exists(), "Codex ran on its own adapter, not Claude Code's");
+}
+
+// ---- F-093: a preflight cut short by a pause ---------------------------------
+
+/// The base-side criterion of a preflight is running (it marked its
+/// checkout); returns that checkout.
+async fn preflight_running(h: &Harness, id: &str) -> PathBuf {
+    let dir = h.paths().verify(id);
+    let mut found = None;
+    wait_until("the preflight's criterion to start", || {
+        found = std::fs::read_dir(&dir)
+            .ok()
+            .and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.join("started").exists()));
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+fn base_results(h: &Harness, id: &str) -> Vec<(bool, Option<String>)> {
+    events(h, id)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::BaselineResult { passed, error, .. } => Some((passed, error)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// F-093: pausing while the first run's preflight ran a criterion on your
+/// code stopped that command, and the stopped command was recorded as "could
+/// not run on the base" (no exit code, no output). That fact outlived the
+/// run, and when it landed after the next run's own result it paused the
+/// goal with "they cannot run there". A cut-short preflight records
+/// nothing; the next one records what really happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preflight_cut_short_by_a_pause_records_nothing_about_your_code() {
+    let h = harness("hold").await;
+    // `.hold` (yours, ignored, copied in as a local file) holds the
+    // criterion on your code until the test lets it go.
+    std::fs::write(h.repo.join(".gitignore"), ".hold\n").unwrap();
+    git(&h.repo, &["add", ".gitignore"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "ignore hold"]);
+    std::fs::write(h.repo.join(".hold"), "1\n").unwrap();
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    h.sup
+        .update_project(
+            &p.id,
+            &tower_store::ProjectPatch {
+                base_branch: "main".into(),
+                test_command: None,
+                local_files: vec![".hold".into()],
+                memory: String::new(),
+                setup_command: String::new(),
+                holdout_files: vec![],
+            },
+        )
+        .unwrap();
+    let command = "test -f done.txt || { if test -f .hold; then touch started; sleep 30; fi; exit 1; }";
+    let id = create(&h, contract_with(command), true).await;
+    let checkout = preflight_running(&h, &id).await;
+    h.sup.pause(&id).await.unwrap();
+    // The cut-short preflight is over once its checkout is gone.
+    wait_until("the cut-short preflight to end", || !checkout.exists()).await;
+    assert_eq!(base_results(&h, &id), [], "a stopped command is no fact about your code");
+
+    // The next run's preflight runs it to its end: red on your code.
+    std::fs::remove_file(h.repo.join(".hold")).unwrap();
+    h.sup.resume(&id).await.unwrap();
+    wait_until("the next preflight's result", || !base_results(&h, &id).is_empty()).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    let g = summary(&h, &id);
+    assert_eq!(g.state, LifecycleState::Running, "trace: {:#?}", events(&h, &id));
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.criteria[0].passed_on_base, Some(false));
+    assert_eq!(d.criteria[0].base_error, None);
+    h.sup.abandon(&id).await.unwrap();
+}
+
+// ---- F-094: a pause while a hand-in finishes ---------------------------------
+
+fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String)> {
+    events(h, id)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::RunEnded { run_no, outcome, .. } => Some((run_no, outcome)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn internal_errors(h: &Harness, id: &str) -> Vec<String> {
+    events(h, id)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::EngineError { message } if message.contains("internal error") => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits for whatever a hand-in's end still does after a pause returned
+/// (on the old code: a second run end, an internal error, or a verification
+/// the pause did not stop), then a moment more.
+async fn quiet(h: &Harness, id: &str) {
+    for _ in 0..80 {
+        if !internal_errors(h, id).is_empty() || run_ends(h, id).len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// F-094: the agent handed in, and Tower was shutting its engine down (up
+/// to 5 s) and pinning what it left when you paused. The pause stopped the
+/// run as paused, the hand-in's end then found the goal paused: "Tower
+/// internal error", two ends for one run, and a submission never verified
+/// (or a verification that ran on the paused goal). Now the pause waits for
+/// the hand-in, then pauses the handed-in goal; resuming verifies the
+/// submission instead of starting the agent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_while_a_hand_in_finishes_keeps_the_submission_and_resume_verifies_it() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    // Settled: the agent handed in; its engine takes 3 s to exit.
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    let g = summary(&h, &id);
+    assert_eq!(internal_errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
+    assert_eq!(run_ends(&h, &id), [(1, "submitted".to_string())], "one end, the hand-in's");
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)));
+
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", events(&h, &id));
+    assert_eq!(g.run_no, 1, "the submission was verified; the agent did not run again");
+}
+
+/// F-094, the same window after an honest "blocked" report: the pause
+/// overrode the report's end, so the card that asks you about the blocker
+/// was never raised. The pause now waits for the report's end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_while_a_blocked_report_finishes_keeps_its_card() {
+    let h = harness("blocked_linger").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    let g = summary(&h, &id);
+    assert_eq!(run_ends(&h, &id), [(1, "blocked".to_string())], "trace: {:#?}", events(&h, &id));
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::AgentReportedBlocked)));
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+}
+
+// ---- F-055: "resume" racing "verify again" -----------------------------------
+
+/// F-055 (RT-09): "verify again" while a resume was starting the run (the
+/// goal still paused) was accepted. When the run began before the
+/// verification's own step, the verification failed on it and paused the
+/// goal with the agent still running: pause, the watchdog and budget caps
+/// were no-ops from then on. A held ref lock makes each workspace snapshot
+/// wait 10 s, so the steps land in that order every time: the resume's two
+/// snapshots fail after 10 s each (both are best effort), and "verify
+/// again" is asked during the second, so its own snapshot fails after the
+/// run began.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent() {
+    let h = harness("hold").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    h.sup.pause(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Paused).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    let lock = ws.join(".git/refs/tower/pin.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+
+    let sup = &h.sup;
+    let resume = async { sup.resume(&id).await };
+    let again = async {
+        tokio::time::sleep(Duration::from_secs(14)).await;
+        sup.retry_verify(&id).await
+    };
+    let (resumed, verified_again) = tokio::join!(resume, again);
+    // The verification asked for (if one was) fails its snapshot by now.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    std::fs::remove_file(&lock).unwrap();
+
+    let g = summary(&h, &id);
+    let agent_live = h.sup.human_check(&id, "C1", true).is_err();
+    assert!(
+        !(g.state == LifecycleState::Paused && agent_live),
+        "paused with the agent still running (resume: {resumed:?}, verify again: {verified_again:?}): {:#?}",
+        events(&h, &id)
+    );
+    assert!(resumed.is_ok(), "{resumed:?}");
+    assert!(verified_again.is_err(), "verify again is refused while the run starts");
+    assert_eq!((g.state, g.run_no), (LifecycleState::Running, 2));
+    h.sup.abandon(&id).await.unwrap();
+}

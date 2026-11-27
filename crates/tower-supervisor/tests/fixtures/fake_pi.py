@@ -19,6 +19,9 @@ the behaviour:
                      agent_only.txt and exit; on a resume create done.txt
   rework_then_hold   as rework_then_crash, but the rework run asks a question
                      (and waits) after writing agent_only.txt
+  submit_linger    create done.txt and submit; once Tower closes stdin, take
+                   3 s to exit (a slow engine shutdown after a hand-in)
+  blocked_linger   submit(outcome: "blocked"); then exit as slowly
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
 new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
@@ -389,6 +392,11 @@ def run(message):
         out({"type": "tool_execution_end", "toolCallId": "tb", "toolName": "bash",
              "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ls 看到了"}]})
+    elif scenario == "submit_linger":
+        open("done.txt", "w").write("ok\n")
+        tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "blocked_linger":
+        tool("submit", {"outcome": "blocked", "summary": "缺少密钥", "blocker_reason": "缺少密钥"})
     elif scenario == "append":
         # A new snapshot every run: one more line in done.txt.
         with open("done.txt", "a") as f:
@@ -606,3 +614,8 @@ for line in sys.stdin:
             p["event"].set()
     else:
         respond(cid, t, ok=False)
+
+if scenario in ("submit_linger", "blocked_linger"):
+    # The hand-in is done; the engine takes its time to go.
+    import time
+    time.sleep(3)

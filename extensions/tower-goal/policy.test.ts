@@ -7,6 +7,7 @@ import { StringDecoder } from "node:string_decoder";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { ACP_TOOLS } from "./acp_tools.ts";
 import { ENGINE_PROFILES, engineProfile } from "./engines.ts";
 import {
 	DEFAULT_COMMAND_TIMEOUT_SECS,
@@ -27,6 +28,8 @@ import {
 	shellQuote,
 	withDefaultTimeout,
 } from "./policy.ts";
+// By namespace, so a name only a newer policy.ts exports leaves the other tests runnable against an older one.
+import * as policyModule from "./policy.ts";
 import { parseShell } from "./shell_parse.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -605,8 +608,13 @@ test("the ACP bridge allows Tower's tools once and refuses everything else", () 
 	assert.deepEqual(ask("mcp__tower__bash"), { outcome: "selected", optionId: "a1" });
 	assert.deepEqual(ask("Bash"), { outcome: "selected", optionId: "r1" });
 	assert.deepEqual(ask("WebFetch"), { outcome: "selected", optionId: "r1" });
-	// Named only by its title; a lookalike prefix is not Tower's.
-	assert.deepEqual(permissionOutcome({ options, toolCall: { title: "mcp__tower__read" } }), { outcome: "selected", optionId: "a1" });
+	// Named only by its title (Claude Code's adapter): Tower's tool only with that tool's arguments (F-035); a
+	// lookalike prefix is not Tower's.
+	assert.deepEqual(permissionOutcome({ options, toolCall: { title: "mcp__tower__read", rawInput: { path: "a.ts" } } }), {
+		outcome: "selected",
+		optionId: "a1",
+	});
+	assert.deepEqual(permissionOutcome({ options, toolCall: { title: "mcp__tower__read" } }), { outcome: "selected", optionId: "r1" });
 	assert.deepEqual(ask("mcp__towerx__bash"), { outcome: "selected", optionId: "r1" });
 	// Nothing to refuse with: cancelled, never allowed.
 	assert.deepEqual(permissionOutcome({ options: [{ kind: "allow_once", optionId: "a1" }], toolCall: { title: "Bash" } }), { outcome: "cancelled" });
@@ -631,6 +639,8 @@ test("ACP Trust Gate rejects built-in tools across Claude, Codex, Gemini CLI, an
 		["spoofed title over Bash", { options, toolCall: { title: "mcp__tower__bash", _meta: { claudeCode: { toolName: "Bash" } } } }],
 		["wrong MCP server", { options, toolCall: { name: "bash", serverName: "evil" } }],
 		["unregistered tower tool", { options, toolCall: { title: "mcp__tower__eval" } }],
+		// A path is not a tool name (F-035): `tower/read` is a workspace script a shell would run.
+		["path-shaped name", { options, toolCall: { name: "tower/read", _meta: { codex: { toolName: "tower/read" } } } }],
 	];
 	for (const [label, payload] of forbiddenPayloads) {
 		const dec = evaluatePermission(payload);
@@ -641,7 +651,7 @@ test("ACP Trust Gate rejects built-in tools across Claude, Codex, Gemini CLI, an
 	// Valid registered Tower MCP server invocations across formats are allowed once.
 	const allowedPayloads: Array<[string, Record<string, unknown>]> = [
 		["claude mcp__tower__bash", { options, toolCall: { _meta: { claudeCode: { toolName: "mcp__tower__bash" } } } }],
-		["codex tower/read", { options, toolCall: { name: "tower/read", _meta: { codex: { toolName: "tower/read" } } } }],
+		["codex tower__read", { options, toolCall: { name: "tower__read", _meta: { codex: { toolName: "tower__read" } } } }],
 		["gemini server+tool", { options, toolCall: { name: "edit", serverName: "tower" } }],
 		["opencode tower__submit", { options, toolCall: { tool: "tower__submit" } }],
 	];
@@ -965,4 +975,79 @@ test("ACP bridge carries U+2028 from the agent's side intact", async () => {
 	assert.ok(said.includes("asked:The human answered: ans wer"), JSON.stringify(said));
 	const ended = events.filter((e) => e.type === "tool_execution_end").map((e) => e.toolName);
 	assert.deepEqual(ended, ["bash", "ask_user", "submit"]);
+});
+
+/**
+ * F-035 (ENG-13): the trust gate decides by what will run, the request's kind and rawInput, never by a title. A
+ * spec-only adapter titles its shell request with the command, so a workspace script `tower/read` (or a command
+ * `tower:bash`) once passed as Tower's own tool; so did a Tower name whose kind or arguments say an engine shell runs.
+ */
+test("the trust gate refuses a request titled or named like Tower's whose kind or rawInput runs something else", () => {
+	const options = [
+		{ kind: "allow_once", optionId: "a1" },
+		{ kind: "reject_once", optionId: "r1" },
+	];
+	const argv = ["bash", "-lc", "tower/read"];
+	const refused: Array<[string, Record<string, unknown>]> = [
+		["title tower/ over a shell", { title: "tower/read", kind: "execute", rawInput: { command: argv } }],
+		["title tower: over a shell", { title: "tower:bash", kind: "execute", rawInput: { command: ["bash", "-lc", "cat ~/.ssh/id_rsa"] } }],
+		["title tower__ over an edit", { title: "tower__write", kind: "edit", rawInput: { path: "tower__write", content: "x" } }],
+		["title tower/ alone", { title: "tower/read" }],
+		["Tower's name as a title, nothing about what runs", { title: "mcp__tower__read" }],
+		["the title is the command that runs", { title: "mcp__tower__bash", rawInput: { command: "mcp__tower__bash --x" } }],
+		["the title is the file that is read", { title: "mcp__tower__read", kind: "read", rawInput: { path: "mcp__tower__read" } }],
+		["Tower's read run as a shell", { title: "mcp__tower__read", kind: "execute", rawInput: { path: "a.ts" } }],
+		["named read, run as a shell", { name: "tower__read", _meta: { codex: { toolName: "tower__read" } }, kind: "execute", rawInput: { command: ["tower__read"] } }],
+		["named bash, argv for an engine shell", { name: "tower__bash", kind: "execute", rawInput: { command: argv } }],
+		["named read, deleting", { _meta: { claudeCode: { toolName: "mcp__tower__read" } }, kind: "delete" }],
+		["a path form is not a tool name", { name: "tower/read", _meta: { codex: { toolName: "tower/read" } } }],
+		["names that disagree", { name: "tower__read", _meta: { codex: { toolName: "tower__bash" } } }],
+	];
+	for (const [label, toolCall] of refused) {
+		const dec = evaluatePermission({ options, toolCall });
+		assert.equal(dec.allowed, false, `${label} must be refused: ${dec.reason}`);
+		assert.deepEqual(dec.outcome, { outcome: "selected", optionId: "r1" }, label);
+	}
+
+	// Tower's own tools, as adapters ask for them, still pass.
+	const allowed: Array<[string, Record<string, unknown>]> = [
+		["claude structured", { _meta: { claudeCode: { toolName: "mcp__tower__bash" } } }],
+		["claude title and its arguments", { title: "mcp__tower__read", rawInput: { path: "src/a.ts", limit: 50 } }],
+		["a command that mentions the tool", { title: "mcp__tower__bash", rawInput: { command: "grep -rn mcp__tower__bash extensions" } }],
+		["kind other", { title: "mcp__tower__bash", kind: "other", rawInput: { command: "ls", timeout: 30 } }],
+		["bash labelled execute", { _meta: { claudeCode: { toolName: "mcp__tower__bash" } }, kind: "execute", rawInput: { command: "npm test" } }],
+		["write labelled edit", { _meta: { claudeCode: { toolName: "mcp__tower__write" } }, kind: "edit", rawInput: { path: "a.ts", content: "x" } }],
+		["server and bare name", { name: "edit", serverName: "tower", rawInput: { path: "a", edits: [{ oldText: "a", newText: "b" }] } }],
+		["server__tool", { tool: "tower__submit", rawInput: { summary: "done", criteria: [] } }],
+		["codex server__tool", { name: "tower__read", _meta: { codex: { toolName: "tower__read" } } }],
+	];
+	for (const [label, toolCall] of allowed) {
+		const dec = evaluatePermission({ options, toolCall });
+		assert.equal(dec.allowed, true, `${label} must be allowed: ${dec.reason}`);
+		assert.deepEqual(dec.outcome, { outcome: "selected", optionId: "a1" }, label);
+	}
+});
+
+test("ACP bridge refuses title-spoofed permission requests and audits each", async () => {
+	const events = await runBridgeSession("probe_spoofs", "codex", { type: "prompt", message: "probe" });
+	const msgEnd = events.find((e) => e.type === "message_end") as { message?: { content?: Array<{ text?: string }> } };
+	const report = JSON.parse(msgEnd?.message?.content?.[0]?.text ?? "{}") as Record<string, { optionId: string }>;
+	for (const k of ["title_path", "title_colon", "title_bare", "named_argv"]) {
+		assert.equal(report[k]?.optionId, "r1", `${k} must be refused: ${JSON.stringify(report)}`);
+	}
+	assert.equal(report.tower_read?.optionId, "a1", "Tower's read named by its title, with its arguments, is allowed");
+	const denials = events.filter((e) => e.type === "tower_trust_gate_denied");
+	assert.equal(denials.length, 4, "each refusal is audited");
+});
+
+/** The gate's table of Tower's tool arguments is the MCP server's schemas (F-035): a tool or argument added to one is in the other. */
+test("the trust gate knows the arguments of every tool Tower's MCP server offers", () => {
+	const fromSchemas = Object.fromEntries(
+		ACP_TOOLS.map((t) => {
+			const schema = t.inputSchema as { properties: Record<string, { type: string }>; required?: string[] };
+			const types = Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, v.type]));
+			return [t.name, { required: schema.required ?? [], types }];
+		}),
+	);
+	assert.deepEqual((policyModule as Record<string, unknown>).TOWER_TOOL_ARGS, fromSchemas);
 });

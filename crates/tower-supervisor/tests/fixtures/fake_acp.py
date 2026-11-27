@@ -7,6 +7,10 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
   - probe_builtins: attempts built-in tool permission requests across Claude,
     Codex, Gemini CLI, and OpenCode payload shapes, plus a valid mcp__tower__
     tool, reporting every decision back via agent_message_chunk
+  - probe_spoofs: permission requests titled like Tower's tools whose kind or
+    rawInput says something else would run, plus Tower's own read named only
+    by its title with its arguments (Claude Code's adapter), reporting every
+    decision back via agent_message_chunk
   - deny_once: one built-in tool permission request (refused), then writes
     done.txt and submits
   - deny_then_fail: one refused built-in tool request, then submits work that
@@ -114,6 +118,26 @@ def run_probe_builtins(sid):
     say(sid, json.dumps(results))
 
 
+def run_probe_spoofs(sid):
+    options = [
+        {"kind": "allow_once", "optionId": "a1"},
+        {"kind": "reject_once", "optionId": "r1"},
+    ]
+    argv = ["bash", "-lc", "tower/read"]
+    probes = [
+        ("title_path", {"title": "tower/read", "kind": "execute", "rawInput": {"command": argv}}),
+        ("title_colon", {"title": "tower:bash", "kind": "execute", "rawInput": {"command": ["cat", "secret"]}}),
+        ("title_bare", {"title": "tower/read"}),
+        ("named_argv", {"name": "tower__bash", "kind": "execute", "rawInput": {"command": argv}}),
+        ("tower_read", {"title": "mcp__tower__read", "rawInput": {"path": "src/a.ts"}}),
+    ]
+    results = {}
+    for label, call in probes:
+        res = ask_client("session/request_permission", {"options": options, "toolCall": call})
+        results[label] = res.get("outcome", {})
+    say(sid, json.dumps(results))
+
+
 for line in sys.stdin:
     msg = json.loads(line)
     method, rid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
@@ -152,6 +176,8 @@ for line in sys.stdin:
         sid = params["sessionId"]
         if MODE == "probe_builtins":
             run_probe_builtins(sid)
+        elif MODE == "probe_spoofs":
+            run_probe_spoofs(sid)
         elif MODE == "deny_once":
             # One request for a built-in tool (refused by the bridge), then the work.
             options = [{"kind": "allow_once", "optionId": "a1"}, {"kind": "reject_once", "optionId": "r1"}]

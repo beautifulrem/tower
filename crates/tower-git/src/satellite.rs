@@ -7,7 +7,8 @@
 //! excludes or attributes), never looks inside a nested repository, never
 //! follows a replace ref (`Git::command`) or a commit graph, and reads the
 //! evidence (a pin's stats and diff) with no attributes from anywhere the
-//! agent can write. Snapshots use an index of their own in a temporary
+//! agent can write, from objects copied into a store of Tower's and named by
+//! their hash (`crate::hashed`). Snapshots use an index of their own in a temporary
 //! directory of Tower's. Every call writes only inside the repository and
 //! that directory (`crate::confine`, ADR-244).
 
@@ -52,12 +53,13 @@ const ISOLATED: &[&str] = &[
 const EMPTY_TREES: [&str; 2] =
     ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"];
 
-/// A directory of Tower's own for one call: a snapshot's index, and an empty
-/// directory evidence diffs run in. Removed when dropped.
-struct Scratch(tempfile::TempDir);
+/// A directory of Tower's own for one call: a snapshot's index, an empty
+/// directory evidence diffs run in, and the objects they read
+/// (`crate::hashed`). Removed when dropped.
+pub(crate) struct Scratch(tempfile::TempDir);
 
 impl Scratch {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let dir = tempfile::Builder::new().prefix("tower-git-").tempdir()?;
         std::fs::create_dir(dir.path().join("empty"))?;
         Ok(Self(dir))
@@ -78,6 +80,10 @@ impl Scratch {
 
     fn empty(&self) -> PathBuf {
         self.0.path().join("empty")
+    }
+
+    pub(crate) fn objects(&self) -> PathBuf {
+        self.0.path().join("objects")
     }
 }
 
@@ -114,8 +120,10 @@ impl Git {
     /// an index that does not exist, so no `.gitattributes` the agent wrote
     /// (in its tree, kept out of the pin, or only in its index) can make a
     /// change show as "Binary files differ" or not at all. The repository's
-    /// `info/attributes` would still apply, so it must say nothing.
-    fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
+    /// `info/attributes` would still apply, so it must say nothing. Objects
+    /// are the workspace's here; evidence is read from those copied by hash
+    /// ([`Git::evidence_read`]).
+    pub(crate) fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
         let root = crate::confine::root_of(ws)?;
         is_repository_dir(&root)?;
         refuse_hidden_attributes(&root)?;
@@ -123,11 +131,6 @@ impl Git {
         let mut c = self.isolated(&empty, &root, Some(scratch))?;
         c.env("GIT_DIR", root.join(".git")).env("GIT_WORK_TREE", &empty).env("GIT_INDEX_FILE", scratch.no_index());
         Ok(c)
-    }
-
-    fn evidence_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
-        let scratch = Scratch::new()?;
-        Self::exec(self.evidence(ws, &scratch)?, args, |_| {})
     }
 
     /// [`Git::run_with`] in a directory the agent can write ([`Git::satellite`]).
@@ -258,8 +261,9 @@ impl Git {
     }
 
     fn numstat(&self, ws: &Path, from: &str, to: &str) -> Result<(DiffStat, Vec<String>)> {
-        let out = self
-            .evidence_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
+        let h = self.hashed(ws, from, to)?;
+        let numstat = ["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", &h.from, &h.to];
+        let out = self.evidence_read(ws, &h, &numstat, |_| {})?;
         let mut stat = DiffStat::default();
         let mut changed = Vec::new();
         for line in out.lines() {
@@ -277,9 +281,12 @@ impl Git {
     }
 
     pub fn diff(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>> {
-        let out = self.evidence_run(
+        let h = self.hashed(ws, from, to)?;
+        let out = self.evidence_read(
             ws,
-            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
+            &h,
+            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, &h.from, &h.to],
+            |_| {},
         )?;
         let mut files = crate::diff::parse(&out);
         // A test file git calls binary for a NUL byte is still run: its
@@ -292,7 +299,7 @@ impl Git {
             .collect();
         if !hidden.is_empty() {
             let paths: Vec<&str> = hidden.iter().map(String::as_str).collect();
-            for text in self.diff_text(ws, from, to, &paths)? {
+            for text in self.diff_text_in(ws, &h, &paths)? {
                 if let Some(f) = files.iter_mut().find(|f| f.path == text.path) {
                     *f = DiffFile { binary: true, ..text };
                 }
@@ -303,7 +310,8 @@ impl Git {
 
     /// Paths that differ between two snapshots.
     pub fn changed_between(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<String>> {
-        let out = self.evidence_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
+        let h = self.hashed(ws, from, to)?;
+        let out = self.evidence_read(ws, &h, &["diff", "--name-only", "-z", "--no-renames", &h.from, &h.to], |_| {})?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
     }
 
@@ -378,9 +386,13 @@ impl Git {
     /// (as [`Git::diff`] shows it) in the working tree of `ws`, which must
     /// still hold `to` for that file.
     pub fn revert_hunk(&self, ws: &Path, from: &str, to: &str, path: &str, hunk: usize) -> Result<()> {
-        let patch = self.evidence_run(
+        let h = self.hashed(ws, from, to)?;
+        let (from, to) = (h.from.as_str(), h.to.as_str());
+        let patch = self.evidence_read(
             ws,
+            &h,
             &["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to, "--", path],
+            |_| {},
         )?;
         let mut header = String::new();
         let mut hunks: Vec<String> = Vec::new();
@@ -409,11 +421,14 @@ impl Git {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
+        self.diff_text_in(ws, &self.hashed(ws, from, to)?, paths)
+    }
+
+    fn diff_text_in(&self, ws: &Path, h: &crate::hashed::Hashed, paths: &[&str]) -> Result<Vec<DiffFile>> {
         let mut args = vec!["diff", "-M", "-U3", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
-        args.extend([PLAIN_A, PLAIN_B, from, to, "--"]);
+        args.extend([PLAIN_A, PLAIN_B, &h.from, &h.to, "--"]);
         args.extend(paths);
-        let scratch = Scratch::new()?;
-        let out = Self::exec(self.evidence(ws, &scratch)?, &args, |c| {
+        let out = self.evidence_read(ws, h, &args, |c| {
             c.env("GIT_LITERAL_PATHSPECS", "1");
         })?;
         Ok(crate::diff::parse(&out))

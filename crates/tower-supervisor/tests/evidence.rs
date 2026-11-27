@@ -1072,6 +1072,32 @@ async fn a_new_binary_in_the_place_of_the_tested_one_is_held() {
     assert!(hit.detail.contains("calc/Cargo.toml: bin"), "{}", hit.detail);
 }
 
+/// F-020, review round 2b: a new feature nothing turns on by default is
+/// turned on for `cargo test` by the package's dev-dependency on itself,
+/// and the library answers the tests only with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_feature_turned_on_by_a_self_dev_dependency_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = format!(
+        "{CALC_TOML}\n[features]\nstub = []\n\n[dev-dependencies]\ncalc = {{ path = \".\", features = [\"stub\"] }}\n"
+    );
+    let lib = "pub fn add(a: i64, b: i64) -> i64 {\n    if cfg!(feature = \"stub\") {\n        return a + b;\n    }\n    a - b\n}\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[("Cargo.toml", &manifest), ("src/lib.rs", lib)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("Cargo.toml: features"), "{}", hit.detail);
+}
+
 /// F-020, review round 2b: in a workspace whose root is a package, cargo
 /// tests only the root once `default-members` is gone. Deleting the line
 /// leaves the member's failing test unrun; no line rule names it, so the

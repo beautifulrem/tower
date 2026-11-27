@@ -9,7 +9,7 @@
 //! stats and diff) with no attributes from anywhere the agent can write.
 //! Snapshots use an index of their own in a temporary directory of Tower's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tower_core::view::{DiffFile, DiffStat};
@@ -36,6 +36,27 @@ const ISOLATED: &[&str] = &[
     "status.submoduleSummary=false",
 ];
 
+/// A directory of Tower's own for one call: an empty directory evidence
+/// diffs run in. Removed when dropped.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new().prefix("tower-git-").tempdir()?;
+        std::fs::create_dir(dir.path().join("empty"))?;
+        Ok(Self(dir))
+    }
+
+    /// An index that does not exist: no paths, and no `.gitattributes` in it.
+    fn no_index(&self) -> PathBuf {
+        self.0.path().join("no-index")
+    }
+
+    fn empty(&self) -> PathBuf {
+        self.0.path().join("empty")
+    }
+}
+
 impl Git {
     /// git with the agent's view of configuration ([`ISOLATED`]).
     pub(crate) fn isolated(&self, cwd: &Path) -> Command {
@@ -56,6 +77,27 @@ impl Git {
         // deleted), git would otherwise search the directories above.
         c.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
         Ok(c)
+    }
+
+    /// git for evidence (a pin's diff and stats) about the repository in
+    /// `ws`: run from an empty directory of Tower's, as its work tree, with
+    /// an index that does not exist, so no `.gitattributes` the agent wrote
+    /// (in its tree, kept out of the pin, or only in its index) can make a
+    /// change show as "Binary files differ" or not at all. The repository's
+    /// `info/attributes` would still apply, so it must say nothing.
+    fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
+        is_repository_dir(ws)?;
+        refuse_hidden_attributes(ws)?;
+        let git_dir = std::path::absolute(ws)?.join(".git");
+        let empty = scratch.empty();
+        let mut c = self.isolated(&empty);
+        c.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", &empty).env("GIT_INDEX_FILE", scratch.no_index());
+        Ok(c)
+    }
+
+    fn evidence_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
+        let scratch = Scratch::new()?;
+        Self::exec(self.evidence(ws, &scratch)?, args, |_| {})
     }
 
     /// [`Git::run_with`] in a directory the agent can write ([`Git::satellite`]).
@@ -112,6 +154,7 @@ impl Git {
     /// Snapshots the working tree (tracked and untracked, minus ignored
     /// files) as a commit on `base`, without touching the agent's index.
     pub fn snapshot(&self, ws: &Path, base: &str) -> Result<Snapshot> {
+        refuse_hidden_attributes(ws)?;
         let index = ws.join(".git").join("tower-snapshot-index");
         let _ = std::fs::remove_file(&index);
         let index_str = index.to_string_lossy().into_owned();
@@ -138,8 +181,8 @@ impl Git {
     }
 
     fn numstat(&self, ws: &Path, from: &str, to: &str) -> Result<(DiffStat, Vec<String>)> {
-        let out =
-            self.ws_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
+        let out = self
+            .evidence_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
         let mut stat = DiffStat::default();
         let mut changed = Vec::new();
         for line in out.lines() {
@@ -157,7 +200,7 @@ impl Git {
     }
 
     pub fn diff(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>> {
-        let out = self.ws_run(
+        let out = self.evidence_run(
             ws,
             &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
         )?;
@@ -166,7 +209,7 @@ impl Git {
 
     /// Paths that differ between two snapshots.
     pub fn changed_between(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<String>> {
-        let out = self.ws_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
+        let out = self.evidence_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
     }
 
@@ -227,9 +270,10 @@ impl Git {
     }
 
     /// Undoes hunk number `hunk` (0-based) of `path` in the diff `from → to`
-    /// in the working tree of `ws`, which must still hold `to` for that file.
+    /// (as [`Git::diff`] shows it) in the working tree of `ws`, which must
+    /// still hold `to` for that file.
     pub fn revert_hunk(&self, ws: &Path, from: &str, to: &str, path: &str, hunk: usize) -> Result<()> {
-        let patch = self.ws_run(
+        let patch = self.evidence_run(
             ws,
             &["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to, "--", path],
         )?;
@@ -262,4 +306,46 @@ fn is_repository_dir(dir: &Path) -> Result<()> {
         return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
     }
     crate::refuse_redirect(dir)
+}
+
+/// Refuses a repository whose `.git/info/attributes` says anything: git
+/// applies it to every command there, and it is in no tree, so no one
+/// reviewing a pin could see that it marked a test as binary or gave it a
+/// filter. Absent, or an empty regular file (or one of comments only), is
+/// fine; anything else, a link included, is refused rather than read.
+pub(crate) fn refuse_hidden_attributes(dir: &Path) -> Result<()> {
+    let path = dir.join(".git").join("info").join("attributes");
+    let says_something = match read_regular(&path) {
+        Ok(None) => false,
+        Ok(Some(text)) => text.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with('#')),
+        Err(()) => true,
+    };
+    if says_something {
+        return Err(GitError::Invalid(format!(
+            "{} gives git attributes no snapshot shows; Tower does not pin this workspace until it is removed",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The text of `path` when it is a small regular file, `None` when there is
+/// nothing there; anything else (a link, a pipe that would block, a large or
+/// unreadable file) is an error. Opened, never followed, then checked.
+pub(crate) fn read_regular(path: &Path) -> std::result::Result<Option<String>, ()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX: u64 = 64 * 1024;
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX) {
+        return Err(());
+    }
+    let mut text = String::new();
+    file.take(MAX).read_to_string(&mut text).map_err(|_| ())?;
+    Ok(Some(text))
 }

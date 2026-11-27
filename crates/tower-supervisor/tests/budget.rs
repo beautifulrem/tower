@@ -391,22 +391,47 @@ async fn an_engine_that_dies_in_the_middle_of_a_prompt_leaves_the_spend_unmeasur
 async fn a_cancelled_prompt_the_engine_priced_stays_measured() {
     let Some(h) = acp_harness("hang", "0.3").await else { return };
     let id = create(&h, contract(5.0, 8.0)).await;
+    wait_at_work(&h, &id).await;
+    h.sup.pause(&id).await.unwrap();
+    let g = wait_for(&h, &id, paused).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::Human), "{g:#?}");
+    assert!((g.cost_usd - 0.3).abs() < 1e-6, "{g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::Value::Null, "{g:#?}");
+}
+
+/// Waits until the agent logged, in the middle of its first prompt.
+async fn wait_at_work(h: &Harness, id: &str) {
     let logged = |h: &Harness| {
         h.sup
-            .trace(&id, None, 200)
+            .trace(id, None, 200)
             .unwrap()
             .iter()
             .any(|e| matches!(&e.event, EventKind::ToolEnded { tool, .. } if tool == "log"))
     };
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !logged(&h) && Instant::now() < deadline {
+    while !logged(h) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(logged(&h), "the agent is at work: {:#?}", summary(&h, &id));
-    h.sup.pause(&id).await.unwrap();
-    let g = wait_for(&h, &id, paused).await;
-    assert_eq!(g.pause_reason, Some(PauseReason::Human), "{g:#?}");
-    assert!((g.cost_usd - 0.3).abs() < 1e-6, "{g:#?}");
+    assert!(logged(h), "the agent is at work: {:#?}", summary(h, id));
+}
+
+/// F-039 (review round 1): a note sent while the agent is at work waits for its prompt and goes as the next one. The
+/// bridge sends it as soon as the first prompt ends, so the count read at that end has a prompt under way: one that
+/// is priced when it ends, not one cut short. Both prompts are priced and the goal stays measured, so a failed
+/// verification would still rework on its own (the note marked the goal unmeasured).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_queued_behind_a_prompt_leaves_the_spend_measured() {
+    let gate = tempfile::tempdir().unwrap();
+    let go = gate.path().join("go");
+    let env = format!("FAKE_ACP_COST=0.3 FAKE_ACP_GATE={}", go.display());
+    let Some(h) = acp_harness_env("queued", &env).await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    wait_at_work(&h, &id).await;
+    assert_eq!(h.sup.steer(&id, "Go on: write done.txt").await.unwrap(), "queued");
+    std::fs::write(&go, "").unwrap();
+    let g = wait_for(&h, &id, in_review_or_paused).await;
+    assert_eq!(g.state, LifecycleState::InReview, "{g:#?}");
+    assert!((g.cost_usd - 0.6).abs() < 1e-6, "both prompts: {g:#?}");
     assert_eq!(field(&g, "cost_unmeasured"), serde_json::Value::Null, "{g:#?}");
 }
 

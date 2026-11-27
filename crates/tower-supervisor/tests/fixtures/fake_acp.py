@@ -29,6 +29,9 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
   - crash: logs, then dies in the middle of its prompt
   - hang: logs, then works until the client cancels the prompt, and ends it
     `cancelled` (priced, as an adapter that reports a cancelled prompt's cost)
+  - queued: logs, then works until the file FAKE_ACP_GATE exists, and ends
+    its turn without submitting; the prompt after it writes done.txt and
+    submits
 FAKE_ACP_LOAD says whether it can load a saved session: unset (no), `ok`
 (session/load works), `fail` (it says it can, and session/load errors).
 Each prompt costs FAKE_ACP_COST dollars (default 0.01), reported as the
@@ -46,6 +49,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 mcp = None
 mcp_id = [0]
@@ -55,7 +59,9 @@ LOAD = os.environ.get("FAKE_ACP_LOAD", "")
 COST = os.environ.get("FAKE_ACP_COST", "0.01")
 COST_AT = os.environ.get("FAKE_ACP_COST_AT", "end")
 RESTORE = os.environ.get("FAKE_ACP_RESTORE")
+GATE = os.environ.get("FAKE_ACP_GATE", "")
 spent = [0.0]
+prompts = [0]
 # JSON as Node and serde_json write it: non-ASCII left as it is (U+2028 too).
 RAW = MODE == "u2028"
 for stream in (sys.stdin, sys.stdout):
@@ -214,6 +220,7 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params["sessionId"]
         stop_reason = "end_turn"
+        prompts[0] += 1
         if COST_AT == "start":
             report_cost(sid)
         if MODE == "probe_builtins":
@@ -272,6 +279,17 @@ for line in sys.stdin:
                 if json.loads(waiting).get("method") == "session/cancel":
                     break
             stop_reason = "cancelled"
+        elif MODE == "queued":
+            if prompts[0] == 1:
+                tool("log", {"kind": "cause", "text": "working on it"})
+                # Still at work until the test has queued its note behind this prompt.
+                deadline = time.monotonic() + 60
+                while not os.path.exists(GATE) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                say(sid, "Half done. ")
+            else:
+                tool("write", {"path": "done.txt", "content": "ok\n"})
+                tool("submit", {"summary": "created done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}]})
         elif MODE == "fail_then_fix":
             text = "\n".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
             if "did not pass" in text:

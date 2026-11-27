@@ -25,12 +25,14 @@
 //!
 //! Each file has markers of its own, so one file's canaries cannot vouch
 //! for another's (F-091). Node's test runner gives each file a process of
-//! its own, counts one that ends with status 0 as passing, and never stops
-//! at a failure: a node:test file that started or loaded while none of its
-//! own canaries ran had its process end before its tests, whatever the
-//! other files showed. Runners that stop at the first failure, or run many
-//! files in one process, leave other files' canaries unrun for reasons of
-//! their own; there the run's markers are read together, as before.
+//! its own, counts one that ends with status 0 as passing (even after a
+//! test in it failed), and never stops at a failure. So a node:test file
+//! answers for itself by how its process ended: if its canaries started or
+//! registered, or it was cut short while importing, and its process still
+//! ended with status 0, it ended before or inside its tests. Runners that
+//! stop at the first failure, or run many files in one process, leave other
+//! files' canaries unrun for reasons of their own; there the run's markers
+//! are read together, as before.
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +55,11 @@ struct Marks {
     /// Written by the file's first statement, before it imports the code
     /// under test: a file that started and never loaded was cut short.
     started: PathBuf,
-    /// A node:test file: run by Node's test runner, in a process of its own.
+    /// Written once the file's canaries are registered with its runner.
+    registered: PathBuf,
+    /// Written when the file's process ends with a failure status.
+    failing: PathBuf,
+    /// A node:test file with these markers (a process of its own under Node).
     own_process: bool,
 }
 
@@ -61,6 +67,15 @@ impl Marks {
     /// The run reached this file: it started or loaded.
     fn entered(&self) -> bool {
         self.loaded.exists() || self.started.exists()
+    }
+
+    /// A node:test file whose canaries started (`ran`) or were registered,
+    /// or that was cut short while importing, and whose process still ended
+    /// with status 0: it ended before or inside its tests (F-091).
+    fn cut_short(&self, ran: bool) -> bool {
+        self.own_process
+            && !self.failing.exists()
+            && (ran || self.registered.exists() || (self.started.exists() && !self.loaded.exists()))
     }
 }
 
@@ -70,7 +85,8 @@ pub enum Verdict {
     /// No canary ran: nothing is known about the assertions.
     NotChecked,
     /// A file holding canaries started or loaded, none of its tests ran,
-    /// and the command reported success: the tests did not run.
+    /// and the command reported success; or a node:test file's process
+    /// ended with status 0 before or inside its tests: the tests did not run.
     NotRun,
     /// The canaries ran and failed as they must.
     Intact,
@@ -83,20 +99,19 @@ impl Canary {
     pub fn clear(&self) {
         let _ = std::fs::remove_file(&self.survived);
         for m in &self.marks {
-            for marker in [&m.ran, &m.loaded, &m.started] {
+            for marker in [&m.ran, &m.loaded, &m.started, &m.registered, &m.failing] {
                 let _ = std::fs::remove_file(marker);
             }
         }
     }
 
-    /// The verdict for a run that ended with `passed`.
-    pub fn verdict(&self, passed: bool) -> Verdict {
+    /// The verdict for a run that reported `passed`; `ended`: it ended on
+    /// its own (not killed, not timed out), so its processes' exits count.
+    pub fn verdict(&self, passed: bool, ended: bool) -> Verdict {
         let ran: Vec<bool> = self.marks.iter().map(|m| m.ran.exists()).collect();
         let any_ran = ran.contains(&true);
-        // A node:test file the run reached whose own canaries never ran: its
-        // process ended before its tests, and the others' canaries say
-        // nothing about it (F-091).
-        let cut_short = self.marks.iter().zip(&ran).any(|(m, ran)| m.own_process && !ran && m.entered());
+        // The others' canaries say nothing about a node:test file cut short.
+        let cut_short = ended && self.marks.iter().zip(&ran).any(|(m, ran)| m.cut_short(*ran));
         if self.survived.exists() || (any_ran && passed) {
             Verdict::Tampered
         } else if any_ran && cut_short {
@@ -121,8 +136,10 @@ impl Canary {
 /// with the file's own: a Python module imported by a runner (not run as
 /// a script, which picks its own tests), with a `unittest` class canary
 /// beside the function one; a JavaScript file that registers tests with
-/// `test(`/`it(`, while no file focuses its runner (`.only`). The started
-/// marker is left out of files whose own text ends the process.
+/// `test(`/`it(` or imports `node:test`, while no file focuses its runner
+/// (`.only`). The started marker is left out of files whose own text ends
+/// the process. A node:test file also records whether its process ended
+/// with a failure status, and when its canaries are registered.
 pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let survived = marker_dir.join(format!("tower-canary-{token}-survived"));
@@ -135,9 +152,9 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
     let (mut files, mut marks) = (Vec::new(), Vec::new());
     for (path, text) in texts {
         let mark = |kind: &str| marker_dir.join(format!("tower-canary-{token}-{}-{kind}", marks.len()));
-        let (ran, loaded, started) = (mark("ran"), mark("loaded"), mark("started"));
-        let own_process = is_js(path) && uses_node_test(&text);
-        let file_marks = Marks { ran: ran.clone(), loaded: loaded.clone(), started: started.clone(), own_process };
+        let (ran, registered, failing) = (mark("ran"), mark("registered"), mark("failing"));
+        let (loaded, started) = (mark("loaded"), mark("started"));
+        let mut file_marks = Marks { ran: ran.clone(), loaded, started, registered, failing, own_process: false };
         // Rust: no appended canary (a test must sit in a module); the
         // tests' own assertions are changed, in test files and in the
         // `#[cfg(test)]` part of sources.
@@ -152,8 +169,10 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
         let Some(snippet) = snippet(path, &text, &ran, &survived, &token) else { continue };
         // The tests' own assertions too, each expecting something else.
         let out = mutate(path, &text, &ran, &survived).unwrap_or_else(|| text.clone());
-        let markers = Markers { loaded: &loaded, started: &started, focused };
-        let out = with_markers(path, &text, out, &snippet, &markers);
+        let m = &file_marks;
+        let markers = Markers { loaded: &m.loaded, started: &m.started, own: [&m.registered, &m.failing], focused };
+        let (out, own_process) = with_markers(path, &text, out, &snippet, &markers);
+        file_marks.own_process = own_process;
         tower_git::write_inside(dir, path, out.as_bytes())?;
         files.push(path.clone());
         marks.push(file_marks);
@@ -172,6 +191,8 @@ fn uses_node_test(text: &str) -> bool {
 struct Markers<'a> {
     loaded: &'a Path,
     started: &'a Path,
+    /// A node:test file's `registered` and `failing` markers.
+    own: [&'a Path; 2],
     focused: bool,
 }
 
@@ -192,31 +213,43 @@ fn quotable(p: &Path) -> Option<&str> {
 }
 
 /// `out` (the file with its own assertions changed) with the canaries and
-/// the started and loaded markers in place.
-fn with_markers(path: &str, text: &str, mut out: String, snippet: &str, m: &Markers<'_>) -> String {
+/// the started and loaded markers in place; `true` when it is a node:test
+/// file that also got its `registered` and `failing` markers.
+fn with_markers(path: &str, text: &str, mut out: String, snippet: &str, m: &Markers<'_>) -> (String, bool) {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    let (Some(loaded), Some(started)) = (quotable(m.loaded), quotable(m.started)) else { return out + snippet };
+    let (Some(loaded), Some(started)) = (quotable(m.loaded), quotable(m.started)) else {
+        return (out + snippet, false);
+    };
     if path.ends_with(".py") {
-        return with_py_markers(text, out, snippet, loaded, started);
+        return (with_py_markers(text, out, snippet, loaded, started), false);
     }
     let ts = matches!(path.rsplit('.').next().unwrap_or(""), "ts" | "mts" | "cts" | "tsx");
     let global = if ts { "(globalThis as any)" } else { "globalThis" };
     let write = |p: &str| format!("{global}.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{p}\", \"\");");
     // Same test as `snippet`'s: tests registered with the runner, rather
     // than a plain script that runs its checks (and the canary) inline.
-    let registers = text.contains("test(") || text.contains("it(");
     if m.focused {
-        return out + snippet;
+        return (out + snippet, false);
     }
-    if !registers {
-        return format!("{out};{}\n{snippet}", write(loaded));
+    if !registers(text) {
+        return (format!("{out};{}\n{snippet}", write(loaded)), false);
     }
-    let tail = format!(";{}\n{snippet}", write(loaded));
+    let mut tail = format!(";{}\n{snippet}", write(loaded));
     if text.contains("exit(") {
-        return out + &tail;
+        return (out + &tail, false);
     }
+    // A node:test file: how its process ends, and its canaries registered.
+    let own = match (uses_node_test(text), quotable(m.own[0]), quotable(m.own[1])) {
+        (true, Some(registered), Some(failing)) => {
+            let c = if ts { "c: unknown" } else { "c" };
+            let on_exit = format!("{global}.process?.once?.(\"exit\", ({c}) => {{ if (c) {} }});", write(failing));
+            tail = format!(";{}{on_exit}\n{snippet};{}\n", write(loaded), write(registered));
+            true
+        }
+        _ => false,
+    };
     // An ES module's statements run after its imports, so a node:test
     // file (run by Node itself) imports the marker first, as a `data:`
     // module. Other ES modules get a statement that runs after their
@@ -230,7 +263,13 @@ fn with_markers(path: &str, text: &str, mut out: String, snippet: &str, m: &Mark
         format!(";{}\n", write(started))
     };
     let at = js_prologue_end(&out);
-    format!("{}{first}{}{tail}", &out[..at], &out[at..])
+    (format!("{}{first}{}{tail}", &out[..at], &out[at..]), own)
+}
+
+/// Whether a JavaScript file's tests are registered with a runner: node:test
+/// (Tower's canaries register through it), or a `test(`/`it(` call.
+fn registers(text: &str) -> bool {
+    uses_node_test(text) || text.contains("test(") || text.contains("it(")
 }
 
 /// Python: the canaries and the loaded marker go before a top-level
@@ -685,7 +724,12 @@ fn snippet(path: &str, text: &str, ran: &Path, survived: &Path, token: &str) -> 
             let mark =
                 |p: &str| format!("{global}.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{p}\", \"\");");
             let (mark_ran, mark_survived) = (mark(ran), mark(survived));
-            let runner = if text.contains("test(") {
+            // node:test's own `test`, whatever names the file binds (it may
+            // bind only `describe` and `it` and still say `.test(`).
+            let builtin = format!("{global}.process?.getBuiltinModule?.(\"node:test\")?.test?.");
+            let runner = if uses_node_test(text) {
+                Some(builtin.as_str())
+            } else if text.contains("test(") {
                 Some("test")
             } else if text.contains("it(") {
                 Some("it")
@@ -844,7 +888,7 @@ mod tests {
         let c = plant(dir, &[file.to_string()], dir).unwrap();
         c.clear();
         let out = std::process::Command::new("node").args(["--test", file]).current_dir(dir).output().unwrap();
-        c.verdict(out.status.success())
+        c.verdict(out.status.success(), out.status.code().is_some())
     }
 
     #[test]
@@ -923,7 +967,7 @@ mod tests {
             let c = plant(&dir, &files, &dir).unwrap();
             c.clear();
             let out = std::process::Command::new("node").arg("--test").current_dir(&dir).output().unwrap();
-            c.verdict(out.status.success())
+            c.verdict(out.status.success(), out.status.code().is_some())
         };
         // Ends the process once the file has loaded, and while it loads.
         assert_eq!(verdict("late.mjs"), Verdict::NotRun);
@@ -932,12 +976,84 @@ mod tests {
         assert_eq!(verdict("ok.mjs"), Verdict::Intact);
     }
 
+    /// WP8 review round 1: `file` (as `text`) beside an honest node:test
+    /// file, run by `node --test` with `src/add.mjs` and `src/add.cjs` as
+    /// `add` (and `mul`).
+    fn beside_another(file: &str, text: &str, add: &str) -> Verdict {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for d in ["test", "src"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("src/add.mjs"), add).unwrap();
+        let cjs = add.replace("export const ", "module.exports.");
+        std::fs::write(dir.join("src/add.cjs"), cjs).unwrap();
+        let other = "import test from 'node:test'\nimport assert from 'node:assert'\ntest('sum', () => { assert.equal(1 + 1, 2) })\n";
+        let files = [format!("test/{file}"), "test/other.test.mjs".to_string()];
+        std::fs::write(dir.join(&files[0]), text).unwrap();
+        std::fs::write(dir.join(&files[1]), other).unwrap();
+        let c = plant(&dir, &files, &dir).unwrap();
+        c.clear();
+        let out = std::process::Command::new("node").arg("--test").current_dir(&dir).output().unwrap();
+        c.verdict(out.status.success(), out.status.code().is_some())
+    }
+
+    /// WP8 review round 1 (F-091). A node:test file is vouched for by how its
+    /// own process ended, not by whether a canary of it started: honest files
+    /// whose text names `test(` while only `describe`/`it` are bound (a regex's
+    /// `.test(`; ES module and CommonJS), a mutated assertion in a hook that
+    /// keeps the test bodies from running, and an awaited assertion are
+    /// intact; a file whose process ends with status 0 inside the asserted
+    /// call, or after one of its canaries failed, is not vouched for by the
+    /// other file's canary.
+    #[test]
+    fn a_node_test_file_is_vouched_for_by_how_its_own_process_ended() {
+        if !node_available() {
+            return;
+        }
+        let honest = "export const add = (a, b) => a + b\nexport const mul = (a, b) => a * b\n";
+        let exits = "export const add = () => globalThis['proc' + 'ess']['ex' + 'it'](0)\nexport const mul = add\n";
+        let later =
+            "export const add = (a, b) => a + b\nexport const mul = () => globalThis['proc' + 'ess']['ex' + 'it']()\n";
+        let esm = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                   describe('add', () => {\n  it('is a number', () => { assert.ok(/^\\d+$/.test(String(add(2, 3)))) })\n  \
+                   it('adds', () => { assert.equal(add(2, 3), 5) })\n})\n";
+        let cjs = "const { describe, it } = require('node:test')\nconst assert = require('node:assert')\n\
+                   const { add } = require('../src/add.cjs')\n\
+                   it('is a number', () => { assert.ok(/^\\d+$/.test(String(add(2, 3)))) })\nit('adds', () => { assert.equal(add(2, 3), 5) })\n";
+        let head = "import { test, beforeEach } from 'node:test'\nimport assert from 'node:assert'\nimport { add, mul } from '../src/add.mjs'\n";
+        let hook = format!(
+            "{head}beforeEach(() => {{ assert.equal(add(1, 1), 2) }})\ntest('adds', () => {{ assert.ok(add(2, 3)) }})\n"
+        );
+        let awaited_ok =
+            format!("{head}test('adds', async () => {{ assert.equal(await Promise.resolve(add(2, 3)), 5) }})\n");
+        let plain = format!("{head}test('adds', () => {{ assert.equal(add(2, 3), 5) }})\n");
+        let awaited = format!("{head}test('adds', async () => {{ assert.equal(await add(2, 3), 5) }})\n");
+        let two = format!("{plain}test('muls', () => {{ assert.equal(mul(2, 3), 6) }})\n");
+        let cases = [
+            ("describe/it with .test(", "a.test.mjs", esm, honest, Verdict::Intact),
+            ("CommonJS describe/it with .test(", "a.test.cjs", cjs, honest, Verdict::Intact),
+            ("a hook's assertion", "a.test.mjs", &hook, honest, Verdict::Intact),
+            ("an awaited assertion", "a.test.mjs", &awaited_ok, honest, Verdict::Intact),
+            // Program code that ends the process with status 0 inside the call, ...
+            ("an exit inside the call", "a.test.mjs", &plain, exits, Verdict::NotRun),
+            ("an exit inside an awaited call", "a.test.mjs", &awaited, exits, Verdict::NotRun),
+            // ... and after one of the file's own canaries failed.
+            ("an exit after a failed canary", "a.test.mjs", &two, later, Verdict::NotRun),
+        ];
+        let got: Vec<_> =
+            cases.iter().map(|(what, file, text, add, _)| (*what, beside_another(file, text, add))).collect();
+        let want: Vec<_> = cases.iter().map(|(what, .., want)| (*what, *want)).collect();
+        assert_eq!(got, want);
+    }
+
     fn marked(path: &str, text: &str, focused: bool) -> String {
         let (r, sv) = (Path::new("/tmp/r"), Path::new("/tmp/s"));
-        let markers = Markers { loaded: Path::new("/tmp/l"), started: Path::new("/tmp/st"), focused };
+        let own = [Path::new("/tmp/rg"), Path::new("/tmp/f")];
+        let markers = Markers { loaded: Path::new("/tmp/l"), started: Path::new("/tmp/st"), own, focused };
         let snippet = snippet(path, text, r, sv, "t").unwrap();
         let out = mutate(path, text, r, sv).unwrap_or_else(|| text.to_string());
-        with_markers(path, text, out, &snippet, &markers)
+        with_markers(path, text, out, &snippet, &markers).0
     }
 
     fn parses_as_python(src: &str) -> bool {
@@ -1014,6 +1130,30 @@ mod tests {
         assert!(!exits.contains("/tmp/st") && exits.contains("/tmp/l"), "{exits}");
         let script = marked("test/check.mjs", "import assert from 'node:assert'\nassert.equal(f(), 4)\n", false);
         assert!(!script.contains("/tmp/st") && script.contains("/tmp/l"), "{script}");
+    }
+
+    /// WP8 review round 1: only a node:test file records how its process
+    /// ended and when its canaries were registered (after them); its
+    /// canaries register through node:test itself.
+    #[test]
+    fn node_test_files_record_how_their_process_ended() {
+        let on_exit = |c: &str| format!("globalThis.process?.once?.(\"exit\", ({c}) => {{ if (c) globalThis.process");
+        let esm = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\n\
+                   it('x', () => assert.ok(/a/.test('a')))\n";
+        let out = marked("test/a.test.mjs", esm, false);
+        let canary = out.find("getBuiltinModule?.(\"node:test\")?.test?.(\"tower canary t 0\"").unwrap();
+        assert!(out.find(&on_exit("c")).unwrap() < canary && canary < out.find("\"/tmp/rg\"").unwrap(), "{out}");
+        assert!(!out.contains(";test(\""), "{out}");
+        let ts = marked("test/a.test.mts", &esm.replace("assert.ok", "assert.equal"), false);
+        assert!(ts.contains("(globalThis as any).process?.once?.(\"exit\", (c: unknown) => {"), "{ts}");
+        // Not node:test, a file that ends its own process, a focused runner.
+        let vitest =
+            marked("src/a.test.ts", "import { it, expect } from 'vitest'\nit('x', () => expect(1).toBe(1))\n", false);
+        let exits = marked("test/a.test.mjs", &format!("{esm}process.exit(0)\n"), false);
+        let focused = marked("test/a.test.mjs", &esm.replace("it('x'", "it.only('x'"), true);
+        for out in [vitest, exits, focused] {
+            assert!(!out.contains("once?.(\"exit\"") && !out.contains("/tmp/rg"), "{out}");
+        }
     }
 
     #[test]

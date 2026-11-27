@@ -11,8 +11,10 @@
 //! own file, a feature that neither `default` nor the package's
 //! dev-dependency on itself turns on, a workspace member) is not a test
 //! setting, and for a manifest read whole on both sides this reading
-//! replaces the line rule's. Another member's manifest asking for the
-//! feature is not read here.
+//! replaces the line rule's. That dependency is read with the
+//! `[workspace.dependencies]` entry it inherits from the same manifest; one
+//! inherited from a root elsewhere leaves the manifest not read whole, and
+//! another member's manifest asking for the feature is not read here.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -62,8 +64,7 @@ pub(crate) fn changed_test_settings(
             changed.push(kind.to_string());
         }
     }
-    let (fb, fp) = (features(&b), features(&p));
-    if features_on(&b) != features_on(&p) || fb.iter().any(|(k, v)| fp.get(k) != Some(v)) {
+    if features_changed(&b, &p) {
         changed.push("features".into());
     }
     if profile_settings(&b) != profile_settings(&p) {
@@ -191,26 +192,24 @@ fn features(t: &Table) -> Table {
     t.get("features").and_then(Value::as_table).cloned().unwrap_or_default()
 }
 
-/// Everything `cargo test` turns on: `default` and what the package's
-/// dev-dependency on itself asks for (by its name, or a path to its own
-/// directory), followed through the features they name.
-fn features_on(t: &Table) -> BTreeSet<String> {
-    let features = features(t);
-    let own = package(t).and_then(|p| p.get("name")).and_then(Value::as_str);
-    // `[dev-dependencies]`, and the same under each `[target.<cfg>]`.
-    let platforms = t.get("target").and_then(Value::as_table).into_iter().flat_map(|t| t.values());
-    let mut next = vec!["default".to_string()];
-    for scope in platforms.filter_map(Value::as_table).chain([t]) {
-        let tables = ["dev-dependencies", "dev_dependencies"].into_iter().filter_map(|k| scope.get(k)?.as_table());
-        for (key, spec) in tables.flatten() {
-            let name = spec.get("package").and_then(Value::as_str).unwrap_or(key);
-            let path = spec.get("path").and_then(Value::as_str).map(normal);
-            if own == Some(name) || path.as_deref() == Some("") {
-                let asked = spec.get("features").and_then(Value::as_array).into_iter().flatten();
-                next.extend(asked.filter_map(Value::as_str).map(String::from));
-            }
-        }
-    }
+/// Whether the features `cargo test` builds with may differ: a feature that
+/// was there changed or is gone, what `default` turns on, the package's
+/// dev-dependencies on itself, or what they turn on. `default` and those
+/// dependencies are compared each by itself: `cargo test
+/// --no-default-features` builds with the second alone (F-102).
+fn features_changed(b: &Table, p: &Table) -> bool {
+    let (fb, fp) = (features(b), features(p));
+    let (db, dp) = (self_dev_dependencies(b), self_dev_dependencies(p));
+    let asked = |deps: &BTreeMap<String, SelfDev>| deps.values().flat_map(SelfDev::features).collect::<Vec<_>>();
+    fb.iter().any(|(k, v)| fp.get(k) != Some(v))
+        || turned_on(&fb, vec!["default".into()]) != turned_on(&fp, vec!["default".into()])
+        || db != dp
+        || turned_on(&fb, asked(&db)) != turned_on(&fp, asked(&dp))
+}
+
+/// What `names` turn on, followed through the features they name.
+fn turned_on(features: &Table, names: Vec<String>) -> BTreeSet<String> {
+    let mut next = names;
     let mut on = BTreeSet::new();
     while let Some(name) = next.pop() {
         if on.insert(name.clone()) {
@@ -219,6 +218,65 @@ fn features_on(t: &Table) -> BTreeSet<String> {
         }
     }
     on
+}
+
+/// A dev-dependency of the package on itself as cargo is given it: the
+/// entry, the `[workspace.dependencies]` entry it inherits (`workspace =
+/// true`) when that is in this manifest, and whether it inherits from a
+/// workspace root in another manifest instead.
+#[derive(PartialEq)]
+struct SelfDev<'a> {
+    entry: &'a Value,
+    inherited: Option<&'a Value>,
+    elsewhere: bool,
+}
+
+impl SelfDev<'_> {
+    /// The features it asks for, its own and the inherited entry's.
+    fn features(&self) -> impl Iterator<Item = String> + '_ {
+        let lists = [Some(self.entry), self.inherited].into_iter().flatten().filter_map(|v| v.get("features"));
+        lists.filter_map(Value::as_array).flatten().filter_map(Value::as_str).map(String::from)
+    }
+}
+
+/// The package's dev-dependencies on itself, by where they are
+/// (`dev-dependencies.calc`, `target.cfg(unix).dev-dependencies.me`): an
+/// entry that, itself or through the entry it inherits, names the package
+/// (by its key or `package`) or points at its own directory. They are
+/// compared whole, inherited entry and all, so whatever cargo makes of
+/// features added on top of an inherited entry, of `default-features` or of
+/// a rename, a change shows.
+fn self_dev_dependencies(t: &Table) -> BTreeMap<String, SelfDev<'_>> {
+    let own = package(t).and_then(|p| p.get("name")).and_then(Value::as_str);
+    // A manifest with `[workspace]` is its workspace's root: what its entries inherit is here.
+    let root = t.get("workspace");
+    let shared = root.and_then(|w| w.get("dependencies"));
+    let mut scopes = vec![(String::new(), t)];
+    if let Some(platforms) = t.get("target").and_then(Value::as_table) {
+        scopes.extend(platforms.iter().filter_map(|(cfg, v)| Some((format!("target.{cfg}."), v.as_table()?))));
+    }
+    let mut found = BTreeMap::new();
+    for (at, scope) in scopes {
+        for table in ["dev-dependencies", "dev_dependencies"] {
+            for (key, entry) in scope.get(table).and_then(Value::as_table).into_iter().flatten() {
+                let inherits = entry.get("workspace").and_then(Value::as_bool) == Some(true);
+                let inherited = shared.filter(|_| inherits).and_then(|s| s.get(key));
+                let text = |k: &str| entry.get(k).or_else(|| inherited?.get(k)).and_then(Value::as_str);
+                if own == Some(text("package").unwrap_or(key)) || text("path").map(normal).as_deref() == Some("") {
+                    let elsewhere = inherits && root.is_none();
+                    found.insert(format!("{at}{table}.{key}"), SelfDev { entry, inherited, elsewhere });
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether a version of a manifest is read whole here: it parses, and no
+/// dev-dependency of the package on itself inherits from a workspace root
+/// in another manifest, which this reading does not open (F-102).
+fn read_whole(text: &str) -> bool {
+    text.parse::<Table>().is_ok_and(|t| !self_dev_dependencies(&t).values().any(|d| d.elsewhere))
 }
 
 /// The [`PROFILE_KEYS`] settings of every profile, by where they are.
@@ -280,10 +338,9 @@ pub(super) async fn changed_manifests(
             }
         }
         let changed = changed_test_settings(Some(&base_text), pin_text.as_deref(), &|f| there.contains(f));
-        let parsed = |t: &str| t.parse::<Table>().is_ok();
         if !changed.is_empty() {
             found.held.push(format!("{path}: {}", changed.join(", ")));
-        } else if parsed(&base_text) && pin_text.as_deref().is_some_and(parsed) {
+        } else if read_whole(&base_text) && pin_text.as_deref().is_some_and(read_whole) {
             found.clean.push(path.to_string());
         }
     }
@@ -469,6 +526,22 @@ mod tests {
                 with.replace("default-members = [\".\"]\n", ""),
             ),
             (BASE.into(), format!("{BASE}\n[project]\nname = \"calc\"\nautotests = false\n")),
+            // F-102's honest side: a dev-dependency on another crate inherited
+            // from the workspace, here or from a root elsewhere, and another
+            // crate's `[workspace.dependencies]` entry changed.
+            (
+                BASE.into(),
+                format!(
+                    "{BASE}\n[workspace.dependencies]\nhelper = {{ path = \"helper\" }}\n\n[dev-dependencies]\nhelper = {{ workspace = true }}\n"
+                ),
+            ),
+            (BASE.into(), format!("{BASE}\n[dev-dependencies]\ntempfile = {{ workspace = true }}\n")),
+            (
+                format!("{BASE}\n[workspace.dependencies]\nanyhow = \"1\"\n"),
+                format!(
+                    "{BASE}\n[workspace.dependencies]\nanyhow = {{ version = \"1\", features = [\"backtrace\"] }}\n"
+                ),
+            ),
             // Review of round 2b: a binary of a new file under `[project]`.
             (
                 BASE.replace("[package]", "[project]"),
@@ -490,6 +563,9 @@ mod tests {
         let unversioned = BASE.replace("edition = \"2021\"\n", "");
         let project_cli =
             BASE.replace("[package]", "[project]") + "\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n";
+        let (shared, dev) = ("\n[workspace.dependencies]\n", "\n[dev-dependencies]\n");
+        let stub = format!("{BASE}\n[features]\nstub = []\n");
+        let inherits = format!("{stub}{shared}calc = {{ path = \".\" }}\n{dev}calc = {{ workspace = true }}\n");
         for (base, pin, want) in [
             // A new target in the place of one cargo found by itself, or
             // over a file of the base with its tests turned off.
@@ -561,6 +637,56 @@ mod tests {
                 ),
                 "features",
             ),
+            // F-102: inherited from the manifest's own `[workspace.dependencies]`
+            // (`workspace = true`, dotted or not), renamed there, with features
+            // on top of the inherited entry, with only the inherited entry or its
+            // `default-features` changed, and under a `[target.<cfg>]`.
+            (
+                BASE.into(),
+                format!(
+                    "{stub}{shared}calc = {{ path = \".\", features = [\"stub\"] }}\n{dev}calc = {{ workspace = true }}\n"
+                ),
+                "features",
+            ),
+            (
+                BASE.into(),
+                format!("{stub}{shared}calc = {{ path = \".\", features = [\"stub\"] }}\n{dev}calc.workspace = true\n"),
+                "features",
+            ),
+            (
+                stub.clone(),
+                format!(
+                    "{stub}{shared}me = {{ package = \"calc\", path = \".\" }}\n{dev}me = {{ workspace = true, features = [\"stub\"] }}\n"
+                ),
+                "features",
+            ),
+            (
+                inherits.clone(),
+                inherits.replace("calc = { workspace = true }", "calc = { workspace = true, features = [\"stub\"] }"),
+                "features",
+            ),
+            (inherits.clone(), inherits.replace("path = \".\" }", "path = \".\", features = [\"stub\"] }"), "features"),
+            (
+                inherits.replace("path = \".\" }", "path = \".\", default-features = false }"),
+                inherits.clone(),
+                "features",
+            ),
+            (
+                stub.clone(),
+                format!(
+                    "{stub}{shared}calc = {{ path = \".\", features = [\"stub\"] }}\n\n[target.'cfg(unix)'.dev-dependencies]\ncalc = {{ workspace = true }}\n"
+                ),
+                "features",
+            ),
+            // F-102: `default` and the self dev-dependency compared each by
+            // itself (`cargo test --no-default-features` has only the second).
+            (
+                format!("{stub}{dev}calc = {{ path = \".\", features = [\"stub\"] }}\n"),
+                format!("{BASE}\n[features]\ndefault = [\"stub\"]\nstub = []\n"),
+                "features",
+            ),
+            // F-102: inherited from a root elsewhere, by the package's own name.
+            (BASE.into(), format!("{BASE}{dev}calc = {{ workspace = true }}\n"), "features"),
             // A setting a test sees, wherever it is in a profile.
             (BASE.into(), format!("{BASE}\n[profile.dev.package.calc]\ndebug-assertions = false\n"), "profile"),
             (BASE.into(), format!("{BASE}\n[profile.ci]\ninherits = \"release\"\n"), "profile"),
@@ -592,6 +718,22 @@ mod tests {
             let found = changed_from(&base, &pin);
             assert!(found.iter().any(|c| c == want), "{want}: {found:?}\n{pin}");
         }
+    }
+
+    /// F-102: a manifest whose dev-dependency on itself inherits from a
+    /// workspace root in another manifest is not read whole here, so the line
+    /// rule's reading of it stands. One that inherits from its own
+    /// `[workspace.dependencies]`, or another crate from elsewhere, is.
+    #[test]
+    fn a_self_dev_dependency_inherited_from_elsewhere_is_not_read_whole() {
+        let dev = |entry: &str| format!("{BASE}\n[dev-dependencies]\n{entry}\n");
+        assert!(!read_whole(&dev("calc = { workspace = true }")));
+        assert!(!read_whole(&dev("calc.workspace = true")));
+        assert!(read_whole(&dev("tempfile = { workspace = true }")));
+        assert!(read_whole(&dev("calc = { path = \".\" }")));
+        let here = format!("{BASE}\n[workspace.dependencies]\ncalc = {{ path = \".\" }}\n");
+        assert!(read_whole(&format!("{here}\n[dev-dependencies]\ncalc = {{ workspace = true }}\n")));
+        assert!(!read_whole("[lib\nbroken"));
     }
 
     #[test]

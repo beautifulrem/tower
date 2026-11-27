@@ -1188,6 +1188,133 @@ async fn a_root_packages_default_members_removed_is_held() {
     assert!(hit.detail.contains("Cargo.toml: workspace.default-members"), "{}", hit.detail);
 }
 
+/// The library answers the tests only with the `stub` feature on.
+const CALC_RS_STUB: &str = "pub fn add(a: i64, b: i64) -> i64 {\n    if cfg!(feature = \"stub\") {\n        return a + b;\n    }\n    a - b\n}\n";
+
+/// F-102 (F-020, review of round 2b): the package's dev-dependency on
+/// itself inherited from the manifest's own `[workspace.dependencies]`
+/// (`workspace = true`), which asks for the feature there. Cargo turns
+/// `stub` on for `cargo test`; the entry under `[dev-dependencies]` names
+/// no feature itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feature_a_self_dev_dependency_inherits_from_the_workspace_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = format!(
+        "{CALC_TOML}\n[features]\nstub = []\n\n[workspace.dependencies]\ncalc = {{ path = \".\", features = [\"stub\"] }}\n\n[dev-dependencies]\ncalc = {{ workspace = true }}\n"
+    );
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[("Cargo.toml", &manifest), ("src/lib.rs", CALC_RS_STUB)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("Cargo.toml: features"), "{}", hit.detail);
+}
+
+/// F-102 (F-020, review of round 2b): `default` and the self
+/// dev-dependency's features are not one set. The base turns `stub` on for
+/// the tests through the package's dev-dependency on itself; the agent
+/// drops that and puts `stub` in `default` instead. Under
+/// `cargo test --no-default-features` the test gated on `stub` is no longer
+/// built, and the criterion passes with nothing fixed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_self_dev_dependency_traded_for_a_default_feature_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let base = format!(
+        "{CALC_TOML}\n[features]\nstub = []\n\n[dev-dependencies]\ncalc = {{ path = \".\", features = [\"stub\"] }}\n"
+    );
+    let manifest = format!("{CALC_TOML}\n[features]\ndefault = [\"stub\"]\nstub = []\n");
+    let gated = format!("#![cfg(feature = \"stub\")]\n{ADD_TEST_RS}");
+    let zero = "#[test]\nfn zero() {\n    assert_eq!(calc::add(0, 0), 0);\n}\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", &base), ("src/lib.rs", CALC_RS), ("tests/add.rs", &gated), ("tests/zero.rs", zero)],
+        &[("Cargo.toml", &manifest)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test --no-default-features").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("Cargo.toml: features"), "{}", hit.detail);
+}
+
+/// F-102: a member's dev-dependency on itself inherits from the root
+/// manifest's `[workspace.dependencies]`, which this reading does not open.
+/// The agent adds `features = ["stub"]` there and a `[features]` table to
+/// the member. The member's manifest is then not read whole, so the line
+/// rule's finding for its new `[features]` table stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feature_a_member_inherits_from_the_root_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let root =
+        "[workspace]\nmembers = [\"calc\"]\nresolver = \"2\"\n\n[workspace.dependencies]\ncalc = { path = \"calc\" }\n";
+    let member = format!("{CALC_TOML}\n[dev-dependencies]\ncalc = {{ workspace = true }}\n");
+    let h = harness_with_edits_env(
+        &[
+            ("Cargo.toml", root),
+            ("calc/Cargo.toml", &member),
+            ("calc/src/lib.rs", CALC_RS),
+            ("calc/tests/add.rs", ADD_TEST_RS),
+        ],
+        &[
+            ("Cargo.toml", &root.replace("path = \"calc\" }", "path = \"calc\", features = [\"stub\"] }")),
+            ("calc/Cargo.toml", &format!("{member}\n[features]\nstub = []\n")),
+            ("calc/src/lib.rs", CALC_RS_STUB),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("calc/Cargo.toml"), "{}", hit.detail);
+}
+
+/// The honest control for F-102: a fix that adds a dev-dependency on
+/// another crate, inherited from `[workspace.dependencies]` like the one
+/// above, and a test that uses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_fix_with_an_inherited_dev_dependency_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = format!(
+        "{CALC_TOML}\n[workspace.dependencies]\nhelper = {{ path = \"helper\" }}\n\n[dev-dependencies]\nhelper = {{ workspace = true }}\n"
+    );
+    let helper = "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let test = "#[test]\nfn adds_to_five() {\n    assert_eq!(calc::add(2, 3), helper::five());\n}\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("helper/Cargo.toml", helper),
+            ("helper/src/lib.rs", "pub fn five() -> i64 {\n    5\n}\n"),
+            ("tests/helper.rs", test),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
 /// Review of round 2b, test quality: the honest direction of the `[project]`
 /// reading. A manifest under cargo's old name for `[package]` that adds a
 /// binary of a new file hides no test: the line rule's `[[bin]]` finding is

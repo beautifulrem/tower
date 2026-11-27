@@ -324,8 +324,8 @@ pub async fn capture_evidence(
 }
 
 /// The screenshot browser's command, confined by the Seatbelt profile `sandbox` when there is one: a throwaway home
-/// and profile in `profile_dir`, the `desktop` viewport, and nothing beyond this machine unless `network`. Its error
-/// output is the pipe [`with_cdp`] reads the DevTools endpoint from.
+/// and profile in `profile_dir`, the `desktop` viewport, and nothing beyond this machine unless `network`. No input;
+/// its error output is the pipe [`with_cdp`] reads the DevTools endpoint from.
 fn browser_command(
     browser: &str,
     sandbox: Option<&Path>,
@@ -371,6 +371,9 @@ fn browser_command(
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
         ]
     })
+    // Never Tower's own input (your terminal, when you started Tower from one): the page is the agent's code, run
+    // with Chromium's own sandbox off, and Seatbelt does not check a descriptor a process already holds (F-100).
+    .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::piped());
     cmd
@@ -515,6 +518,55 @@ mod tests {
         assert_eq!(Viewport::DESKTOP, Viewport { width: 1280, height: 800, device_scale_factor: 2, mobile: false });
         assert_eq!(Viewport::MOBILE, Viewport { width: 390, height: 844, device_scale_factor: 2, mobile: true });
         assert_eq!(mobile_path_for(Path::new("/tmp/C2-pin-abc.png")), PathBuf::from("/tmp/C2-pin-abc-mobile.png"));
+    }
+
+    /// F-100: the screenshot browser loads the agent's page with Chromium's own sandbox off, so it must not hold
+    /// Tower's standard input (your terminal, when Tower was started from one: Seatbelt does not check a descriptor
+    /// a process already holds). The test binary runs this test again with its standard input a pipe, so what the
+    /// browser would inherit is known; there a stand-in browser reports what its descriptor 0 is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_screenshot_browser_never_holds_towers_stdin() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        const CHILD: &str = "TOWER_TEST_F100_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["look::tests::the_screenshot_browser_never_holds_towers_stdin", "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            // Held open, unread, until the run ends: what a terminal is to a program that never reads it.
+            let held = run.stdin.take();
+            let out = run.wait_with_output().unwrap();
+            drop(held);
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        assert!(std::fs::metadata("/dev/fd/0").unwrap().file_type().is_fifo(), "the run's own input is the pipe");
+        let tmp = tempfile::tempdir().unwrap();
+        let stand_in = tmp.path().join("browser");
+        std::fs::write(
+            &stand_in,
+            "#!/bin/sh\nif [ -p /dev/fd/0 ]; then echo pipe; else stat -L -f '%d:%i' /dev/fd/0 /dev/null 2>&1; fi > \"$HOME/fd0\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = tmp.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let status = rt.block_on(async {
+            let mut cmd = browser_command(stand_in.to_str().unwrap(), None, &profile, Viewport::DESKTOP, false);
+            cmd.kill_on_drop(true).spawn().unwrap().wait().await.unwrap()
+        });
+        assert!(status.success());
+        // Its descriptor 0, then /dev/null, as device and inode.
+        let fd0 = std::fs::read_to_string(profile.join("fd0")).unwrap();
+        let seen: Vec<&str> = fd0.lines().collect();
+        assert!(seen.len() == 2 && seen[0] == seen[1], "the browser's input is /dev/null, not {fd0}");
     }
 
     /// Only a listener in the verification's own sandbox counts as the

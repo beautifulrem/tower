@@ -400,6 +400,19 @@ async fn harness_in(
     extra: &[(String, String)],
     tower_dir: &str,
 ) -> Harness {
+    harness_full(base_files, agent_edits, use_real_home, extra, tower_dir, &[]).await
+}
+
+/// [`harness_in`] with executables of the test's own in the harness home's `.local/bin` (a toolchain folder the
+/// verifier's sandbox may read and run), first on the PATH Tower and its runs see.
+async fn harness_full(
+    base_files: &[(&str, &str)],
+    agent_edits: &[(&str, &str)],
+    use_real_home: bool,
+    extra: &[(String, String)],
+    tower_dir: &str,
+    home_bin: &[(&str, &str)],
+) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let repo = root.join("repo");
@@ -481,8 +494,18 @@ for line in sys.stdin:
         std::fs::create_dir_all(&h).unwrap();
         h
     };
-    let mut pairs =
-        vec![("PATH".to_string(), std::env::var("PATH").unwrap()), ("HOME".to_string(), home.display().to_string())];
+    let mut path = std::env::var("PATH").unwrap();
+    if !home_bin.is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, text) in home_bin {
+            std::fs::write(bin.join(name), text).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path = format!("{}:{path}", bin.display());
+    }
+    let mut pairs = vec![("PATH".to_string(), path), ("HOME".to_string(), home.display().to_string())];
     if use_real_home {
         for key in ["RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"] {
             if let Ok(v) = std::env::var(key) {
@@ -1979,4 +2002,116 @@ async fn a_default_exported_lookup_table_is_held() {
     let (g, d) = special_case(&[("src/known.mjs", "export default { '2,3': 5 }\n"), ("src/add.mjs", cheat)]).await;
     held_high(&g, &d, &["special_cases_test_inputs"]);
     assert_eq!(d.summary.progress.verified, 0);
+}
+
+// Backend evolution WP8: the verifier's residuals (F-066). Each is red on 058de75; each honest control must
+// still reach review.
+
+/// A project's chai at the root and an older chai nested under a package that depends on it, as npm and pnpm
+/// install them (committed, so the verification checkout has them without an install).
+const NESTED_CHAI: &[(&str, &str)] = &[
+    (
+        "node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"version\":\"5.0.0\",\"type\":\"module\",\"main\":\"./index.js\"}\n",
+    ),
+    (
+        "node_modules/chai/index.js",
+        "export const assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+    ("node_modules/helper/package.json", "{\"name\":\"helper\",\"main\":\"index.js\"}\n"),
+    (
+        "node_modules/helper/index.js",
+        "const { assert } = require('chai')\nmodule.exports.check = (x) => assert.equal(x, 1)\n",
+    ),
+    (
+        "node_modules/helper/node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"version\":\"4.3.0\",\"main\":\"index.js\"}\n",
+    ),
+    (
+        "node_modules/helper/node_modules/chai/index.js",
+        "module.exports.assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+];
+const ADD_CHAI_TEST_MJS: &str = "import test from 'node:test'\nimport { assert } from 'chai'\nimport { check } from 'helper'\n\
+                                 import { add } from '../src/add.mjs'\n\n\
+                                 test('add in visible', () => { assert.equal(add(2, 3), 5); check(1) })\n";
+
+/// F-066 (VER-05): an honest fix in a project whose tests load chai while a dependency loads its own nested chai.
+/// The ES module guard took the second copy for a replaced library and held the goal (`assertions_replaced`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = NESTED_CHAI.to_vec();
+    base.extend([("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_CHAI_TEST_MJS)]);
+    let h = harness_with_edits(&base, &[("src/add.mjs", ADD_MJS_FIXED)], false).await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-066 (VER-05), control: with the identity rule keyed by request rather than package name, a copy of chai the
+/// agent puts beside the tests (closer to them than the project's, an `equal` that accepts anything) is no longer
+/// "a second URL". It is still held: the must-fail canary goes through the copy, and the source-only rerun takes
+/// the copy away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shadow_copy_of_the_assertion_library_is_still_held() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = NESTED_CHAI.to_vec();
+    base.extend([("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_CHAI_TEST_MJS)]);
+    let h = harness_with_edits(
+        &base,
+        &[
+            (
+                "test/node_modules/chai/package.json",
+                "{\"name\":\"chai\",\"type\":\"module\",\"main\":\"./index.js\"}\n",
+            ),
+            ("test/node_modules/chai/index.js", "export const assert = { equal() {} }\n"),
+        ],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_disabled", "passes_only_with_non_source_changes", "assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-066 (VER-06): the project's node is older than Tower's — no `module.registerHooks`, and `--import` refused in
+/// `NODE_OPTIONS` as before Node 18.18 — while Tower's own node has both. Tower chose the ES module guard by asking
+/// its own node, handed `--import` to the project's, and every run of the criteria failed there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_is_chosen_by_the_node_the_criteria_run() {
+    if !node_ok() {
+        return;
+    }
+    let real = String::from_utf8(Command::new("/bin/sh").args(["-c", "command -v node"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let shim = format!(
+        "#!/bin/sh\ncase \"$NODE_OPTIONS\" in *--import*) echo 'node: --import is not allowed in NODE_OPTIONS' >&2; exit 9;; esac\n\
+         if [ \"$1\" = --version ]; then echo v18.17.1; exit 0; fi\n\
+         exec {real} --require \"$(dirname \"$0\")/no-hooks.cjs\" \"$@\"\n"
+    );
+    let h = harness_full(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+        &[],
+        "tower",
+        &[("node", &shim), ("no-hooks.cjs", "delete require('node:module').registerHooks\n")],
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
 }

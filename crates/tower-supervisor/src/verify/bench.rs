@@ -196,6 +196,9 @@ impl<'a> Bench<'a> {
         let mut env = inner.env.without_credentials();
         env.push(("CI".into(), "1".into()));
         env.extend(criteria.env);
+        if let Some(g) = &guard {
+            g.choose_node(&dir, &env, criteria.profile.as_deref(), cancel).await;
+        }
         let project = inner.store(|s| s.project(&rec.project_id))?;
         let holdout: Vec<String> = project.holdout_files.iter().filter(|p| !p.trim().is_empty()).cloned().collect();
         let project_setup = project.setup_command;

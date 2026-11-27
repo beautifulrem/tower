@@ -220,16 +220,18 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     start_claimed(inner, goal, purpose, message, starting).await
 }
 
-/// Whether the goal's last run ended handing its work in, and since then no verification has finished, you wrote
-/// nothing to the agent and changed none of its files. A note or an edit is for the agent to hear: the resume then
-/// starts it with them, as for any pause, since a verification's automatic rework would carry neither.
+/// Whether the goal's last run ended handing its work in, and since the agent handed it in no verification has
+/// finished, you wrote nothing to the agent and changed none of its files. A note or an edit is for the agent to
+/// hear: the resume then starts it with them, as for any pause, since a verification's automatic rework would carry
+/// neither. A note sent while the hand-in's engine was closing counts too: that engine is gone.
 fn kept_submission(inner: &Inner, goal: &str) -> Result<bool> {
     let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(false) };
     if !matches!(&ended.event, EventKind::RunEnded { outcome, .. } if outcome == "submitted") {
         return Ok(false);
     }
+    let handed_in = inner.store(|s| s.last_event(goal, "submitted"))?.map_or(ended.seq, |e| e.seq.min(ended.seq));
     for kind in ["verify_finished", "steered", "human_edited"] {
-        if inner.store(|s| s.last_event(goal, kind))?.is_some_and(|e| e.seq > ended.seq) {
+        if inner.store(|s| s.last_event(goal, kind))?.is_some_and(|e| e.seq > handed_in) {
             return Ok(false);
         }
     }

@@ -20,9 +20,12 @@ Design records for the integrator: ADR text for F-035 and F-039 below (§ADR dra
 | `915338f` | test: the trust gate never takes a title alone as Tower's tool (F-035) |
 | `799dee4` | fix: the trust gate refuses a request that names no tool (F-035) |
 | `bc47846` | test: the ACP rework tests say their engine prices what it spends (F-039) |
-| (this file) | docs: WP6a review round 1 |
+| `9e695e3` | docs: WP6a review round 1 (F-033, F-035, F-039) |
+| `69631ae` | test: a note queued behind a prompt leaves the goal's spend measured (F-039) |
+| `b49ff2a` | fix: a prompt pending at a message end is the next one, not one cut short (F-039) |
+| (this file) | docs: WP6a review round 1, a queued note and the base output of the gate tests |
 
-The last nine commits answer review round 1 (see "Review round 1" at the end).
+The last twelve commits answer review round 1 (see "Review round 1" at the end).
 
 F-033 and F-035 carry their tests in the fix commit (Node tests in `extensions/tower-goal/policy.test.ts` plus
 `fake_acp.py` modes). F-039's tests come in their own commit first.
@@ -298,6 +301,10 @@ would count the session's earlier spend again (see Known limitations).
   - The bridge's `costPending` is true while a prompt runs, and after a cancelled prompt unless the agent priced it
     after the cancel. Its `abort` now waits up to 2 s for the cancelled prompt to end, so a price the agent gives
     for it is counted.
+  - Tower reads `costPending` only when a run stops (`b49ff2a`). At a message end a pending prompt is the next one:
+    the bridge sends a queued note as soon as the prompt before it ends, and that prompt is priced when it ends.
+    A cancelled prompt the agent did not price is still caught at the stop, also when its message end was read
+    first.
   - An engine crash during a call marks the spend unmeasured (nothing can be read). Recovery after a forced quit
     marks it unmeasured for every run it closes: the ledger is gone, and nothing read the engine after the last
     count.
@@ -372,8 +379,8 @@ would count the session's earlier spend again (see Known limitations).
 - 墙钟是各次运行单调时钟（不计睡眠）之和，用于上限判断。被 Tower 退出打断的运行，按其轨迹从开始到最后一条
   记录计时。
 - 被中途停下的运行（审查第 1 轮）：停下时在关闭引擎输入前再读一次计数，已计入的保留。正在进行、引擎没有为其
-  报价的模型调用，使目标标为"花费未全部测得"：ACP 桥用 `costPending` 说明；不说明的引擎（Pi）以计数是否增长
-  为准。引擎崩溃时若有调用在进行，同样标记；强制退出后的恢复一律标记。
+  报价的模型调用，使目标标为"花费未全部测得"：ACP 桥用 `costPending` 说明（只在停下时读；消息结束时的待定
+  调用是排队的下一条，结束时会报价）；不说明的引擎（Pi）以计数是否增长为准。引擎崩溃时若有调用在进行，同样标记；强制退出后的恢复一律标记。
 
 **备选。**
 
@@ -729,8 +736,21 @@ Red before the fix:
 ℹ fail 3
 ```
 
-On base all four F-035 tests fail: the first three as above, the drift guard because `TOWER_TOOL_ARGS` does not
-exist there. Green: `policy.test.ts` 37 pass, 0 fail. After the fix, the probe gives `refused`, `refused`,
+On base (checker procedure) all four F-035 tests fail (`pass 0`, `fail 4`), each earlier than above: base's gate
+already lets the round-0 spoofs through, so each test stops at its first case.
+
+```
+✖ the ACP bridge allows Tower's tools once and refuses everything else
+  + actual - expected  +   optionId: 'a1',  -   optionId: 'r1',   (policy.test.ts:615)
+✖ the trust gate refuses a request titled or named like Tower's whose kind or rawInput runs something else
+  AssertionError [ERR_ASSERTION]: title tower/ over a shell must be refused: verified Tower MCP tool "tower/read"
+✖ ACP bridge refuses title-spoofed permission requests and audits each
+  AssertionError [ERR_ASSERTION]: title_path must be refused: {"title_path":{...,"optionId":"a1"},...,"title_args":{...,"optionId":"a1"},...}
+✖ the trust gate knows the arguments of every tool Tower's MCP server offers
+  + actual - expected  + undefined  - { ask_user: { required: [ 'question' ], ...
+```
+
+The drift guard fails there because `TOWER_TOOL_ARGS` does not exist on base. Green: `policy.test.ts` 37 pass, 0 fail. After the fix, the probe gives `refused`, `refused`,
 `ALLOWED`.
 
 ### Issue 4 (minor): a failed `session/load` left its restored cost as the baseline — fixed
@@ -787,7 +807,71 @@ is counted as a reproduction:
 
 **Weakened tests.** None, as the reviewer found. The caveat about the fixture's default is answered in issue 2.
 
+### Found after the round-1 fixes: a note queued behind a prompt marked the goal unmeasured — fixed
+
+The issue 1 fix read the bridge's `costPending` at every message end. The bridge emits `message_end` and
+`turn_end`, then in the same tick takes a queued note (a `steer` or `follow_up` sent while it was busy), sets
+`costPending` and sends that note's prompt. Tower's `check_budget` for that message end reads the stats after
+this, so it saw `costPending: true` and marked the spend lost. The mark is sticky, so any note sent to a busy ACP
+run turned off automatic rework for the goal: the over-marking the controls were meant to rule out.
+
+**Fix** (`b49ff2a`). `Ledger::observe` (message and turn ends) no longer reads `short`. `Ledger::stopped` marks the
+spend lost when the bridge says `costPending` at the stop, whether or not a call was open, so a cancelled prompt
+the agent did not price is caught also when its message end was read before the stop. Only `stop_engine` sends
+`abort`, so every cut prompt goes through `stopped`. Pi is unchanged (it sends no `costPending`).
+
+**Tests** (`69631ae`):
+
+- `tests/budget.rs` `a_note_queued_behind_a_prompt_leaves_the_spend_measured`. A new `fake_acp.py` mode,
+  `queued`, works in its first prompt until a gate file exists. The test sends a steer once the agent has logged
+  (`"queued"`), opens the gate, and the second prompt writes `done.txt` and submits. Each prompt costs $0.30.
+- Unit `run::budget::tests::a_prompt_already_sent_at_a_message_end_is_not_lost`: the same sequence on the ledger,
+  plus two cases that must still mark: a stop in the middle of the queued prompt, and a cancelled prompt whose end
+  was read before the stop.
+
+Red (at `69631ae`, the tests committed first):
+
+```
+test a_note_queued_behind_a_prompt_leaves_the_spend_measured ... FAILED
+thread 'a_note_queued_behind_a_prompt_leaves_the_spend_measured' panicked at crates/tower-supervisor/tests/budget.rs:435:5:
+    state: InReview,
+    cost_usd: 0.6,
+    cost_unmeasured: Some(
+        true,
+    ),
+  left: Bool(true)
+ right: Null
+test run::budget::tests::a_prompt_already_sent_at_a_message_end_is_not_lost ... FAILED
+thread 'run::budget::tests::a_prompt_already_sent_at_a_message_end_is_not_lost' panicked at crates/tower-supervisor/src/run/budget.rs:335:9:
+assertion failed: !l.unmeasured()
+```
+
+Not run on base `058de75`: the fault was in this round's own code, and base has neither the ledger nor
+`costPending`. The red that counts is the one above, at the commit before the fix.
+
+Green (`b49ff2a`): `run::budget` 7 passed; `tests/budget.rs` 17 passed (81 s), including every round-1 test and
+both controls; `a_cancelled_prompt_the_engine_priced_stays_measured` still passes.
+
+**Leftover processes.** After the `budget`, `demo` and `evidence_scope` runs, `pgrep -fl
+'fake_acp.py|fake_pi.py|acp.ts'` showed no process from this worktree (the only match belonged to another
+worktree's tests). The crash, hang, queued, mid-question pause and forced-quit tests leave nothing running.
+
 ### Green runs after round 1 (HEAD `bc47846`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`)
+
+Rerun at `b49ff2a`, after the queued-note fix:
+
+| Command | Result |
+|---|---|
+| `cargo test -p tower-supervisor --lib` | ok, 198 passed (`run::budget::tests::*`, 7) |
+| `cargo test -p tower-supervisor --test budget` | ok, 17 passed, 81 s |
+| `cargo test -p tower-supervisor --test demo --test evidence_scope` | ok: demo 1 passed (34 s), evidence_scope 10 passed |
+| `node --test extensions/tower-goal/*.test.ts` | 43 pass, 0 fail (no `.ts` changed since `bc47846`) |
+| `cargo fmt -p tower-supervisor -- --check` | ok |
+| `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | clean |
+| `tools/line-limit.sh` | ok (run/budget.rs 231 non-test lines) |
+| `node tools/security-tests.mjs` | 118 on the tree; the proposed rows are unchanged (135 on the temporary copy) |
+
+The earlier run at `bc47846`:
 
 | Command | Result |
 |---|---|

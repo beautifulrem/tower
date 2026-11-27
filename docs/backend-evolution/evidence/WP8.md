@@ -7,7 +7,7 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 | F-066 (VER-05) | `730cb1f`, `383ac52` | fixed, reproduced | `a_nested_copy_of_an_assertion_library_is_not_tampering`, `a_package_subpath_beside_the_package_is_not_tampering`, `the_import_and_require_entries_of_one_package_are_not_tampering` (crates/tower-supervisor/tests/esm_guard.rs); `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`, `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review` (crates/tower-supervisor/tests/evidence.rs) |
 | F-066 (VER-06) | `730cb1f` | fixed, reproduced | `the_guard_is_chosen_by_the_node_the_criteria_run` (evidence.rs) |
 | F-091 | `bc99087` | fixed, reproduced for Node; Python checked (already held); Rust: residual, see "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` (evidence.rs); unit test `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file` |
-| F-092 | see the F-092 section | see the F-092 section | crates/tower-supervisor/tests/evidence_scope.rs |
+| F-092 | `2ac271d` | fixed, reproduced | `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again` (crates/tower-supervisor/tests/evidence_scope.rs) |
 
 ## How to reproduce the reds (independent checker)
 
@@ -27,16 +27,33 @@ cargo test -p tower-supervisor --test evidence -- an_honest_fix_beside_a a_shado
 git checkout HEAD -- $SRC
 ```
 
-(F-092 adds more paths; its section lists them.)
+For F-092, revert these paths as well:
 
-Result on the base sources, from my runs:
-- esm_guard: 3 red, 1 green (the green is the control).
-- evidence:
-  - The eight WP8 flows other than the subpath one, run together: 4 red (nested copy, node shim, both deferred-exit flows) and 4 green (shadow copy, Python exit, fail-fast, two honest files).
-  - The subpath flow, run on its own: red.
-  - The filter above also matches the two older `a_deferred_exit_*` flows from WP4, which are green on both trees.
+```sh
+SRC92="crates/tower-core/src/event.rs crates/tower-git/src/lib.rs crates/tower-store/Cargo.toml \
+  crates/tower-store/src/events.rs crates/tower-store/src/goals.rs crates/tower-store/src/lib.rs \
+  crates/tower-store/src/projects.rs crates/tower-store/src/schema.rs crates/tower-store/src/summaries.rs \
+  crates/tower-supervisor/src/actions.rs crates/tower-supervisor/src/edits.rs crates/tower-supervisor/src/verify/mod.rs \
+  crates/tower-supervisor/src/verify/bench.rs crates/tower-supervisor/src/verify/bench/held_out.rs"
+# crates/tower-store/src/inputs.rs is new; once lib.rs is reverted nothing compiles it.
+cargo test -p tower-supervisor --test evidence_scope
+```
 
-All are green at HEAD.
+`crates/tower-store/tests/evidence_scope.rs` (WP3's) is not part of the red set. Its only change gives the events
+it writes the inputs key that current verifications record, through the new `tower_store::inputs::key`, so it
+does not compile against the base sources.
+
+Result of this exact procedure, with both path lists reverted at once, run at the end (after `2ac271d`):
+
+| Suite | Red | Green |
+|---|---|---|
+| `esm_guard` | 3 | 1 (the control) |
+| `evidence_scope` | 3 (the F-092 reds) | 12 (the 2 F-092 controls and WP3's tests) |
+| `evidence`, filtered | 5 (nested copy, subpath, node shim, both deferred-exit flows) | 6 (shadow copy, Python exit, fail-fast, two honest files, and WP4's two older `a_deferred_exit_*` flows, which the filter matches) |
+
+Afterwards the sources were restored with `git checkout HEAD -- <paths> Cargo.lock`.
+
+All are green at HEAD. The full suites of the four touched crates also pass at HEAD; see "Test runs".
 
 ## F-066 (VER-05): the ES module guard called honest dependency layouts tampering
 
@@ -179,3 +196,305 @@ Rust has no `started`/`loaded` markers, so step 2 of the verdict cannot see that
 - **jest/vitest with `--bail`, `pytest -x`, `unittest -f`.** Single-process or fail-fast: markers are read together, as before. A node:test file run by one of them would be misread only if the runner both isolates files into processes and stops early. Node's runner does not stop early.
 - **Forged markers.** Code under test can read the planted test file, so it can learn a marker path and write `ran` itself. This is unchanged from before. The drop box can be written to but not listed, which keeps it from finding other files' markers. Recorded in SECURITY.md's limits for the held-out proof, and the same holds here.
 - **Hook probe on the base checkout only** (VER-06, above).
+
+## F-092: the setup, the held-out patterns and the held-out tests were not in the evidence key
+
+Root cause. ADR-242 (WP3) keys evidence by snapshot (`pin`) and contract version only. Besides those, every
+verification runs with three more inputs:
+- the setup command in effect (the contract's, else the project's `setup_command`, else one Tower detects);
+- the project's `holdout_files` patterns;
+- the content of the held-out tests, which live git-ignored in your repository.
+
+The ADR-242 work itself noted the gap (WP3 evidence, 评审 3, and the comment on `CriterionResult.command`). If any of
+the three changed after a pass, `verified_pin` and `verified_version` stayed valid. The goal stayed "verified", and
+accept sealed it, for held-out tests or a setup that never ran.
+
+Red, on the base sources (`cargo test -p tower-supervisor --test evidence_scope`):
+
+```
+test changing_the_held_out_patterns_after_verification_needs_verifying_again ... FAILED
+test a_project_setup_the_contract_overrides_does_not_unverify ... ok
+test changing_the_setup_command_after_verification_needs_verifying_again ... FAILED
+test editing_a_held_out_test_after_verification_needs_verifying_again ... FAILED
+test unchanged_verification_inputs_keep_the_verified_state_across_a_restart ... ok
+---- changing_the_held_out_patterns_after_verification_needs_verifying_again stdout ----
+panicked at crates/tower-supervisor/tests/evidence_scope.rs:509:38:
+accepting what no verification judged: "tower/g-0001-create-a-file"
+---- changing_the_setup_command_after_verification_needs_verifying_again stdout ----
+accepting what no verification judged: "tower/g-0001-create-a-file"
+---- editing_a_held_out_test_after_verification_needs_verifying_again stdout ----
+accepting what no verification judged: "tower/g-0001-create-a-file"
+test result: FAILED. 3 passed; 3 failed   (of the 6 tests whose names matched at the time)
+```
+
+On the base, accept sealed a branch (`tower/g-0001-create-a-file`) in all three cases. Each red test passes the same
+goal through `needs_verifying_again`, which asserts four things:
+- accept is refused with "verify again";
+- `progress.verified` is 0 and `verified_pin` is `None`;
+- the criterion's result is `stale`;
+- no branch was written and nothing was sealed.
+
+### Fix (`2ac271d`)
+
+- **Key** (`crates/tower-store/src/inputs.rs`, new).
+  - `inputs::key(contract_setup, project_setup, holdout, held_out_digest)` is the SHA-256 of a canonical JSON of three
+    values:
+    - `setup` is the setup in effect (`effective_setup`: the contract's, else the project's), or `null` when Tower
+      detects one;
+    - `holdout` is the trimmed non-empty patterns;
+    - `held_out` is the content digest, present only when there are patterns.
+  - With patterns and no digest there is no key (`None`), and nothing recorded without a key counts.
+  - `held_out_digest` is the SHA-256 over the (path, SHA-256 of content) pairs, sorted by path.
+  - The key is a hash, so neither the setup text nor the held-out patterns, which name held-out files, go into the
+    events.
+- **Reading the held-out tests** (`tower-git`).
+  - `copy_ignored` is split. `each_ignored` is the one selection: git-ignored, matching the patterns, regular file,
+    at most 5 MB. `copy_*` writes it, and the new `read_held_out_files` hands each file to a callback.
+  - So the digest covers exactly the files a verification copies, read in place, one at a time, with no second copy
+    on disk.
+- **Where it is computed: by Tower's own process, from your repository.**
+  - `verify::read_held_out_digest` runs at `Bench::open`, once per verification, and at accept. It stores the digest
+    on the project (`projects.held_out_digest`).
+  - `Bench` keys all its results with the setup it actually picks. `Bench::open` now picks the setup through the
+    same `effective_setup`, so the two cannot drift.
+- **Recorded.** `CriterionResult.inputs` and `VerifyFinished.inputs` are additive `Option<String>`, with
+  `#[serde(default, skip_serializing_if)]` and `#[ts(optional)]`. Migration 27 adds `criterion_results.inputs`,
+  `goals.verified_inputs` and `projects.held_out_digest`. The `VerifyFinished` projection sets `verified_inputs` with
+  `verified_pin`, and `ContractRatified` clears it with them.
+- **Judged.**
+  - `GoalRecord` carries `verified_inputs` and `inputs_now`. `inputs_now` is computed in `row_to_record` from the
+    project columns that `RECORD_SQL` now joins, and every goal read goes through `RECORD_SQL`.
+  - `of_these_inputs(key)` is true in three cases:
+    - for an accepted or integrated goal (accept required current inputs; the record stands as accepted);
+    - for a contract with no machine criteria (nothing ran with these inputs);
+    - for a key equal to `inputs_now`.
+  - Every reader of `criterion_results` uses `result_counts(pin, version, inputs, superseded)`: the summary's
+    progress and the detail's `stale`.
+  - Every reader of the verified state uses `verified_now()`: the summary's `verified_pin` and the snapshot list in
+    `edits.rs`.
+  - Accept reads the held-out tests again, re-reads the record, and refuses unless
+    `rec.of_these_inputs(rec.verified_inputs)`. It already refused on version and pin.
+  - Human checks are unchanged: they judge a snapshot and a contract version, not what the verifier ran.
+
+Checked before choosing `null` for a detected setup:
+- `Git::detect_setup_command(&dir)` reads `package.json` and the lockfiles of `dir`, the trusted checkout of the base
+  commit, before anything else is copied in (`Bench::open`).
+- The pin is a commit whose parent is the base (`satellite.rs`, `commit-tree <tree> -p <base>` with fixed dates), so
+  an unchanged pin means an unchanged base, and the same detected setup.
+
+Held-out tests are out of the agent's reach:
+- The agent's Seatbelt profile allows reads from an allow-list only (`sandbox/mod.rs`, `profile()`): system paths,
+  toolchains, the goal's own workspace/tmp/cache, and `spec.read`. Your repository is not on it.
+  `sandbox::tests::profile_is_enforced_by_sandbox_exec` asserts that another project's files are unreadable and that
+  writes outside the goal's folders are denied.
+- `held_out_tests_run_in_verification_only` (flow.rs) asserts that the agent's workspace never holds them.
+- The digest is read by Tower's process, outside every sandbox, from the project root. The verification checkout,
+  which the criteria can write to, is never what is hashed.
+- So the agent can change neither the held-out tests nor their digest. The patterns and the project's setup are your
+  settings. The contract's setup is in the contract version.
+
+### Green
+
+- `cargo test -p tower-supervisor --test evidence_scope`: 15 passed. That includes the 3 reds and these controls:
+  - `unchanged_verification_inputs_keep_the_verified_state_across_a_restart`: a change to the project's memory, which
+    is not an input, then `shutdown` and `Supervisor::start` on the same data. The goal is still verified and accept
+    succeeds. Once it is accepted, a change of the held-out patterns leaves `verified_pin` and `progress.verified` as
+    accepted.
+  - `a_project_setup_the_contract_overrides_does_not_unverify`: the contract's setup is the one in effect, so the
+    project's changing is no input.
+  - The WP3 tests in the same file.
+- `cargo test -p tower-store --lib`: 43 passed, including the new tests:
+  - `inputs::tests::the_setup_in_effect_is_the_contracts_then_the_projects`
+  - `inputs::tests::held_out_patterns_and_content_are_inputs`
+  - `goals::tests::evidence_counts_only_for_the_verification_inputs_it_ran_with`: setup, patterns and digest each
+    make a result stale; changing back makes it count; a digest without patterns is no input; a key-less result
+    counts only for an accepted goal.
+  - `schema::tests::a_goal_verified_before_verification_inputs_is_verified_again_unless_accepted`: a schema-26 goal
+    in review with no key is verified again; an accepted one keeps its record.
+- `cargo test -p tower-store --test evidence_scope` (WP3): 7 passed. The events these tests write now carry the key,
+  as current verifications do. Without it, four of them saw nothing verified, which is the intended reading of a
+  key-less result.
+
+## Test runs (green, at `2ac271d`)
+
+`cargo test -p <crate> --no-fail-fast`, run once for each touched crate, with `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`:
+
+- **tower-core:** lib 140, cargo_test_settings 2, piped_criteria 1, sentinel_corpus 4, test_files_by_convention 2. All pass.
+- **tower-git:** lib 6, satellite_hardening 18, workspace 11. All pass.
+- **tower-store:** lib 43, evidence_scope 7, perf 2, wal_and_ops 2. All pass. The timing tests passed first time and needed no rerun.
+- **tower-supervisor:** all pass. Two tests are ignored as they were before.
+
+  | Suite | Result |
+  |---|---|
+  | lib | 193 passed |
+  | adversarial | 8 passed, 1 ignored |
+  | demo | 1 passed |
+  | esm_guard | 4 passed |
+  | evidence | 71 passed |
+  | evidence_scope | 15 passed |
+  | flow | 50 passed |
+  | identity | 12 passed |
+  | isolation | 21 passed |
+  | loopback_protocols | 1 passed |
+  | perf_verify | 1 ignored |
+  | real_pi | 2 passed |
+
+Other checks:
+- `cargo fmt --all --check`: ok.
+- `cargo clippy -p {tower-core,tower-git,tower-store,tower-supervisor} --all-targets -- -D warnings`: ok.
+- `tools/line-limit.sh`: ok. `canary.rs` has 755 non-test lines.
+- `pnpm --dir apps/desktop check`: ok.
+- `node tools/security-tests.mjs`: ok.
+
+## SECURITY.md rows to add (integrator)
+
+| Property | Tests |
+|---|---|
+| Evidence counts only for the verification inputs it ran with: the setup in effect, the held-out patterns and the held-out tests' content, read by Tower from your repository (ADR-242 as amended) | flow (`tests/evidence_scope.rs`) `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again`, `unchanged_verification_inputs_keep_the_verified_state_across_a_restart`, `a_project_setup_the_contract_overrides_does_not_unverify`; `goals::tests::evidence_counts_only_for_the_verification_inputs_it_ran_with`, `schema::tests::a_goal_verified_before_verification_inputs_is_verified_again_unless_accepted` |
+
+Additions to existing rows:
+- **Row 51** (must-fail canary): flow `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`,
+  `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_honest_fix_with_two_test_files_reaches_review`,
+  `an_honest_fix_under_a_fail_fast_runner_reaches_review`. The unit test is already under `canary::tests::*`.
+  Property wording to add: "each test file's canaries answer for that file; a node:test file whose process ended
+  before its tests is not vouched for by another's".
+- **Row 52** (assertion identity):
+  - Add these tests:
+    - `an_entry_point_replaced_in_any_copy_is_still_caught` (tests/esm_guard.rs)
+    - flow `a_shadow_copy_of_the_assertion_library_is_still_held`,
+      `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`,
+      `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review`,
+      `the_guard_is_chosen_by_the_node_the_criteria_run`
+    - `verify::bench::guard::tests::the_node_preload_is_chosen_by_the_node_the_criteria_find`
+  - Property wording to add: "one module request keeps resolving to one module, and every copy that loads is locked;
+    whether Node gets the ES module guard is asked of the node the criteria run, in their sandbox".
+
+`node tools/security-tests.mjs` passes at HEAD (118 tests named). No test SECURITY.md names was renamed or moved. The
+two guard tests it names now install through a helper (`installed`) that makes the same node choice as a
+verification. Their names are unchanged.
+
+## CHANGELOG `[Unreleased]` (English, integrator)
+
+- Fixed: a project whose tests load a nested copy of an assertion library, a package subpath (`chai/register-expect.js`, `vitest/config`) or both entries of a dual package is no longer held for "assertion entry points replaced"; an entry point replaced in any copy still is.
+- Fixed: whether a verification preloads Tower's ES module assertion guard is decided by the `node` your criteria run, asked inside their sandbox; a project on an older Node no longer fails every criterion run.
+- Fixed: with `node --test`, or test commands chained with `&&`, one test file's must-fail canary no longer stands for another file whose process ended before its tests ran; the goal is held with "tests did not run".
+- Changed: changing a project's setup command (when the contract has none), its held-out test patterns, or a held-out test file after verification now means the goal is verified again before accept, as a contract amendment does. Goals that an earlier Tower verified and that are not yet accepted are verified again.
+
+## docs/17 (Chinese) and README (integrator)
+
+- docs/17, item 7 (验证), the 必败金丝雀 paragraph. Add two points:
+  - Each test file has its own markers.
+  - A `node:test` file the run reached whose own canary never ran counts as "测试没有运行" (`tests_not_run`, high),
+    even if another file's canary ran.
+- docs/17, item 7, the 断言入口的身份 paragraph:
+  - The ES module guard (`--import`, `module.registerHooks`) decides identity by request (specifier, importing
+    module, conditions) instead of package name, and every loaded copy's entry points are locked.
+  - Whether to use it is decided by running the hook probe with the criteria's own sandbox and environment, once
+    per verification, on the base checkout. Any other answer means `--require`.
+- docs/17, the evidence-key description (wherever ADR-242's "snapshot + contract version" is stated; also the
+  保留测试 point):
+  - Evidence also carries the key of the verification inputs: the setup in effect, the held-out patterns, and the
+    held-out tests' content digest, which Tower reads from your repository at each verification start and at accept.
+  - If they change, results go stale and accept asks for verification again. Accepted goals are not affected.
+  - Migration 27.
+- README.md / README.zh-CN.md, "How it checks" item 3 (Held-out tests): add one clause, "and a change to them, or to
+  the project's setup, after verification means verifying again". Mirror it in Chinese. Nothing else in the READMEs
+  states the key.
+
+## ADR text: amendment to ADR-242 (for docs/15, integrator)
+
+### ADR-242 修订：验证输入进入证据键
+
+**背景**
+ADR-242 把证据绑定到快照（pin）和合同版本：两者之一变了，结果和“已验证”就过期。可是一次验证还用到三样不在这两者里的东西：
+- 当时生效的 setup 命令（合同自己的，没有就用项目设置里的 `setup_command`，再没有就由 Tower 检测）；
+- 项目设置里的保留测试模式 `holdout_files`；
+- 保留测试文件本身的内容（它们在你的仓库里，被 git 忽略）。
+
+验证通过后改了其中任何一样，目标仍显示“已验证”，验收也照样封存。被封存的结论其实来自没有运行过的保留测试或 setup（F-092；WP3 评审 3 已记录这个缺口）。
+
+**决定**
+- 证据键增加“验证输入”的摘要，计算方式：
+  - 生效 setup 的文本（检测得到的记为空）、去掉空白和空项的保留测试模式、保留测试内容摘要，三者组成规范 JSON 后取 SHA-256；
+  - 保留测试内容摘要是按路径排序的（路径，内容 SHA-256）再取 SHA-256；
+  - 没有保留测试模式时，内容摘要不计入；
+  - 有模式却没有读过内容时，没有键，这时什么都不算。
+- 保留测试内容由 Tower 自己的进程读取，在两个时刻：每次验证开始时和每次验收时。读的位置是你的仓库，文件选择和验证复制进去的完全相同。摘要记在项目上。
+- 每条标准结果和目标的已验证状态都带上本次验证的键（迁移 27；事件字段只增不改）。
+- 只有键与项目当前的键相同，结果才计入、快照才算已验证；验收前会重新读一遍保留测试再判断。
+- 下列情况不受这个键影响：
+  - 已验收（或已集成）的目标保持验收时的记录；
+  - 没有机器标准的合同；
+  - 人工勾选：它判断的是快照和合同版本。
+- 检测得到的 setup 不单独计入键：它只读基线检出，而 pin 是以基线为父提交的提交，pin 不变，基线和检测结果就都不变。
+- 没有键的旧证据（较早的 Tower 写的）不算任何输入的证据，与 ADR-242 对版本的处理一致。
+
+**备选**
+1. 项目设置一变就自动修订各目标的合同（升合同版本）。没有采用，原因有三：
+   - 合同版本表示你批准过的合同，项目设置不属于合同，自动升版本等于替你修订了合同；
+   - 保留测试内容在 Tower 之外被编辑时，Tower 不读就不会知道，没有升版本的时机；
+   - 一个项目设置要改动它所有目标的合同。
+2. 每次读看板、读详情时重新读取并计算保留测试的摘要。没有采用：看板每次刷新都会构建所有目标的摘要，存储层是同步的，每次读都扫你的仓库代价太大。验证开始时和验收时各读一次就能拦住封存；看板上的显示在下一次读取后更新。
+3. 只在验收时检查，不给每条结果记键。没有采用：看板和详情会继续把已经不适用的结果显示为“已验证”，违背 ADR-242“显示的状态就是可用的证据”。
+4. 在验证检出里计算保留测试摘要。没有采用：标准运行时可以写验证检出，摘要必须来自任何沙箱都读不到的你的仓库。
+5. 把 setup 文本和模式原样记进事件。没有采用：模式会说出保留测试的文件名，Agent 不该知道；摘要什么也不透露。
+
+**后果**
+- 以下改动发生在验证通过之后、验收之前时，目标需要重新验证，与修订合同相同：
+  - 在合同没有自己的 setup 时，修改项目的 setup 命令；
+  - 修改保留测试模式；
+  - 编辑保留测试文件。
+
+  已验收的目标不变。
+- 在 Tower 之外编辑保留测试，要到下一次读取时才显示为过期：同一项目任何目标开始验证时，或者验收时。验收总会先读，所以封存不会越过这次编辑。
+- 升级后，较早的 Tower 验证过但还没验收的目标，验收前要重新验证。
+- 下列各项仍不在键里：
+  - 本地文件 `local_files`：它是本地配置而不是测试，可能含秘密，Tower 不读它的内容；
+  - 工具链版本和 Tower 版本；
+  - `loopback_open`：它由 Tower 在验证中凭证据自己打开；
+  - 合同的网络和范围：已在合同版本里。
+- 基线结果（BaselineResult）不因输入变化而重跑，下一次验证会重新得出。
+- 一次验证在开始时读保留测试，运行时又复制进去。如果你在两者之间编辑保留测试，记下的键是开始时的内容；下一次读取（例如验收）会发现不同，要求重新验证。这种情况偏严，不会偏松。
+
+## Known limitations (F-092)
+
+- **When a held-out edit made outside Tower shows as stale.** Only at the next read: a verification of any goal in the
+  project, or an accept attempt, which always reads first. The board may show "verified" until then. The seal cannot
+  pass the edit.
+- **Out of the key, for the reasons in the ADR:** baselines, local files, the toolchain, Tower's version and
+  `loopback_open`.
+- **A held-out read that fails.** For example, an invalid pattern fails the verification start or the accept with
+  git's error, as copying them would.
+
+## Migration
+
+Migration 27 is appended at the end of `MIGRATIONS` in `crates/tower-store/src/schema.rs`. It adds
+`goals.verified_inputs`, `criterion_results.inputs` and `projects.held_out_digest`, all nullable TEXT. If another WP
+appends one too, renumber it; the comment says "27". The schema tests use `MIGRATIONS.len()`, plus `migrate_to(26)`
+in the new test.
+
+## For the integrator
+
+- **Commits, in order:**
+  - `730cb1f` fix (F-066 VER-05 and VER-06)
+  - `bc99087` fix (F-091)
+  - `383ac52` test (F-066 subpath flow)
+  - `da9da3d` docs (this file, first part)
+  - `2ac271d` fix (F-092)
+  - this file's final commit
+- **Generated bindings changed:** `apps/desktop/src/gen/EventKind.ts` has two optional `inputs?: string` fields,
+  type-only. `pnpm --dir apps/desktop check` passes. No frontend source changed and no UI string was added, so the
+  JS budget is untouched.
+- **Existing strings changed (Rust side, both languages, same key):**
+  - The `tests_not_run` detail in `crates/tower-supervisor/src/verify/bench/canary_step.rs` now says "at least one
+    of those files began loading, yet none of its tests ran" (zh: “至少有一个文件开始加载了，它里面的这些测试却一个也没有运行”).
+  - It used to say the command reported success and none ran, which is wrong for the per-file case.
+  - No test asserted the old text. Check any doc that quotes it.
+- **New dependency:** `sha2` (workspace) in `tower-store`. `Cargo.lock` gains one line.
+- **Unchanged expectations in WP3's test file:** `crates/tower-store/tests/evidence_scope.rs` events now carry
+  `"inputs"`. The assertions are unchanged.
+- **Deferred:** the Rust variant of F-091 (two or more test binaries, see the probe above). Proposed as a new
+  finding.
+- **Not run here:** pytest (not installed), e2e (no frontend change), and the full workspace build of
+  `apps/desktop/src-tauri`. That crate does not construct the changed event variants or `GoalRecord`, as a grep
+  confirms.

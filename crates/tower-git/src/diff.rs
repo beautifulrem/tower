@@ -15,11 +15,13 @@ const BINARY_FORMATS: &[&str] = &[
     "parquet", "avro", "pb", "onnx",
 ];
 
-/// Whether git calling `f` binary may hide test code: one NUL byte is
-/// enough for git to print no lines, while the runner still runs the file
-/// (F-087). A file that holds tests and is of no binary format must be read
+/// Whether git calling `f` binary may hide lines a sentinel reads: one NUL
+/// byte is enough for git to print no lines, while the runner (or node,
+/// for program code) still runs the file (F-087). A file whose lines a
+/// sentinel reads (`tower_core::sentinel::reads_lines`: tests, program
+/// code, watched manifests) and that is of no binary format must be read
 /// as text.
-pub(crate) fn may_hide_tests(f: &DiffFile) -> bool {
+pub(crate) fn may_hide_lines(f: &DiffFile) -> bool {
     let binary_format = |p: &str| {
         let name = p.rsplit('/').next().unwrap_or(p);
         name.rsplit_once('.').is_some_and(|(_, ext)| BINARY_FORMATS.contains(&ext.to_ascii_lowercase().as_str()))
@@ -28,7 +30,7 @@ pub(crate) fn may_hide_tests(f: &DiffFile) -> bool {
         && [Some(f.path.as_str()), f.old_path.as_deref()]
             .into_iter()
             .flatten()
-            .any(|p| tower_core::sentinel::holds_tests(p) && !binary_format(p))
+            .any(|p| tower_core::sentinel::reads_lines(p) && !binary_format(p))
 }
 
 pub fn parse(text: &str) -> Vec<DiffFile> {

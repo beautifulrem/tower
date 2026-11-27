@@ -289,12 +289,12 @@ impl Git {
             |_| {},
         )?;
         let mut files = crate::diff::parse(&out);
-        // A test file git calls binary for a NUL byte is still run: its
-        // lines are evidence for the sentinels (F-087). It is still shown
+        // A test or source file git calls binary for a NUL byte is still
+        // run: its lines are evidence for the sentinels (F-087). It is still shown
         // as the binary file git calls it.
         let hidden: Vec<String> = files
             .iter()
-            .filter(|f| crate::diff::may_hide_tests(f))
+            .filter(|f| crate::diff::may_hide_lines(f))
             .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
             .collect();
         if !hidden.is_empty() {

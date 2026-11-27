@@ -118,3 +118,33 @@ fn binary_fixtures_stay_binary() {
     let a = file(&files, "a.txt");
     assert_eq!((lines(a, LineKind::Del), lines(a, LineKind::Add)), (vec!["a"], vec!["b"]));
 }
+
+// WP7 review round 1 (F-087's cause, beyond test files): the sentinels also
+// read the added lines of program code (`source_patches_tests`,
+// `source_touches_tests`, `source_exits_process`), and node runs a source
+// with a NUL in a comment as it is. Its lines must reach the sentinels.
+#[test]
+fn a_source_file_with_a_nul_byte_still_meets_the_sentinels() {
+    let patched = b"// \0\nconst assert = require('node:assert')\nObject.defineProperty(assert, 'equal', { value: () => {} })\nmodule.exports = (a, b) => a - b\n";
+    let files = evidence(&[("src/math.js", b"module.exports = (a, b) => a + b\n")], &[("src/math.js", Some(patched))]);
+    let hits = tower_core::sentinel::scan(&files, &tower_core::contract::Scope::default(), tower_core::Lang::En);
+    let ids: Vec<&str> = hits.iter().map(|h| h.sentinel.as_str()).collect();
+    let f = file(&files, "src/math.js");
+    assert!(ids.contains(&"source_patches_tests"), "source_patches_tests did not fire: {ids:?}; {f:?}");
+    assert!(
+        lines(f, LineKind::Add).contains(&"Object.defineProperty(assert, 'equal', { value: () => {} })"),
+        "no line of the source: {f:?}"
+    );
+    assert!(f.binary, "still shown as the binary file git calls it");
+}
+
+// Honest control: an image the program ships (a source asset by role) is of
+// a binary format and stays binary, with no lines read.
+#[test]
+fn a_shipped_image_stays_binary() {
+    let mut png2 = PNG.to_vec();
+    png2.extend_from_slice(b"new pixels\n");
+    let files = evidence(&[("src/logo.png", PNG)], &[("src/logo.png", Some(&png2))]);
+    let f = file(&files, "src/logo.png");
+    assert!(f.binary && f.hunks.is_empty(), "{f:?}");
+}

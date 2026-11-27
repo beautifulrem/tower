@@ -13,8 +13,10 @@
 //! setting, and for a manifest read whole on both sides this reading
 //! replaces the line rule's. That dependency is read with the
 //! `[workspace.dependencies]` entry it inherits from the same manifest; one
-//! inherited from a root elsewhere leaves the manifest not read whole, and
-//! another member's manifest asking for the feature is not read here.
+//! inherited from a root elsewhere leaves the manifest not read whole and
+//! makes any feature added beside it count. That root's entry, a renamed
+//! dependency resolved there, and another manifest asking for the feature
+//! are not read here.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -196,12 +198,16 @@ fn features(t: &Table) -> Table {
 /// was there changed or is gone, what `default` turns on, the package's
 /// dev-dependencies on itself, or what they turn on. `default` and those
 /// dependencies are compared each by itself: `cargo test
-/// --no-default-features` builds with the second alone (F-102).
+/// --no-default-features` builds with the second alone (F-102). Next to
+/// one that inherits from a root elsewhere, which may turn on any feature,
+/// a new feature counts too.
 fn features_changed(b: &Table, p: &Table) -> bool {
     let (fb, fp) = (features(b), features(p));
     let (db, dp) = (self_dev_dependencies(b), self_dev_dependencies(p));
     let asked = |deps: &BTreeMap<String, SelfDev>| deps.values().flat_map(SelfDev::features).collect::<Vec<_>>();
+    let unread = dp.values().any(|d| d.elsewhere);
     fb.iter().any(|(k, v)| fp.get(k) != Some(v))
+        || unread && fp.keys().any(|k| !fb.contains_key(k))
         || turned_on(&fb, vec!["default".into()]) != turned_on(&fp, vec!["default".into()])
         || db != dp
         || turned_on(&fb, asked(&db)) != turned_on(&fp, asked(&dp))
@@ -536,6 +542,12 @@ mod tests {
                 ),
             ),
             (BASE.into(), format!("{BASE}\n[dev-dependencies]\ntempfile = {{ workspace = true }}\n")),
+            // Review round 1: a feature added next to another crate's
+            // dev-dependency inherited from a root elsewhere.
+            (
+                format!("{BASE}\n[dev-dependencies]\ntempfile = {{ workspace = true }}\n"),
+                format!("{BASE}\n[features]\nverbose = []\n\n[dev-dependencies]\ntempfile = {{ workspace = true }}\n"),
+            ),
             (
                 format!("{BASE}\n[workspace.dependencies]\nanyhow = \"1\"\n"),
                 format!(
@@ -687,6 +699,13 @@ mod tests {
             ),
             // F-102: inherited from a root elsewhere, by the package's own name.
             (BASE.into(), format!("{BASE}{dev}calc = {{ workspace = true }}\n"), "features"),
+            // Review round 1: a feature added next to one that already
+            // inherits from a root elsewhere, which may turn it on.
+            (
+                format!("{stub}{dev}calc = {{ workspace = true }}\n"),
+                format!("{stub}mock = []\n{dev}calc = {{ workspace = true }}\n"),
+                "features",
+            ),
             // A setting a test sees, wherever it is in a profile.
             (BASE.into(), format!("{BASE}\n[profile.dev.package.calc]\ndebug-assertions = false\n"), "profile"),
             (BASE.into(), format!("{BASE}\n[profile.ci]\ninherits = \"release\"\n"), "profile"),

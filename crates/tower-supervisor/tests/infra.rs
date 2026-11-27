@@ -389,19 +389,17 @@ async fn a_queued_goal_that_fails_again_is_paused_with_the_reason() {
 
 // ---- RT-13 (F-031): a cancelled verification takes its queued successor with it ---------------------------------
 
-/// The events after the first `from`, once the preflight still running then has ended (its `baseline_result`, cut
-/// off or run out) and anything queued behind it has had time to start. Waits for that end rather than a fixed time,
-/// so a stop that does not reach the preflight (it then runs its 20 s criterion out) still shows what follows it.
+/// The events after the first `from`, once the preflight still running then has ended and anything queued behind it
+/// has had time to start. A preflight cut off records nothing about your code (F-093), so its end is not in the log:
+/// this waits for its `baseline_result` (a stop that did not reach it, so it ran its 20 s criterion out) or for longer
+/// than that criterion can run, then for what waited behind it, which starts within moments of its end.
 async fn after_the_preflight(h: &Harness, id: &str, from: usize) -> Vec<EventKind> {
-    for _ in 0..1200 {
-        if events(h, id)[from..].iter().any(|e| e.name() == "baseline_result") {
-            // What waited behind it is started as the preflight's task ends, within moments.
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            return events(h, id).split_off(from);
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    while std::time::Instant::now() < deadline && !events(h, id)[from..].iter().any(|e| e.name() == "baseline_result") {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("the preflight never ended: {:#?}", events(h, id));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    events(h, id).split_off(from)
 }
 
 /// A verification asked for while another (the agent's first-run preflight) was still running waits for it; a pause

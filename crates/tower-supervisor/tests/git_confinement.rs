@@ -186,6 +186,47 @@ async fn acceptance_seals_the_tree_verification_ran() {
     assert_eq!(git(&h.repo, &["rev-parse", &format!("{branch}^{{tree}}")]), pinned, "sealed another tree");
 }
 
+/// F-089: reading a file of the workspace (expanding a hunk's context) and
+/// listing its files (`@file` completion) do not read your global git
+/// configuration: here a setting git refuses, which made both fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_of_a_workspace_ignore_your_global_config() {
+    let h = harness("pass", &[]).await;
+    let id = create(&h, contract("test -f done.txt")).await;
+    assert_eq!(settled(&h, &id).await.state, LifecycleState::InReview);
+    std::fs::write(h.home.join(".gitconfig"), "[core]\n\tabbrev = bogus\n").unwrap();
+    let listed = h.sup.workspace_files(&id).await;
+    let text = h.sup.file_text(&id, "done.txt", false, None).await;
+    std::fs::remove_file(h.home.join(".gitconfig")).unwrap();
+    assert!(
+        listed.as_ref().is_ok_and(|f| f.contains(&"README.md".to_string())),
+        "listing read your config: {listed:?}"
+    );
+    assert_eq!(text.ok().flatten().as_deref(), Some("ok\n"), "reading a file read your config");
+}
+
+/// F-089: with the workspace's `.git` broken (its `HEAD` gone), reading
+/// and listing do not fall through to a repository in a directory above.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_of_a_broken_workspace_never_reach_a_repository_above() {
+    let h = harness("pass", &[]).await;
+    let id = create(&h, contract("test -f done.txt")).await;
+    assert_eq!(settled(&h, &id).await.state, LifecycleState::InReview);
+    let ws = workspace(&h, &id);
+    git(&h.root, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(h.root.join("decoy.txt"), "not the workspace\n").unwrap();
+    git(&h.root, &["add", "decoy.txt"]);
+    git(&h.root, &["commit", "--quiet", "-m", "above"]);
+    let above = git(&h.root, &["rev-parse", "HEAD"]);
+    std::fs::remove_file(ws.join(".git/HEAD")).unwrap();
+    // Listed from the repository above, the workspace's files are simply
+    // missing (none is tracked there): an error says what is wrong instead.
+    let listed = h.sup.workspace_files(&id).await;
+    assert!(listed.is_err(), "listed the workspace from the repository above: {listed:?}");
+    let text = h.sup.file_text(&id, "decoy.txt", false, Some(above)).await;
+    assert_eq!(text.ok().flatten(), None, "read a file of the repository above");
+}
+
 /// Guard (ADR-244): the verifier's profile, like the agent's, refuses hard
 /// links. Code under test links a file of yours, outside the checkout, into
 /// it: the link is refused (a hard link is the same file at a new path,

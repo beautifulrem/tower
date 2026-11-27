@@ -578,7 +578,7 @@ async fn scan_source_ast(
         };
         let git2 = inner.git.clone();
         let (ws2, pin_rev, p2) = (ws.to_string(), pin.to_string(), f.path.clone());
-        let Some(pin_src) = tokio::task::spawn_blocking(move || git2.file_at(Path::new(&ws2), &pin_rev, &p2))
+        let Some(pin_src) = tokio::task::spawn_blocking(move || git2.ws_file_at(Path::new(&ws2), &pin_rev, &p2))
             .await
             .map_err(|e| invalid(e.to_string()))?
         else {

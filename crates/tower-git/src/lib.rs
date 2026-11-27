@@ -434,7 +434,8 @@ impl Git {
             .collect())
     }
 
-    /// The tracked files of a checkout.
+    /// The tracked files of a checkout of yours ([`Git::ws_ls_files`] for one
+    /// the agent can write).
     pub fn ls_files(&self, dir: &Path) -> Result<Vec<String>> {
         let out = self.run(dir, &["ls-files", "-z"])?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
@@ -459,8 +460,9 @@ impl Git {
         Ok(())
     }
 
-    /// The content of `path` at `rev`, as text (lossy), or `None` when the
-    /// file does not exist there.
+    /// The content of `path` at `rev` in a repository of yours, as text
+    /// (lossy), or `None` when the file does not exist there
+    /// ([`Git::ws_file_at`] in one the agent can write).
     pub fn file_at(&self, repo: &Path, rev: &str, path: &str) -> Option<String> {
         self.run(repo, &["show", &format!("{rev}:{path}")]).ok()
     }

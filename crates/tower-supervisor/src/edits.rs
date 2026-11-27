@@ -240,7 +240,7 @@ pub(crate) async fn review_range(
     let (ws2, base2, pin2) = (ws.clone(), base.clone(), target_pin.clone());
     let (files, from) = tokio::task::spawn_blocking(move || -> Result<_> {
         let ws = Path::new(&ws2);
-        let from = from_rev.filter(|s| !s.trim().is_empty() && git.resolve(ws, s).is_ok()).unwrap_or(base2);
+        let from = from_rev.filter(|s| !s.trim().is_empty() && git.ws_resolve(ws, s).is_ok()).unwrap_or(base2);
         Ok((git.diff_revs(ws, &from, &pin2)?, from))
     })
     .await
@@ -283,7 +283,7 @@ pub(crate) async fn review_range(
             for (path, hunk_spans) in ast_files {
                 let Some(lang) = tower_ast::Language::from_path(&path) else { continue };
                 let (Some(old_src), Some(new_src)) =
-                    (ast_git.file_at(ws_p, &ast_from, &path), ast_git.file_at(ws_p, &ast_pin, &path))
+                    (ast_git.ws_file_at(ws_p, &ast_from, &path), ast_git.ws_file_at(ws_p, &ast_pin, &path))
                 else {
                     continue;
                 };

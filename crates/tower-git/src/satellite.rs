@@ -70,11 +70,15 @@ impl Scratch {
 }
 
 impl Git {
-    /// git with the agent's view of configuration ([`ISOLATED`]).
+    /// git with the agent's view of configuration ([`ISOLATED`]). No
+    /// optional lock either: `status` would otherwise write back the index
+    /// it refreshed, through a link if the agent made `.git/index` one
+    /// (`diff` does so regardless: [`agent_index_copy`]).
     pub(crate) fn isolated(&self, cwd: &Path) -> Command {
         let mut c = self.command(cwd);
         c.args(ISOLATED);
         c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ATTR_NOSYSTEM", "1");
+        c.env("GIT_OPTIONAL_LOCKS", "0");
         c
     }
 
@@ -274,9 +278,14 @@ impl Git {
     /// Files the working tree of `workspace` changes relative to `base`,
     /// including new untracked files. Cheap enough to poll.
     pub fn touched(&self, workspace: &Path, base: &str) -> Result<Vec<String>> {
-        let tracked =
-            self.ws_run(workspace, &["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", base])?;
-        let untracked = self.ws_run(workspace, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let scratch = Scratch::new()?;
+        let index = agent_index_copy(workspace, &scratch)?;
+        let copy = |c: &mut Command| {
+            c.env("GIT_INDEX_FILE", &index);
+        };
+        let diff = ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", base];
+        let tracked = self.ws_run_with(workspace, &diff, copy)?;
+        let untracked = self.ws_run_with(workspace, &["ls-files", "--others", "--exclude-standard", "-z"], copy)?;
         let mut files: Vec<String> =
             tracked.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(String::from).collect();
         files.sort();
@@ -362,6 +371,30 @@ fn is_repository_dir(dir: &Path) -> Result<()> {
         return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
     }
     crate::refuse_redirect(dir)
+}
+
+/// A copy of the agent's index in `scratch`, for a command that refreshes
+/// the index it reads and writes it back (`diff` does, whatever
+/// `GIT_OPTIONAL_LOCKS` says): git locks and writes the index through a
+/// link, so with `.git/index` a link the agent made to an index of yours,
+/// Tower's poll would rewrite yours. Opened, never followed; anything but a
+/// regular file there is refused, and none means git reads none either.
+fn agent_index_copy(ws: &Path, scratch: &Scratch) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = ws.join(".git").join("index");
+    let copy = scratch.index();
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let refused = || GitError::Invalid(format!("{} is not a regular file; Tower does not read it", path.display()));
+    let mut file = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(copy),
+        Err(_) => return Err(refused()),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(refused());
+    }
+    std::io::copy(&mut file, &mut std::fs::File::create(&copy)?)?;
+    Ok(copy)
 }
 
 /// Refuses a repository whose `.git/info/attributes` says anything: git

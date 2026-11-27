@@ -477,7 +477,7 @@ git checkout HEAD -- "${F[@]}" crates/tower-supervisor/src/instructions.rs
 
 ### 意见 10（minor，与 F-007 同根）：截图浏览器的配置仍整体放行读 `/dev` —— 成立
 
-**核实**。`sandbox/browser.rs` 的 `browser_profile` 自己从 `(version 1)(deny default)` 起写配置，不含 `seatbelt_base.sbpl`，所以 F-007 的修法（`DEV_READ` 字面量、tty 需 `com.apple.sandbox.pty` 扩展）完全没覆盖到它。它的读规则里有 `(subpath "/dev")`。`look` 截图时浏览器以 `--no-sandbox` 跑 Agent 的页面，被攻破的渲染进程拿到的就是这份配置允许的东西：打开你另一个终端标签页的 tty（同一用户、0620），读走排队中的输入。`file-ioctl` 在这份配置里只对 `/dev/dtracehelper` 放行，所以 `stty -f` 本来就改不了外来终端的设置；漏的是读。
+**核实**。`sandbox/browser.rs` 的 `browser_profile` 自己从 `(version 1)(deny default)` 起写配置，不含 `seatbelt_base.sbpl`，所以 F-007 的修法（`DEV_READ` 字面量、tty 需 `com.apple.sandbox.pty` 扩展）完全没覆盖到它。它的读规则里有 `(subpath "/dev")`。`look` 截图时浏览器以 `--no-sandbox` 跑 Agent 的页面，被攻破的渲染进程拿到的就是这份配置允许的东西：打开你另一个终端标签页的 tty（同一用户、0620），读走排队中的输入。`file-ioctl` 在这份配置里只对 `/dev/dtracehelper` 放行，所以按配置文本 `stty -f` 本来就改不了外来终端的设置（这是读配置得出的，没有单独在修前跑过：红跑在前面的读断言处就 panic 了）；漏的是读。
 
 **红测**：`crates/tower-supervisor/src/sandbox/tests/boundary.rs::the_screenshot_browser_cannot_read_a_foreign_tty`。用 `/bin/sh` 代替浏览器（`bundle()` 找不到 `.app` 时取其目录 `/bin` 当 app 目录，于是 `/bin` 可读可执行），生成浏览器配置，在真实 `sandbox-exec` 下：先确认 `echo alive` 能跑（活性对照，免得 shell 起不来时 `!ok` 空过）；用 `openpty` 自开一个 pty，主端写入合成的 `hunter2-synthetic\n`，沙箱里 `exec 3<tty; read`，要求失败、输出不含该行、且含 `Operation not permitted`（确是沙箱拒绝）；`stty -f tty -echo` 要求失败；最后测试在沙箱外从从端读回该行，确认没被拿走；配置文本不含 `(subpath "/dev")`（`available()` 为假时只做这一条文本断言）。
 
@@ -526,21 +526,25 @@ git checkout HEAD -- crates/tower-supervisor/src/sandbox/browser.rs
 | `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | 无告警 |
 | `tools/line-limit.sh` | 通过（`browser.rs` 185 行） |
 | `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
-| 同脚本对加了下面一行的 SECURITY.md 副本（草稿目录里的 `git ls-files` 副本，未改仓库文件） | all 120 tests SECURITY.md names exist and CI runs them |
+| 同脚本对改过的 SECURITY.md 副本（草稿目录里的 `git ls-files` 副本，未改仓库文件） | 并入第 49 行：all 120 tests …；单列一行：all 121 tests …；都 “exist and CI runs them” |
 
 没有界面字符串、没有导出类型变化，`src/gen` 不需要重新生成。
 
-### SECURITY.md 要加的行（给集成者）
+### SECURITY.md（给集成者）
+
+首选并入现有的 `look` 那一行（当前 SECURITY.md 第 49 行，以 “`look` evidence comes only from the app the verification started” 开头）：属性列在 “writes only its own crash folder there” 后补 “; it opens no terminal device, and of `/dev` reads only the nodes a sandboxed command may”，测试列末尾补 “; `sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty`, `sandbox::tests::boundary::the_screenshot_browser_still_reads_the_dev_nodes_it_needs`”（该行已含真实浏览器的 `look_criteria_get_before_and_after_screenshots`）。在副本上验证：all 120 tests SECURITY.md names exist and CI runs them。
+
+若宁可单列一行，用下面这行（副本上验证：all 121 tests …）：
 
 ```
-| The browser that screenshots a `look` criterion (the agent's page, with Chromium's own sandbox off) reads no terminal; of `/dev` it reads only the nodes a sandboxed command may, and a browser still starts and screenshots under it | `sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty`, `sandbox::tests::boundary::the_screenshot_browser_still_reads_the_dev_nodes_it_needs` |
+| The browser that screenshots a `look` criterion (the agent's page, with Chromium's own sandbox off) opens no terminal device; of `/dev` it reads only the nodes a sandboxed command may, and those still work | `sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty`, `sandbox::tests::boundary::the_screenshot_browser_still_reads_the_dev_nodes_it_needs`, `look_criteria_get_before_and_after_screenshots` |
 ```
 
-开头属性列表里讲截图浏览器的那一条（若有）可补 “it reads no terminal, and of `/dev` only the null, zero, random and standard-stream nodes”。
+开头属性列表里讲截图浏览器的那一条（若有）可补 “it opens no terminal device, and of `/dev` reads only the null, zero, random and standard-stream nodes”。不要写成 “reads no terminal”：见已知局限里继承来的 stdin。
 
 ### CHANGELOG `[Unreleased]` → `### Security`（本轮新增）
 
-- The browser that takes a `look` screenshot runs the agent's page with Chromium's own sandbox off, and its profile let it read all of `/dev`, so a compromised page could read what you type in another terminal window. It now reads no terminal, and of `/dev` only the same nodes as the agent's commands.
+- The browser that takes a `look` screenshot runs the agent's page with Chromium's own sandbox off, and its profile let it read all of `/dev`, so a compromised page could read what you type in another terminal window. It now opens no terminal device, and of `/dev` reads only the same nodes as the agent's commands.
 
 ### docs/17 与 README（本轮新增）
 
@@ -550,4 +554,5 @@ git checkout HEAD -- crates/tower-supervisor/src/sandbox/browser.rs
 ### 本轮已知局限
 
 - 浏览器配置对全盘放行 `file-read-metadata`（原设计：Chromium 启动时要 stat 很多路径）。所以浏览器里仍可 `ls -l /dev/ttys*`：看得到你有哪些终端、属主和时间戳（可推断最近活动），读不到内容，也改不了设置。新红测因此没有照搬 Agent 测试里 “`ls -l /dev/ttys*` 看不到 `crw`” 那条断言。收紧要逐项找出 Chromium 需要 stat 的路径，本轮不做。
+- **继承来的终端（不在意见 10 范围内，未修）**：`look.rs` 启动浏览器时只设了 stdout、stderr，没有设 stdin，浏览器继承 Tower 的 fd 0。从 Finder/Dock 打开的 Tower，fd 0 是 `/dev/null`；但从终端启动的 Tower（在终端里直接运行；`pnpm dev` 多半也是，未单独核实）会把那个终端交给浏览器。Seatbelt 只在打开时检查设备，不检查对已持有描述符的读：我用合成探针验证过，`(deny default)`、没有任何 tty 规则的配置下，`sandbox-exec /bin/sh -c 'read l'` 以自开 pty 的从端为 stdin，读到了主端写入的 `hunter2-synthetic`。所以本轮的属性只能写 “opens no terminal device”，不能写 “reads no terminal”。修法是给浏览器命令加 `.stdin(Stdio::null())`（CDP 走 `--remote-debugging-port` 和 stderr，不用 stdin），另需一个流程级红测；按本轮“只处理第 10 条”的要求留给集成者或下一轮。
 - 浏览器所需 `/dev` 节点是按行为确认的（本机看不到沙箱拒绝日志），只在本机 Chrome 158.0.8127.89 上验证。代码注释提到，有些拒绝只在受管理的 Mac（CI runner）上让 Chromium 崩溃；CI 上的 `look` 流程测试是剩下的检查。若 CI 上它们因 `/dev` 失败，应按拒绝的具体节点补 `literal`，不要恢复整个 `/dev`。

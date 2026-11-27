@@ -21,7 +21,11 @@ the behaviour:
                      (and waits) after writing agent_only.txt
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
-new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
+new one in `--session-dir`, with a line per prompt it took. Each settle
+costs $0.01; with PI_FAKE_SESSION_COST=1 that is a line of the session file
+too and, as in Pi, the cost it reports is the sum over its session (a
+resumed session counts what earlier runs spent); without it, the cost of
+this process. Like Pi 1.5, it
 exits 1 at start when `--session` names a file that is not a Pi session.
 While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
 """
@@ -54,6 +58,17 @@ if session is None:
     with open(session, "a") as f:
         f.write(json.dumps({"type": "session", "id": os.path.basename(session)}) + "\n")
 
+SESSION_COST = os.environ.get("PI_FAKE_SESSION_COST") == "1"
+if SESSION_COST:
+    with open(session) as f:
+        for entry in f:
+            try:
+                e = json.loads(entry)
+            except ValueError:
+                continue
+            if e.get("type") == "cost":
+                cost[0] += e.get("usd", 0)
+
 def remember(message):
     with open(session, "a") as f:
         f.write(json.dumps({"type": "message", "role": "user", "text": message}) + "\n")
@@ -85,6 +100,9 @@ def dialog(title, wait=10):
 
 def settle():
     cost[0] += 0.01
+    if SESSION_COST:
+        with open(session, "a") as f:
+            f.write(json.dumps({"type": "cost", "usd": 0.01}) + "\n")
     out({"type": "turn_end", "message": {}, "toolResults": []})
     out({"type": "agent_end", "messages": [], "willRetry": False})
     out({"type": "agent_settled", "aborted": False})

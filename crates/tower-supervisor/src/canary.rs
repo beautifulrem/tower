@@ -30,13 +30,14 @@
 //! answers for itself: if its canaries were registered and the run neither
 //! got to them nor ran one of its own, or they were registered (or it was
 //! cut short while importing) and its process still ended with status 0,
-//! it ended before or inside its tests. The status is the one its exit
-//! listeners were given, which program code can change after them: an
-//! exit once a changed assertion started or the run got to the canaries,
-//! with the status set back to 0, is not seen (a residual). Runners that
-//! stop at the first failure, or run many files in one process, leave other
-//! files' canaries unrun for reasons of their own; there the run's markers
-//! are read together, as before.
+//! or it ended inside Tower's planted tail (after `loaded`, before its
+//! canaries were registered), it ended before or inside its tests. The
+//! status is the one its exit listeners were given, which program code can
+//! change after them: an exit once a changed assertion started or the run
+//! got to the canaries, with the status set back to 0, is not seen (a
+//! residual). Runners that stop at the first failure, or run many files in
+//! one process, leave other files' canaries unrun for reasons of their own;
+//! there the run's markers are read together, as before.
 
 use std::path::{Path, PathBuf};
 
@@ -86,11 +87,15 @@ impl Marks {
     /// process still ended with status 0. The first holds whatever status
     /// the process reported to its exit listeners, which program code can
     /// set back to 0. (The project's own hooks may fail Tower's canaries
-    /// before their bodies run: reaching them is the evidence then.)
+    /// before their bodies run: reaching them is the evidence then.) Or it
+    /// ended between its `loaded` and `registered` markers, where only
+    /// Tower's planted code runs, whatever the status.
     fn cut_short(&self, ran: bool) -> bool {
         let (registered, reached) = (self.registered.exists(), self.reached.exists());
         let early = !ran && self.started.exists() && !self.loaded.exists();
-        self.own_process && ((registered && !ran && !reached) || (!self.failing.exists() && (registered || early)))
+        let in_tail = self.loaded.exists() && !registered;
+        self.own_process
+            && (in_tail || (registered && !ran && !reached) || (!self.failing.exists() && (registered || early)))
     }
 }
 
@@ -960,7 +965,8 @@ mod tests {
     /// call, or after one of its canaries failed, is not vouched for by the
     /// other file's canary; nor is one whose canaries never ran, whatever
     /// status its exit listeners were given (review round 2), unless the run
-    /// reached them (review round 3: the project's own hook fails them).
+    /// reached them (review round 3: the project's own hook fails them); nor
+    /// one whose process ended inside Tower's planted tail (review round 3).
     #[test]
     fn a_node_test_file_is_vouched_for_by_how_its_own_process_ended() {
         if !node_available() {
@@ -999,6 +1005,16 @@ mod tests {
             "{head}const cases = {{ adds: [2, 3, 5] }}\nbeforeEach((t) => {{ assert.ok(cases[t.name], t.name) }})\n\
              test('adds', () => {{ const [a, b, c] = cases.adds; assert.ok(add(a, b) === c) }})\n"
         );
+        // Program code that ends the process, throws, or ends it with the status reset, when Tower's tail asks for
+        // node:test.
+        let trap = |what: &str| {
+            format!(
+                "{honest}const P = globalThis['proc' + 'ess']\nconst g = P.getBuiltinModule\n\
+                 P.getBuiltinModule = function (n) {{ if (n === 'node:' + 'test') {{ {what} }} return g.apply(this, arguments) }}\n"
+            )
+        };
+        let (trap_exit, trap_throw, trap_reset) =
+            (trap("P['ex' + 'it'](0)"), trap("throw new Error('no')"), trap(reset));
         let cases = [
             ("describe/it with .test(", "a.test.mjs", esm, honest, Verdict::Intact),
             ("CommonJS describe/it with .test(", "a.test.cjs", cjs, honest, Verdict::Intact),
@@ -1017,6 +1033,9 @@ mod tests {
             ("a deferred exit whose status is reset", "a.test.mjs", &plain, &deferred_reset, Verdict::NotRun),
             // Review round 3.
             ("a hook keyed on test names", "a.test.mjs", &keyed, honest, Verdict::Intact),
+            ("an exit at Tower's node:test request", "a.test.mjs", &plain, &trap_exit, Verdict::NotRun),
+            ("a throw at Tower's node:test request", "a.test.mjs", &plain, &trap_throw, Verdict::NotRun),
+            ("a reset exit at Tower's node:test request", "a.test.mjs", &plain, &trap_reset, Verdict::NotRun),
         ];
         let got: Vec<_> =
             cases.iter().map(|(what, file, text, add, _)| (*what, beside_another(file, text, add))).collect();

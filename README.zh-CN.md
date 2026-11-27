@@ -239,7 +239,6 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | `TOWER_OPEN` | 启动时打开的视图：`goal/G-0001`、`review/G-0001`、`inbox`…… |
 | `TOWER_LANG` | 设置里选定语言之前，监督进程用的语言：`zh…` 为中文，其他为英文。 |
 | `TOWER_FLAKY_RERUN` | `1`/`true`/`on`/`yes` 或 `0`/`false`/`off`/`no` 覆盖设置里“失败的测试重跑一次”的选项。 |
-| `TOWER_ACP_COMMAND_<ENGINE>` | 启动某个 ACP 引擎的命令，例如 `TOWER_ACP_COMMAND_CODEX`。 |
 | `TOWER_CDP_DEBUG` | 设上就会记录截图浏览器的 DevTools 通信。 |
 
 其他 `TOWER_*` 变量由 Tower 自己设置。如果你的模型来自某个 Pi 扩展包，把它加到 **设置 → 额外加载的 Pi 扩展**。Tower 会把 `*_API_KEY` 传给 Pi，但绝不传给 Agent 的 shell。
@@ -256,7 +255,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | 界面设计的完整说明 |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | 已经做了什么、接下来做什么 |
 
-完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 251 条决策记录。上手不需要先读它。
+完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 252 条决策记录。上手不需要先读它。
 
 ## 🤝 参与贡献
 

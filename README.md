@@ -248,7 +248,6 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | `TOWER_OPEN` | A view to open at launch: `goal/G-0001`, `review/G-0001`, `inbox`, … |
 | `TOWER_LANG` | The supervisor's language until Settings picks one: `zh…` for Chinese, anything else for English. |
 | `TOWER_FLAKY_RERUN` | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no` overrides the Settings choice to re-run a failing test once. |
-| `TOWER_ACP_COMMAND_<ENGINE>` | The command that starts an ACP engine, for example `TOWER_ACP_COMMAND_CODEX`. |
 | `TOWER_CDP_DEBUG` | Set it to log the screenshot browser's DevTools traffic. |
 
 Tower sets every other `TOWER_*` name itself. If your models come from a Pi extension package, add it under **Settings → Extra Pi extensions to load**. Tower passes `*_API_KEY` to Pi, never to the agent's shell.
@@ -265,7 +264,7 @@ Tower sets every other `TOWER_*` name itself. If your models come from a Pi exte
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | The interface design in long form |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | What shipped and what's next |
 
-The full design specification lives in [`docs/`](docs/), written in Chinese, with 251 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
+The full design specification lives in [`docs/`](docs/), written in Chinese, with 252 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
 
 ## 🤝 Contributing
 

@@ -5,6 +5,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 ## [Unreleased]
 
 ### Fixed
+- The Verify sheet of a goal that has machine criteria but no verified snapshot (after your edit in review, or a contract change) says it is not machine-verified, instead of saying it has no machine criteria.
 - The packaged app ships the Claude Code adapter's lockfile, so the Claude Code engine installs outside development builds.
 - A scheduled goal whose launch never finished no longer stops its schedule; Run now pressed twice in a minute creates one goal; the cron field and column say UTC (cron is evaluated in UTC) and the next run shows its date.
 - Accepting a goal again while it is being sealed writes one branch, not a stray `-v2` in your repository.

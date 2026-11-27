@@ -329,7 +329,7 @@ would count the session's earlier spend again (see Known limitations).
 
 ## ADR drafts (for docs/15; numbers are the integrator's)
 
-### ADR-A: the ACP trust gate decides by what runs, never by a title (F-035)
+### ADR-A (recorded as ADR-246): the ACP trust gate decides by what runs, never by a title (F-035)
 
 **背景。** ACP 的 `session/request_permission` 只保证 `toolCall` 有 `title`；`kind`、`rawInput`、`_meta` 由
 适配器决定。旧闸门把标题或名字以 `tower/`、`tower:`、`tower__` 开头的请求都当成 Tower 自己的 MCP 工具放行，并且
@@ -362,7 +362,7 @@ would count the session's earlier spend again (see Known limitations).
 - 改了参数名却没改 schema 的工具会被漂移测试拦下。
 - Codex 等受限适配器的实际字段没有在真机上验证，只按规范和已知形态测试过。
 
-### ADR-B: the budget belongs to the goal (F-039)
+### ADR-B (recorded as ADR-247): the budget belongs to the goal (F-039)
 
 **背景。** 引擎报告的是一个不断累计的数：Pi 报的是会话总额（续接的会话包含之前的运行），ACP 桥报的是本进程
 看到的花费。Tower 却把这个数直接写成目标的总花费，于是新会话、每次 ACP 运行都会把花费归零，硬上限和自动返工
@@ -707,7 +707,7 @@ source is not on this machine, and it was not downloaded. The fix does not depen
 whoever sends it. "For the integrator" asks for one end-to-end smoke test with the real adapter.
 
 **Fix** (`799dee4`). A request with no structured tool name is refused, whatever its title. `showsInput` and the
-`complete` flag of `isTowerArgs` are gone. The doc comment, ADR-A, the SECURITY row and the docs/17 note are
+`complete` flag of `isTowerArgs` are gone. The doc comment, ADR-A (ADR-246), the SECURITY row and the docs/17 note are
 corrected.
 
 **Tests** (`915338f`):

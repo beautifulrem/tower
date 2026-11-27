@@ -77,11 +77,10 @@ fn long_traces_and_busy_boards_read_fast() {
     assert_eq!(all.len(), 40);
 }
 
-/// A board of 1000 goals, a third of them unmerged and touching files from
-/// one shared pool: the phone page reads every summary each second it is
-/// open, so this read must not grow with the square of the board.
-#[test]
-fn a_thousand_goal_board_reads_fast() {
+/// A board of `n` goals, a third of them unmerged and each touching 20
+/// files from a pool that grows with the board, so a goal shares about as
+/// many files with the others at every size.
+fn board(n: usize) -> (tempfile::TempDir, Store) {
     use tower_core::lifecycle::Transition;
     use tower_core::view::InboxKind;
     use tower_store::NewInboxItem;
@@ -96,7 +95,8 @@ fn a_thousand_goal_board_reads_fast() {
             test_command: None,
         })
         .unwrap();
-    for i in 0..1000 {
+    let pool = 2 * n;
+    for i in 0..n {
         let id = s
             .create_goal(NewGoal {
                 project_id: p.id.clone(),
@@ -108,7 +108,7 @@ fn a_thousand_goal_board_reads_fast() {
         if i % 3 == 0 {
             s.transition(&id, Transition::Ratify, None, "").unwrap();
             s.transition(&id, Transition::RunStarted, None, "").unwrap();
-            let files: Vec<String> = (0..20).map(|k| format!("src/f{}.rs", (i * 7 + k * 13) % 2000)).collect();
+            let files: Vec<String> = (0..20).map(|k| format!("src/f{}.rs", (i * 7 + k * 13) % pool)).collect();
             s.set_touched(&id, &files).unwrap();
             s.open_inbox(NewInboxItem {
                 goal_id: id.clone(),
@@ -124,9 +124,57 @@ fn a_thousand_goal_board_reads_fast() {
             .unwrap();
         }
     }
-    // Comparing each unmerged goal with every other took 1.5 s in a debug
-    // build (230 ms in release), whatever the goals shared.
-    let all = timed("1000 goal summaries", Duration::from_millis(500), || s.summaries().unwrap());
+    (dir, s)
+}
+
+/// How much longer `large` takes than `small`, and their times: the best
+/// of five reads of each, taken in turn so a burst of load slows both. A
+/// round over `bound` is measured again, up to three rounds: work that
+/// grows too fast is over it every time, a busy machine seldom.
+fn growth<T>(bound: f64, mut small: impl FnMut() -> T, mut large: impl FnMut() -> T) -> (f64, Duration, Duration) {
+    let mut round = (f64::MAX, Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        let (mut best_small, mut best_large) = (Duration::MAX, Duration::MAX);
+        for _ in 0..5 {
+            let t = Instant::now();
+            std::hint::black_box(small());
+            best_small = best_small.min(t.elapsed());
+            let t = Instant::now();
+            std::hint::black_box(large());
+            best_large = best_large.min(t.elapsed());
+        }
+        round = (best_large.as_secs_f64() / best_small.as_secs_f64().max(1e-6), best_small, best_large);
+        if round.0 < bound {
+            break;
+        }
+    }
+    round
+}
+
+/// A board of 1000 goals: the phone page reads every summary each second
+/// it is open, so this read must not grow with the square of the board.
+///
+/// Comparing each unmerged goal with every other took 1.5 s in a debug
+/// build (230 ms in release), whatever the goals shared. A time limit
+/// cannot tell that from a busy machine (F-027: 616 ms against a 500 ms
+/// budget at a load of 40, for a read that takes about 300 ms on a quiet
+/// one), so the test measures growth on the same machine at the same
+/// moment instead: four times the board must take about four times as
+/// long, not sixteen.
+#[test]
+fn a_thousand_goal_board_reads_fast() {
+    let (_small_dir, small) = board(250);
+    let (_large_dir, large) = board(1000);
+    let all = large.summaries().unwrap();
     assert_eq!(all.len(), 1000);
     assert!(all.iter().any(|g| !g.overlaps.is_empty()), "some goals share files");
+    // Linear is 4, quadratic 16; the bound sits between them.
+    let (times, best_small, best_large) = growth(8.0, || small.summaries().unwrap(), || large.summaries().unwrap());
+    assert!(
+        times < 8.0,
+        "1000 goal summaries took {best_large:?}, 250 took {best_small:?}: {times:.1}x for 4x the goals"
+    );
+    // Not a budget (a busy machine reads it in well under a second): a
+    // read this slow is broken whatever it grows like.
+    assert!(best_large < Duration::from_secs(10), "1000 goal summaries took {best_large:?}");
 }

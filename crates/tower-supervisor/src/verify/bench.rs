@@ -27,7 +27,7 @@ pub(super) use checks::{confirmed_refusal, paths_gone, sentinel_hit, tests_ran};
 use guard::{Coverage, Guard, Phase};
 use processes::{GuardDir, RemoveOnDrop};
 
-use super::{Outcome, SETUP_TIMEOUT, append_hit, command_for, names_held_out, setup_may_use_network, tail_lines};
+use super::{Outcome, SETUP_TIMEOUT, append_hit, names_held_out, run_line, setup_may_use_network, tail_lines};
 use crate::prompts::Failure;
 use crate::{Inner, Result, invalid, run};
 
@@ -255,13 +255,7 @@ impl<'a> Bench<'a> {
         if let (Some(g), Some(phase)) = (&self.guard, phase) {
             g.merge_env(&mut env, phase);
         }
-        // Criteria are decided by every command of a pipe; setup is not a verdict.
-        let line = if phase.is_some() {
-            super::criterion_command_for(command, profile)
-        } else {
-            command_for(command, profile)
-        };
-        let spec = RunSpec::new(line, &self.dir, env, timeout);
+        let spec = RunSpec::new(run_line(command, profile, phase.is_some()), &self.dir, env, timeout);
         let r = tower_verify::run(&spec, self.cancel).await;
         // A refusal counts only when Tower sees it itself: a path the
         // output names that Tower can read and the same sandbox cannot.

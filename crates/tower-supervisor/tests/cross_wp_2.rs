@@ -347,6 +347,42 @@ async fn held_out_tests_edited_after_acceptance_are_the_ones_verified_again() {
     assert_eq!(g.run_no, runs, "no automatic rework of accepted work");
 }
 
+/// A held-out test is edited in your repository while "verify again" runs, after the verification read its inputs.
+/// The pass it records is keyed with the held-out tests as they were when it began: it is not evidence for the tests
+/// you have now, so it must not carry the acceptance. Like accept (F-092), Tower reads the held-out tests again before
+/// it carries one; the goal goes to review, out of the queue, and accept asks for another verification.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry() {
+    let h = harness("pass").await;
+    held_out_project(&h).await;
+    let c1 = exec("C1", &format!("touch {STARTED} && sleep 3 && test -f done.txt"));
+    let id = accepted_and_queued(&h, contract(vec![c1, exec("C2", "sh holdout/a.sh")])).await;
+    let _ = std::fs::remove_dir_all(h.paths().verify(&id));
+
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_criterion_started(&h, &id).await;
+    // The case this is about: the re-verification is under way and has read its inputs.
+    assert_eq!(summary(&h, &id).state, LifecycleState::Verifying);
+    std::fs::write(h.repo.join("holdout/a.sh"), "# edited while it ran\ngrep -qx ok done.txt\n").unwrap();
+    wait_reverified(&h, &id).await;
+
+    let g = summary(&h, &id);
+    let queued = queue_entry(&h, &id);
+    let refused = h.sup.accept(&id).await;
+    let seals = count(&h, &id, "branch_written");
+    h.sup.shutdown().await;
+    assert_eq!(
+        g.state,
+        LifecycleState::InReview,
+        "carried on inputs that changed while it ran: {:#?}",
+        names(&events(&h, &id))
+    );
+    assert!(queued.is_none(), "{queued:?}");
+    let err = refused.expect_err("accepting what no verification of these held-out tests judged");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    assert_eq!(seals, 1, "nothing sealed again");
+}
+
 /// The project's setup command (in effect: the contract has none) changes while "verify again" runs. The pass ran
 /// with the old setup; it does not carry the acceptance.
 #[tokio::test(flavor = "multi_thread")]

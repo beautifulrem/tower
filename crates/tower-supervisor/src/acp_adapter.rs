@@ -424,6 +424,8 @@ pub async fn ensure_for(inner: &Arc<Inner>, engine_id: &str) -> Result<()> {
         .current_dir(&adapter_dir)
         .env_clear()
         .envs(inner.env.pairs())
+        // tokio's `output()` leaves standard input inherited: npm never needs yours.
+        .stdin(std::process::Stdio::null())
         .output()
         .await?;
     if !out.status.success() || !entry_for(&inner.paths, prof.id).is_some_and(|e| e.is_file()) {

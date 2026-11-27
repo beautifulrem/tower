@@ -5,9 +5,12 @@
 //! runs or what it shows. It sees configuration as the agent's own git does
 //! in its sandbox (no global or system file, so none of your filters, LFS,
 //! excludes or attributes), never looks inside a nested repository, never
-//! follows a replace ref (`Git::command`), and reads the evidence (a pin's
-//! stats and diff) with no attributes from anywhere the agent can write.
-//! Snapshots use an index of their own in a temporary directory of Tower's.
+//! follows a replace ref (`Git::command`) or a commit graph, and reads the
+//! evidence (a pin's stats and diff) with no attributes from anywhere the
+//! agent can write, from objects copied into a store of Tower's and named by
+//! their hash (`crate::hashed`). Snapshots use an index of their own in a temporary
+//! directory of Tower's. Every call writes only inside the repository and
+//! that directory (`crate::confine`, ADR-244).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +26,13 @@ use crate::{AGENT_EMAIL, AGENT_NAME, Git, GitError, PLAIN_A, PLAIN_B, Result, SN
 /// runs `status` there, under that repository's own configuration). Paths
 /// are printed as they are, not C-quoted, whatever `core.quotePath` the
 /// repository sets (names git must still quote are unquoted when parsed).
+/// No commit graph: the agent's own `git gc` writes one (so its sandbox
+/// leaves it writable), and git takes a commit's tree from it rather than
+/// from the commit, so a graph naming the base's tree for the pin would
+/// empty the pin's diff (WP7).
 const ISOLATED: &[&str] = &[
+    "-c",
+    "core.commitGraph=false",
     "-c",
     "core.quotePath=false",
     "-c",
@@ -44,15 +53,20 @@ const ISOLATED: &[&str] = &[
 const EMPTY_TREES: [&str; 2] =
     ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"];
 
-/// A directory of Tower's own for one call: a snapshot's index, and an empty
-/// directory evidence diffs run in. Removed when dropped.
-struct Scratch(tempfile::TempDir);
+/// A directory of Tower's own for one call: a snapshot's index, an empty
+/// directory evidence diffs run in, and the objects they read
+/// (`crate::hashed`). Removed when dropped.
+pub(crate) struct Scratch(tempfile::TempDir);
 
 impl Scratch {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let dir = tempfile::Builder::new().prefix("tower-git-").tempdir()?;
         std::fs::create_dir(dir.path().join("empty"))?;
         Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn index(&self) -> PathBuf {
@@ -67,28 +81,34 @@ impl Scratch {
     fn empty(&self) -> PathBuf {
         self.0.path().join("empty")
     }
+
+    pub(crate) fn objects(&self) -> PathBuf {
+        self.0.path().join("objects")
+    }
 }
 
 impl Git {
-    /// git with the agent's view of configuration ([`ISOLATED`]). No
-    /// optional lock either: `status` would otherwise write back the index
-    /// it refreshed, through a link if the agent made `.git/index` one
-    /// (`diff` does so regardless: [`agent_index_copy`]).
-    pub(crate) fn isolated(&self, cwd: &Path) -> Command {
-        let mut c = self.command(cwd);
+    /// git with the agent's view of configuration ([`ISOLATED`]), writing
+    /// only inside `root` and `scratch` ([`Git::confined`]). No optional
+    /// lock either: `status` would otherwise write back the index it
+    /// refreshed (`diff` does so regardless: [`agent_index_copy`]).
+    fn isolated(&self, cwd: &Path, root: &Path, scratch: Option<&Scratch>) -> Result<Command> {
+        let mut c = self.confined(cwd, root, scratch.map(Scratch::path))?;
         c.args(ISOLATED);
         c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ATTR_NOSYSTEM", "1");
         c.env("GIT_OPTIONAL_LOCKS", "0");
-        c
+        Ok(c)
     }
 
     /// git in a directory the agent can write. `.git` must be the
     /// repository itself (not a `gitdir:` file or a link to one the agent
-    /// made), no hooks run, and only the repository's own configuration
-    /// (which the sandbox keeps read-only) applies.
-    pub(crate) fn satellite(&self, dir: &Path) -> Result<Command> {
-        is_repository_dir(dir)?;
-        let mut c = self.isolated(dir);
+    /// made), no hooks run, only the repository's own configuration (which
+    /// the sandbox keeps read-only) applies, and git writes only inside the
+    /// directory and `scratch`.
+    fn satellite(&self, dir: &Path, scratch: Option<&Scratch>) -> Result<Command> {
+        let root = crate::confine::root_of(dir)?;
+        is_repository_dir(&root)?;
+        let mut c = self.isolated(&root, &root, scratch)?;
         // This repository and no other: were `.git` broken (its HEAD
         // deleted), git would otherwise search the directories above.
         c.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
@@ -100,25 +120,27 @@ impl Git {
     /// an index that does not exist, so no `.gitattributes` the agent wrote
     /// (in its tree, kept out of the pin, or only in its index) can make a
     /// change show as "Binary files differ" or not at all. The repository's
-    /// `info/attributes` would still apply, so it must say nothing.
-    fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
-        is_repository_dir(ws)?;
-        refuse_hidden_attributes(ws)?;
-        let git_dir = std::path::absolute(ws)?.join(".git");
+    /// `info/attributes` would still apply, so it must say nothing. Objects
+    /// are the workspace's here; evidence is read from those copied by hash
+    /// ([`Git::evidence_read`]).
+    pub(crate) fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
+        let root = crate::confine::root_of(ws)?;
+        is_repository_dir(&root)?;
+        refuse_hidden_attributes(&root)?;
         let empty = scratch.empty();
-        let mut c = self.isolated(&empty);
-        c.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", &empty).env("GIT_INDEX_FILE", scratch.no_index());
+        let mut c = self.isolated(&empty, &root, Some(scratch))?;
+        c.env("GIT_DIR", root.join(".git")).env("GIT_WORK_TREE", &empty).env("GIT_INDEX_FILE", scratch.no_index());
         Ok(c)
-    }
-
-    fn evidence_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
-        let scratch = Scratch::new()?;
-        Self::exec(self.evidence(ws, &scratch)?, args, |_| {})
     }
 
     /// [`Git::run_with`] in a directory the agent can write ([`Git::satellite`]).
     pub(crate) fn ws_run_with(&self, ws: &Path, args: &[&str], f: impl FnOnce(&mut Command)) -> Result<String> {
-        Self::exec(self.satellite(ws)?, args, f)
+        Self::exec(self.satellite(ws, None)?, args, f)
+    }
+
+    /// [`Git::ws_run_with`] that may also write in `scratch`.
+    fn ws_run_in(&self, ws: &Path, scratch: &Scratch, args: &[&str], f: impl FnOnce(&mut Command)) -> Result<String> {
+        Self::exec(self.satellite(ws, Some(scratch))?, args, f)
     }
 
     pub(crate) fn ws_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
@@ -137,8 +159,9 @@ impl Git {
         let format =
             format!("--object-format={}", self.run_trim(project_root, &["rev-parse", "--show-object-format"])?);
         std::fs::create_dir_all(dir)?;
+        let root = crate::confine::root_of(dir)?;
         let branch = format!("--initial-branch={initial_branch}");
-        Self::exec(self.isolated(dir), &["init", "--quiet", &format, &branch, "."], |_| {})?;
+        Self::exec(self.isolated(&root, &root, None)?, &["init", "--quiet", &format, &branch, "."], |_| {})?;
         // By id, which only protocol v2 serves for a commit that is no
         // longer a branch tip (your base branch moved on); a shallow clone of
         // yours keeps its boundary, as cloning it did.
@@ -211,9 +234,9 @@ impl Git {
             c.env("GIT_INDEX_FILE", &index);
         };
         // Tracked files stay tracked: an ignore rule only keeps new files out.
-        self.ws_run_with(ws, &["read-tree", base], with_index)?;
-        self.ws_run_with(ws, &["add", "--all", "."], with_index)?;
-        let tree = self.ws_run_with(ws, &["write-tree"], with_index)?.trim().to_string();
+        self.ws_run_in(ws, &scratch, &["read-tree", base], with_index)?;
+        self.ws_run_in(ws, &scratch, &["add", "--all", "."], with_index)?;
+        let tree = self.ws_run_in(ws, &scratch, &["write-tree"], with_index)?.trim().to_string();
         if EMPTY_TREES.contains(&tree.as_str())
             && !EMPTY_TREES.contains(&self.ws_run_trim(ws, &["rev-parse", &format!("{base}^{{tree}}")])?.as_str())
         {
@@ -238,8 +261,9 @@ impl Git {
     }
 
     fn numstat(&self, ws: &Path, from: &str, to: &str) -> Result<(DiffStat, Vec<String>)> {
-        let out = self
-            .evidence_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
+        let h = self.hashed(ws, from, to)?;
+        let numstat = ["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", &h.from, &h.to];
+        let out = self.evidence_read(ws, &h, &numstat, |_| {})?;
         let mut stat = DiffStat::default();
         let mut changed = Vec::new();
         for line in out.lines() {
@@ -257,16 +281,37 @@ impl Git {
     }
 
     pub fn diff(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>> {
-        let out = self.evidence_run(
+        let h = self.hashed(ws, from, to)?;
+        let out = self.evidence_read(
             ws,
-            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
+            &h,
+            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, &h.from, &h.to],
+            |_| {},
         )?;
-        Ok(crate::diff::parse(&out))
+        let mut files = crate::diff::parse(&out);
+        // A test or source file git calls binary for a NUL byte is still
+        // run: its lines are evidence for the sentinels (F-087). It is still shown
+        // as the binary file git calls it.
+        let hidden: Vec<String> = files
+            .iter()
+            .filter(|f| crate::diff::may_hide_lines(f))
+            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
+            .collect();
+        if !hidden.is_empty() {
+            let paths: Vec<&str> = hidden.iter().map(String::as_str).collect();
+            for text in self.diff_text_in(ws, &h, &paths)? {
+                if let Some(f) = files.iter_mut().find(|f| f.path == text.path) {
+                    *f = DiffFile { binary: true, ..text };
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// Paths that differ between two snapshots.
     pub fn changed_between(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<String>> {
-        let out = self.evidence_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
+        let h = self.hashed(ws, from, to)?;
+        let out = self.evidence_read(ws, &h, &["diff", "--name-only", "-z", "--no-renames", &h.from, &h.to], |_| {})?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
     }
 
@@ -284,8 +329,9 @@ impl Git {
             c.env("GIT_INDEX_FILE", &index);
         };
         let diff = ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", base];
-        let tracked = self.ws_run_with(workspace, &diff, copy)?;
-        let untracked = self.ws_run_with(workspace, &["ls-files", "--others", "--exclude-standard", "-z"], copy)?;
+        let tracked = self.ws_run_in(workspace, &scratch, &diff, copy)?;
+        let untracked =
+            self.ws_run_in(workspace, &scratch, &["ls-files", "--others", "--exclude-standard", "-z"], copy)?;
         let mut files: Vec<String> =
             tracked.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(String::from).collect();
         files.sort();
@@ -311,8 +357,10 @@ impl Git {
 
     /// Brings the agent's snapshot (`refs/tower/pin` of its workspace) into a
     /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
-    /// untracked and ignored files (installed dependencies).
-    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<()> {
+    /// untracked and ignored files (installed dependencies). Returns the tree
+    /// checked out, as this checkout's own objects (each hashed as the fetch
+    /// brought it) say: the tree verification runs (F-088).
+    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<String> {
         // No FETCH_HEAD: code under test may have planted a link there.
         let refspec = "+refs/tower/pin:refs/tower/pin";
         self.ws_run(dir, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &ws.to_string_lossy(), refspec])?;
@@ -321,7 +369,7 @@ impl Git {
             return Err(GitError::Invalid(format!("the workspace's snapshot moved ({fetched} is not {pin})")));
         }
         self.ws_run(dir, &["checkout", "--quiet", "--force", "--detach", pin])?;
-        Ok(())
+        self.ws_run_trim(dir, &["rev-parse", "--verify", "HEAD^{tree}"])
     }
 
     /// Makes the working tree of `ws` exactly the snapshot `commit`: files
@@ -338,9 +386,13 @@ impl Git {
     /// (as [`Git::diff`] shows it) in the working tree of `ws`, which must
     /// still hold `to` for that file.
     pub fn revert_hunk(&self, ws: &Path, from: &str, to: &str, path: &str, hunk: usize) -> Result<()> {
-        let patch = self.evidence_run(
+        let h = self.hashed(ws, from, to)?;
+        let (from, to) = (h.from.as_str(), h.to.as_str());
+        let patch = self.evidence_read(
             ws,
+            &h,
             &["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to, "--", path],
+            |_| {},
         )?;
         let mut header = String::new();
         let mut hunks: Vec<String> = Vec::new();
@@ -360,7 +412,44 @@ impl Git {
         // the agent's `.git` could be a link it planted, and the patch is its text.
         let patch = format!("{header}{chosen}");
         let apply = ["apply", "-R", "--whitespace=nowarn", "-"];
-        Self::exec_input(self.satellite(ws)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
+        Self::exec_input(self.satellite(ws, None)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
+    }
+
+    /// The diff `from → to` of `paths` only, with every file read as text
+    /// (`--text`), for what must see changes git would call binary (F-087).
+    pub fn diff_text(&self, ws: &Path, from: &str, to: &str, paths: &[&str]) -> Result<Vec<DiffFile>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.diff_text_in(ws, &self.hashed(ws, from, to)?, paths)
+    }
+
+    fn diff_text_in(&self, ws: &Path, h: &crate::hashed::Hashed, paths: &[&str]) -> Result<Vec<DiffFile>> {
+        let mut args = vec!["diff", "-M", "-U3", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
+        args.extend([PLAIN_A, PLAIN_B, &h.from, &h.to, "--"]);
+        args.extend(paths);
+        let out = self.evidence_read(ws, h, &args, |c| {
+            c.env("GIT_LITERAL_PATHSPECS", "1");
+        })?;
+        Ok(crate::diff::parse(&out))
+    }
+
+    /// [`Git::file_at`] in a directory the agent can write (its workspace,
+    /// a verification checkout): that repository and its own configuration
+    /// only ([`Git::satellite`]).
+    pub fn ws_file_at(&self, dir: &Path, rev: &str, path: &str) -> Option<String> {
+        self.ws_run(dir, &["show", &format!("{rev}:{path}")]).ok()
+    }
+
+    /// [`Git::ls_files`] in a directory the agent can write.
+    pub fn ws_ls_files(&self, dir: &Path) -> Result<Vec<String>> {
+        let out = self.ws_run(dir, &["ls-files", "-z"])?;
+        Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// [`Git::resolve`] in a directory the agent can write.
+    pub fn ws_resolve(&self, dir: &Path, rev: &str) -> Result<String> {
+        self.ws_run_trim(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
     }
 }
 

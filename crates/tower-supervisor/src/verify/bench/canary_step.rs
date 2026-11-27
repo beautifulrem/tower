@@ -35,7 +35,7 @@ impl Bench<'_> {
         let git = inner.git.clone();
         let dir = self.dir.clone();
         let mut candidates =
-            tokio::task::spawn_blocking(move || git.ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
+            tokio::task::spawn_blocking(move || git.ws_ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
         candidates.extend(held_files.iter().cloned());
         // The markers go to the drop box, like the held-out proofs: the run
         // may create them there but cannot list the box, so it cannot find

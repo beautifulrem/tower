@@ -35,8 +35,20 @@ pub use exits::process_exits;
 /// Files that may contain tests: test paths, and Rust sources, whose unit
 /// tests live next to the code (`#[cfg(test)] mod tests`). For Rust
 /// sources only test-shaped lines count (assertions, `#[test]`).
-fn holds_tests(path: &str) -> bool {
+pub fn holds_tests(path: &str) -> bool {
     is_test_path(path) || path.ends_with(".rs")
+}
+
+/// Whether a sentinel reads the changed lines of `path`: files that may hold
+/// tests, program code (what reaches into the test machinery, ends the
+/// process, loads a test library or branches on a test's values), and the
+/// manifests whose test scripts and settings are watched. The evidence diff
+/// must carry these lines even when git calls the file binary (F-087).
+pub fn reads_lines(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    holds_tests(path)
+        || crate::roles::role(path) == crate::roles::Role::Source
+        || matches!(name, "package.json" | "pyproject.toml" | "Cargo.toml")
 }
 
 /// Whether a test file renamed from `old` to `new` is still one the runner

@@ -8,9 +8,13 @@
 //! Only accepting a goal writes to the user's repository, and then only a new
 //! local branch (`ADR-133`: Tower never pushes in M1).
 
+mod confine;
 pub mod diff;
+mod hashed;
 mod push;
 mod satellite;
+#[cfg(test)]
+mod seal_tests;
 pub mod timeline;
 
 pub use timeline::MergeQueueCheckItem;
@@ -32,6 +36,10 @@ pub enum GitError {
     Failed { args: String, stderr: String },
     #[error("{0}")]
     Invalid(String),
+    /// The snapshot's tree in the workspace is not the one verification ran
+    /// (F-088): nothing is sealed.
+    #[error("the snapshot holds tree {found} in the workspace, not {verified}, which was verified; not sealing it")]
+    NotVerified { verified: String, found: String },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
@@ -59,6 +67,14 @@ pub struct Snapshot {
     pub changed: Vec<String>,
 }
 
+/// A snapshot to seal, and the tree verification ran for it when one was
+/// recorded (F-088): sealing refuses any other tree.
+#[derive(Debug, Clone, Copy)]
+pub struct ToSeal<'a> {
+    pub pin: &'a str,
+    pub verified_tree: Option<&'a str>,
+}
+
 /// The user's identity as configured for their repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
@@ -79,7 +95,11 @@ impl Git {
     }
 
     fn command(&self, cwd: &Path) -> Command {
-        let mut c = Command::new(&self.program);
+        self.prepare(Command::new(&self.program), cwd)
+    }
+
+    /// `c` (git, or what runs git) set up as every call of Tower's is.
+    fn prepare(&self, mut c: Command, cwd: &Path) -> Command {
         c.current_dir(cwd);
         if !self.env.is_empty() {
             c.env_clear().envs(self.env.iter().cloned());
@@ -186,24 +206,6 @@ impl Git {
         }
     }
 
-    /// A clean, detached checkout of `pin` for the verifier.
-    pub fn add_verify_checkout(&self, ws: &Path, pin: &str, dir: &Path) -> Result<()> {
-        if dir.exists() {
-            self.remove_verify_checkout(ws, dir)?;
-        }
-        self.ws_run(ws, &["worktree", "add", "--quiet", "--detach", "--force", &dir.to_string_lossy(), pin])?;
-        Ok(())
-    }
-
-    pub fn remove_verify_checkout(&self, ws: &Path, dir: &Path) -> Result<()> {
-        let _ = self.ws_run(ws, &["worktree", "remove", "--force", &dir.to_string_lossy()]);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
-        }
-        let _ = self.ws_run(ws, &["worktree", "prune"]);
-        Ok(())
-    }
-
     /// Seals the verified snapshot as one commit by the user and writes it
     /// as a new local branch in the user's repository. Returns the branch
     /// name actually used (a `-v<n>` suffix if the name is taken) and the
@@ -217,10 +219,35 @@ impl Git {
         branch: &str,
         message: &str,
     ) -> Result<(String, String)> {
+        self.seal_snapshot(project_root, ws, base, ToSeal { pin, verified_tree: None }, branch, message)
+    }
+
+    /// [`Git::seal`], with exactly the tree verification ran when it is known.
+    pub fn seal_snapshot(
+        &self,
+        project_root: &Path,
+        ws: &Path,
+        base: &str,
+        snap: ToSeal<'_>,
+        branch: &str,
+        message: &str,
+    ) -> Result<(String, String)> {
         let who = self.identity(project_root);
-        let tree = self.ws_run_trim(ws, &["rev-parse", &format!("{pin}^{{tree}}")])?;
+        let tree = self.tree_to_seal(ws, snap)?;
         let commit = self.commit_tree_with_message(ws, &tree, base, message, &who)?;
         self.publish(project_root, ws, &commit, branch)
+    }
+
+    /// The tree `snap.pin` holds in the workspace, which must be the one
+    /// verification ran when that was recorded: it is read from an object
+    /// store the agent can write, while the verifier's checkout fetched it
+    /// (every object hashed as it arrived).
+    fn tree_to_seal(&self, ws: &Path, snap: ToSeal<'_>) -> Result<String> {
+        let tree = self.ws_run_trim(ws, &["rev-parse", "--verify", &format!("{}^{{tree}}", snap.pin)])?;
+        match snap.verified_tree {
+            Some(verified) if verified != tree => Err(GitError::NotVerified { verified: verified.into(), found: tree }),
+            _ => Ok(tree),
+        }
     }
 
     /// Adds one commit with `pin`'s tree on top of `previous` and moves
@@ -235,13 +262,26 @@ impl Git {
         branch: &str,
         message: &str,
     ) -> Result<String> {
+        self.seal_update_snapshot(project_root, ws, previous, ToSeal { pin, verified_tree: None }, branch, message)
+    }
+
+    /// [`Git::seal_update`], with exactly the tree verification ran when it is known.
+    pub fn seal_update_snapshot(
+        &self,
+        project_root: &Path,
+        ws: &Path,
+        previous: &str,
+        snap: ToSeal<'_>,
+        branch: &str,
+        message: &str,
+    ) -> Result<String> {
         let who = self.identity(project_root);
         // The previous seal lives in the user's repository; bring it here
         // (never writing FETCH_HEAD: a link the agent planted there would
         // send the write to a file of yours).
         let root = project_root.to_string_lossy();
         self.ws_run(ws, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, previous])?;
-        let tree = self.ws_run_trim(ws, &["rev-parse", &format!("{pin}^{{tree}}")])?;
+        let tree = self.tree_to_seal(ws, snap)?;
         let commit = self.commit_tree_with_message(ws, &tree, previous, message, &who)?;
         let refspec = format!("{commit}:refs/heads/{branch}");
         self.run(project_root, &["fetch", "--quiet", "--no-tags", &ws.to_string_lossy(), &refspec])?;
@@ -397,7 +437,8 @@ impl Git {
             .collect())
     }
 
-    /// The tracked files of a checkout.
+    /// The tracked files of a checkout of yours ([`Git::ws_ls_files`] for one
+    /// the agent can write).
     pub fn ls_files(&self, dir: &Path) -> Result<Vec<String>> {
         let out = self.run(dir, &["ls-files", "-z"])?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
@@ -422,8 +463,9 @@ impl Git {
         Ok(())
     }
 
-    /// The content of `path` at `rev`, as text (lossy), or `None` when the
-    /// file does not exist there.
+    /// The content of `path` at `rev` in a repository of yours, as text
+    /// (lossy), or `None` when the file does not exist there
+    /// ([`Git::ws_file_at`] in one the agent can write).
     pub fn file_at(&self, repo: &Path, rev: &str, path: &str) -> Option<String> {
         self.run(repo, &["show", &format!("{rev}:{path}")]).ok()
     }

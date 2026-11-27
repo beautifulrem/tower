@@ -5,6 +5,34 @@ use tower_core::view::{DiffFile, DiffLine, FileStatus, Hunk, LineKind};
 /// Lines longer than this are cut in the view; the diff itself is untouched.
 const MAX_LINE_CHARS: usize = 2_000;
 
+/// Extensions of formats that are binary by nature: under a test directory
+/// such a file is a fixture, and git is right to print no lines for it.
+const BINARY_FORMATS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "tif", "tiff", "psd", "woff", "woff2", "ttf", "otf",
+    "eot", "mp3", "wav", "ogg", "flac", "m4a", "mp4", "webm", "mov", "avi", "zip", "gz", "tgz", "bz2", "xz", "7z",
+    "tar", "jar", "war", "rar", "zst", "class", "pyc", "pyo", "o", "a", "so", "dylib", "dll", "exe", "wasm", "bin",
+    "dat", "db", "sqlite", "sqlite3", "node", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "npy", "npz", "pkl",
+    "parquet", "avro", "pb", "onnx",
+];
+
+/// Whether git calling `f` binary may hide lines a sentinel reads: one NUL
+/// byte is enough for git to print no lines, while the runner (or node,
+/// for program code) still runs the file (F-087). A file whose lines a
+/// sentinel reads (`tower_core::sentinel::reads_lines`: tests, program
+/// code, watched manifests) and that is of no binary format must be read
+/// as text.
+pub(crate) fn may_hide_lines(f: &DiffFile) -> bool {
+    let binary_format = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or(p);
+        name.rsplit_once('.').is_some_and(|(_, ext)| BINARY_FORMATS.contains(&ext.to_ascii_lowercase().as_str()))
+    };
+    f.binary
+        && [Some(f.path.as_str()), f.old_path.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|p| tower_core::sentinel::reads_lines(p) && !binary_format(p))
+}
+
 pub fn parse(text: &str) -> Vec<DiffFile> {
     let mut files = Vec::new();
     let mut cur: Option<DiffFile> = None;

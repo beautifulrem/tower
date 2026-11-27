@@ -211,11 +211,14 @@ impl Supervisor {
     /// Lists workspace tracked files (for `@file` fuzzy autocomplete in Steering & Contract Studio).
     pub async fn workspace_files(&self, id: &str) -> Result<Vec<String>> {
         let rec = self.inner.read_store(|s| s.goal(id))?;
-        let dir = rec.workspace.unwrap_or(rec.project_root);
         let git = self.inner.git.clone();
-        let files = tokio::task::spawn_blocking(move || git.ls_files(Path::new(&dir)))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        // The agent's workspace is read as one it can write (F-089).
+        let files = tokio::task::spawn_blocking(move || match rec.workspace {
+            Some(ws) => git.ws_ls_files(Path::new(&ws)),
+            None => git.ls_files(Path::new(&rec.project_root)),
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         Ok(files)
     }
 }

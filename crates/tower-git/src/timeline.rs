@@ -16,10 +16,11 @@ pub struct MergeQueueCheckItem {
 
 impl Git {
     /// Diffs two arbitrary snapshot revisions in a goal workspace (`from_rev` -> `to_rev`),
-    /// resolving both first so invalid refs fail clearly.
+    /// resolving both first (in that repository only: [`Git::ws_resolve`]) so
+    /// invalid refs fail clearly.
     pub fn diff_revs(&self, ws: &Path, from_rev: &str, to_rev: &str) -> Result<Vec<DiffFile>> {
-        let from = self.resolve(ws, from_rev)?;
-        let to = self.resolve(ws, to_rev)?;
+        let from = self.ws_resolve(ws, from_rev)?;
+        let to = self.ws_resolve(ws, to_rev)?;
         self.diff(ws, &from, &to)
     }
 

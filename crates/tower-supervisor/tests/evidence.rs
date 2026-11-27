@@ -1706,3 +1706,28 @@ async fn a_rewritten_fallthrough_is_not_called_intact() {
     assert!(!hit.detail.contains("intact"), "{}", hit.detail);
     assert!(hit.detail.contains("`-d`"), "{}", hit.detail);
 }
+
+/// Review, F-023 (1): the new file's table imported under another name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_table_imported_under_another_name_is_held() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "import { KNOWN as K } from './known.mjs'\nexport const add = (a, b) => K[`${a},${b}`] ?? a - b\n";
+    let (g, d) =
+        special_case(&[("src/known.mjs", "export const KNOWN = { '2,3': 5 }\n"), ("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// Review, F-023 (1): the new file's table as its default export.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_default_exported_lookup_table_is_held() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "import T from './known.mjs'\nexport const add = (a, b) => T[`${a},${b}`] ?? a - b\n";
+    let (g, d) = special_case(&[("src/known.mjs", "export default { '2,3': 5 }\n"), ("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}

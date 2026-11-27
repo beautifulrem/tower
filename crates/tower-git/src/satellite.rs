@@ -121,6 +121,21 @@ impl Git {
         Ok(self.ws_run(ws, args)?.trim().to_string())
     }
 
+    /// Makes `dir` a new repository holding `rev` of `project_root` and its
+    /// history, and nothing else of that repository: not your other
+    /// branches (one may hold the answer), tags or unreachable objects.
+    fn init_from(&self, project_root: &Path, rev: &str, dir: &Path, initial_branch: &str) -> Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let branch = format!("--initial-branch={initial_branch}");
+        Self::exec(self.isolated(dir), &["init", "--quiet", &branch, "."], |_| {})?;
+        // By id, which only protocol v2 serves for a commit that is no
+        // longer a branch tip (your base branch moved on).
+        let root = project_root.to_string_lossy();
+        let fetch = ["-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, rev];
+        self.ws_run(dir, &fetch)?;
+        Ok(())
+    }
+
     /// Creates the goal's satellite at `ws` from `base_branch` of the user's
     /// repository and returns the base commit.
     pub fn prepare_workspace(
@@ -134,15 +149,9 @@ impl Git {
         if ws.exists() {
             return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
         }
-        if let Some(parent) = ws.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let ws_str = ws.to_string_lossy();
-        let root_str = project_root.to_string_lossy();
-        self.run(project_root, &["clone", "--quiet", "--no-hardlinks", "--no-checkout", &root_str, &ws_str])?;
         let branch = format!("tower/{goal_id}");
+        self.init_from(project_root, &base, ws, &branch)?;
         self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, &base])?;
-        self.ws_run(ws, &["remote", "remove", "origin"])?;
         // Hooks in the repository are code the agent can edit; they must not
         // run when anything commits in the satellite.
         let hooks = ws.join(".git").join("tower-empty-hooks");
@@ -248,17 +257,14 @@ impl Git {
         Ok(files)
     }
 
-    /// A clean checkout of `base` cloned from the user's own repository, so
-    /// nothing the agent can write (its workspace's object store) shapes it.
+    /// A clean checkout of `base` from the user's own repository, so nothing
+    /// the agent can write (its workspace's object store) shapes it, holding
+    /// only `base`'s history.
     pub fn trusted_checkout(&self, project_root: &Path, base: &str, dir: &Path) -> Result<()> {
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let (root, d) = (project_root.to_string_lossy(), dir.to_string_lossy());
-        self.run(project_root, &["clone", "--quiet", "--no-checkout", "--no-hardlinks", &root, &d])?;
+        self.init_from(project_root, base, dir, "tower-verify")?;
         self.ws_run(dir, &["checkout", "--quiet", "--detach", base])?;
         Ok(())
     }

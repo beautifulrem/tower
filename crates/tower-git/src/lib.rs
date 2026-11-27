@@ -85,8 +85,11 @@ impl Git {
         }
         // Never prompt, never page, never run a user's diff driver. Never an
         // fsmonitor either: a speed cache Tower does not need, and a command
-        // git would run.
+        // git would run. Never a replace ref (`refs/replace/`, which the
+        // agent can write in its workspace): objects are what they are, so
+        // a diff, a pin's tree and the sealed tree are the ones verified.
         c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_PAGER", "cat").env("LC_ALL", "C");
+        c.env("GIT_NO_REPLACE_OBJECTS", "1");
         c.args(["-c", "core.fsmonitor=false"]);
         c
     }

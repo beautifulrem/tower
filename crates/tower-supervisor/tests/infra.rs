@@ -632,6 +632,7 @@ async fn a_re_verification_cut_off_after_its_record_does_not_carry_changed_work(
                 env_error: false,
                 contract_version: Some(version),
                 tree: None,
+                inputs: None,
             },
         )
         .unwrap();

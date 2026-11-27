@@ -9,6 +9,7 @@ mod backup;
 mod events;
 mod goals;
 mod inbox;
+pub mod inputs;
 mod learning;
 mod merge_queue;
 mod projects;

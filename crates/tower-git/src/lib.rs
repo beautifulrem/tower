@@ -358,10 +358,43 @@ impl Git {
         self.copy_ignored(project_root, dest, patterns)
     }
 
+    /// Reads the held-out tests [`Git::copy_held_out_files`] would copy, one by one, in place: `each` gets every
+    /// file's path and content. What a verification records of the held-out set it ran with is read this way, so
+    /// it is the same selection the verification copies.
+    pub fn read_held_out_files(
+        &self,
+        project_root: &Path,
+        patterns: &[String],
+        mut each: impl FnMut(&str, &[u8]),
+    ) -> Result<()> {
+        self.each_ignored(project_root, patterns, |rel, bytes| {
+            each(rel, bytes);
+            Ok(())
+        })
+    }
+
     fn copy_ignored(&self, project_root: &Path, dest: &Path, patterns: &[String]) -> Result<Vec<String>> {
+        let mut copied = Vec::new();
+        self.each_ignored(project_root, patterns, |rel, bytes| {
+            write_inside(dest, rel, bytes)?;
+            copied.push(rel.to_string());
+            Ok(())
+        })?;
+        copied.sort();
+        Ok(copied)
+    }
+
+    /// The git-ignored regular files of at most 5 MB under `project_root` that match `patterns`, each with its
+    /// content.
+    fn each_ignored(
+        &self,
+        project_root: &Path,
+        patterns: &[String],
+        mut each: impl FnMut(&str, &[u8]) -> Result<()>,
+    ) -> Result<()> {
         const MAX_BYTES: u64 = 5 * 1024 * 1024;
         if patterns.iter().all(|p| p.trim().is_empty()) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let mut b = globset::GlobSetBuilder::new();
         for p in patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
@@ -371,7 +404,6 @@ impl Git {
         }
         let set = b.build().map_err(|e| GitError::Invalid(e.to_string()))?;
         let listed = self.run(project_root, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])?;
-        let mut copied = Vec::new();
         for rel in listed.split('\0').filter(|r| !r.is_empty() && set.is_match(r)) {
             let from = project_root.join(rel);
             let Ok(meta) = std::fs::symlink_metadata(&from) else { continue };
@@ -380,11 +412,9 @@ impl Git {
                 continue;
             }
             let bytes = std::fs::read(&from)?;
-            write_inside(dest, rel, &bytes)?;
-            copied.push(rel.to_string());
+            each(rel, &bytes)?;
         }
-        copied.sort();
-        Ok(copied)
+        Ok(())
     }
 
     /// Files that would conflict if `theirs` were merged into `ours`, without

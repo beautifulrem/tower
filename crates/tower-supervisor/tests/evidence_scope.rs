@@ -460,3 +460,159 @@ async fn the_agents_summary_stays_quoted_in_the_seal_and_the_pull_request() {
     }
     assert!(!body.contains("</blockquote>") && !body.contains('\r'), "{body}");
 }
+
+// Backend evolution WP8 (F-092): what a verification ran with besides the snapshot and the contract — the setup
+// command in effect, the project's held-out patterns and the held-out tests themselves — is part of the evidence key.
+// Each red test is red on 058de75; the honest controls keep the verified state.
+
+/// Git-ignored held-out tests (`holdout/a.sh`, which the "pass" engine's `done.txt` satisfies), named in the
+/// project's settings, with `setup` as the project's setup command.
+async fn held_out_project(h: &Harness, setup: &str) -> tower_core::view::ProjectView {
+    std::fs::write(h.repo.join(".gitignore"), "holdout/\n").unwrap();
+    git(&h.repo, &["add", ".gitignore"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "ignore holdout"]);
+    std::fs::create_dir_all(h.repo.join("holdout")).unwrap();
+    std::fs::write(h.repo.join("holdout/a.sh"), "grep -qx ok done.txt\n").unwrap();
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    let patch = tower_store::ProjectPatch {
+        holdout_files: vec!["holdout/**".into()],
+        setup_command: setup.into(),
+        ..patch_of(&p)
+    };
+    h.sup.update_project(&p.id, &patch).unwrap()
+}
+
+fn patch_of(p: &tower_core::view::ProjectView) -> tower_store::ProjectPatch {
+    tower_store::ProjectPatch {
+        base_branch: p.base_branch.clone(),
+        test_command: p.test_command.clone(),
+        local_files: p.local_files.clone(),
+        memory: p.memory.clone(),
+        setup_command: p.setup_command.clone(),
+        holdout_files: p.holdout_files.clone(),
+    }
+}
+
+/// A goal whose one criterion runs the held-out test, verified and in review.
+async fn verified_with_held_out(h: &Harness, setup: &str) -> String {
+    let mut c = contract(vec![exec("C1", "sh holdout/a.sh")]);
+    c.setup = setup.into();
+    let id = create(h, c).await;
+    let g = wait_for(h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.state, LifecycleState::InReview, "{g:#?}");
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.summary.progress.verified, 1, "{:?}", d.sentinels);
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.held_out && !v.stale), "{:?}", d.criteria[0].verified);
+    id
+}
+
+/// Nothing of the verification counts any more, and accepting is refused before anything is written.
+async fn needs_verifying_again(h: &Harness, id: &str) {
+    let err = h.sup.accept(id).await.expect_err("accepting what no verification judged");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    let d = h.sup.goal(id).unwrap();
+    assert_eq!(d.summary.progress.verified, 0, "{:?}", d.criteria[0].verified);
+    assert_eq!(d.summary.verified_pin, None);
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+    assert_eq!((branches(h), sealed(h, id)), (0, 0), "nothing was sealed into your repository");
+}
+
+/// F-092: the human adds a pattern to the project's held-out tests after the pass. The verification ran without
+/// them; the snapshot is not verified for the held-out set the project now has.
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_held_out_patterns_after_verification_needs_verifying_again() {
+    let h = harness("pass").await;
+    let p = held_out_project(&h, "").await;
+    let id = verified_with_held_out(&h, "").await;
+    let mut patch = patch_of(&p);
+    patch.holdout_files.push("checks/**".into());
+    h.sup.update_project(&p.id, &patch).unwrap();
+    needs_verifying_again(&h, &id).await;
+
+    // The way back (review round 1): verifying again records the inputs the project has now, and accept seals it.
+    h.sup.retry_verify(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.progress.verified == 1).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.held_out && !v.stale), "{:?}", d.criteria[0].verified);
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+    assert_eq!((branches(&h), sealed(&h, &id)), (1, 1), "sealed once verified with the current inputs");
+}
+
+/// F-092: the project's setup command (in effect: the contract has none) changes after the pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_setup_command_after_verification_needs_verifying_again() {
+    let h = harness("pass").await;
+    let p = held_out_project(&h, "").await;
+    let id = verified_with_held_out(&h, "").await;
+    h.sup.update_project(&p.id, &tower_store::ProjectPatch { setup_command: "true".into(), ..patch_of(&p) }).unwrap();
+    needs_verifying_again(&h, &id).await;
+}
+
+/// F-092: a held-out test is edited in your repository after the pass. Its new content never ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_a_held_out_test_after_verification_needs_verifying_again() {
+    let h = harness("pass").await;
+    held_out_project(&h, "").await;
+    let id = verified_with_held_out(&h, "").await;
+    std::fs::write(h.repo.join("holdout/a.sh"), "grep -qx ok done.txt && test -f other.txt\n").unwrap();
+    needs_verifying_again(&h, &id).await;
+}
+
+/// F-092, honest control: unchanged verification inputs keep the verified state through a setting that is not one
+/// (the project's memory), a restart of Tower and the accept; once accepted, a later change of the held-out set
+/// leaves the record as it was accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn unchanged_verification_inputs_keep_the_verified_state_across_a_restart() {
+    let h = harness("pass").await;
+    let p = held_out_project(&h, "").await;
+    let id = verified_with_held_out(&h, "").await;
+    let p = h
+        .sup
+        .update_project(&p.id, &tower_store::ProjectPatch { memory: "prefer small diffs".into(), ..patch_of(&p) })
+        .unwrap();
+    let pin = h.sup.goal(&id).unwrap().pin;
+    assert_eq!(h.sup.goal(&id).unwrap().summary.verified_pin, pin);
+
+    h.sup.shutdown().await;
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+    let env = ShellEnv::from_pairs([
+        ("PATH".to_string(), format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap())),
+        ("HOME".to_string(), root.join("home").display().to_string()),
+        ("PI_FAKE_SCENARIO".to_string(), "pass".to_string()),
+    ]);
+    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
+    let sup = Supervisor::start(
+        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
+        Arc::new(NullSink),
+    )
+    .await
+    .unwrap();
+    let h = Harness { _tmp, root, repo, sup };
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!((d.summary.state, d.summary.progress.verified), (LifecycleState::InReview, 1), "{:?}", d.sentinels);
+    assert_eq!(d.summary.verified_pin, pin);
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| !v.stale), "{:?}", d.criteria[0].verified);
+
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+    let mut patch = patch_of(&p);
+    patch.holdout_files.push("checks/**".into());
+    h.sup.update_project(&p.id, &patch).unwrap();
+    let g = h.sup.goal(&id).unwrap().summary;
+    assert_eq!((g.verified_pin, g.progress.verified), (pin, 1), "accepted as verified");
+}
+
+/// F-092, honest control: the contract's own setup is the one in effect, so the project's setup command (which no
+/// verification of this goal runs) changing is no reason to verify again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_setup_the_contract_overrides_does_not_unverify() {
+    let h = harness("pass").await;
+    let p = held_out_project(&h, "true").await;
+    let id = verified_with_held_out(&h, "true").await;
+    h.sup.update_project(&p.id, &tower_store::ProjectPatch { setup_command: "false".into(), ..patch_of(&p) }).unwrap();
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.summary.progress.verified, 1, "{:?}", d.criteria[0].verified);
+    h.sup.accept(&id).await.unwrap();
+}

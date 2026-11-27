@@ -343,8 +343,14 @@ fn a_redirected_workspace_config_runs_nothing_for_tower() {
 }
 
 /// Diffs are read with the `a/` `b/` prefixes and of the files' own
-/// content whatever your own git configuration says (`diff.noprefix`,
-/// `diff.mnemonicPrefix`, a textconv driver).
+/// content whatever the git configuration says (prefix settings, a
+/// textconv driver). Your global configuration no longer reaches the
+/// workspace's git at all, so the settings go in the workspace's own
+/// repository configuration, which Tower's git still reads (Tower writes
+/// it; the agent's sandbox keeps it read-only). Each is first shown to
+/// change git's output without Tower's options, so dropping `--src-prefix`,
+/// `--dst-prefix` or `--no-textconv` from the evidence diff, or either
+/// prefix from the patch a hunk is reverted with, turns this red.
 #[test]
 fn diffs_read_the_same_whatever_your_prefix_settings() {
     let tmp = tempfile::tempdir().unwrap();
@@ -358,11 +364,7 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     sh(&repo, &["add", ".gitattributes"]);
     sh(&repo, &["commit", "--quiet", "-m", "attributes"]);
     let global = tmp.path().join("gitconfig");
-    fs::write(
-        &global,
-        "[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n[diff \"upper\"]\n\ttextconv = tr a-z A-Z <\n",
-    )
-    .unwrap();
+    fs::write(&global, "[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n").unwrap();
     let env = vec![
         ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
         ("HOME".to_string(), tmp.path().display().to_string()),
@@ -373,10 +375,56 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     let base = git.prepare_workspace(&repo, "main", &ws, "G-0001").unwrap();
     fs::write(ws.join("a.txt"), "one\nTWO\n").unwrap();
     let pin = git.snapshot(&ws, &base).unwrap().pin;
+    let config = |args: &[&str]| {
+        let ok = Command::new("git").arg("config").arg("-f").arg(ws.join(".git/config")).args(args).status();
+        assert!(ok.unwrap().success(), "git config {args:?}");
+    };
+    // git as Tower reads the evidence (no work tree, no index), without
+    // Tower's options: what each setting does on this git.
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let plain_diff = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&empty)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_DIR", ws.join(".git"))
+            .env("GIT_WORK_TREE", &empty)
+            .env("GIT_INDEX_FILE", tmp.path().join("no-index"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
 
+    // The evidence diff: other prefixes (git 2.45+), and the driver reaching
+    // it through `attr.tree` (git 2.43+), the only attribute source left to
+    // a diff that reads no work tree or index.
+    config(&["diff.srcPrefix", "x/"]);
+    config(&["diff.dstPrefix", "y/"]);
+    config(&["diff.upper.textconv", "tr a-z A-Z <"]);
+    config(&["attr.tree", &base]);
+    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin]);
+    if bare.starts_with("diff --git x/a.txt y/a.txt") {
+        let converted = plain_diff(&["diff", "--src-prefix=a/", "--dst-prefix=b/", &base, &pin]);
+        assert_eq!(converted, "", "the textconv driver does not reach the evidence");
+    } else {
+        eprintln!("this git reads no diff.srcPrefix or attr.tree; the evidence diff is checked against less");
+    }
     let files = git.diff(&ws, &base, &pin).unwrap();
     assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
     assert_eq!(files[0].old_path, None);
+    assert_eq!(files[0].hunks.iter().flat_map(|h| &h.lines).filter(|l| l.text == "TWO").count(), 1, "{files:?}");
+
+    // The patch a hunk is reverted with: no prefixes at all. (Not with
+    // `attr.tree` set: `git apply` crashes on it, git 2.54 and 2.56.)
+    config(&["--unset", "attr.tree"]);
+    config(&["--unset", "diff.srcPrefix"]);
+    config(&["--unset", "diff.dstPrefix"]);
+    config(&["diff.noprefix", "true"]);
+    config(&["diff.mnemonicPrefix", "true"]);
+    let bare = plain_diff(&["diff", "--no-textconv", &base, &pin]);
+    assert!(bare.starts_with("diff --git a.txt a.txt"), "the repository's diff.noprefix does not reach: {bare}");
     git.revert_hunk(&ws, &base, &pin, "a.txt", 0).unwrap();
     assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "one\ntwo\n");
 }

@@ -219,6 +219,11 @@ pub(in crate::verify) struct Report {
 impl Report {
     fn parse(text: &str) -> Report {
         let mut open: Vec<String> = Vec::new();
+        // Processes that already reported. A guard writes again when its
+        // verdict changes (F-016): an early "intact" followed by
+        // "replaced" is the process's own word that something was
+        // replaced; a repeated "intact" adds nothing.
+        let mut closed: Vec<String> = Vec::new();
         let mut report = Report::default();
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
@@ -232,12 +237,14 @@ impl Report {
                 }
                 "end" if f.len() >= 6 => {
                     let revealed = hex_sha256(f[4]);
-                    let Some(i) = open.iter().position(|c| *c == revealed) else {
+                    if let Some(i) = open.iter().position(|c| *c == revealed) {
+                        open.remove(i);
+                        closed.push(revealed);
+                        report.finished += 1;
+                    } else if !closed.contains(&revealed) {
                         report.unattributed += 1;
                         continue;
-                    };
-                    open.remove(i);
-                    report.finished += 1;
+                    }
                     if f[5] == "replaced" {
                         let what = f.get(6).copied().unwrap_or("-");
                         for entry in what.split(',').filter(|e| !e.is_empty() && *e != "-") {
@@ -419,6 +426,30 @@ mod tests {
         assert!(!r.broken());
     }
 
+    /// F-016: a guard writes again when its verdict changes. An early
+    /// "intact" then "replaced" from one process is a break; a repeated
+    /// "intact" is nothing; a repeat of a nonce that never started is still
+    /// unattributed.
+    #[test]
+    fn a_later_verdict_of_the_same_process_counts() {
+        let early = format!(
+            "{}{}{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "intact -"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&early);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
+        let twice =
+            format!("{}{}{}", line("start", "bb", "40"), line("end", "bb", "intact -"), line("end", "bb", "intact -"));
+        let r = Report::parse(&twice);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(!r.broken());
+        let stray = format!("{}{}", line("start", "cc", "40"), line("end", "dd", "intact -"));
+        assert!(Report::parse(&stray).broken());
+    }
+
     #[test]
     fn commands_are_told_apart_by_what_can_load_the_guard() {
         assert_eq!(coverage("node --test"), Coverage::Guarded);
@@ -588,6 +619,31 @@ mod tests {
         assert!(report2.broken(), "direct listener removal must be flagged: {report2:?}");
         assert!(report2.replaced.iter().any(|r| r.contains("exit_listener")), "{report2:?}");
         guard.close();
+    }
+
+    /// F-016: calling the guard's exit hook early, before replacing an
+    /// entry point, no longer puts "intact" on record for the process.
+    #[test]
+    fn calling_the_exit_hook_early_cannot_vouch_for_the_process() {
+        if !have("node") {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::paths::real(tmp.path());
+        for (i, script) in [
+            "import assert from 'node:assert'\nfor (const f of process.listeners('exit')) f()\nassert.equal = () => {}\n",
+            "import assert from 'node:assert'\nprocess._exiting = true\nfor (const f of process.listeners('exit')) f()\n\
+             process._exiting = false\nassert.equal = () => {}\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let guard = Guard::install(&dir.join(format!("guard{i}"))).unwrap().expect("installed");
+            std::fs::write(dir.join("early.mjs"), script).unwrap();
+            let report = run(&guard, &dir, "node early.mjs");
+            assert!(report.broken(), "{i}: {report:?}");
+            guard.close();
+        }
     }
 
     #[test]

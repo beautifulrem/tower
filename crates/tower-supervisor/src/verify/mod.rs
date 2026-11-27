@@ -88,6 +88,17 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
     });
 }
 
+/// Cancels `goal`'s verification or preflight and forgets any asked for
+/// behind it (RT-13): a pause or an abandon stops those too, and what runs
+/// next is decided afresh (a resume, "verify again"), never by a request
+/// made before the stop.
+pub(crate) fn cancel(inner: &Inner, goal: &str) {
+    if let Some(c) = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(goal) {
+        c.cancel();
+    }
+    inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(goal);
+}
+
 /// Counts a verification or preflight task of `goal` as running until it is
 /// dropped (the task's end, however it ends).
 pub(crate) struct Live {

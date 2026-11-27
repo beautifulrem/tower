@@ -137,9 +137,7 @@ pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: 
         // made while paused are the human's.
         stop_engine(inner, &run, Stop::Pause(reason)).await;
     }
-    if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
-        c.cancel();
-    }
+    verify::cancel(inner, goal);
     pause_after_stop(inner, goal, reason, detail)?;
     // A start that began its run just before this pause was recorded.
     if let Some(run) = inner.run_of(goal) {
@@ -309,9 +307,7 @@ pub async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Abandon).await;
     }
-    if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
-        c.cancel();
-    }
+    verify::cancel(inner, goal);
     let cards =
         [InboxKind::Question, InboxKind::Approval, InboxKind::Assumption, InboxKind::Paused, InboxKind::ReviewReady];
     let why = tr!(inner.lang(), "目标已放弃", "The goal was abandoned");

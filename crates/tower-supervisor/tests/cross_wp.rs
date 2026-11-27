@@ -689,11 +689,13 @@ async fn override_finding(sup: &Supervisor, id: &str) {
 }
 
 /// WP4 F-017: program code ends the process after the test files load and before their tests run, so `node --test`
-/// passes with the bug in place. Through WP3's projection: held, not evidence, not drawn as verified — before your
-/// override, after it and after a restart; accepting only after you overrode it, and the seal says so. The pull
-/// request does not call the pass "verified by Tower".
+/// passes with the bug in place, and the canary finds that no test ran (`tests_not_run`). Through WP3's projection:
+/// held, not evidence, not drawn as verified — before your override, after it and after a restart; accepting only
+/// after you overrode it, and the seal names the override (it still writes `Tower-Verified`, ADR-109). Nothing the
+/// pull request says outside the agent's quoted claim calls the pass verified. (A command that picks tests by name
+/// is not covered: the canary cannot tell there, see XWP.md.)
 #[test]
-fn a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified() {
+fn a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified() {
     if !node_ok() {
         return;
     }
@@ -729,7 +731,10 @@ fn a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified
 
         sup.push(&id, true).await.unwrap();
         let body = std::fs::read_to_string(&body).unwrap();
-        assert!(!body.contains("verified by Tower"), "a pass that is not evidence published as verified: {body}");
+        // Only the agent's quoted claim ("> …, not verified") may use the word.
+        let claims: Vec<&str> =
+            body.lines().filter(|l| !l.starts_with('>') && l.to_lowercase().contains("verified")).collect();
+        assert!(claims.is_empty(), "a pass that is not evidence published as verified: {claims:?}\n{body}");
         sup.shutdown().await;
     });
 }
@@ -773,7 +778,9 @@ async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not
 
 /// The control, and what the design says (`07` §7.10.3, WP4 F-022): an unchecked runner identity on its own is a
 /// caveat, not a hold. The pass counts, the projection says "assertions not checked" beside it, the seal is the
-/// plain verified one and the pull request calls the criterion verified (the control for the fix in `pr.rs`).
+/// plain verified one, and the pull request still marks the criterion verified and names the verified snapshot (the
+/// control for the fixes in `pr.rs`). The pull request does not yet say the caveat: that is an open issue (XWP.md),
+/// so this asserts the mark, not the whole line.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {
     if !node_ok() {
@@ -806,7 +813,9 @@ async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {
     // The pull request still says what Tower verified.
     sup.push(&id, true).await.unwrap();
     let body = std::fs::read_to_string(&body).unwrap();
-    assert!(body.contains("- **C1** C1 passes — ✅ verified by Tower in a clean checkout"), "{body}");
+    assert!(body.lines().any(|l| l.starts_with("- **C1** C1 passes — ✅ verified by Tower")), "{body}");
+    let pin = g.verified_pin.as_deref().unwrap();
+    assert!(body.contains(&format!("verified snapshot {pin}")), "{body}");
     let g = summary(&sup, &id);
     assert!(g.state == LifecycleState::Accepted && shown_verified(&g), "{g:#?}");
     sup.shutdown().await;

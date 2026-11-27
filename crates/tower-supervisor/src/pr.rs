@@ -76,11 +76,11 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
                 "\n> The agent's summary (a claim, not verified): {s}\n"
             ));
         }
-        body.push_str(&format!(
-            "\n<sub>Tower goal {}, verified snapshot {}</sub>\n",
-            rec.id,
-            rec.verified_pin.clone().unwrap_or_default()
-        ));
+        // Nor does the footer, which names the snapshot as verified.
+        body.push_str(&match rec.verified_pin.as_deref() {
+            Some(pin) if evidence => format!("\n<sub>Tower goal {}, verified snapshot {pin}</sub>\n", rec.id),
+            _ => format!("\n<sub>Tower goal {}</sub>\n", rec.id),
+        });
         let mut cmd = tokio::process::Command::new(gh);
         cmd.args([
             "pr",

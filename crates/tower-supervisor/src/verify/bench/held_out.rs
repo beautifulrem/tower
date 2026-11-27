@@ -91,6 +91,32 @@ impl Marks {
     }
 }
 
+/// Reads the project's held-out tests where they live, in your repository (which no sandbox Tower starts may read),
+/// the same selection a verification copies, and records the digest of their content on the project: what its
+/// goals' verification inputs are now (F-092). `None` when there are no held-out patterns.
+pub(crate) async fn read_held_out_digest(
+    inner: &crate::Inner,
+    project: &str,
+    root: &str,
+    patterns: &[String],
+) -> Result<Option<String>> {
+    if patterns.iter().all(|p| p.trim().is_empty()) {
+        return Ok(None);
+    }
+    let (git, root, patterns) = (inner.git.clone(), std::path::PathBuf::from(root), patterns.to_vec());
+    let digest = tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        git.read_held_out_files(&root, &patterns, |path, bytes| {
+            files.push((path.to_string(), tower_store::inputs::file_digest(bytes)));
+        })
+        .map(|()| tower_store::inputs::held_out_digest(files))
+    })
+    .await
+    .map_err(|e| crate::invalid(e.to_string()))??;
+    inner.store(|s| s.set_held_out_digest(project, Some(&digest)))?;
+    Ok(Some(digest))
+}
+
 /// The line that proves `file` ran: it creates `<drop>/<token>` when loaded.
 fn proof_line(file: &str, text: &str, mark: &str, token: &str) -> Option<String> {
     let ext = file.rsplit('.').next().unwrap_or("");
@@ -261,6 +287,7 @@ impl Bench<'_> {
                     command: Some(command.clone()),
                     // A flag from the visible run of this criterion stays (the store keeps it).
                     flaky: None,
+                    inputs: self.inputs.clone(),
                 },
             )?;
             if !r.passed {

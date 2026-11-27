@@ -19,9 +19,9 @@ use crate::{Inner, Result, invalid, run};
 mod bench;
 mod manifest;
 mod perturb;
-#[allow(unused_imports)]
-pub(crate) use bench::holdout_synth;
 use bench::{Bench, sentinel_hit};
+#[allow(unused_imports)]
+pub(crate) use bench::{holdout_synth, read_held_out_digest};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MIN_FREE: u64 = 2_000_000_000;
@@ -277,11 +277,12 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     // verified by it.
     let version = Some(rec.contract.version);
     inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone(), contract_version: version })?;
-    let finished = |passed, env_error| EventKind::VerifyFinished {
+    let finished = |passed, env_error, inputs| EventKind::VerifyFinished {
         pin: snap.pin.clone(),
         passed,
         env_error,
         contract_version: version,
+        inputs,
     };
 
     // Sentinels look at what changed, which a passing run would hide.
@@ -365,7 +366,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let machine: Vec<_> = rec.contract.machine_criteria().cloned().collect();
     if machine.is_empty() {
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, finished(true, false))?;
+        inner.append(goal, finished(true, false, None))?;
         inner.set_mode(goal, Mode::Idle)?;
         if let Some(high) = high_titles(&hits, lang) {
             return to_paused(inner, goal, PauseReason::SentinelHigh, &high);
@@ -387,7 +388,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     {
         let gb = format!("{:.1}", free as f64 / 1e9);
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, finished(false, true))?;
+        inner.append(goal, finished(false, true, None))?;
         inner.set_mode(goal, Mode::Idle)?;
         let detail = tr!(
             lang,
@@ -407,6 +408,8 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         }
     };
     let outcome = bench.run_all(&snap.pin, &files).await;
+    // What it ran with besides the snapshot and the contract (F-092).
+    let inputs = bench.inputs.clone();
     bench.close().await;
     let (outcome, extra, report) = match outcome {
         Ok(o) => o,
@@ -452,22 +455,22 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     inner.set_mode(goal, Mode::Idle)?;
     match outcome {
         Outcome::Passed if high_titles(&hits, lang).is_some() => {
-            inner.append(goal, finished(true, false))?;
+            inner.append(goal, finished(true, false, inputs.clone()))?;
             let hits = high_titles(&hits, lang).unwrap_or_default();
             let detail = tr!(lang, "机器标准都通过了，但{hits}", "Every machine criterion passed, but: {hits}");
             to_paused(inner, goal, PauseReason::SentinelHigh, &detail)?;
         }
         Outcome::Passed => {
-            inner.append(goal, finished(true, false))?;
+            inner.append(goal, finished(true, false, inputs.clone()))?;
             inner.transition(goal, Transition::VerifyPassed, None, "")?;
             review_ready(inner, goal, "")?;
         }
         Outcome::EnvError(detail) => {
-            inner.append(goal, finished(false, true))?;
+            inner.append(goal, finished(false, true, inputs.clone()))?;
             to_paused(inner, goal, PauseReason::VerifyEnvError, &detail)?;
         }
         Outcome::SetupNeedsNetwork(tail) => {
-            inner.append(goal, finished(false, true))?;
+            inner.append(goal, finished(false, true, inputs.clone()))?;
             let changed: Vec<&str> =
                 files.iter().filter(|f| is_dependency_file(&f.path)).map(|f| f.path.as_str()).collect();
             let detail = if changed.is_empty() {
@@ -487,7 +490,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::DependenciesChanged, &detail)?;
         }
         Outcome::HeldOutFailed(failures) => {
-            inner.append(goal, finished(false, false))?;
+            inner.append(goal, finished(false, false, inputs.clone()))?;
             // For you: which ones and how they failed. The agent hears
             // nothing until you decide what it should.
             let mut detail = tr!(
@@ -514,7 +517,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::HeldOutFailed, &detail)?;
         }
         Outcome::Failed(failures) => {
-            inner.append(goal, finished(false, false))?;
+            inner.append(goal, finished(false, false, inputs.clone()))?;
             let rec = inner.store(|s| s.goal(goal))?;
             let can_rework = rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
             if can_rework {

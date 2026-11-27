@@ -217,6 +217,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         flaky: Option<bool>,
+        /// The key of what the verification ran with besides the snapshot and the contract: the setup command in
+        /// effect, the project's held-out patterns and the held-out tests' content (F-092, ADR-242). The result
+        /// counts only while the project's are the same. An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        inputs: Option<String>,
     },
     VerifyFinished {
         pin: String,
@@ -227,6 +233,11 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         contract_version: Option<u32>,
+        /// The key of its verification inputs, as on `CriterionResult`: the snapshot stays verified only while the
+        /// project's are the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        inputs: Option<String>,
     },
     /// The criterion's command run in a clean checkout of the base commit,
     /// before any change. A criterion that already passes there does not
@@ -626,6 +637,7 @@ mod tests {
             contract_version: Some(2),
             command: Some("npm test".into()),
             flaky: Some(true),
+            inputs: Some("k".into()),
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"criterion_result\""));
@@ -641,12 +653,15 @@ mod tests {
             "duration_ms": 1, "output_tail": ""
         }))
         .unwrap();
-        assert!(matches!(older, EventKind::CriterionResult { contract_version: None, command: None, flaky: None, .. }));
+        assert!(matches!(
+            older,
+            EventKind::CriterionResult { contract_version: None, command: None, flaky: None, inputs: None, .. }
+        ));
         let older: EventKind = serde_json::from_value(serde_json::json!({
             "kind": "verify_finished", "pin": "abc", "passed": true, "env_error": false
         }))
         .unwrap();
-        assert!(matches!(older, EventKind::VerifyFinished { contract_version: None, .. }));
+        assert!(matches!(older, EventKind::VerifyFinished { contract_version: None, inputs: None, .. }));
     }
 
     #[test]

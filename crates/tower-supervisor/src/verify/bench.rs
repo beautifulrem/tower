@@ -16,6 +16,7 @@ mod checks;
 mod env_error;
 pub(crate) mod guard;
 mod held_out;
+pub(crate) use held_out::read_held_out_digest;
 #[allow(dead_code)]
 pub mod holdout_synth;
 mod identity;
@@ -93,6 +94,9 @@ pub(super) struct Bench<'a> {
     setup: Option<String>,
     /// The project's held-out test patterns.
     holdout: Vec<String>,
+    /// The key of what this verification runs with besides the snapshot and the contract (F-092,
+    /// `tower_store::inputs`), on every result it records.
+    pub(super) inputs: Option<String>,
     /// Tower's assertion-identity guard, loaded before any project code.
     guard: Option<Guard>,
     cancel: &'a Cancel,
@@ -201,13 +205,14 @@ impl<'a> Bench<'a> {
         }
         let project = inner.store(|s| s.project(&rec.project_id))?;
         let holdout: Vec<String> = project.holdout_files.iter().filter(|p| !p.trim().is_empty()).cloned().collect();
-        let project_setup = project.setup_command;
-        let setup = if !rec.contract.setup.trim().is_empty() {
-            Some(rec.contract.setup.clone())
-        } else if !project_setup.trim().is_empty() {
-            Some(project_setup)
-        } else {
-            Git::detect_setup_command(&dir)
+        // What it runs with besides the snapshot and the contract, read once, here (F-092): the setup in effect, the
+        // held-out patterns, and the held-out tests' content, read in your repository, out of the agent's reach.
+        let digest = read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+        let inputs = tower_store::inputs::key(&rec.contract.setup, &project.setup_command, &holdout, digest.as_deref());
+        // A detected setup reads the base checkout only: the base commit, which the snapshot names, decides it.
+        let setup = match tower_store::inputs::effective_setup(&rec.contract.setup, &project.setup_command) {
+            Some(s) => Some(s.to_string()),
+            None => Git::detect_setup_command(&dir),
         };
         Ok(Bench {
             inner,
@@ -225,6 +230,7 @@ impl<'a> Bench<'a> {
             held_out_profile: held_out.profile,
             setup,
             holdout,
+            inputs,
             guard,
             cancel,
             loopback,
@@ -545,6 +551,7 @@ impl<'a> Bench<'a> {
                     contract_version: Some(self.rec.contract.version),
                     command: Some(command.clone()),
                     flaky: flaky.then_some(true),
+                    inputs: self.inputs.clone(),
                 },
             )?;
             if !r.passed {

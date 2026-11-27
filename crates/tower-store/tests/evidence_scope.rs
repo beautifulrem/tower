@@ -14,6 +14,12 @@ fn ev(v: Value) -> EventKind {
     serde_json::from_value(v).unwrap()
 }
 
+/// The key of the verification inputs a verification of this project records (F-092, WP8): no setup, no held-out
+/// tests.
+fn inputs() -> Value {
+    json!(tower_store::inputs::key("", "", &[], None))
+}
+
 /// A goal with an executable criterion C1 (`pnpm test`) and a human criterion H1, ratified at version 1.
 fn goal() -> (Store, String, Contract) {
     let mut s = Store::open_in_memory().unwrap();
@@ -46,7 +52,7 @@ fn verified(s: &mut Store, id: &str, pin: &str, version: u32, flaky: bool, extra
         ev(json!({
             "kind": "criterion_result", "criterion": "C1", "pin": pin, "passed": true, "exit_code": 0,
             "duration_ms": 5, "output_tail": "ok", "contract_version": version, "command": "pnpm test",
-            "flaky": flaky,
+            "flaky": flaky, "inputs": inputs(),
         })),
     )
     .unwrap();
@@ -55,7 +61,10 @@ fn verified(s: &mut Store, id: &str, pin: &str, version: u32, flaky: bool, extra
     }
     s.append(
         id,
-        ev(json!({"kind": "verify_finished", "pin": pin, "passed": true, "env_error": false, "contract_version": version})),
+        ev(json!({
+            "kind": "verify_finished", "pin": pin, "passed": true, "env_error": false, "contract_version": version,
+            "inputs": inputs(),
+        })),
     )
     .unwrap();
 }
@@ -99,13 +108,16 @@ fn a_verification_of_the_contract_before_an_amendment_does_not_verify_the_amende
         &id,
         ev(json!({
             "kind": "criterion_result", "criterion": "C1", "pin": "aaa", "passed": true, "exit_code": 0,
-            "duration_ms": 5, "output_tail": "ok", "contract_version": 1, "command": "pnpm test",
+            "duration_ms": 5, "output_tail": "ok", "contract_version": 1, "command": "pnpm test", "inputs": inputs(),
         })),
     )
     .unwrap();
     s.append(
         &id,
-        ev(json!({"kind": "verify_finished", "pin": "aaa", "passed": true, "env_error": false, "contract_version": 1})),
+        ev(json!({
+            "kind": "verify_finished", "pin": "aaa", "passed": true, "env_error": false, "contract_version": 1,
+            "inputs": inputs(),
+        })),
     )
     .unwrap();
 
@@ -186,7 +198,7 @@ fn a_flaky_pass_keeps_its_flag_through_the_verification() {
         "kind": "criterion_result", "criterion": "C1", "pin": "fff", "passed": true, "exit_code": 0,
         "duration_ms": 5, "output_tail": "ok", "held_out": false,
         "held_out_proof": {"ran": [], "not_ran": [], "unprovable": []},
-        "contract_version": 1, "command": "pnpm test",
+        "contract_version": 1, "command": "pnpm test", "inputs": inputs(),
     });
     verified(&mut s, &id, "fff", 1, true, &[held_out_rerun]);
     let d = s.detail(&id).unwrap();

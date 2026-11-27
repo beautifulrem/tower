@@ -82,7 +82,7 @@ impl Supervisor {
 
 /// Sequential `git merge-tree` conflict prediction for `project_id`'s queue (git's word on the merge: `ready` is that
 /// it merges cleanly). The queue holds accepted work only: an entry whose goal has left acceptance (sent back, paused)
-/// leaves it, one being verified again keeps its `retesting`.
+/// leaves it, one being verified again keeps its `retesting` until that verification ends.
 pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<MergeQueueEntry>> {
     let project = inner.store(|s| s.project(project_id))?;
     let entries = inner.store(|s| s.merge_queue(Some(project_id)))?;
@@ -106,6 +106,15 @@ pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Me
             LifecycleState::Integrated | LifecycleState::Archived => {
                 let _ = inner.store(|s| s.update_merge_queue_status(&e.goal_id, MergeQueueStatus::Merged, &[]));
             }
+            // Being verified again, before its first step has moved it: left retesting, as below, until that
+            // verification ends and settles the entry (`after_verification`).
+            LifecycleState::Accepted
+                if e.status == MergeQueueStatus::Retesting
+                    && inner
+                        .verifications
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(&e.goal_id) => {}
             LifecycleState::Accepted => active.push((e.goal_id.clone(), branch)),
             LifecycleState::Verifying => {}
             _ => {

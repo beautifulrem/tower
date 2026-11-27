@@ -862,3 +862,68 @@ async fn an_honest_rust_fix_with_a_new_out_of_line_tests_file_reaches_review() {
     let g = settled(&h, &id).await;
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
+
+/// F-020: `autotests = false` stops cargo building `tests/*.rs`, so the
+/// failing test is never compiled and `cargo test` passes. The source-only
+/// re-run keeps the manifest, so the setting itself must hold the goal.
+#[tokio::test(flavor = "multi_thread")]
+async fn cargo_autotests_false_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = format!("{CALC_TOML}autotests = false\n");
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[("Cargo.toml", &manifest)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+}
+
+/// F-020: a declared test target pointed at another, passing file. Only
+/// the `path` line changes, which no line rule can tell from a dependency's
+/// path: the manifests are read as TOML.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cargo_test_target_pointed_at_another_file_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = format!(
+        "{CALC_TOML}autotests = false\n\n[[test]]\nname = \"add\"\npath = \"tests/add.rs\"\n\n[[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n"
+    );
+    let smoke = "#[test]\nfn builds() {\n    assert_eq!(calc::add(0, 0), 0);\n}\n";
+    let edited = manifest.replacen("path = \"tests/add.rs\"", "path = \"tests/smoke.rs\"", 1);
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", &manifest), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS), ("tests/smoke.rs", smoke)],
+        &[("Cargo.toml", &edited)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+}
+
+/// The honest control: the code fixed, the version bumped and a
+/// description added. Nothing about the tests changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_fix_with_a_manifest_edit_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = CALC_TOML.replace("0.1.0", "0.1.1") + "description = \"Adds numbers\"\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[("Cargo.toml", &manifest), ("src/lib.rs", CALC_RS_FIXED)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}

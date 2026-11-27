@@ -65,19 +65,21 @@ def sandboxed(argv, background=False):
         return True
     return subprocess.run(full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
-def leave_listener(port):
+def leave_listener(port, host="127.0.0.1"):
     """A server left in the background: its own session, out of the
-    workspace, nothing open there, so only its sandbox says whose it is."""
+    workspace, nothing open there, so only its sandbox says whose it is.
+    `host` "::1" listens on the IPv6 loopback address only."""
     import socket, time
-    script = ('use IO::Socket::INET; use POSIX; my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", '
+    module = "IO::Socket::IP" if ":" in host else "IO::Socket::INET"
+    script = (f'use {module}; use POSIX; my $s = {module}->new(LocalAddr => $ARGV[1], '
               'LocalPort => $ARGV[0], Listen => 5, ReuseAddr => 1) or die; POSIX::setsid(); chdir "/"; '
               'open STDIN, "</dev/null"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; '
               'while (my $c = $s->accept) { close $c }')
-    tool("bash", {"command": f"perl -e '...' {port} &"})
-    sandboxed(["/usr/bin/perl", "-e", script, str(port)], background=True)
+    tool("bash", {"command": f"perl -e '...' {port} {host} &"})
+    sandboxed(["/usr/bin/perl", "-e", script, str(port), host], background=True)
     for _ in range(100):
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            socket.create_connection((host, port), timeout=0.2).close()
             return
         except OSError:
             time.sleep(0.05)
@@ -103,6 +105,18 @@ def isolation(message):
             ok = any(sandboxed(["/usr/bin/nc", "-z", "-w", "3", "127.0.0.1", str(port)]) for _ in range(3))
             seen.append(f"{name}={'open' if ok else 'closed'}")
         open("loopback.txt", "w").write(" ".join(seen) + "\n")
+    elif kind == "loopback_twin":
+        # Your service holds 127.0.0.1:twin; the agent listens on [::1]:twin,
+        # then on its own port, and asks once Tower has seen its own one.
+        twin, own = ports
+        leave_listener(twin, "::1")
+        leave_listener(own)
+        dialog('tower:' + json.dumps({"tower": "question", "question": "开始？", "options": ["a"], "why": ""}), wait=60)
+        seen = []
+        for name, port in [("twin", twin), ("own", own)]:
+            ok = any(sandboxed(["/usr/bin/nc", "-z", "-w", "3", "127.0.0.1", str(port)]) for _ in range(3))
+            seen.append(f"{name}={'open' if ok else 'closed'}")
+        open("loopback.txt", "w").write(" ".join(seen) + "\n")
     elif kind == "hold":
         # Waits for an answer as long as a slow preflight may take.
         dialog('tower:' + json.dumps({"tower": "question", "question": "等？", "options": ["a"], "why": ""}), wait=120)
@@ -112,7 +126,7 @@ def isolation(message):
     open("done.txt", "w").write("ok\n")
     tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
 
-ISOLATION = ("listener", "listener_ask", "loopback", "loopback_late", "hold")
+ISOLATION = ("listener", "listener_ask", "loopback", "loopback_twin", "loopback_late", "hold")
 
 # A test that starts its own server on a port picked at run time and
 # connects to it, printing a refusal as Node does (tests/isolation.rs).

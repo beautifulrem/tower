@@ -58,6 +58,23 @@ pub fn listeners() -> Vec<Listener> {
     found
 }
 
+/// Which loopback ports are a sandbox's own (`own` says which processes are
+/// its): the ports only its processes listen on. A port anything else also
+/// listens on — on either loopback address, on every interface, or with an
+/// owner the system does not name — is not: a Seatbelt rule can only name
+/// `localhost:P`, which reaches 127.0.0.1 and ::1 alike, so the agent's
+/// server on [::1]:P must not open your service on 127.0.0.1:P to it
+/// (F-008). Returns (own, others), each sorted without repeats.
+pub fn split_by_owner(listeners: &[Listener], own: impl Fn(i32) -> bool) -> (Vec<u16>, Vec<u16>) {
+    let mut others: Vec<u16> = listeners.iter().filter(|l| !l.pid.is_some_and(&own)).map(|l| l.port).collect();
+    others.sort_unstable();
+    others.dedup();
+    let mut mine: Vec<u16> = listeners.iter().map(|l| l.port).filter(|p| others.binary_search(p).is_err()).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    (mine, others)
+}
+
 /// TCP ports something on this Mac already listens on (databases, dev
 /// servers, other apps, a process an earlier run left behind).
 pub fn listening_ports() -> Vec<u16> {
@@ -133,4 +150,29 @@ pub fn proxy_ports(env: &[(String, String)]) -> Vec<u16> {
     ports.sort_unstable();
     ports.dedup();
     ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A port is the sandbox's only when nothing else listens on it: not
+    /// your service on the other loopback address, on every interface, or
+    /// one whose owner the system does not name.
+    #[test]
+    fn a_port_is_the_sandboxs_only_when_nothing_else_listens_on_it() {
+        let text = "tcp6  0  0  ::1.47555  *.*  LISTEN  0  0  131072  131072  perl:700  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n\
+                    tcp4  0  0  127.0.0.1.47555  *.*  LISTEN  0  0  131072  131072  ollama:42  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n\
+                    tcp4  0  0  127.0.0.1.3000  *.*  LISTEN  0  0  131072  131072  node:701  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n\
+                    tcp6  0  0  ::1.3000  *.*  LISTEN  0  0  131072  131072  node:701  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n\
+                    tcp4  0  0  *.5432  *.*  LISTEN  0  0  131072  131072  postgres:43  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n\
+                    tcp6  0  0  ::1.5432  *.*  LISTEN  0  0  131072  131072  perl:700  00100 00000006 0000000002f62dc2 00000000 00000800  1  0 000000\n";
+        let mut found = parse_netstat(text);
+        found.push(Listener { port: 8080, pid: Some(700) });
+        found.push(Listener { port: 8080, pid: None });
+        let agent = |pid: i32| pid == 700 || pid == 701;
+        let (own, others) = split_by_owner(&found, agent);
+        assert_eq!(own, [3000], "only the agent listens on 3000, on both addresses");
+        assert_eq!(others, [5432, 8080, 47555], "the other family, every interface, an unnamed owner");
+    }
 }

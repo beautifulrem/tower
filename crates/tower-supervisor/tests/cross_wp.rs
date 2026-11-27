@@ -359,6 +359,8 @@ fn a_verified_snapshot_and_its_human_check_survive_a_restart() {
         let branch = sup.accept(&id).await.unwrap();
         assert_sealed(&repo, &branch, &ws, &pin);
         assert_eq!(passed_verifications(&sup, &id), [pin.as_str()], "accepted without verifying again");
+        let g = summary(&sup, &id);
+        assert!(g.state == LifecycleState::Accepted && shown_verified(&g), "the accepted goal keeps its seal: {g:#?}");
         sup.shutdown().await;
     });
 }
@@ -644,12 +646,16 @@ fn assert_held_and_not_evidence(sup: &Supervisor, id: &str, sentinel: &str) {
     assert_eq!((g.progress.verified, g.progress.not_evidence, g.progress.qualified), (0, Some(true), None), "{g:#?}");
 }
 
-/// After you looked and let it through: in review, still not evidence, so not drawn as verified.
-fn assert_overridden_and_not_evidence(sup: &Supervisor, id: &str) {
+/// After you looked and let it through: in review, still not evidence, so not drawn as verified. The review page's
+/// own verdict (`Review.tsx` `proven`) reads the same summary and the goal's high findings, which stay listed; the
+/// review's diff view carries no verdict of its own.
+fn assert_overridden_and_not_evidence(sup: &Supervisor, id: &str, sentinel: &str) {
     let g = summary(sup, id);
     assert_eq!(g.state, LifecycleState::InReview, "{g:#?}");
     assert_eq!((g.progress.verified, g.progress.not_evidence), (0, Some(true)), "{g:#?}");
     assert!(!shown_verified(&g), "{g:#?}");
+    let d = sup.goal(id).unwrap();
+    assert!(d.sentinels.iter().any(|s| s.sentinel == sentinel && s.severity >= tower_core::sentinel::HIGH));
 }
 
 /// A stand-in `gh` (first on Tower's PATH) that keeps the pull request's body in `root/pr-body.md`, and an origin
@@ -706,13 +712,13 @@ fn a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified
         assert_eq!(sup.goal(&id).unwrap().criteria[0].canary, Some(CanaryState::NotChecked));
         assert!(sup.accept(&id).await.is_err(), "a held goal is not accepted");
         override_finding(&sup, &id).await;
-        assert_overridden_and_not_evidence(&sup, &id);
+        assert_overridden_and_not_evidence(&sup, &id, "tests_not_run");
         sup.shutdown().await;
         id
     });
     as_one_tower(async move {
         let sup = start(&root).await;
-        assert_overridden_and_not_evidence(&sup, &id);
+        assert_overridden_and_not_evidence(&sup, &id, "tests_not_run");
         let pin = sup.goal(&id).unwrap().pin.unwrap();
         let branch = sup.accept(&id).await.unwrap();
         let message = git(&repo, &["log", "-1", "--format=%B", &branch]);
@@ -757,7 +763,7 @@ async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not
     assert!(d.sentinels.iter().any(|s| s.sentinel == "assertion_identity_unchecked"), "{:?}", d.sentinels);
     assert!(sup.accept(&id).await.is_err(), "a held goal is not accepted");
     override_finding(&sup, &id).await;
-    assert_overridden_and_not_evidence(&sup, &id);
+    assert_overridden_and_not_evidence(&sup, &id, "assertions_unchecked");
     let branch = sup.accept(&id).await.unwrap();
     let message = git(&repo, &["log", "-1", "--format=%B", &branch]);
     let overrode = message.lines().find(|l| l.starts_with("Tower-Override:")).unwrap_or_else(|| panic!("{message}"));
@@ -765,7 +771,7 @@ async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not
     sup.shutdown().await;
 }
 
-/// The control, and what the design says (docs/10 §10.6, WP4 F-022): an unchecked runner identity on its own is a
+/// The control, and what the design says (`07` §7.10.3, WP4 F-022): an unchecked runner identity on its own is a
 /// caveat, not a hold. The pass counts, the projection says "assertions not checked" beside it, the seal is the
 /// plain verified one and the pull request calls the criterion verified (the control for the fix in `pr.rs`).
 #[tokio::test(flavor = "multi_thread")]
@@ -801,6 +807,8 @@ async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {
     sup.push(&id, true).await.unwrap();
     let body = std::fs::read_to_string(&body).unwrap();
     assert!(body.contains("- **C1** C1 passes — ✅ verified by Tower in a clean checkout"), "{body}");
+    let g = summary(&sup, &id);
+    assert!(g.state == LifecycleState::Accepted && shown_verified(&g), "{g:#?}");
     sup.shutdown().await;
 }
 

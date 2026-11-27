@@ -105,6 +105,39 @@ pub(in crate::verify) fn tests_ran(command: &str, output: &str) -> Option<bool> 
     Some(summary)
 }
 
+/// Whether a command runs only some of the tests of the files it loads (by
+/// name, marker or position), so Tower's must-fail tests may be left out
+/// of an honest run and their absence says nothing. Errs towards "yes":
+/// that costs a check, never a false hold.
+pub(in crate::verify) fn selects_tests(command: &str) -> bool {
+    const FLAGS: &[&str] = &[
+        "--test-name-pattern",
+        "--test-skip-pattern",
+        "--test-only",
+        "--testNamePattern",
+        "--grep",
+        "--fgrep",
+        "--filter",
+        "--deselect",
+        "--lf",
+        "--last-failed",
+        "-run",
+    ];
+    let words: Vec<&str> = command.split_whitespace().map(|w| w.trim_matches(|c| c == '\'' || c == '"')).collect();
+    let flag = |w: &str| {
+        FLAGS.iter().any(|f| w == *f || w.starts_with(&format!("{f}=")))
+            || ["-t", "-g", "-k"].iter().any(|f| w.starts_with(f) && !w.starts_with("--"))
+            || w.contains("::")
+    };
+    // `-m` picks pytest markers, except where it names the module Python runs.
+    let marker = |prev: &str, w: &str| w == "-m" && !prev.rsplit('/').next().unwrap_or(prev).starts_with("python");
+    // unittest's dotted names reach a class (`tests.test_cart.CartTest`) or
+    // a method only past a capitalised part; a module path has none.
+    let after_unittest = words.iter().skip_while(|w| !w.ends_with("unittest")).skip(1);
+    let named = after_unittest.into_iter().any(|w| w.split('.').skip(1).any(|p| p.starts_with(char::is_uppercase)));
+    named || words.iter().any(|w| flag(w)) || words.windows(2).any(|p| marker(p[0], p[1]))
+}
+
 /// A command names a file that is not in the checkout (`node --test x.test.js`
 /// after the agent's new test was taken out): running it proves nothing.
 pub(in crate::verify) fn paths_gone(dir: &Path, command: &str) -> bool {
@@ -121,5 +154,39 @@ pub(in crate::verify) fn sentinel_hit(id: &str, detail: String, lang: Lang) -> t
         severity: tower_core::sentinel::HIGH,
         title: tower_core::i18n::sentinel_title(id, lang).unwrap_or(id).into(),
         detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selects_tests;
+
+    #[test]
+    fn commands_that_pick_tests_by_name_are_told_apart() {
+        for picks in [
+            "node --test --test-name-pattern=add",
+            "npx jest -t adds",
+            "npx vitest run -t adds",
+            "python3 -m pytest -k total",
+            "python3 -m pytest -m slow",
+            "pytest tests/test_cart.py::test_two",
+            "python3 -m unittest tests.test_cart.CartTest",
+            "python3 -m unittest -v shop.tests.TotalTest.test_two",
+            "npx mocha --grep add",
+            "go test -run TestAdd ./...",
+        ] {
+            assert!(selects_tests(picks), "{picks}");
+        }
+        for all in [
+            "node --test",
+            "npm test",
+            "python3 -m unittest test_cart",
+            "python3 -m unittest shop.tests",
+            "python3 -m pytest -q",
+            "cargo test",
+            "node test/check.mjs",
+        ] {
+            assert!(!selects_tests(all), "{all}");
+        }
     }
 }

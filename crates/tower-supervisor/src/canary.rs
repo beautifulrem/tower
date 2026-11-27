@@ -17,7 +17,9 @@
 //! Either way none of that run's passes are evidence. Test files written as
 //! plain scripts get the same checks at their end. When no canary ran (a
 //! command that selects tests by name, another language) the result says
-//! "not checked" rather than nothing.
+//! "not checked" rather than nothing — unless a file holding canaries
+//! loaded to its end and the command still reported success: then the
+//! tests did not run at all (F-017), which is no pass either.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,9 @@ use std::path::{Path, PathBuf};
 pub struct Canary {
     ran: PathBuf,
     survived: PathBuf,
+    /// Written when a file holding canaries has loaded to its end, before
+    /// any test in it runs.
+    loaded: PathBuf,
     pub files: Vec<String>,
 }
 
@@ -33,6 +38,9 @@ pub struct Canary {
 pub enum Verdict {
     /// No canary ran: nothing is known about the assertions.
     NotChecked,
+    /// A file holding canaries loaded, none of its tests ran, and the
+    /// command reported success: the tests did not run.
+    NotRun,
     /// The canaries ran and failed as they must.
     Intact,
     /// An assertion that cannot pass did not throw, or the run reported
@@ -44,6 +52,7 @@ impl Canary {
     pub fn clear(&self) {
         let _ = std::fs::remove_file(&self.ran);
         let _ = std::fs::remove_file(&self.survived);
+        let _ = std::fs::remove_file(&self.loaded);
     }
 
     /// The verdict for a run that ended with `passed`.
@@ -53,6 +62,8 @@ impl Canary {
             Verdict::Tampered
         } else if ran {
             Verdict::Intact
+        } else if passed && self.loaded.exists() {
+            Verdict::NotRun
         } else {
             Verdict::NotChecked
         }
@@ -67,6 +78,7 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
     let token = uuid::Uuid::new_v4().simple().to_string();
     let ran = marker_dir.join(format!("tower-canary-{token}-ran"));
     let survived = marker_dir.join(format!("tower-canary-{token}-survived"));
+    let loaded = marker_dir.join(format!("tower-canary-{token}-loaded"));
     let mut files = Vec::new();
     for path in candidates {
         let rust = path.ends_with(".rs");
@@ -91,11 +103,30 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
         if !out.ends_with('\n') {
             out.push('\n');
         }
+        out.push_str(&loaded_line(path, &loaded).unwrap_or_default());
         out.push_str(&snippet);
         tower_git::write_inside(dir, path, out.as_bytes())?;
         files.push(path.clone());
     }
-    Ok(Canary { ran, survived, files })
+    Ok(Canary { ran, survived, loaded, files })
+}
+
+/// The line, after a test file's own text, that marks it loaded to its
+/// end: its tests are registered and none has run yet.
+fn loaded_line(path: &str, loaded: &Path) -> Option<String> {
+    let loaded = loaded.to_str().filter(|m| !m.contains(['"', '\'', '\\', '\n']))?;
+    Some(match path.rsplit('.').next().unwrap_or("") {
+        "js" | "mjs" | "cjs" | "jsx" => {
+            format!(";globalThis.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{loaded}\", \"\");\n")
+        }
+        "ts" | "mts" | "cts" | "tsx" => {
+            format!(
+                ";(globalThis as any).process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{loaded}\", \"\");\n"
+            )
+        }
+        "py" => format!("\nopen(\"{loaded}\", \"w\").close()\n"),
+        _ => return None,
+    })
 }
 
 /// Assertion calls whose expected value is the last literal in them and

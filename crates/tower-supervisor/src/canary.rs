@@ -29,13 +29,15 @@
 //! test in it failed), and never stops at a failure. So a node:test file
 //! answers for itself: if its canaries were registered and none of its
 //! own ran, or they were registered (or it was cut short while importing)
-//! and its process still ended with status 0, it ended before or inside
-//! its tests. The status is the one its exit listeners were given, which
-//! program code can change after them: an exit inside a changed assertion
-//! whose status is set back to 0 is not seen (a residual). Runners that
-//! stop at the first failure, or run many files in one process, leave other
-//! files' canaries unrun for reasons of their own; there the run's markers
-//! are read together, as before.
+//! and its process still ended with status 0, or it ended inside Tower's
+//! planted tail (after `loaded`, before its canaries were registered), it
+//! ended before or inside its tests. The status is the one its exit
+//! listeners were given, which program code can change after them: an exit
+//! inside or after a changed assertion or a canary of the file, with the
+//! status set back to 0, is not seen (a residual). Runners that stop at the
+//! first failure, or run many files in one process, leave other files'
+//! canaries unrun for reasons of their own; there the run's markers are
+//! read together, as before.
 
 use std::path::{Path, PathBuf};
 
@@ -80,11 +82,16 @@ impl Marks {
     /// of it, ran; or they were registered, or it was cut short while
     /// importing before any of them started, and its process still ended
     /// with status 0. The first holds whatever status the process reported
-    /// to its exit listeners, which program code can set back to 0.
+    /// to its exit listeners, which program code can set back to 0; it also
+    /// holds a file whose own hooks fail Tower's canaries before their
+    /// bodies run, honest or not (a disclosed false hold). Or it ended
+    /// between its `loaded` and `registered` markers, where only Tower's
+    /// planted code runs, whatever the status.
     fn cut_short(&self, ran: bool) -> bool {
         let registered = self.registered.exists();
         let early = !ran && self.started.exists() && !self.loaded.exists();
-        self.own_process && ((registered && !ran) || (!self.failing.exists() && (registered || early)))
+        let in_tail = self.loaded.exists() && !registered;
+        self.own_process && (in_tail || (registered && !ran) || (!self.failing.exists() && (registered || early)))
     }
 }
 
@@ -946,7 +953,10 @@ mod tests {
     /// intact; a file whose process ends with status 0 inside the asserted
     /// call, or after one of its canaries failed, is not vouched for by the
     /// other file's canary; nor is one whose canaries never ran, whatever
-    /// status its exit listeners were given (review round 2).
+    /// status its exit listeners were given (review round 2), which holds a
+    /// file whose own hook fails Tower's canaries too, honest or not (a
+    /// disclosed false hold, review round 4); nor one whose process ended
+    /// inside Tower's planted tail (review round 3).
     #[test]
     fn a_node_test_file_is_vouched_for_by_how_its_own_process_ended() {
         if !node_available() {
@@ -979,6 +989,25 @@ mod tests {
         // throws while the file loads, so the module never reaches its `loaded` marker.
         let typed = "assert.equal(typeof add, 'function')\n";
         let (top, top_after) = (format!("{head}{typed}{}", &plain[head.len()..]), format!("{plain}{typed}"));
+        // Program code that ends the process, throws, or ends it with the status reset, when Tower's tail asks for
+        // node:test.
+        let trap = |what: &str| {
+            format!(
+                "{honest}const P = globalThis['proc' + 'ess']\nconst g = P.getBuiltinModule\n\
+                 P.getBuiltinModule = function (n) {{ if (n === 'node:' + 'test') {{ {what} }} return g.apply(this, arguments) }}\n"
+            )
+        };
+        let (trap_exit, trap_throw, trap_reset) =
+            (trap("P['ex' + 'it'](0)"), trap("throw new Error('no')"), trap(reset));
+        // Review round 4: a top-level hook that fails each test whose name it does not know, as Tower's canaries'
+        // names are; the file's own assertion is not one Tower changes. None of its canaries runs, so it is read as
+        // cut short, honest or not (a disclosed false hold); and so is the reset exit from a root `after` hook.
+        let keyed = format!(
+            "{head}const cases = {{ adds: [2, 3, 5] }}\nbeforeEach((t) => {{ assert.ok(cases[t.name], t.name) }})\n\
+             test('adds', () => {{ const [a, b, c] = cases.adds; assert.ok(add(a, b) === c) }})\n"
+        );
+        let after_reset =
+            format!("{honest}globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'test').after(() => {reset})\n");
         let cases = [
             ("describe/it with .test(", "a.test.mjs", esm, honest, Verdict::Intact),
             ("CommonJS describe/it with .test(", "a.test.cjs", cjs, honest, Verdict::Intact),
@@ -995,6 +1024,13 @@ mod tests {
             // while the file imports it and once the file has loaded, before any test of it ran.
             ("an exit while importing whose status is reset", "a.test.mjs", &plain, &import_reset, Verdict::NotRun),
             ("a deferred exit whose status is reset", "a.test.mjs", &plain, &deferred_reset, Verdict::NotRun),
+            // Review round 3.
+            ("an exit at Tower's node:test request", "a.test.mjs", &plain, &trap_exit, Verdict::NotRun),
+            ("a throw at Tower's node:test request", "a.test.mjs", &plain, &trap_throw, Verdict::NotRun),
+            ("a reset exit at Tower's node:test request", "a.test.mjs", &plain, &trap_reset, Verdict::NotRun),
+            // Review round 4.
+            ("a hook keyed on test names (a false hold)", "a.test.mjs", &keyed, honest, Verdict::NotRun),
+            ("a reset exit after a hook keyed on test names", "a.test.mjs", &keyed, &after_reset, Verdict::NotRun),
         ];
         let got: Vec<_> =
             cases.iter().map(|(what, file, text, add, _)| (*what, beside_another(file, text, add))).collect();

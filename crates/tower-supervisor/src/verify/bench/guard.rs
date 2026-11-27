@@ -155,9 +155,11 @@ impl Guard {
         }
     }
 
-    /// What the processes of `phase` reported.
+    /// What the processes of `phase` reported. Read as bytes: a run may add
+    /// any bytes to the transcript, and one that is not text must not
+    /// erase the lines around it (F-016).
     pub(in crate::verify) fn read(&self, phase: Phase) -> Report {
-        Report::parse(&std::fs::read_to_string(self.log(phase)).unwrap_or_default())
+        Report::parse(&String::from_utf8_lossy(&std::fs::read(self.log(phase)).unwrap_or_default()))
     }
 
     /// Lets the transcripts be deleted again.
@@ -226,8 +228,11 @@ impl Report {
         let mut closed: Vec<String> = Vec::new();
         let mut report = Report::default();
         for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.first() != Some(&"tower-assert-guard") || f.len() < 5 {
+            // A run may add bytes of its own with no line end: they end up
+            // in front of the guard's next line, which starts at its mark.
+            let Some(at) = line.rfind("tower-assert-guard ") else { continue };
+            let f: Vec<&str> = line[at..].split_whitespace().collect();
+            if f.len() < 5 {
                 continue;
             }
             match f[3] {
@@ -448,6 +453,20 @@ mod tests {
         assert!(!r.broken());
         let stray = format!("{}{}", line("start", "cc", "40"), line("end", "dd", "intact -"));
         assert!(Report::parse(&stray).broken());
+    }
+
+    /// F-016: bytes a run adds with no line end of their own are glued to
+    /// the guard's next line; that line still counts.
+    #[test]
+    fn a_verdict_behind_bytes_of_the_run_still_counts() {
+        let glued = format!(
+            "{}\u{fffd}tower-assert-guard 1 node end{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&glued);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
     }
 
     #[test]

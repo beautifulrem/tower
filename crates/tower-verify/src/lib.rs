@@ -104,8 +104,10 @@ impl Default for Cancel {
 }
 
 impl Cancel {
+    /// Holds from now on, whether or not a command is running to hear it: `send` would drop the value when no
+    /// receiver exists (between two commands), and the verification would go on.
     pub fn cancel(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {

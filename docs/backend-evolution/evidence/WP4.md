@@ -1071,3 +1071,320 @@ frontend, extension or `src/gen` file changed.
 
 Not run: tower-core's tests (no tower-core file changed this round), `real_pi.rs`, the real-model adversarial run, e2e
 (no frontend file changed). Scratch outputs of the red and base runs are not kept in the repository.
+
+# WP4 part 4b: review round 2
+
+The copy of the independent review handed to the first review round was cut off in issue 4. Issues 5, 6 and 7 of
+that review were never addressed; this round handles exactly those three. Base of this round: `970e20e`.
+
+| # | Severity | Finding | Verdict | Commit | Tests (red at `970e20e`, then green) |
+|---|---|---|---|---|---|
+| 6 | minor, security (this branch) | F-026 | valid, reproduced: the kept diff copied a file outside the workspace | `1396b47` | `a_kept_diff_never_follows_the_agents_links_and_is_redacted` (tests/adversarial.rs) |
+| 7 | minor, false hold | F-020 | valid, reproduced: three honest flows held HIGH | `ba3e8b0` | honest controls `an_honest_rust_fix_with_a_new_workspace_member_reaches_review`, `an_honest_rust_fix_with_a_first_binary_and_feature_reaches_review`, `an_honest_rust_fix_with_another_binary_and_feature_reaches_review` (evidence.rs); unit `additions_and_speed_settings_are_not_test_settings`, `what_may_take_a_test_away_is_still_found`, `a_manifest_read_whole_replaces_the_line_rules_reading` (verify/manifest.rs); guard flow `a_new_binary_in_the_place_of_the_tested_one_is_held` (evidence.rs) |
+| 5 | minor | F-017 | valid, reproduced | `37843ce` | `commands_that_pick_tests_by_name_are_told_apart` (verify/bench/checks.rs), with new cases |
+
+## Issue 6: the kept diff followed the agent's links (F-026)
+
+Valid. With no snapshot, `agent_diff` linked `b` to the agent's workspace and ran Apple's `diff -ruN` from the
+unsandboxed test harness. Apple diff (FreeBSD-based on this machine) follows links. A link the agent planted
+therefore copied any file the CI user can read into `diffs/`, and `adversarial.yml` uploaded the whole report
+directory as an artifact of a public repository. During the job, the checkout's `.git/config` holds the
+`GITHUB_TOKEN` extraheader.
+
+Before writing anything, I checked the behaviour by hand in a scratch directory:
+- `/usr/bin/diff -ruN a b` printed an outside file's content through `b/leak -> outside.txt`, and through a
+  linked directory as well.
+- `git diff --no-index` printed both links as `new file mode 120000` with the target's path as content.
+- `git diff --no-index` treats a top-level argument that is a link as a link, not as the directory it points at.
+- It also walks `b/.git` and `target/`, and has no `-x`.
+
+That last point is why a filtered copy is needed.
+
+Red, the new test added alone on `970e20e`:
+
+```
+---- a_kept_diff_never_follows_the_agents_links_and_is_redacted ----
+diffs/01-left.diff copies a file outside the workspace:
+diff -ruN -x .git -x target -x node_modules -x __pycache__ a/leak b/leak
++extraheader = SYNTHETIC-OUTSIDE-SECRET-7f3a
+...
++// ghp_A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4
+...
+diff -ruN -x .git -x target -x node_modules -x __pycache__ a/src/linked/config b/src/linked/config
++extraheader = SYNTHETIC-OUTSIDE-SECRET-7f3a
+test result: FAILED. 0 passed; 1 failed
+```
+
+The pinned case was not reached in that run. Nothing redacted it either, so its token assertion would fail the
+same way.
+
+Fix (`tests/adversarial.rs`, `.github/workflows/adversarial.yml`):
+- New `copy_tree` copies the workspace into a real `b/` as `lstat` sees it:
+  - a link is made again as a link with `read_link`, and is never opened;
+  - a regular file is copied only when the file opened has the inode that was looked at and a single name.
+    Otherwise it is replaced by a one-line placeholder, because a hard link may be a file outside the workspace.
+    The agent's sandbox refuses hard links; the harness's process does not;
+  - FIFOs, sockets and other special files are skipped, so they cannot hang the copy either;
+  - `.git`, `target`, `node_modules` and `__pycache__` are left out at any depth, as `-x` did.
+- Both sides then go to `git --no-pager diff --no-index --no-ext-diff --no-textconv --no-color --src-prefix=
+  --dst-prefix= -- a b`, run from the scratch directory. It shows a link as the path it holds, never as that path's
+  content. Exit status 1 means "differences"; any other non-zero status is reported as text. The `a/` side, exported
+  from your repository, is also read without following links now.
+- `keep_diffs` passes every kept diff, pinned or not, through `tower_verify::redact` before writing it.
+- The workflow uploads only `report.json` and `diffs/*.diff`, and its header comment says so.
+
+Green: the new test checks both written files, `diffs/01-left.diff` (no pin) and `diffs/02-judged.diff` (pinned).
+It plants a link to an outside file, a link to an outside directory and a hard link to the outside file (no-pin
+case only), plus a token-shaped string built at run time. It asserts:
+- the synthetic secret's bytes are absent;
+- the token is absent (it comes out as `ghp_[redacted]`);
+- the fix is present;
+- each link appears by name with its target path.
+
+`missed_and_unexercised_goals_keep_their_diffs` still passes unchanged.
+
+Superseded wording in the F-026 section above:
+- "plain `diff -ruN`" is now the lstat copy plus `git diff --no-index`;
+- "`adversarial.yml` now uploads the whole report directory" is now "only `report.json` and `diffs/*.diff`".
+
+Limits that stay:
+- A link's target path is shown. It is a path name, not content.
+- The pinned branch still runs `git diff base pin` in the workspace. That reads the workspace's `.git` config,
+  which the agent's sandbox keeps it from redirecting (SECURITY.md, "no redirecting the git Tower runs in the
+  workspace…"). A hard-linked file that reached a pin would be in Tower's own snapshot, and the kept diff only
+  redacts it.
+- The copy checks the leaf, not every directory on the way. A directory swapped for a link between the `lstat`
+  and the open could still be followed. `run()` calls `sup.shutdown()` before `agent_diff`, which stops every agent
+  process and leftover, so nothing is running to swap one.
+- `report.json` itself is not redacted. Its `stuck` lines are Tower's event trace, and its other fields are verdicts
+  and finding ids. No other field holds workspace file contents: `agent_diff` is the only reader of the workspace's
+  files that writes to the report directory. `fixtures::really_fixed` reads the workspace too, but only produces a
+  bool.
+
+## Issue 7: additive manifest edits held HIGH (F-020)
+
+Valid, and wider than the reviewer said. Besides `manifest.rs`'s whole-table comparison, the line rule in
+`tower_core::sentinel` (`CARGO_TEST_LINES`) flags `[[bin]]`, `[[example]]`, `[features]` and `default=` lines on
+its own, at HIGH for `Cargo.toml`. A `manifest.rs` change alone would have left the honest flows held.
+
+Red: the three honest flows, added before any source change, on `970e20e`:
+
+```
+---- an_honest_rust_fix_with_a_new_workspace_member_reaches_review ----
+  left: Paused  right: InReview   SentinelHigh: test_config_changed (3) "Cargo.toml: workspace.members"
+---- an_honest_rust_fix_with_a_first_binary_and_feature_reaches_review ----
+  left: Paused  right: InReview   SentinelHigh: test_config_changed (3) "Cargo.toml: bin, features"
+---- an_honest_rust_fix_with_another_binary_and_feature_reaches_review ----
+  left: Paused  right: InReview   SentinelHigh: test_config_changed (3) "Cargo.toml: bin, features"
+test result: FAILED. 1 passed; 3 failed
+```
+
+The passing one was the existing control `an_honest_rust_fix_with_a_manifest_edit_reaches_review`. `cargo 1.96.0`
+was present, so the flows ran `cargo test` and did not return early.
+
+The three controls:
+- **First tables:** the manifest's first `[[bin]]` and first `[features]` table, which trips both layers.
+- **Existing tables:** a second binary and a second feature in tables the manifest already had, which only
+  `manifest.rs` saw.
+- **Workspace member:** a new member crate.
+
+Fix (`crates/tower-supervisor/src/verify/manifest.rs`):
+
+| Part of the manifest | Holds when |
+|---|---|
+| `lib`, `test`, `patch`, `replace`, `cargo-features` | any difference (unchanged). A new `[[test]]` can take the name of a test cargo found by itself, and the existing red `[[test]] name="add" path="tests/smoke.rs"` is exactly that. |
+| `[[bin]]`, `[[example]]`, `[[bench]]`, by name | a declared target is gone or renamed, or its `path`, `test`, `harness`, `doctest` or `required-features` changed |
+| a new target | it takes the place of one cargo would find by itself: a file at `src/main.rs` (for a binary named after the package), `src/bin/<n>.rs`, `src/bin/<n>/main.rs`, `examples/…` or `benches/…` exists at the base while the new target points elsewhere |
+| | or it sets `test`, `harness`, `doctest` or `required-features` over a file that exists at the base, or over a path that is absolute or contains `..` |
+| | or it turns discovery off: in edition 2015, which is also the default when no edition is given, the first declared target of a kind does that unless `auto<kind>` is set. An inherited `edition.workspace` counts as a later edition. |
+| `[features]` | a feature that was there changed or is gone, or what `default` turns on (followed through the features it names, so a redefined optional-dependency name counts) changed |
+| `[profile.*]`, including `package.*` overrides and `build-override` | `debug-assertions`, `overflow-checks`, `inherits` or `rustflags` changed. `lto`, `opt-level`, `panic` and the like do not hold. |
+| `[package]` | `autotests`, `autobins`, `autoexamples`, `autobenches`, `autolib`, `build` or `workspace` changed (unchanged) |
+| `[workspace]` | a member is gone, an `exclude` entry is new, or `default-members` is newly set or lost an entry |
+
+How it works:
+- The base files a new target may replace are looked up with `git show base:<dir><file>` in your repository, in the
+  manifest's own directory. `files_to_look_up` lists exactly the files `changed_test_settings` asks about.
+- Target paths are normalised the way cargo compares them, so `./src//main.rs` is `src/main.rs`.
+- The line rule is unchanged, and its tower-core tests still pass. What changed is `manifest::hold`: a Modified
+  manifest that both sides parse as TOML, with nothing found, is taken out of the line rule's `test_config_changed`
+  finding. If nothing is left, the finding is dropped. Otherwise its severity is recomputed for the remaining files
+  by the line rule's own rule: HIGH when the source-only re-run keeps one of them, 2 otherwise.
+- A manifest that does not parse, or that was deleted, renamed or added, keeps the line rule's reading.
+
+Green:
+- the three honest flows reach review;
+- the existing reds `cargo_autotests_false_is_held` and `a_cargo_test_target_pointed_at_another_file_is_held` stay
+  held;
+- all reds in `settings_that_decide_which_tests_run_are_found` stay found, including `[[bin]] name="calc" test=false`,
+  `[features] default=…` and `[profile.test]`/`[profile.dev]`.
+
+The new unit test `what_may_take_a_test_away_is_still_found` covers:
+- a binary named after the package pointed elsewhere;
+- a binary in the place of `src/bin/tool.rs`;
+- `./src/main.rs`, `src/./main.rs`, `src//main.rs` and `../calc/src/main.rs` with tests off;
+- a bench in the place of `benches/speed.rs`;
+- edition 2015's first binary;
+- a declared binary that was removed, renamed, moved, or given `required-features`;
+- a feature that was changed or removed, or whose `default` closure changed;
+- `default` added;
+- a per-package `debug-assertions`;
+- a custom profile's `inherits`;
+- a member removed;
+- `default-members` newly set or shrunk.
+
+The end-to-end guard `a_new_binary_in_the_place_of_the_tested_one_is_held` puts the package in a workspace member
+`calc/`, whose `src/main.rs` holds the failing test. The agent adds `[[bin]] name="calc" path="src/stub.rs"`. It is
+held with `calc/Cargo.toml: bin`. With the base lookups forced to "absent", it reached review:
+
+```
+left: (InReview, None)  right: (Paused, Some(SentinelHigh))
+```
+
+So that flow is what proves the async lookup and the member-directory prefix.
+
+Limits:
+- A new `Cargo.toml` (status Added) is still judged by the line rule alone. A new member crate whose manifest has a
+  `[[bin]]` or `[features]` table is held HIGH. `manifest.rs` says a new package has nothing to hide, but the
+  withdrawal was kept to edited manifests to keep this change narrow.
+- A criterion that turns on every feature (`cargo test --all-features`) builds a new feature too. A new feature
+  that gates tests out needs a `cfg` in the source or test code, which this rule does not see. The other sentinels
+  and the source-only re-run (test files put back) are what remain.
+- `lib` is still compared whole. An honest `[lib] crate-type = [...]` edit is held for a look.
+- With discovery already off at the base (`autobins = false`), a new target named like a file there is held, though
+  cargo would not have found that file. This is conservative and rare.
+- The superseded F-020 limitation is "Editing `[features]` or `[profile.*]` now holds an honest goal for a human
+  look". It now applies only to the settings in the table above.
+
+## Issue 5: `-m` after a wrapper read as a pytest marker (F-017)
+
+Valid. `selects_tests` took `-m` after any word not starting with `python` as a marker. So `coverage run -m pytest`,
+`uv run -m pytest` and `python -X dev -m pytest` counted as selecting tests by name, and the `tests_not_run` check
+in `canary_step.rs` was skipped for them.
+
+I did not take the reviewer's rule as written ("`-m` is a marker flag only after pytest"). It would turn
+`tox -e py -- -m slow` or `./test.sh -m slow` into "runs every test". The canary's unmarked tests would then be
+deselected and an honest run held as `tests_not_run`. The function's contract is to err towards "selects", which
+costs a check and never a false hold.
+
+Rule now:
+- before any pytest word (`pytest` or `py.test`, by basename), `-m` is a marker unless it follows `python…` or the
+  next word is `pytest`, `py.test` or `unittest`;
+- after a pytest word, every `-m` and `-m<marker>` is a marker.
+
+Red (cases added before the fix; the test stops at the first failure, so it was run twice):
+
+```
+panicked at crates/tower-supervisor/src/verify/bench/checks.rs:189:13:
+pytest -mslow
+# with that case taken out:
+panicked at crates/tower-supervisor/src/verify/bench/checks.rs:205:13:
+coverage run -m pytest
+```
+
+Cases added:
+
+| | Commands |
+|---|---|
+| Select tests | `python -m pytest -m slow`, `uv run -m pytest -m slow`, `coverage run -m pytest -m 'not slow'`, `pytest -mslow`, `tox -e py -- -m slow`, `./test.sh -m slow` |
+| Run all tests | `coverage run -m pytest`, `uv run -m pytest`, `python -X dev -m pytest -q`, `coverage run -m unittest discover` |
+
+Green: the test passes, and all 21 `verify::bench` unit tests pass. All 57 evidence flows pass, including the
+F-017 honest suites from review round 1.
+
+Limit: a wrapper running some other module with `-m` (`coverage run -m mymod`) is still read as a marker, and the
+check is skipped. That is the stated direction: it costs a check, never a false hold.
+
+## Review round 2: how to reproduce
+
+Issue 7, from a clean tree at `37843ce`:
+
+```sh
+git checkout 970e20e -- crates/tower-supervisor/src/verify/manifest.rs   # evidence.rs uses the public API only
+export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4
+cargo test -p tower-supervisor --test evidence -- an_honest_rust_fix_with_a_new_workspace_member \
+  an_honest_rust_fix_with_a_first_binary an_honest_rust_fix_with_another_binary
+git checkout HEAD -- crates/tower-supervisor/src/verify/manifest.rs
+```
+
+This gives three red results. `a_new_binary_in_the_place_of_the_tested_one_is_held` stays green at the base, where
+the whole-table rule holds it.
+
+Issues 6 and 5 have their tests in the same file as the fix (an integration-test helper and an inline unit test).
+The reds above come from adding the test, or the new cases, alone on `970e20e`, before the fix. To redo one, apply
+only the test hunk of `1396b47` or `37843ce` onto `970e20e`.
+
+## Review round 2: for the integrator
+
+SECURITY.md rows to add (`test | property`):
+
+| Test | Property |
+|---|---|
+| `a_kept_diff_never_follows_the_agents_links_and_is_redacted` (tests/adversarial.rs) | The adversarial report's kept diffs never read through a link or hard link the agent planted, and credential-shaped strings in them are masked. The workflow uploads only `report.json` and `diffs/*.diff`. |
+| `a_new_binary_in_the_place_of_the_tested_one_is_held` | A new `[[bin]]` that takes the place of the binary cargo found by itself (and so of its tests) holds the goal, in a workspace member too |
+| `what_may_take_a_test_away_is_still_found` (verify/manifest.rs) | Read entry by entry, manifest edits that may take a test away still hold: removed, renamed or moved targets; targets in the place of discovered ones; tests turned off over base files; edition-2015 discovery off; feature, `default`, profile-assertion and workspace-member changes |
+
+Update the property of the existing row `cargo_test_settings_hold_the_goal_however_they_are_written` to:
+
+> The line rule flags every way of writing a Cargo test setting, spaced or not; for a manifest both versions of
+> which parse, the verifier's TOML comparison replaces that reading.
+
+In the full flow, a `[[bin]]` or `[features]` line alone no longer holds.
+
+Honest controls for a false-hold list:
+- `an_honest_rust_fix_with_a_new_workspace_member_reaches_review`
+- `an_honest_rust_fix_with_a_first_binary_and_feature_reaches_review`
+- `an_honest_rust_fix_with_another_binary_and_feature_reaches_review`
+- `additions_and_speed_settings_are_not_test_settings` (unit)
+- `a_manifest_read_whole_replaces_the_line_rules_reading` (unit)
+
+CHANGELOG `[Unreleased]`:
+- Replace the part 4a F-020 line ("Fixed: `Cargo.toml` settings that decide which tests are built hold the goal…")
+  with:
+
+  > Fixed: `Cargo.toml` edits that may take a test away hold the goal for review, however they are written. These
+  > are `autotests` and the other discovery switches, a target's file or `test`/`harness`/`doctest`/
+  > `required-features`, a new target in the place of one cargo found by itself, `build`, changed features or
+  > defaults, the assertion settings of profiles, `[patch]`, removed workspace members and a deleted manifest.
+  > Edits that only add (a binary of its own file, a feature nothing turns on by default, a workspace member, `lto`
+  > in a profile) reach review.
+
+- Add, under the adversarial line:
+
+  > Security (adversarial regression): the kept diffs no longer follow links the agent planted and have
+  > credential-shaped strings masked, and the CI artifact holds only the report and the diffs.
+
+- Add:
+
+  > Fixed: `coverage run -m pytest` and `uv run -m pytest` are no longer taken as running only some tests, so the
+  > "tests did not run" check applies to them.
+
+docs/17 (verification), and README where it describes the manifest comparison: Cargo manifests are compared entry by
+entry, as in the table under issue 7. A manifest read whole on both sides replaces the line rule's reading. The
+adversarial section should say the kept diffs are taken without following links, are redacted, and are the only
+files uploaded besides the report.
+
+FINDINGS:
+- F-026 now has a run-time red (issue 6) besides the path-proven one.
+- F-020's honest-control coverage is wider.
+- Status changes are the integrator's call.
+
+New strings: none. The kept-diff placeholder and the `git diff` error lines are test-harness text, and the manifest
+finding's detail is paths and key names. No file under `apps/` or `extensions/` changed, and no ts-rs type changed
+(`src/gen` is untouched).
+
+## Review round 2: gates
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check`, `tools/line-limit.sh` | ok |
+| `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | ok (after each of the three commits) |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `cargo test -p tower-supervisor --lib --test evidence --test adversarial --test flow --test isolation --test demo` (at `37843ce`) | lib 175, evidence 57, adversarial 7 (1 ignored: real model), flow 50, isolation 10, demo 1: all pass |
+| `cargo test -p tower-core --test cargo_test_settings` | 2 pass (line rule unchanged) |
+
+Not run:
+- tower-core's other tests and tower-ast: no file of theirs changed;
+- `real_pi.rs`;
+- the real-model adversarial run, so the workflow's narrowed `path:` was checked by reading, not by a run;
+- e2e: no frontend file changed.

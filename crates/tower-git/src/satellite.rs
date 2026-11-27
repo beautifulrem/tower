@@ -497,24 +497,41 @@ impl Git {
 
 /// Whether `ws` may hold an agent's work: Tower's refs (kept at a run's
 /// start and at each snapshot) exist there, loose or packed. Read from the
-/// files, not through git; anything that cannot be read counts as holding
-/// them, as does a `.git` that is not a plain directory.
+/// files, not through git, and never through a link: a link on the way (to
+/// a file or folder outside the workspace, a FIFO) is not followed and
+/// counts as holding them, as does anything that cannot be read or is not
+/// what git keeps there, a `.git` that is not a plain directory included.
 fn holds_tower_refs(ws: &Path) -> bool {
+    use std::io::BufRead;
+    use std::os::unix::fs::OpenOptionsExt;
     let git = ws.join(".git");
     match std::fs::symlink_metadata(&git) {
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
         Ok(m) if !m.is_dir() => return true,
         Ok(_) => {}
     }
-    let any = |d: &Path| match std::fs::read_dir(d) {
-        Ok(mut entries) => entries.next().is_some(),
+    // A folder under `.git` holding any entry, each step looked at as it is.
+    let any = |parts: &[&str]| {
+        let mut dir = git.clone();
+        for part in parts {
+            dir.push(part);
+            match std::fs::symlink_metadata(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                Ok(m) if m.is_dir() => {}
+                _ => return true,
+            }
+        }
+        std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
+    };
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let packed = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(git.join("packed-refs")) {
+        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => std::io::BufReader::new(file)
+            .split(b'\n')
+            .any(|line| line.map_or(true, |l| l.windows(12).any(|w| w == b" refs/tower/"))),
+        Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
-    let packed = match std::fs::read(git.join("packed-refs")) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().any(|l| l.contains(" refs/tower/")),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    };
-    any(&git.join("refs").join("tower")) || any(&git.join("logs").join("refs").join("tower")) || packed
+    any(&["refs", "tower"]) || any(&["logs", "refs", "tower"]) || packed
 }
 
 /// `dir/.git` is a directory, and not one that redirects git elsewhere.

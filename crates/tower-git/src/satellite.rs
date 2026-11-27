@@ -283,7 +283,8 @@ impl Git {
         )?;
         let mut files = crate::diff::parse(&out);
         // A test file git calls binary for a NUL byte is still run: its
-        // lines are evidence, for you and the sentinels (F-087).
+        // lines are evidence for the sentinels (F-087). It is still shown
+        // as the binary file git calls it.
         let hidden: Vec<String> = files
             .iter()
             .filter(|f| crate::diff::may_hide_tests(f))
@@ -293,7 +294,7 @@ impl Git {
             let paths: Vec<&str> = hidden.iter().map(String::as_str).collect();
             for text in self.diff_text(ws, from, to, &paths)? {
                 if let Some(f) = files.iter_mut().find(|f| f.path == text.path) {
-                    *f = text;
+                    *f = DiffFile { binary: true, ..text };
                 }
             }
         }

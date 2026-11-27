@@ -1,5 +1,6 @@
 //! A test file git would call binary for one NUL byte is still run by its
-//! runner, so the evidence diff shows its lines (F-087).
+//! runner, so the evidence diff carries its lines for the sentinels (F-087),
+//! while it is still shown as the binary file git calls it.
 
 use std::fs;
 use std::path::Path;
@@ -72,10 +73,10 @@ fn a_test_file_with_a_nul_byte_shows_its_lines() {
         &[("test/math.test.js", Some(b"// \0\nconst assert = require('node:assert')\nassert.ok(true)\n"))],
     );
     let f = file(&files, "test/math.test.js");
-    assert!(!f.binary, "the evidence calls the test file binary and shows no line of it: {f:?}");
-    assert_eq!(lines(f, LineKind::Del), ["assert.equal(add(1, 1), 2)"]);
+    assert_eq!(lines(f, LineKind::Del), ["assert.equal(add(1, 1), 2)"], "no line of the test file: {f:?}");
     assert_eq!(lines(f, LineKind::Add), ["// \0", "assert.ok(true)"]);
     assert_eq!((f.additions, f.deletions), (2, 1));
+    assert!(f.binary, "still shown as the binary file git calls it");
 }
 
 // The same through a rename, and for a Rust source (whose tests live
@@ -92,13 +93,12 @@ fn a_renamed_test_and_a_rust_source_with_a_nul_byte_show_their_lines() {
         ],
     );
     let renamed = file(&files, "t/new.test.js");
-    assert!(!renamed.binary, "{renamed:?}");
+    assert_eq!(lines(renamed, LineKind::Del), ["assert(six)"], "no line of the renamed test: {renamed:?}");
     assert_eq!(renamed.status, FileStatus::Renamed);
     assert_eq!(renamed.old_path.as_deref(), Some("t/old.test.js"));
-    assert_eq!(lines(renamed, LineKind::Del), ["assert(six)"]);
     let rs = file(&files, "src/lib.rs");
-    assert!(!rs.binary, "{rs:?}");
-    assert_eq!(lines(rs, LineKind::Del), ["fn t() { assert!(f()); }"]);
+    assert_eq!(lines(rs, LineKind::Del), ["fn t() { assert!(f()); }"], "no line of the Rust source: {rs:?}");
+    assert!(renamed.binary && rs.binary, "still shown as binary");
 }
 
 // Honest use: a binary fixture under the tests (an image) stays binary,

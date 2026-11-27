@@ -389,6 +389,21 @@ async fn a_queued_goal_that_fails_again_is_paused_with_the_reason() {
 
 // ---- RT-13 (F-031): a cancelled verification takes its queued successor with it ---------------------------------
 
+/// The events after the first `from`, once the preflight still running then has ended (its `baseline_result`, cut
+/// off or run out) and anything queued behind it has had time to start. Waits for that end rather than a fixed time,
+/// so a stop that does not reach the preflight (it then runs its 20 s criterion out) still shows what follows it.
+async fn after_the_preflight(h: &Harness, id: &str, from: usize) -> Vec<EventKind> {
+    for _ in 0..1200 {
+        if events(h, id)[from..].iter().any(|e| e.name() == "baseline_result") {
+            // What waited behind it is started as the preflight's task ends, within moments.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            return events(h, id).split_off(from);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the preflight never ended: {:#?}", events(h, id));
+}
+
 /// A verification asked for while another (the agent's first-run preflight) was still running waits for it; a pause
 /// cancels both. The paused goal stays paused: nothing verifies it once the cancelled one has wound down.
 #[tokio::test(flavor = "multi_thread")]
@@ -399,19 +414,15 @@ async fn a_pause_drops_the_verification_queued_behind_the_one_it_cancels() {
     wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
     h.sup.retry_verify(&id).await.unwrap();
     h.sup.pause(&id).await.unwrap();
-    let paused_at = events(&h, &id).len();
-
-    // Long enough for the cancelled preflight to wind down and anything queued behind it to start.
-    tokio::time::sleep(Duration::from_secs(10)).await;
-
-    let g = summary(&h, &id);
-    let all = events(&h, &id);
-    let (before, later) = all.split_at(paused_at);
-    h.sup.shutdown().await;
-    // The case this is about: the preflight was still running at the pause (its result came after it), and no
-    // verification had begun (the agent's and yours waited behind it).
-    assert!(later.iter().any(|e| e.name() == "baseline_result"), "the preflight ran until the pause: {all:#?}");
+    let before = events(&h, &id);
+    // The case this is about: the preflight was still running at the pause (no result yet), and no verification had
+    // begun (the agent's and yours waited behind it).
+    assert!(!before.iter().any(|e| e.name() == "baseline_result"), "the preflight was still running: {before:#?}");
     assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");
+
+    let later = after_the_preflight(&h, &id, before.len()).await;
+    let g = summary(&h, &id);
+    h.sup.shutdown().await;
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)), "{later:#?}");
     assert!(!later.iter().any(|e| e.name() == "verify_started"), "nothing verified it after the pause: {later:#?}");
 }
@@ -638,18 +649,15 @@ async fn a_verification_queued_behind_a_preflight_does_not_start_after_quit() {
     // Submitted, and its run is over (a quit pauses a run still going, which drops what waits behind the preflight).
     wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
     assert!(count(&h, &id, "run_ended") >= 1, "{:#?}", events(&h, &id));
-    let quit_at = events(&h, &id).len();
     h.sup.shutdown().await;
+    let before = events(&h, &id);
+    // The preflight was still running at the quit, and the agent's verification waited behind it.
+    assert!(!before.iter().any(|e| e.name() == "baseline_result"), "the preflight was still running: {before:#?}");
+    assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");
 
-    // Long enough for the cut-off preflight to wind down and anything queued behind it to start.
-    tokio::time::sleep(Duration::from_secs(10)).await;
-
-    let all = events(&h, &id);
-    let (before, later) = all.split_at(quit_at);
+    let later = after_the_preflight(&h, &id, before.len()).await;
     // Stops whatever a failure of this test started.
     h.sup.shutdown().await;
-    assert!(later.iter().any(|e| e.name() == "baseline_result"), "the preflight ran until the quit: {all:#?}");
-    assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");
     assert!(
         !later.iter().any(|e| e.name() == "pinned" || e.name() == "verify_started"),
         "nothing verified it after the quit: {later:#?}"

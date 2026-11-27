@@ -1,0 +1,110 @@
+//! Evidence counts only within the scope it was verified in (ADR-242, backend evolution WP3): the contract version,
+//! the verification that produced it, the snapshot a human judged, and no run started since.
+//!
+//! Events are written as JSON, the form the log keeps, so these tests read the same on a Tower whose events have
+//! fewer fields (unknown fields are ignored when read) and on one whose events have more.
+
+use serde_json::{Value, json};
+use tower_core::EventKind;
+use tower_core::contract::{Contract, Criterion, CriterionKind};
+use tower_core::i18n::Lang;
+use tower_store::{NewGoal, NewProject, Store};
+
+fn ev(v: Value) -> EventKind {
+    serde_json::from_value(v).unwrap()
+}
+
+/// A goal with an executable criterion C1 (`pnpm test`) and a human criterion H1, ratified at version 1.
+fn goal() -> (Store, String, Contract) {
+    let mut s = Store::open_in_memory().unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let mut c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    c.criteria.push(Criterion { id: "H1".into(), title: "the page looks right".into(), kind: CriterionKind::Human });
+    let id = s.create_goal(NewGoal { project_id: p.id, title: "checkout".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    (s, id, c)
+}
+
+fn pinned(s: &mut Store, id: &str, pin: &str) {
+    s.append(id, ev(json!({"kind": "pinned", "pin": pin, "files": 1, "additions": 1, "deletions": 0}))).unwrap();
+}
+
+/// One verification of `pin` at contract `version` whose C1 passed, with `extra` events (findings, a flaky flag on
+/// the result) before it finished.
+fn verified(s: &mut Store, id: &str, pin: &str, version: u32, flaky: bool, extra: &[Value]) {
+    pinned(s, id, pin);
+    s.append(id, ev(json!({"kind": "verify_started", "pin": pin, "contract_version": version}))).unwrap();
+    s.append(
+        id,
+        ev(json!({
+            "kind": "criterion_result", "criterion": "C1", "pin": pin, "passed": true, "exit_code": 0,
+            "duration_ms": 5, "output_tail": "ok", "contract_version": version, "command": "pnpm test",
+            "flaky": flaky,
+        })),
+    )
+    .unwrap();
+    for e in extra {
+        s.append(id, ev(e.clone())).unwrap();
+    }
+    s.append(
+        id,
+        ev(json!({"kind": "verify_finished", "pin": pin, "passed": true, "env_error": false, "contract_version": version})),
+    )
+    .unwrap();
+}
+
+/// F-010 (DOM-01, RT-10, PST-03, VER-11): an amendment changes what is being verified. The pass of the old C1
+/// (another command) is not the new C1's, and the snapshot is no longer verified for this contract.
+#[test]
+fn an_amended_contract_does_not_inherit_the_verified_state_of_the_one_before() {
+    let (mut s, id, mut c) = goal();
+    verified(&mut s, &id, "aaa", 1, false, &[]);
+    assert_eq!(s.summary(&id).unwrap().progress.verified, 1, "verified at version 1");
+    assert_eq!(s.goal(&id).unwrap().verified_pin.as_deref(), Some("aaa"));
+
+    c.version = 2;
+    c.criteria[0].kind =
+        CriterionKind::Exec { command: "pnpm test -- --runInBand integration".into(), timeout_secs: 600 };
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+
+    let summary = s.summary(&id).unwrap();
+    assert_eq!(summary.progress.verified, 0, "C1 at version 2 never ran");
+    assert_eq!(summary.verified_pin, None, "the snapshot is not verified for version 2");
+    assert_eq!(s.goal(&id).unwrap().verified_pin, None);
+    let d = s.detail(&id).unwrap();
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+}
+
+/// F-010, variant C: the contract was amended while a verification ran. That verification judged the contract it
+/// read when it started; its finish does not verify the amended one.
+#[test]
+fn a_verification_of_the_contract_before_an_amendment_does_not_verify_the_amended_one() {
+    let (mut s, id, mut c) = goal();
+    pinned(&mut s, &id, "aaa");
+    s.append(&id, ev(json!({"kind": "verify_started", "pin": "aaa", "contract_version": 1}))).unwrap();
+    c.version = 2;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    s.append(
+        &id,
+        ev(json!({
+            "kind": "criterion_result", "criterion": "C1", "pin": "aaa", "passed": true, "exit_code": 0,
+            "duration_ms": 5, "output_tail": "ok", "contract_version": 1, "command": "pnpm test",
+        })),
+    )
+    .unwrap();
+    s.append(
+        &id,
+        ev(json!({"kind": "verify_finished", "pin": "aaa", "passed": true, "env_error": false, "contract_version": 1})),
+    )
+    .unwrap();
+
+    assert_eq!(s.summary(&id).unwrap().progress.verified, 0);
+    assert_eq!(s.goal(&id).unwrap().verified_pin, None);
+}

@@ -132,6 +132,8 @@ fn migrations_20_to_23_persist_all_new_entities_and_projections() {
             output_tail: "ok".into(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(1),
+            command: None,
         },
     )
     .unwrap();

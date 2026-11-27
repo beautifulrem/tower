@@ -371,6 +371,18 @@ const MIGRATIONS: &[&str] = &[
           OR (json_extract(events.payload, '$.response') = 'Replaced by a newer one'
             AND i.response = '(replaced by a newer one)')));
     "#,
+    // 26: evidence keeps the scope it was verified in (ADR-242, backend evolution WP3): the contract version a
+    // verification judged (the goal's verified state is of that version), the command a result ran (for the record
+    // only), whether a later verification or run has superseded a result, and the snapshot a human check judged.
+    // Results, verified states and checks written before have none of these, so they count for no contract and no
+    // snapshot: a goal verified by an older Tower is verified (and its human criteria checked) again before accept.
+    r#"
+    ALTER TABLE goals ADD COLUMN verified_version INTEGER;
+    ALTER TABLE criterion_results ADD COLUMN contract_version INTEGER;
+    ALTER TABLE criterion_results ADD COLUMN command TEXT;
+    ALTER TABLE criterion_results ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE human_checks ADD COLUMN pin TEXT;
+    "#,
 ];
 
 /// Brings the schema up to date. A database a newer Tower wrote (a schema
@@ -594,6 +606,43 @@ mod tests {
         assert_eq!(inbox[0].kind, InboxKind::Paused);
         let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
         assert_eq!(version, MIGRATIONS.len());
+    }
+
+    /// Migration 26 (ADR-242): a goal an older Tower (schema 25) verified and left ready to accept. Its result and
+    /// verified state carry no contract version, so after the upgrade they count for no contract: the board shows
+    /// nothing verified and the goal is not verified for its contract until it is verified again.
+    #[test]
+    fn a_goal_verified_before_contract_versions_is_verified_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tower.db");
+        v1_database(&path);
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_to(&mut conn, 25);
+        conn.execute_batch(
+            "UPDATE goals SET state = 'in_review', pause_reason = NULL, pin = 'p1', verified_pin = 'p1'
+             WHERE id = 'G-0001';
+             INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);",
+        )
+        .unwrap();
+        let before: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, 25);
+        drop(conn);
+
+        let s = Store::open(&path).unwrap();
+        let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+        assert_eq!(version, MIGRATIONS.len());
+        let g = s.goal("G-0001").unwrap();
+        assert_eq!(
+            (g.state, g.verified_pin.as_deref(), g.verified_version),
+            (LifecycleState::InReview, Some("p1"), None)
+        );
+        let summary = s.summary("G-0001").unwrap();
+        assert_eq!(summary.progress.verified, 0);
+        assert_eq!(summary.verified_pin, None, "not verified for its contract");
+        let d = s.detail("G-0001").unwrap();
+        let v = d.criteria[0].verified.as_ref().expect("the result is still shown");
+        assert!(v.passed && v.stale, "{v:?}");
     }
 
     #[test]

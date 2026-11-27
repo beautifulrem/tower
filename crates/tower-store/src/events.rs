@@ -21,9 +21,13 @@ pub(crate) fn insert_event(tx: &Connection, goal_id: &str, at: Millis, e: &Event
 fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<()> {
     match e {
         EventKind::ContractRatified { contract } => {
+            // What was verified was another version: the snapshot is not verified for this one (ADR-242).
             tx.execute(
-                "UPDATE goals SET contract = ?2 WHERE id = ?1",
-                params![goal_id, serde_json::to_string(contract)?],
+                "UPDATE goals SET contract = ?2,
+                    verified_pin = CASE WHEN verified_version IS ?3 THEN verified_pin END,
+                    verified_version = CASE WHEN verified_version IS ?3 THEN verified_version END
+                 WHERE id = ?1",
+                params![goal_id, serde_json::to_string(contract)?, contract.version],
             )?;
             tx.execute("DELETE FROM goal_dependencies WHERE goal_id = ?1", [goal_id])?;
             for dep in contract.depends_on.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && *s != goal_id) {
@@ -139,13 +143,29 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             output_tail,
             held_out,
             held_out_proof,
+            contract_version,
+            command,
         } => {
             let proof = held_out_proof.as_ref().map(serde_json::to_string).transpose()?;
             tx.execute(
                 "INSERT OR REPLACE INTO criterion_results
-                    (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, proof],
+                    (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof,
+                     contract_version, command)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    goal_id,
+                    criterion,
+                    pin,
+                    passed,
+                    exit_code,
+                    duration_ms,
+                    output_tail,
+                    at,
+                    held_out,
+                    proof,
+                    contract_version,
+                    command
+                ],
             )?;
         }
         EventKind::BranchPushed { pr_url: Some(url), .. } => {
@@ -190,9 +210,18 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, criterion, command, base, passed, at, error],
             )?;
         }
-        EventKind::VerifyFinished { pin, passed, .. } => {
+        EventKind::VerifyFinished { pin, passed, contract_version, .. } => {
+            // Verified only for the version it judged, and only if that is still the contract's: an amendment while
+            // it ran (or an older event, with no version) leaves the snapshot unverified (ADR-242).
             let verified = passed.then_some(pin.as_str());
-            tx.execute("UPDATE goals SET verified_pin = ?2 WHERE id = ?1", params![goal_id, verified])?;
+            tx.execute(
+                "UPDATE goals SET
+                    verified_pin = CASE WHEN json_extract(contract, '$.version') IS ?3 THEN ?2 END,
+                    verified_version = CASE WHEN json_extract(contract, '$.version') IS ?3 AND ?2 IS NOT NULL
+                        THEN ?3 END
+                 WHERE id = ?1",
+                params![goal_id, verified, contract_version],
+            )?;
         }
         EventKind::Observed { criterion, passed } => {
             tx.execute(

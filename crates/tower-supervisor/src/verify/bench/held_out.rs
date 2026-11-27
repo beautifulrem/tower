@@ -257,6 +257,8 @@ impl Bench<'_> {
                     output_tail: r.output_tail.clone(),
                     held_out: !proof.ran.is_empty(),
                     held_out_proof: Some(proof),
+                    contract_version: Some(self.rec.contract.version),
+                    command: Some(command.clone()),
                 },
             )?;
             if !r.passed {

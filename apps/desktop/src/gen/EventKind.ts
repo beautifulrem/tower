@@ -25,7 +25,12 @@ target?: string,
  * The sandbox refused something the call tried (a read or write
  * outside the goal's directories).
  */
-denied: boolean, } | { "kind": "assistant_message", text: string, } | { "kind": "claim", claim_id: string, claim: ClaimKind, text: string, criterion?: string | null, } | { "kind": "submitted", summary: string, } | { "kind": "pinned", pin: string, files: number, additions: number, deletions: number, } | { "kind": "verify_started", pin: string, } | { "kind": "setup_finished", command: string, ok: boolean, exit_code: number | null, duration_ms: number, } | { "kind": "criterion_result", criterion: string, pin: string, passed: boolean, exit_code: number | null, duration_ms: number, output_tail: string, 
+denied: boolean, } | { "kind": "assistant_message", text: string, } | { "kind": "claim", claim_id: string, claim: ClaimKind, text: string, criterion?: string | null, } | { "kind": "submitted", summary: string, } | { "kind": "pinned", pin: string, files: number, additions: number, deletions: number, } | { "kind": "verify_started", pin: string, 
+/**
+ * The contract version this verification judges, read once when it starts (ADR-242). An older event has
+ * none: its results count for no contract.
+ */
+contract_version?: number, } | { "kind": "setup_finished", command: string, ok: boolean, exit_code: number | null, duration_ms: number, } | { "kind": "criterion_result", criterion: string, pin: string, passed: boolean, exit_code: number | null, duration_ms: number, output_tail: string, 
 /**
  * At least one held-out test file is proven to have run in it: a
  * result "with held-out tests". Never true without that proof.
@@ -35,7 +40,22 @@ held_out: boolean,
  * Run with the held-out tests present (the output is for the human
  * only, never the agent): which of them proved they ran.
  */
-held_out_proof?: HeldOutProof | null, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
+held_out_proof?: HeldOutProof | null, 
+/**
+ * The contract version of the verification that produced it: only a result of the goal's current version
+ * counts (ADR-242). An older event has none.
+ */
+contract_version?: number, 
+/**
+ * The command that ran, for the record and for display only. Whether a result counts is decided by the
+ * contract version: setup, the network, the scope and the held-out set feed verification too.
+ */
+command?: string, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
+/**
+ * The contract version it verified. The snapshot is verified only if that is still the goal's version
+ * when it finishes (an amendment while it ran is not verified).
+ */
+contract_version?: number, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
 /**
  * Why the criterion could not run on the base at all (then `passed`
  * means nothing).

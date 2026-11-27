@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, Settings};
-use tower_core::{Lang, LifecycleState};
+use tower_core::{EventKind, Lang, LifecycleState};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
 
@@ -69,6 +69,10 @@ fn exec(id: &str, command: &str) -> Criterion {
     }
 }
 
+fn human(id: &str) -> Criterion {
+    Criterion { id: id.into(), title: "the page looks right".into(), kind: CriterionKind::Human }
+}
+
 fn contract(criteria: Vec<Criterion>) -> Contract {
     let mut c = Contract::quick("create done.txt", None, Lang::En);
     c.criteria = criteria;
@@ -99,6 +103,60 @@ async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) ->
     let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
     let trace = h.sup.trace(id, None, 80).unwrap();
     panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+}
+
+fn branches(h: &Harness) -> usize {
+    git(&h.repo, &["branch", "--list", "tower/*"]).lines().count()
+}
+
+fn sealed(h: &Harness, id: &str) -> usize {
+    h.sup.trace(id, None, 500).unwrap().iter().filter(|e| matches!(e.event, EventKind::BranchWritten { .. })).count()
+}
+
+/// F-010 (DOM-01 variant B, RT-10, PST-03, VER-11): C1 passed; the human then amends C1's command in review. The
+/// old pass is not the new C1's, and accepting would seal "Tower-Verified" for a command that never ran.
+#[tokio::test(flavor = "multi_thread")]
+async fn amending_a_criterion_in_review_needs_verifying_again() {
+    let h = harness("pass").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let g = wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(g.progress.verified, 1);
+
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    amended.criteria[0] = exec("C1", "test -f done.txt && test -f other.txt");
+    h.sup.amend_contract(&id, amended).unwrap();
+
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.summary.progress.verified, 0, "the amended C1 never ran");
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+    let err = h.sup.accept(&id).await.expect_err("accepting an unverified contract");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    assert_eq!((branches(&h), sealed(&h, &id)), (0, 0), "nothing was sealed into your repository");
+}
+
+/// F-010 (DOM-01 variant A): a contract with no executable criterion is verified (sentinels only) and reaches
+/// review; the human adds C2 and accepts. C2 never ran. Verified again, the seal names the contract version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_added_after_verification_runs_before_accept_and_the_seal_names_the_contract() {
+    let h = harness("pass").await;
+    let id = create(&h, contract(vec![human("H1")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.human_check(&id, "H1", true).unwrap();
+
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    amended.criteria.push(exec("C2", "test -f done.txt"));
+    h.sup.amend_contract(&id, amended).unwrap();
+    let err = h.sup.accept(&id).await.expect_err("C2 never ran");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    assert_eq!(branches(&h), 0);
+
+    h.sup.retry_verify(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.progress.verified == 1).await;
+    let branch = h.sup.accept(&id).await.unwrap();
+    let message = git(&h.repo, &["log", "-1", "--format=%B", &branch]);
+    assert!(message.lines().any(|l| l == "Tower-Contract: v2"), "{message}");
+    let pin = h.sup.goal(&id).unwrap().pin.unwrap();
+    assert!(message.lines().any(|l| l == format!("Tower-Verified: {pin}")), "{message}");
 }
 
 /// F-015 (critic: agent claims on outbound surfaces): the agent's summary goes into the commit sealed into your

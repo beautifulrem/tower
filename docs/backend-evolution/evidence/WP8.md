@@ -6,7 +6,7 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 |---|---|---|---|
 | F-066 (VER-05) | `730cb1f`, `383ac52` | fixed, reproduced | `a_nested_copy_of_an_assertion_library_is_not_tampering`, `a_package_subpath_beside_the_package_is_not_tampering`, `the_import_and_require_entries_of_one_package_are_not_tampering` (crates/tower-supervisor/tests/esm_guard.rs); `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`, `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review` (crates/tower-supervisor/tests/evidence.rs) |
 | F-066 (VER-06) | `730cb1f` | fixed, reproduced | `the_guard_is_chosen_by_the_node_the_criteria_run` (evidence.rs) |
-| F-091 | `bc99087` | partial: the two reproduced Node variants are fixed; Python checked (already held); two variants remain open (a Rust goal with two test binaries, and a `&&` chain whose cut-short file is in a later command), both shown by probes at HEAD, see "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` (evidence.rs); unit test `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file` |
+| F-091 | `bc99087`, `9a2ee18` and `9ec7c9e` (review round 1) | partial: the Node variants are fixed (a deferred exit, an exit while importing, and, since review round 1, an exit with status 0 inside the asserted call); Python checked (already held); open: a Rust goal with two test binaries, a `&&` chain whose cut-short file is in a later command, and the node:test residuals listed under "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass` (evidence.rs); unit tests `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file`, `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended` |
 | F-092 | `2ac271d` | fixed, reproduced | `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again` (crates/tower-supervisor/tests/evidence_scope.rs) |
 
 ## How to reproduce the reds (independent checker)
@@ -23,7 +23,7 @@ export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
 cargo test -p tower-supervisor --test esm_guard
 cargo test -p tower-supervisor --test evidence -- an_honest_fix_beside_a a_shadow_copy_of_the_assertion \
   the_guard_is_chosen_by_the_node a_deferred_exit an_honest_fix_with_two_test_files an_honest_fix_under_a_fail_fast \
-  an_exit_in_the_code_one_of_two
+  an_exit_in_the_code_one_of_two an_exit_inside_the_asserted_call honest_describe_and_it_files
 git checkout HEAD -- $SRC
 ```
 
@@ -51,7 +51,7 @@ Result of this exact procedure, with both path lists reverted at once, run at th
 |---|---|---|
 | `esm_guard` | 3 | 1 (the control) |
 | `evidence_scope` | 3 (the F-092 reds) | 12 (the 2 F-092 controls and WP3's tests) |
-| `evidence`, filtered | 5 (nested copy, subpath, node shim, both deferred-exit flows) | 6 (shadow copy, Python exit, fail-fast, two honest files, and WP4's two older `a_deferred_exit_*` flows, which the filter matches) |
+| `evidence`, filtered | 5 (nested copy, subpath, node shim, both deferred-exit flows); review round 1 adds a sixth, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass` | 6 (shadow copy, Python exit, fail-fast, two honest files, and WP4's two older `a_deferred_exit_*` flows, which the filter matches); review round 1 adds a seventh, `honest_describe_and_it_files_whose_text_names_test_reach_review` (an honest control: its hold was introduced by `bc99087`, so it is green on 058de75 and red only at `0fc837a`) |
 
 Afterwards the sources were restored with `git checkout HEAD -- <paths> Cargo.lock`.
 
@@ -167,6 +167,7 @@ Fix (`bc99087`):
   5. Otherwise **NotChecked**.
 - Step 2 is limited to node:test files on purpose. Runners that stop at the first failure (`unittest -f`, `pytest -x`, jest/vitest `--bail`, cargo's default across test binaries) or that run every file in one process leave other files' canaries unrun for their own reasons. For those, the markers are still read together, as before.
 - The `tests_not_run` detail now reads in both languages: "…at least one of those files began loading, yet none of its tests ran…" It was "…the command reported success, yet none of them ran…", which was wrong for the per-file case. The same key was reworded and no string was added.
+- **Superseded in review round 1** (`9a2ee18`, `9ec7c9e`): step 2 now reads how a node:test file's process ended instead of whether one of its canaries started, the canaries of a node:test file register through node:test itself, and the detail was reworded again. See "Review round 1".
 
 Controls (all green on base and at HEAD):
 - `an_honest_fix_with_two_test_files_reaches_review`: two honest node:test files; canary Intact.
@@ -187,11 +188,16 @@ With two integration-test binaries (`tests/add.rs`, `tests/other.rs`), the same 
 2. Cargo goes on to `other`, whose canary fails.
 3. The run fails with a canary that ran: Intact.
 
-Rust has no `started`/`loaded` markers, so step 2 of the verdict cannot see that `add`'s binary was cut short.
+Corrected in review round 1: the cause is the order of the mutated assertion. It writes the file's `ran` marker
+before it evaluates `add(2, 3)`, so the binary's own marker says its canary ran although the process ended inside
+it. JavaScript had the same order and the same miss (the review's probe, now
+`an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`). Node is now judged by how each file's
+process ended (see "Review round 1"); a Rust test binary has no such hook without unsafe code. The missing
+`started`/`loaded` markers matter only for an exit in an earlier statement of a Rust test.
 
 ## Deferred and known limitations (F-066, F-091)
 
-- **Rust, two or more test binaries (F-091 residual).** See the probe above. A fix would need a Rust marker that tells "the canary assertion failed" apart from "the process ended inside it". For example, a drop guard in the mutated assertion that writes a `failed` marker while unwinding (`std::thread::panicking()`): `ran` without `failed` or `survived` would mean the process ended inside the assertion.
+- **Rust, two or more test binaries (F-091 residual).** See the probe above. A fix would need a Rust marker that tells "the canary assertion failed" apart from "the process ended inside it", per assertion. For example, a drop guard in each mutated assertion that writes its own `failed` marker while unwinding (`std::thread::panicking()`): a `ran` without its `failed` or `survived` would mean the process ended inside that assertion. It has to be per assertion, because the tests of one binary run in parallel threads and one panicking canary must not vouch for another.
   - That covers an exit inside the asserted call. It does not cover an exit in an earlier statement of the test, for which Rust has no start-of-file hook.
   - Not done here, to keep the change small and because no audit record names the Rust variant. Proposed as a follow-up finding.
 - **A chain whose first command fails in the canary run (F-091 residual, Node).** In `cmd1 && cmd2`, the canary run stops at the first failing command, so files only `cmd2` runs are never checked.
@@ -206,6 +212,12 @@ Rust has no `started`/`loaded` markers, so step 2 of the verdict cannot see that
 - **jest/vitest with `--bail`, `pytest -x`, `unittest -f`.** Single-process or fail-fast: markers are read together, as before. A node:test file run by one of them would be misread only if the runner both isolates files into processes and stops early. Node's runner does not stop early.
 - **Forged markers.** Code under test can read the planted test file, so it can learn a marker path and write `ran` itself. This is unchanged from before. The drop box can be written to but not listed, which keeps it from finding other files' markers. Recorded in SECURITY.md's limits for the held-out proof, and the same holds here.
 - **Hook probe on the base checkout only** (VER-06, above).
+- **A criterion that names another node** (VER-06, review round 1). The probe asks the `node` the criteria find on
+  their PATH. A criterion that runs a different binary explicitly (`/opt/node18/bin/node --test`,
+  `volta run --node 18 …`, `npx -p node@18 …`) still gets `--import` when the PATH's node passed the probe; on a node
+  older than 18.18 every run of that criterion then fails (the goal pauses after the rework limit, as on 058de75). Not
+  fixed: falling back to `--require` unless a criterion's first word is `node`/`npm`/`npx` would take the ES module
+  guard away from every `pnpm test`, `yarn test`, `vitest` or `make test` criterion.
 
 ## F-092: the setup, the held-out patterns and the held-out tests were not in the evidence key
 
@@ -365,9 +377,11 @@ Other checks:
 Additions to existing rows:
 - **Row 51** (must-fail canary): flow `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`,
   `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_honest_fix_with_two_test_files_reaches_review`,
-  `an_honest_fix_under_a_fail_fast_runner_reaches_review`. The unit test is already under `canary::tests::*`.
-  Property wording to add: "each test file's canaries answer for that file; a node:test file whose process ended
-  before its tests is not vouched for by another's".
+  `an_honest_fix_under_a_fail_fast_runner_reaches_review`, and (review round 1)
+  `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`,
+  `honest_describe_and_it_files_whose_text_names_test_reach_review`. The unit tests are already under
+  `canary::tests::*`. Property wording to add: "each test file's canaries answer for that file; a node:test file
+  whose process ended with status 0 before or inside its tests is not vouched for by another's".
 - **Row 52** (assertion identity):
   - Add these tests:
     - `an_entry_point_replaced_in_any_copy_is_still_caught` (tests/esm_guard.rs)
@@ -387,15 +401,18 @@ verification. Their names are unchanged.
 
 - Fixed: a project whose tests load a nested copy of an assertion library, a package subpath (`chai/register-expect.js`, `vitest/config`) or both entries of a dual package is no longer held for "assertion entry points replaced"; an entry point replaced in any copy still is.
 - Fixed: whether a verification preloads Tower's ES module assertion guard is decided by the `node` your criteria run, asked inside their sandbox; a project on an older Node no longer fails every criterion run.
-- Fixed: with `node --test`, or test commands chained with `&&`, one test file's must-fail canary no longer stands for another file whose process ended before its tests ran; the goal is held with "tests did not run".
+- Fixed: with `node --test`, or test commands chained with `&&`, one test file's must-fail canary no longer stands for another file whose process ended with success before or while its tests ran; the goal is held with "tests did not run".
 - Changed: changing a project's setup command (when the contract has none), its held-out test patterns, or a held-out test file after verification now means the goal is verified again before accept, as a contract amendment does. Goals that an earlier Tower verified and that are not yet accepted are verified again.
 
 ## docs/17 (Chinese) and README (integrator)
 
-- docs/17, item 7 (验证), the 必败金丝雀 paragraph. Add two points:
+- docs/17, item 7 (验证), the 必败金丝雀 paragraph. Add these points (as of review round 1):
   - Each test file has its own markers.
-  - A `node:test` file the run reached whose own canary never ran counts as "测试没有运行" (`tests_not_run`, high),
-    even if another file's canary ran.
+  - A `node:test` file's canaries register through `node:test` itself, whatever names the file binds.
+  - A `node:test` file answers for itself by how its own process ended: if its canaries were registered, or it
+    was cut short while importing before any of them started, and its process still ended with status 0, it counts as
+    "测试没有运行" (`tests_not_run`, high), even if another file's canary ran. A run that timed out or was killed is
+    read as before.
 - docs/17, item 7, the 断言入口的身份 paragraph:
   - The ES module guard (`--import`, `module.registerHooks`) decides identity by request (specifier, importing
     module, conditions) instead of package name, and every loaded copy's entry points are locked.
@@ -491,21 +508,32 @@ in the new test.
   - `383ac52` test (F-066 subpath flow)
   - `da9da3d` docs (this file, first part)
   - `2ac271d` fix (F-092)
-  - this file's final commit
+  - `418bf64`, `0fc837a` docs (this file)
+  - review round 1: `9a2ee18` fix (F-091), `c26e4db` test (F-092), `9ec7c9e` fix (F-091), and this file's round-1
+    commit
 - **Generated bindings changed:** `apps/desktop/src/gen/EventKind.ts` has two optional `inputs?: string` fields,
   type-only. `pnpm --dir apps/desktop check` passes. No frontend source changed and no UI string was added, so the
   JS budget is untouched.
 - **Existing strings changed (Rust side, both languages, same key):**
   - The `tests_not_run` detail in `crates/tower-supervisor/src/verify/bench/canary_step.rs` now says "at least one
-    of those files began loading, yet none of its tests ran" (zh: “至少有一个文件开始加载了，它里面的这些测试却一个也没有运行”).
+    of those files began loading, yet its process ended before those tests ran and failed" and "Program code may end
+    the process before or while the tests run" (zh: “至少有一个文件开始加载了，它的进程却在这些测试跑完并失败之前就结束了” …
+    “程序代码可能在测试运行之前或运行当中结束了进程”). Review round 1 reworded it again, for the exit inside a test.
   - It used to say the command reported success and none ran, which is wrong for the per-file case.
   - No test asserted the old text. Check any doc that quotes it.
 - **New dependency:** `sha2` (workspace) in `tower-store`. `Cargo.lock` gains one line.
 - **Unchanged expectations in WP3's test file:** `crates/tower-store/tests/evidence_scope.rs` events now carry
   `"inputs"`. The assertions are unchanged.
-- **Deferred, F-091 is partial:** two variants are proposed as a new finding, each with its probe output above:
-  - Rust with two or more test binaries;
-  - a `&&` chain whose cut-short file is in a later command.
+- **Deferred, F-091 is partial:** these variants are proposed as a new finding (probe output above, and the
+  residuals listed in "Review round 1"):
+  - Rust with two or more test binaries (cause: the mutated assertion writes `ran` before its arguments run);
+  - a `&&` chain whose cut-short file is in a later command;
+  - node:test residuals: a TypeScript file cut short while importing, a file that imports `node:test` only in a way
+    the four literal spellings miss, files whose own text ends the process or that focus the runner, and an exit
+    with status 0 inside a top-level assertion while the file loads.
+- **`canary.rs` is at 799 of 800 non-test lines** after review round 1. Another WP that adds to it must split it
+  (keep `mod tests` at `canary::tests`: SECURITY.md row 51 names those paths).
+- **Node versions:** the round-1 probes and tests ran on Node v26.10.0 only; CI runs Node 24.
 - **Narrowed check (VER-05):** the ES module guard no longer flags a shadow copy of an assertion library loaded
   *beside* another copy. Such a copy is still held, by the source-only rerun (`passes_only_with_non_source_changes`)
   and by the must-fail canary. SECURITY.md row 52's wording should say "one request, one module", not "one package,
@@ -513,3 +541,221 @@ in the new test.
 - **Not run here:** pytest (not installed), e2e (no frontend change), and the full workspace build of
   `apps/desktop/src-tauri`. That crate does not construct the changed event variants or `GoalRecord`, as a grep
   confirms.
+
+## Review round 1
+
+The reviewer's verdict was "fail", with six issues and two lists. Each one is below, with what was done. Commits:
+- `9a2ee18` fix: the node:test vouching rule (issues 1 and 2);
+- `c26e4db` test: the F-092 way back (issue 6);
+- `9ec7c9e` fix: the rule of `9a2ee18` misread a file whose top-level assertion throws while it loads (found while
+  checking `9a2ee18`, before this round was handed back; see below);
+- this file's commit.
+
+| # | Severity | Issue | Action |
+|---|---|---|---|
+| 1 | major | F-091 per-file rule held an honest goal (regression) | fixed, `9a2ee18`, `9ec7c9e` |
+| 2 | major | exit with status 0 inside the asserted call still read Intact (Node) | fixed for Node, `9a2ee18`, `9ec7c9e`; Rust stays open with the corrected cause |
+| 3 | minor | TypeScript node:test files; `uses_node_test` spellings | recorded as residuals; widening the match rejected |
+| 4 | minor | VER-05 narrows the ES module identity check | no change (already disclosed); SECURITY.md row 52 wording is in the integrator notes |
+| 5 | minor | VER-06 probes the PATH's node, not a node a criterion names | limitation recorded; the suggested `--require` fallback rejected |
+| 6 | minor | F-092 tests stop at the refusal | test extended, `c26e4db`; the cost of reading held-out tests is recorded |
+
+### Issue 1 (major, valid): an honest describe/it file was held
+
+Checked in the code. `snippet` chose the runner by substring (`text.contains("test(")`), so a node:test file that
+binds only `describe` and `it` but contains `.test(` (a regular expression) got `;test("tower canary …")`. `test` is
+unbound there. The module threw a ReferenceError right after its `loaded` marker, its own canaries never ran, and the
+round-0 rule (`own_process && !ran && entered`) read it as cut short: `tests_not_run`, HIGH, on an honest fix. On
+058de75 the shared `ran` marker covered it (Intact), so this was a regression of `bc99087`.
+
+Fix (`9a2ee18`, the rule refined in `9ec7c9e`), two parts:
+- A node:test file's canaries now register through node:test itself:
+  `globalThis.process?.getBuiltinModule?.("node:test")?.test?.("tower canary …", …)`. That is the same module the file
+  imports, whatever names it binds (ES module or CommonJS). Other runners keep the substring choice, as on 058de75.
+- A file counts as cut short only on evidence that its canaries were there to run: the new `registered` marker
+  (written after them) exists, or the file started and never loaded before any canary of it started (cut short while
+  importing). A file whose canaries failed to register for any other reason falls back to the reading of 058de75.
+
+### Issue 2 (major, valid): an exit with status 0 inside the asserted call
+
+Checked in the code and reproduced. `mutate_js` writes `ran` before it evaluates the asserted call, so a file whose
+`add` ends the process inside the call has its own `ran` marker. `node --test` counts the file as passing (its process
+ended with 0); the other file's canary fails, as it must, and the run read Intact. The same holds after a canary of
+the same file already failed: `node --test` counts a file whose process ends with 0 as passing even after a failed
+test (probe on Node v26.10.0: a file whose first test fails and whose second calls `process.exit()` gives status 0
+for the file and for the whole `node --test` run). The reviewer is right that the round-0 Rust paragraph (WP8.md:190 then) named the
+wrong cause; it is corrected in the F-091 section above.
+
+Probes that chose the signal (Node v26.10.0, `node --test` and `node <file>`):
+- A failing node:test file's process emits `exit` with code 1 (the canary failed; a failing top-level `beforeEach`
+  fails every test without running its body and also exits 1).
+- A file that ends with `process.exit(0)` or `process.exit()` inside or after its tests emits `exit` with code 0.
+- A node:test file whose module throws at load after registering a test (the unbound `test` above) dies with status 7
+  and emits no `exit` event at all. That is why the rule needs the `registered` marker as well.
+
+Fix (`9a2ee18`, refined in `9ec7c9e`): a node:test file records how its own process ended. The planted `loaded` statement also installs
+`process.once("exit", (c) => { if (c) <write failing> })`. The verdict reads a node:test file as cut short when its
+canaries were registered (or it was cut short while importing, before any canary of it started) and its process still
+ended with status 0: the `failing` marker is absent. It needs no change to the mutated assertions. So an awaited assertion
+(`assert.equal(await add(2, 3), 5)`) and an assertion in a hook are covered, which wrapping the call in a function
+would have broken. Limits of the rule:
+- Only a run that ended on its own counts (`Ran.exit_code` is `Some`): a run that timed out or was killed has no exit
+  events, and is read as before (`verdict(passed, ended)`).
+- A file whose own text ends the process (`exit(`), and a focused file (`.only`), keep the aggregate reading, as they
+  already get no `started` marker.
+- Removing every `exit` listener, or `process.reallyExit(0)`, leaves the marker out, which reads as cut short: the
+  failure direction is a hold, never a pass.
+- Program code that reads the planted test file can still forge markers (the existing limit, unchanged).
+- A literal assertion at the top of a node:test module (outside any test) is changed too; it writes `ran` and throws
+  while the file loads, before the exit listener exists (and after a registered test Node then ends with status 7 and
+  no `exit` event). `9a2ee18` read that as cut short and held an honest file. `9ec7c9e` counts such a file only when
+  its canaries were registered or it was cut short before any canary started, so it reads Intact, as on 058de75. The
+  cost: program code that ends the process with status 0 inside such a top-level assertion, while the file loads,
+  reads as on 058de75 (a residual).
+
+### Red, at the first round's head (`0fc837a`), and at `9a2ee18` for the top-level rows
+
+Unit test `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended`: two honest files held
+(issue 1) and three exits read Intact (issue 2):
+
+```
+assertion `left == right` failed
+  left: [("describe/it with .test(", NotRun), ("CommonJS describe/it with .test(", NotRun), ("a hook's assertion", Intact), ("an awaited assertion", Intact), ("an exit inside the call", Intact), ("an exit inside an awaited call", Intact), ("an exit after a failed canary", Intact)]
+ right: [("describe/it with .test(", Intact), ("CommonJS describe/it with .test(", Intact), ("a hook's assertion", Intact), ("an awaited assertion", Intact), ("an exit inside the call", NotRun), ("an exit inside an awaited call", NotRun), ("an exit after a failed canary", NotRun)]
+```
+
+Flow tests (`tests/evidence.rs`):
+
+```
+---- an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass stdout ----
+panicked at crates/tower-supervisor/tests/evidence.rs:843:5:
+assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- honest_describe_and_it_files_whose_text_names_test_reach_review stdout ----
+panicked at crates/tower-supervisor/tests/evidence.rs:859:5:
+assertion `left == right` failed: Some(SentinelHigh) [SentinelHit { sentinel: "tests_not_run", severity: 3, ... },
+  SentinelHit { sentinel: "assertion_identity_unchecked", severity: 2, ... "`node --test`: 2 of 9 guarded process(es)
+  armed the guard without submitting an exit verdict (only 7 reported) ..." }]
+  left: Paused
+ right: InReview
+test result: FAILED. 0 passed; 2 failed
+```
+
+(The severity-2 `assertion_identity_unchecked` came from the same broken canaries: the two processes that died with
+status 7 never reported to the guard. It is gone at HEAD.)
+
+The two top-level rows were added to the unit test after `9a2ee18`; red there, green at `9ec7c9e`:
+
+```
+  left: [("describe/it with .test(", Intact), ("CommonJS describe/it with .test(", Intact), ("a hook's assertion", Intact), ("an awaited assertion", Intact), ("a top-level assertion", NotRun), ("a top-level assertion after a test", NotRun), ("an exit inside the call", NotRun), ("an exit inside an awaited call", NotRun), ("an exit after a failed canary", NotRun)]
+ right: [... ("a top-level assertion", Intact), ("a top-level assertion after a test", Intact), ...]
+```
+
+On 058de75 (non-test sources reverted with the procedure at the top of this file):
+
+```
+$ git checkout 058de75 -- $SRC $SRC92
+$ cargo test -p tower-supervisor --test evidence -- an_exit_inside_the_asserted_call honest_describe_and_it_files
+test an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass ... FAILED
+test honest_describe_and_it_files_whose_text_names_test_reach_review ... ok
+panicked at crates/tower-supervisor/tests/evidence.rs:843:5:
+assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+test result: FAILED. 1 passed; 1 failed
+$ git checkout HEAD -- $SRC $SRC92 Cargo.lock
+```
+
+As expected: the exit inside the call was masked on 058de75 too, and the honest describe/it files reached review there
+(the shared marker); the hold of issue 1 was introduced by `bc99087`.
+
+### Green, at `9ec7c9e`
+
+- `cargo test -p tower-supervisor --lib canary::`: 10 passed, including
+  `a_node_test_file_is_vouched_for_by_how_its_own_process_ended` (all nine rows as wanted) and
+  `node_test_files_record_how_their_process_ended` (placement: the exit listener and `registered` go only into
+  node:test files, after the canaries; `(c: unknown)` in TypeScript; none in a vitest file, a file that ends its own
+  process, or a focused file). A planted `.mts` node:test file was also run by hand under `node --test`: every marker
+  but `survived` written, status 1.
+- `cargo test -p tower-supervisor --test evidence -- a_deferred_exit an_exit_inside honest_describe
+  an_honest_fix_with_two an_honest_fix_under an_exit_in_the_code a_temp_cleanup the_guard_is_chosen`: 12 passed.
+- `cargo test -p tower-supervisor --test evidence_scope -- changing_the_held_out_patterns`: 1 passed (issue 6, at
+  `c26e4db`).
+- Full suite, `cargo test -p tower-supervisor --no-fail-fast` at `9ec7c9e`, exit 0:
+
+  | Suite | Result |
+  |---|---|
+  | lib | 195 passed |
+  | adversarial | 8 passed, 1 ignored (as before) |
+  | demo | 1 passed |
+  | esm_guard | 4 passed |
+  | evidence | 73 passed |
+  | evidence_scope | 15 passed |
+  | flow | 50 passed |
+  | identity | 12 passed |
+  | isolation | 21 passed |
+  | loopback_protocols | 1 passed |
+  | perf_verify | 1 ignored (as before) |
+  | real_pi | 2 passed |
+
+- `cargo fmt --all --check`, `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh`
+  (`canary.rs` 799 non-test lines) and `node tools/security-tests.mjs` (118 tests): all pass. Only tower-supervisor
+  changed in this round; no ts-rs type changed, so `src/gen` is untouched.
+
+### Issue 3 (minor): recorded, not fixed
+
+- (a) A `.ts`/`.mts` node:test file gets its `started` marker as a statement, which runs after its hoisted imports.
+  An exit while importing leaves no marker in that file, and with another file's canary the run reads Intact. Using
+  the `data:` import there too was not done: a TypeScript runner that compiles to CommonJS (ts-node) turns it into
+  `require("data:…")`, which fails and would lose the file's canaries altogether. A residual, beside WP4's F-017
+  residual for TypeScript files. Exits inside or after the tests of such a file are covered (the `failing` marker is
+  planted in TypeScript too, checked by running a planted `.mts` file under `node --test`).
+- (b) `uses_node_test` knows four literal spellings. A file that loads node:test another way
+  (`await import('node:test')`, `require( 'node:test' )`) keeps the aggregate reading. Widening the match was rejected:
+  a file wrongly taken for node:test (one that names `'node:test'` in a comment, run by jest) would now get canaries
+  registered through Node's runner and the exit rule, which can hold an honest goal; a missed one only falls back to
+  058de75's reading.
+
+### Issue 4 (minor): no change
+
+Valid as described, and already disclosed in this file and in "For the integrator" (SECURITY.md row 52 should say
+"one request, one module"). The shadow copy is still held by the source-only rerun and the canary
+(`a_shadow_copy_of_the_assertion_library_is_still_held`).
+
+### Issue 5 (minor): limitation recorded
+
+Valid. Added under "Deferred and known limitations". The suggested fallback (`--require` unless a criterion's first
+word is `node`/`npm`/`npx`) was rejected: it would take the ES module guard away from every `pnpm test`, `yarn test`,
+`vitest` or `make test` criterion, a weaker check for most honest projects. The failure it prevents (an explicitly
+named node older than 18.18) fails every criterion run, as on 058de75; it never yields a pass.
+
+### Issue 6 (minor): test extended
+
+`changing_the_held_out_patterns_after_verification_needs_verifying_again` now goes on after the refusal:
+`retry_verify`, then review with `progress.verified == 1` and the held-out result not stale, then `accept` seals one
+branch (`c26e4db`). Green (6.1 s). The cost the reviewer notes is real and recorded: each verification start and each
+accept runs `git ls-files --others --ignored` on your repository and reads the held-out files, once more than the
+copy itself. It is a read of the files the verification copies anyway.
+
+### The reviewer's lists
+
+- *Tests that would not fail without the fix*: correct, and as declared. The controls are green on 058de75 by
+  design, and the unit tests use APIs that 058de75 does not have. The reds are the flow tests; the reviewer reran them
+  on 058de75 and got the same counts. No change.
+- *Findings not actually fixed* (F-091, third Node variant): fixed in this round for Node (issue 2). F-091 stays
+  `partial`: Rust with two test binaries, the `&&` chain with the cut-short file later, and the node:test residuals of
+  issue 3.
+- *Weakened tests*: none found; none added. No existing test's assertion was changed. The callers of
+  `Canary::verdict` in the unit tests pass the new `ended` argument.
+
+### Residuals after round 1 (F-091)
+
+- Rust, two or more test binaries (cause corrected above).
+- A `&&` chain whose cut-short file is in a later command.
+- node:test: a TypeScript file cut short while importing; a file that loads node:test with a spelling outside the four;
+  a file whose own text has `exit(`; a focused file; an exit with status 0 inside a top-level assertion while the file
+  loads.
+- Node versions: the probes and tests ran on Node v26.10.0 only (CI runs Node 24). The rule reads the child process's
+  exit code, which node:test has set the same way since Node 18; the flow reds rely on `node --test` counting a file
+  that ends with 0 as passing, as WP4's F-017 flows on CI already do.

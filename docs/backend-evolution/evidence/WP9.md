@@ -280,7 +280,8 @@ panicked at crates/tower-supervisor/tests/lifecycle.rs:472:5:
   Snapshotting, `Pinned` and `VerifyStarted` follow. The base transitioned after the snapshot, so a pause in between
   was undone (Paused→Verifying).
 - **Resume verifies a kept submission** (`control::resume`, `kept_submission`). Kept means the last `RunEnded` is
-  `submitted` and no `VerifyFinished` came after it: the pause landed while the hand-in finished, or during the
+  `submitted` and no `VerifyFinished` came after it (since review round 1, also no note to the agent and no edit of
+  yours after it; otherwise the agent continues with them): the pause landed while the hand-in finished, or during the
   first verification of that hand-in. A pause during a later verification of the same hand-in ("verify again" from
   review, a re-verify from a card) is not covered: a verdict already exists, so resume starts the agent as on base
   (Known limitations). In the covered case resume records what you changed meanwhile (`HumanEdited`, as for any resume) and
@@ -528,7 +529,8 @@ mechanism is new and may deserve one:
 - SECURITY.md: the four rows above.
 - CHANGELOG, docs/17 and README: as above. Optionally the ADR.
 - Behaviour change to call out in review: resuming a goal paused while it handed in, or during the first
-  verification of that hand-in, now verifies instead of resuming the agent. This follows docs/03, but base did otherwise. No existing test encoded the
+  verification of that hand-in, now verifies instead of resuming the agent (unless you wrote to the agent or changed
+  its files meanwhile; review round 1). This follows docs/03, but base did otherwise. No existing test encoded the
   old behaviour: `flow`, `identity`, `evidence_scope`, `adversarial` (its non-model tests) and the unit tests pass
   unchanged, and no existing test was edited. The `run/asks.rs` unit tests call `settle_on`, whose return type is now
   `Result<bool>`; they compile and pass unchanged.

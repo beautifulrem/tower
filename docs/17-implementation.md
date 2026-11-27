@@ -43,6 +43,7 @@ crates/tower-supervisor  Supervisor：生命周期、沙箱后端、常驻 FS �
   run/mod.rs             运行的结束只有一个主人：第一个写 stopping 的停止记录结束（EndOwner），后到的等 Flags.ended（ADR-250）
   run/budget.rs          Goal 的预算：每次运行的账本（引擎计数的基线与增长）、上限检查、运行结束时记下 ran_ms（ADR-247）
   verify/mod.rs          验证一开始就把 Goal 带进验证中（claim）；对已验收的工作再验证时判断验收是否延续（ADR-245）
+  verify/tasks.rs        每个 Goal 同时只有一个验证任务：运行中再要求验证就排在它后面；暂停或放弃取消它和排在后面的请求
   merge_queue.rs         合并队列：只放已验收的工作，每次验证结束时按 Goal 的去向结算条目（ADR-245）
   paths.rs               数据目录布局与 tower.lock：同一数据目录同一时间只给一个 Tower
   run/session.rs         会话属于哪个引擎、它是否已接受当前合同的简报，以及简报本身（ADR-243）

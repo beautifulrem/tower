@@ -4,7 +4,8 @@
 //! off (sandboxes cannot nest), so Tower confines the whole browser here:
 //! closed by default like the other profiles, it may start its own helpers,
 //! read the system, its app bundle and the few parts of your Library a
-//! browser needs to start, write only its throwaway profile, the
+//! browser needs to start (of `/dev`, only the agent's list: never a
+//! terminal), write only its throwaway profile, the
 //! screenshot's folder and your per-user temporary folder, and reach on
 //! this machine only the ports it is given (the app the verification
 //! started), never a proxy. Credential stores are never readable, and the
@@ -12,7 +13,7 @@
 
 use std::path::Path;
 
-use super::{NETWORK, SECRETS, q};
+use super::{DEV_READ, NETWORK, SECRETS, q};
 
 /// What one screenshot browser may touch.
 #[derive(Debug, Clone)]
@@ -101,10 +102,16 @@ pub fn browser_profile(spec: &BrowserSpec<'_>) -> String {
         "/Library/Preferences/Logging",
         "/private/var/db/timezone",
         "/private/etc",
-        "/dev",
     ] {
         s.push_str(&format!("  (subpath \"{p}\")\n"));
     }
+    // The agent's own `/dev` list, not `/dev` as a whole: a renderer running
+    // the agent's page must not read what you type in another terminal
+    // (F-007). No terminal at all: the browser opens none.
+    for p in DEV_READ {
+        s.push_str(&format!("  (literal \"{p}\")\n"));
+    }
+    s.push_str("  (regex #\"^/dev/fd/\")\n");
     s.push_str("  (literal \"/Library/Preferences/.GlobalPreferences.plist\")\n");
     s.push_str(&format!("  (literal {})\n", q(&home.join(".CFUserTextEncoding"))));
     s.push_str(&format!("  (subpath {})\n", q(app)));

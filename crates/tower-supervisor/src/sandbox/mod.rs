@@ -77,13 +77,14 @@ const SYSTEM_READ: &[&str] = &[
     "/nix",
 ];
 
-/// What of `/dev` every tool may read: the data devices, the process's own
-/// descriptors (`/dev/fd/N` and the `/dev/std*` links to them), and the
-/// list of names (`ttyname`, on a terminal the sandbox opened itself). Not
-/// `/dev` as a whole: your terminals are devices there too, yours to the
-/// sandbox's user, so with it the agent could read what you type in another
-/// window (F-007). Terminals are in the base profile: `/dev/ptmx`, and a
-/// `/dev/ttys*` only once the sandbox opened it itself.
+/// What of `/dev` every tool (and the screenshot browser) may read: the
+/// data devices, the process's own descriptors (`/dev/fd/N` and the
+/// `/dev/std*` links to them), and the list of names (`ttyname`, on a
+/// terminal the sandbox opened itself). Not `/dev` as a whole: your
+/// terminals are devices there too, yours to the sandbox's user, so with it
+/// the agent could read what you type in another window (F-007). Terminals
+/// are in the base profile: `/dev/ptmx`, and a `/dev/ttys*` only once the
+/// sandbox opened it itself; the browser's profile has none.
 const DEV_READ: &[&str] = &[
     "/dev",
     "/dev/null",

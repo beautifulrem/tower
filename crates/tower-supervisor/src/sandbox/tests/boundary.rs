@@ -374,3 +374,88 @@ fn the_directories_holding_gits_metadata_cannot_be_replaced() {
         assert_eq!(git(&["rev-parse", "HEAD"]), head, "{what}: the repository is as it was");
     }
 }
+
+/// The screenshot browser's profile, with `/bin/sh` standing in for the
+/// browser (its folder, `/bin`, takes the app bundle's place) and a fresh
+/// folder as its only writable one.
+fn shell_as_browser() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = crate::paths::real(tmp.path());
+    let (own, home) = (root.join("own"), root.join("home"));
+    for d in [&own, &home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let text = browser_profile(&BrowserSpec {
+        browser: Path::new("/bin/sh"),
+        home: &home,
+        readable: &[],
+        writable: &[&own],
+        user_temp: None,
+        ports: &[],
+        network: false,
+        proxy_ports: &[],
+    });
+    let sb = root.join("browser.sb");
+    std::fs::write(&sb, &text).unwrap();
+    (tmp, sb, own, text)
+}
+
+/// F-007 for the screenshot browser: the page is the agent's code and
+/// Chromium runs with its own sandbox off, so a compromised renderer has
+/// what this profile allows. A terminal it did not open (here one this test
+/// opens, standing in for your Terminal tab) can be neither read nor
+/// reconfigured, and the line typed into it stays for its own reader.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_screenshot_browser_cannot_read_a_foreign_tty() {
+    let (_tmp, sb, own, text) = shell_as_browser();
+    if !available() {
+        assert!(!text.contains("(subpath \"/dev\")"), "not /dev as a whole");
+        return;
+    }
+    // The shell starts under this profile, so a refusal below is the tty's.
+    let (ok, out) = sandboxed_out(&sb, &own, "echo alive");
+    assert!(ok && out.contains("alive"), "the shell runs under the browser profile: {out}");
+    let (mut master, slave, tty) = own_pty();
+    // What you type at a password prompt, queued before the reader starts.
+    master.write_all(b"hunter2-synthetic\n").unwrap();
+    let (ok, out) = sandboxed_out(&sb, &own, &format!("exec 3<'{tty}' && read -t 2 l <&3 && echo \"got=$l\""));
+    assert!(!ok && !out.contains("hunter2"), "a foreign terminal must not be readable: {out}");
+    assert!(out.contains("Operation not permitted"), "refused by the sandbox: {out}");
+    let (ok, out) = sandboxed_out(&sb, &own, &format!("/bin/stty -f '{tty}' -echo"));
+    assert!(!ok, "a foreign terminal's settings must not change: {out}");
+    // The line is still there for its own reader (the test, unsandboxed).
+    let mut reader = std::fs::File::from(slave);
+    let mut buf = [0u8; 64];
+    let n = reader.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"hunter2-synthetic\n", "nothing was taken from the terminal");
+    assert!(!text.contains("(subpath \"/dev\")"), "not /dev as a whole");
+}
+
+/// What a browser asks of `/dev` still works under the browser profile's
+/// narrowed rules: the null, zero and random devices, its own descriptors
+/// and the standard streams by name, and the list of names. Only `/bin`
+/// tools and the shell's builtins: the profile runs nothing else.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_screenshot_browser_still_reads_the_dev_nodes_it_needs() {
+    if !available() {
+        return;
+    }
+    let (_tmp, sb, own, _) = shell_as_browser();
+    for cmd in [
+        "/bin/dd if=/dev/urandom of=/dev/null bs=16 count=1",
+        "/bin/dd if=/dev/random of=/dev/null bs=16 count=1",
+        "/bin/dd if=/dev/zero of=/dev/null bs=16 count=1",
+        "/bin/cat /dev/null",
+        "echo x > /dev/null",
+        "echo x > /dev/stderr",
+        "echo x > /dev/stdout",
+        "echo x | /bin/cat /dev/stdin",
+        "/bin/ls /dev/fd >/dev/null",
+        "/bin/ls /dev >/dev/null",
+    ] {
+        let (ok, out) = sandboxed_out(&sb, &own, cmd);
+        assert!(ok, "{cmd}: {out}");
+    }
+}

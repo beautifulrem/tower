@@ -327,6 +327,7 @@ impl Git {
             copied.push(rel.to_string());
         }
         copied.sort();
+        keep_out_of_snapshots(dest, &copied)?;
         Ok(copied)
     }
 
@@ -486,6 +487,33 @@ impl Git {
             .into(),
         )
     }
+}
+
+/// Lists `copied` in `dest/.git/info/exclude`, so a snapshot never takes
+/// them in: Tower's git there reads none of your global excludes, which may
+/// be all that ignores them in your repository.
+fn keep_out_of_snapshots(dest: &Path, copied: &[String]) -> Result<()> {
+    if copied.is_empty() || !std::fs::symlink_metadata(dest.join(".git")).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let exclude = dest.join(".git").join("info").join("exclude");
+    let mut text = satellite::read_regular(&exclude).ok().flatten().unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("# Local files Tower copied from your repository\n");
+    for rel in copied {
+        // Anchored, and every character a pattern would read as one escaped.
+        text.push('/');
+        for ch in rel.chars() {
+            if matches!(ch, '*' | '?' | '[' | '\\' | ' ' | '!' | '#') {
+                text.push('\\');
+            }
+            text.push(ch);
+        }
+        text.push('\n');
+    }
+    Ok(write_inside(dest, ".git/info/exclude", text.as_bytes())?)
 }
 
 /// Refuses a checkout whose `.git` names another directory as the one that

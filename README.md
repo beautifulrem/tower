@@ -114,7 +114,7 @@ Every `bash` command goes through a real POSIX shell parser first. Commands that
 - **Risk first.** Changes come in units of up to 300 lines, riskiest first. Moved code and formatting-only changes are folded away.
 - **A snapshot timeline.** Compare everything, the changes since your last review, the last turn, or any two runs.
 - **Steer in place.** Line comments go back to the agent as one message (`⌘↩`). You can also mark a hunk read (`A`) or revert it.
-- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh and verified under the current contract version, there are no high-severity sentinels, your own checks are done on this snapshot, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch. The commit names the goal, the contract version and any sentinel you overrode.
+- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh and verified under the current contract version, there are no high-severity sentinels, your own checks are done on this snapshot, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch. The commit names the goal, the contract version and any sentinel you overrode to accept it.
 - **Push when you decide.** Push sends that branch to `origin` and can open a pull request. Tower then follows the checks, and a failed CI run comes back as a card you can hand to the agent.
 
 ### 🗂️ And the rest of the deck

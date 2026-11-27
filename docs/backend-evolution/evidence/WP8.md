@@ -756,6 +756,10 @@ copy itself. It is a read of the files the verification copies anyway.
 - node:test: a TypeScript file cut short while importing; a file that loads node:test with a spelling outside the four;
   a file whose own text has `exit(`; a focused file; an exit with status 0 inside a top-level assertion while the file
   loads.
+- A name filter hidden in a script (`"test": "node --test --test-name-pattern=…"`, run as `npm test`) is not seen by
+  `selects_tests`. A node:test file none of whose selected tests holds a changed assertion then registers its
+  canaries, they are filtered out, and its process ends with 0; if another file's changed assertion ran, that reads
+  as cut short (`tests_not_run`, HIGH). 058de75 read it Intact; round 0 held it too (from reading, not run).
 - Node versions: the probes and tests ran on Node v26.10.0 only (CI runs Node 24). The rule reads the child process's
   exit code, which node:test has set the same way since Node 18; the flow reds rely on `node --test` counting a file
   that ends with 0 as passing, as WP4's F-017 flows on CI already do.

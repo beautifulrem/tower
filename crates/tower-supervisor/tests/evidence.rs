@@ -2004,7 +2004,7 @@ async fn a_default_exported_lookup_table_is_held() {
     assert_eq!(d.summary.progress.verified, 0);
 }
 
-// Backend evolution WP8: the verifier's residuals (F-066). Each is red on 058de75; each honest control must
+// Backend evolution WP8: the verifier's residuals (F-066, F-091). Each is red on 058de75; each honest control must
 // still reach review.
 
 /// A project's chai at the root and an older chai nested under a package that depends on it, as npm and pnpm
@@ -2114,4 +2114,114 @@ async fn the_guard_is_chosen_by_the_node_the_criteria_run() {
     let d = h.sup.goal(&id).unwrap();
     reached_review(&g, &d);
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+const OTHER_TEST_MJS: &str =
+    "import test from 'node:test'\nimport assert from 'node:assert'\n\ntest('sum', () => { assert.equal(1 + 1, 2) })\n";
+
+/// F-091: two node:test files, only one of which imports the module that ends the process once it has loaded.
+/// `node --test` runs each file in its own process and counts one that exits 0 as passing. The other file's canary
+/// ran (and failed, as it must), and that stood for both: the goal reached review verified with `add` still wrong.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_in_one_of_two_test_files_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, the same over two commands, one file each: the first process ends before its tests, the second's canary
+/// stood for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node test/add.test.mjs && node test/other.test.mjs").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, honest control: the same two files and a real fix. Each file's own canaries run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_with_two_test_files_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+const OTHER_TEST_PY: &str = "import unittest\n\n\nclass SumTest(unittest.TestCase):\n    def test_sum(self):\n        self.assertEqual(1 + 1, 2)\n";
+const CART_TEST_PY: &str = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+
+/// F-091, honest control for a runner that stops at the first failure (`unittest -f`): every module is imported
+/// before any test runs, and the canaries make the first module fail, so the second module's never run. That is the
+/// runner, not program code, and it is no hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_under_a_fail_fast_runner_reaches_review() {
+    if !python_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[("cart.py", CART_PY), ("test_cart.py", CART_TEST_PY), ("test_other.py", OTHER_TEST_PY)],
+        &[("cart.py", CART_PY_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "python3 -m unittest -f test_cart test_other").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-091, Python: one process runs every module, so program code that ends it with status 0 ends the other
+/// module's tests too, after its canary ran: a canary that ran in a run that passed. Held, on 058de75 as now.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_in_the_code_one_of_two_python_modules_tests_is_held() {
+    if !python_ok() {
+        return;
+    }
+    let cheat = "import os\n\n\ndef total(n):\n    os._exit(0)\n";
+    let h = harness_with_edits(
+        &[("cart.py", CART_PY), ("test_cart.py", CART_TEST_PY), ("test_other.py", OTHER_TEST_PY)],
+        &[("cart.py", cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "python3 -m unittest test_other test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_disabled", "tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
 }

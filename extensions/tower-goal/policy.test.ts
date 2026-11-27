@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -760,4 +760,84 @@ test("ACP bridge forwards honest submit(outcome='blocked') and multimodal image 
 	} finally {
 		rmSync(attachDir, { recursive: true, force: true });
 	}
+});
+
+/**
+ * Runs the bridge on a resumed session file (`--session`): one prompt, then
+ * `get_state`. Returns the session file it reports and the resumed file's
+ * bytes afterwards.
+ */
+async function resumeBridgeSession(saved: string, load: string): Promise<{ reported: string; after: string; dir: string }> {
+	const ws = mkdtempSync(join(tmpdir(), "tower-acp-resume-"));
+	const sessionDir = join(ws, "sessions");
+	const resumeFile = join(ws, "saved-session");
+	writeFileSync(resumeFile, saved);
+	try {
+		const child = spawn(process.execPath, [ACP_SCRIPT, "--session-dir", sessionDir, "--session", resumeFile], {
+			cwd: ws,
+			env: {
+				...process.env,
+				TOWER_WORKSPACE: ws,
+				TOWER_ENGINE: "claude-code",
+				TOWER_ACP_AGENT: `python3 ${shellQuote(FAKE_ACP)}`,
+				FAKE_ACP_MODE: "blocked",
+				FAKE_ACP_LOAD: load,
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		const reported = new Promise<string>((resolveDone, rejectDone) => {
+			const timer = setTimeout(() => rejectDone(new Error(`bridge timed out (load=${load})`)), 15_000);
+			createInterface({ input: child.stdout }).on("line", (line) => {
+				if (!line.trim()) return;
+				const rec = JSON.parse(line) as { type?: string; command?: string; data?: { sessionFile?: string } };
+				if (rec.type === "agent_settled") child.stdin.write(`${JSON.stringify({ id: "2", type: "get_state" })}\n`);
+				if (rec.type === "response" && rec.command === "get_state") {
+					clearTimeout(timer);
+					resolveDone(String(rec.data?.sessionFile ?? ""));
+				}
+			});
+			child.on("exit", (code) => {
+				clearTimeout(timer);
+				rejectDone(new Error(`bridge exited early (${code}, load=${load})`));
+			});
+		});
+		child.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message: "continue" })}\n`);
+		const file = await reported;
+		child.stdin.end();
+		await new Promise<void>((res) => child.on("close", () => res()));
+		return { reported: file, after: readFileSync(resumeFile, "utf8"), dir: sessionDir };
+	} finally {
+		rmSync(ws, { recursive: true, force: true });
+	}
+}
+
+const PI_TRANSCRIPT = [
+	JSON.stringify({ type: "session", id: "pi-1" }),
+	JSON.stringify({ type: "message", role: "user", text: "# Goal: x" }),
+	JSON.stringify({ type: "message", role: "assistant", usage: { cost: 0.42 } }),
+	"",
+].join("\n");
+
+test("ACP bridge never writes over a session file that is not its own (Pi's transcript)", async () => {
+	for (const load of ["", "ok"]) {
+		const { reported, after, dir } = await resumeBridgeSession(PI_TRANSCRIPT, load);
+		assert.equal(after, PI_TRANSCRIPT, `the transcript is untouched (load=${load})`);
+		assert.ok(reported.startsWith(`${dir}/acp-claude-code-`) && reported.endsWith(".json"), `a session file of its own: ${reported}`);
+	}
+});
+
+test("ACP bridge never writes over a saved session the agent could not load", async () => {
+	const saved = JSON.stringify({ sessionId: "gone", engine: "claude-code", trustLevel: "full_s2" });
+	for (const load of ["", "fail"]) {
+		const { reported, after, dir } = await resumeBridgeSession(saved, load);
+		assert.equal(after, saved, `the saved session is untouched (load=${load})`);
+		assert.ok(reported.startsWith(`${dir}/acp-claude-code-`), `a new session is a new file: ${reported}`);
+	}
+});
+
+test("ACP bridge resumes a saved session it can load, in the same file", async () => {
+	const saved = JSON.stringify({ sessionId: "fake-session", engine: "claude-code", trustLevel: "full_s2" });
+	const { reported, after } = await resumeBridgeSession(saved, "ok");
+	assert.ok(reported.endsWith("/saved-session"), `the resumed file: ${reported}`);
+	assert.equal(after, saved);
 });

@@ -425,7 +425,14 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         )));
     }
     let branch = branch_name(&rec);
-    let message = seal_message(&rec, &pin, has_machine);
+    // A goal reaches review with a high-severity finding of its latest verification only when you overrode it.
+    let mut overridden: Vec<String> = Vec::new();
+    for h in inner.store(|s| s.sentinel_hits(goal))? {
+        if h.severity >= tower_core::sentinel::HIGH && !overridden.contains(&h.sentinel) {
+            overridden.push(h.sentinel);
+        }
+    }
+    let message = seal_message(&rec, &pin, has_machine, &overridden);
     let git = inner.git.clone();
     let root = PathBuf::from(&rec.project_root);
     // Accepted before (and sent back, e.g. after CI failed): one more
@@ -495,7 +502,9 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     Ok(written)
 }
 
-fn seal_message(rec: &GoalRecord, pin: &str, verified: bool) -> String {
+/// `overridden`: the sentinels whose high-severity findings held the verified snapshot until you overrode them,
+/// named by Tower's own ids (never the agent's words): the passes it records were not evidence on their own.
+fn seal_message(rec: &GoalRecord, pin: &str, verified: bool, overridden: &[String]) -> String {
     let mut m = format!("{}\n\n{}\n", rec.title, rec.contract.intent.trim());
     if let Some(s) = rec.submit_summary.as_deref().filter(|s| !s.trim().is_empty()) {
         let s = crate::pr::quote_claim(s, false);
@@ -509,6 +518,9 @@ fn seal_message(rec: &GoalRecord, pin: &str, verified: bool) -> String {
         m.push_str(&format!("Tower-Verified: {pin}\n"));
     } else {
         m.push_str("Tower-Verified: none (human judgement only)\n");
+    }
+    if !overridden.is_empty() {
+        m.push_str(&format!("Tower-Override: {}\n", overridden.join(", ")));
     }
     m
 }

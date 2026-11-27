@@ -215,7 +215,9 @@ impl Store {
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,
             max_rework: rec.contract.max_rework,
-            verified_pin: rec.verified_pin.filter(|_| verified_for_this),
+            // ... and for the snapshot that is the goal's now: once a run's end pin or your own edit moved it, the
+            // pin verified before is no longer what you would accept (XWP).
+            verified_pin: rec.verified_pin.filter(|p| verified_for_this && rec.pin.as_deref() == Some(p.as_str())),
             branch: rec.branch,
             created_at,
             updated_at,

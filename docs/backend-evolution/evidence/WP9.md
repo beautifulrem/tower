@@ -456,7 +456,7 @@ Under `### Fixed`:
 docs/03 already specifies the resume behaviour (ADR-176, `verify{pin}`), so the resume change needs no ADR. One
 mechanism is new and may deserve one:
 
-**ADR-2xx 一次运行的结束只有一个主人：先到的停止记录结束，后到的等它 — Accepted（后端演进 WP9）**
+**ADR-2xx（已记为 ADR-250）一次运行的结束只有一个主人：先到的停止记录结束，后到的等它 — Accepted（后端演进 WP9）**
 
 - **背景**：Agent 交卷后，Tower 关引擎（至多 5 s）、取结束快照、转入 claimed。这段时间里的暂停会以“暂停”再结束一次
   这次运行：两条 RunEnded、交卷的转移被生命周期拒绝、界面报内部错误、提交不被验证（F-094）。拥有结束的一方原来是最后

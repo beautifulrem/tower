@@ -91,7 +91,7 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 在 macOS 上，每个 Goal 跑在自己的 Seatbelt 配置下，默认一律拒绝：
 
 - **你的机密碰不到**：主目录、其他项目、你的其他终端窗口、`~/.ssh`、`~/.aws`、`~/.config/gh`，以及所有 `*_API_KEY` 变量。工作区里只有你基线分支的历史，没有你的其他分支和标签。
-- **只能写 Goal 自己的工作区**，外加一份写时复制的包缓存，你自己的缓存不会被污染。Agent 不能挪走或替换这些文件夹。
+- **只能写 Goal 自己的工作区**，外加一份写时复制的包缓存，你自己的缓存不会被污染。Agent 不能挪走或替换这些文件夹；Tower 自己的 git 在 Agent 的工作区或验证检出里运行时，也只能写那个仓库。
 - **Agent 改不了自己的指令**：任何深度的 `AGENTS*.md`、`CLAUDE*.md`、`.pi/`、`.agents/` 都是只读的，硬链接也建不了。改名带进来的也会让 Goal 停下并点名。
 - **网络默认关闭**，合同打开才有。每个 Goal 有自己的 10 个回环端口。这些端口只走 TCP；你之后在 Agent 先占的端口上启动的服务，几秒内就会与它隔开。其他 Unix socket 一直关着，包括 `docker.sock` 和 ssh-agent。
 - **收尾干净**：一次运行结束时，内核认定在这个沙箱里的进程全部结束，你自己的进程一个不碰。
@@ -103,7 +103,7 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 | **[Pi](https://github.com/earendil-works/pi)**（默认） | 原生 JSONL RPC | 完整 | 固定 7 个工具：`read` `bash` `edit` `write` `ask_user` `log` `submit` |
 | **Claude Code** | ACP | 完整 | 只有 Tower 在沙箱里提供的 MCP 工具；内置工具、hooks 和其他 MCP 都去掉 |
 | **Codex CLI · Gemini CLI · OpenCode** | ACP | 受限 | 申请 Tower 以外的工具一律拒绝并记录 |
-| **任意 ACP 适配器** | ACP | 实验 | 出现的地方都标明是实验性的 |
+| **其他引擎** | — | — | 不运行。Goal 以“启动引擎失败”暂停；Tower 从不换用别的引擎的适配器。 |
 
 每条 `bash` 命令都先经过真正的 POSIX shell 解析器。无法撤回的命令会停下来等你。Agent 真的卡住时，可以用 `submit(outcome: "blocked")` 直说，不必假装通过。
 
@@ -189,7 +189,7 @@ pi            # 然后 /login
 
 ## 🔐 安全
 
-[`SECURITY.md`](SECURITY.md) 里有威胁模型和 **245 个安全测试**，CI 每次推送都会用真实的 `sandbox-exec` 和真实的 git 跑一遍；已知的局限也写在里面。发现漏洞请按其中的说明私下报告。
+[`SECURITY.md`](SECURITY.md) 里有威胁模型和 **340 个安全测试**，CI 每次推送都会用真实的 `sandbox-exec` 和真实的 git 跑一遍；已知的局限也写在里面。发现漏洞请按其中的说明私下报告。
 
 **它在哪里止步，我们直说：**
 
@@ -235,7 +235,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 
 | 变量 | 作用 |
 |---|---|
-| `TOWER_HOME` | 数据目录。默认 `~/.tower`，设成空值也是默认；相对路径会被拒绝。 |
+| `TOWER_HOME` | 数据目录。默认 `~/.tower`，设成空值也是默认；相对路径会被拒绝。同一数据目录同一时间只能运行一个 Tower，第二个要用另一个目录。数据库升级迁移前 Tower 会先复制一份到 `db-backups/`（保留最新三份），损坏的数据库不会被打开。 |
 | `TOWER_OPEN` | 启动时打开的视图：`goal/G-0001`、`review/G-0001`、`inbox`…… |
 | `TOWER_LANG` | 设置里选定语言之前，监督进程用的语言：`zh…` 为中文，其他为英文。 |
 | `TOWER_FLAKY_RERUN` | `1`/`true`/`on`/`yes` 或 `0`/`false`/`off`/`no` 覆盖设置里“失败的测试重跑一次”的选项。 |
@@ -256,7 +256,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | 界面设计的完整说明 |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | 已经做了什么、接下来做什么 |
 
-完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 244 条决策记录。上手不需要先读它。
+完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 251 条决策记录。上手不需要先读它。
 
 ## 🤝 参与贡献
 

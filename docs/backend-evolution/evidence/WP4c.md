@@ -472,7 +472,7 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
 
 ### ADR (optional; the redaction contract changes where a token starts)
 
-**ADR-24x: a credential prefix starts a token only outside a word, and the token ends at `/`**
+**ADR-24x (recorded as ADR-251): a credential prefix starts a token only outside a word, and the token ends at `/`**
 
 - **背景:** WP4 round 2b (8d0796d) let a known prefix start a token after any non-alphanumeric character, so that
   `GH_PAT=ghp_…` is masked. That also masked `test_npm_install_…` and `/Users/me/sk-learn/…`. Masked output feeds

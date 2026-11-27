@@ -719,20 +719,33 @@ mod tests {
     use super::*;
 
     /// F-021: a criterion's pipe fails when any of its commands does, in
-    /// the shell the verifier uses; a shell without pipefail (dash) still
-    /// runs the command, as before.
+    /// the shell the verifier uses; a shell without pipefail (dash before
+    /// 0.5.13) still runs the command, as before. Whether a shell has
+    /// pipefail is asked of the shell itself: Debian's /bin/sh is dash,
+    /// and newer dash has it.
     #[test]
     fn criteria_are_decided_by_every_command_of_a_pipe() {
         let run = |shell: &str, raw: &str| {
             let line = criterion_command_for(raw, None);
             std::process::Command::new(shell).arg("-c").arg(&line).output().map(|o| o.status.code()).unwrap()
         };
-        assert_eq!(run("/bin/sh", "false | tail -1"), Some(1));
-        assert_eq!(run("/bin/sh", "echo ok | tail -1"), Some(0));
-        assert_eq!(run("/bin/sh", "exit 3"), Some(3), "the command's own status is kept");
-        if Path::new("/bin/dash").exists() {
-            assert_eq!(run("/bin/dash", "false | tail -1"), Some(0), "no pipefail there: the last command decides");
-            assert_eq!(run("/bin/dash", "exit 3"), Some(3), "a refused option does not end the script");
+        let has_pipefail = |shell: &str| {
+            std::process::Command::new(shell).args(["-c", "set -o pipefail"]).output().unwrap().status.success()
+        };
+        #[cfg(target_os = "macos")]
+        assert!(has_pipefail("/bin/sh"), "the verifier's shell on macOS has pipefail");
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let failed = if has_pipefail(shell) { Some(1) } else { Some(0) };
+            assert_eq!(run(shell, "false | tail -1"), failed, "{shell}: without pipefail the last command decides");
+            assert_eq!(run(shell, "echo ok | tail -1"), Some(0), "{shell}");
+            assert_eq!(
+                run(shell, "exit 3"),
+                Some(3),
+                "{shell}: the command's own status is kept, a refused option does not end the script"
+            );
         }
         assert_eq!(command_for("false | tail -1", None), "false | tail -1", "setup and the rest run as written");
         assert_eq!(run_line("false | tail -1", None, true), criterion_command_for("false | tail -1", None));

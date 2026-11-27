@@ -129,9 +129,12 @@ impl Git {
     /// history, and nothing else of that repository: not your other
     /// branches (one may hold the answer), tags or unreachable objects.
     fn init_from(&self, project_root: &Path, rev: &str, dir: &Path, initial_branch: &str) -> Result<()> {
+        // In your repository's object format: `init` alone makes a SHA-1 one.
+        let format =
+            format!("--object-format={}", self.run_trim(project_root, &["rev-parse", "--show-object-format"])?);
         std::fs::create_dir_all(dir)?;
         let branch = format!("--initial-branch={initial_branch}");
-        Self::exec(self.isolated(dir), &["init", "--quiet", &branch, "."], |_| {})?;
+        Self::exec(self.isolated(dir), &["init", "--quiet", &format, &branch, "."], |_| {})?;
         // By id, which only protocol v2 serves for a commit that is no
         // longer a branch tip (your base branch moved on); a shallow clone of
         // yours keeps its boundary, as cloning it did.

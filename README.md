@@ -91,7 +91,7 @@ Agents don't interrupt you with chat. Whatever needs a decision becomes one card
 On macOS each goal runs under its own Seatbelt profile, which denies by default:
 
 - **Your secrets stay out of reach.** That covers your home folder, other projects, your other terminal windows, `~/.ssh`, `~/.aws`, `~/.config/gh` and every `*_API_KEY` variable. The workspace holds only your base branch's history, not your other branches or tags.
-- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned. The agent can't move or replace those folders.
+- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned. The agent can't move or replace those folders, and Tower's own git, when it works in the agent's workspace or a verification checkout, writes only inside that repository.
 - **The agent can't rewrite its own instructions.** `AGENTS*.md`, `CLAUDE*.md`, `.pi/` and `.agents/` are read-only at any depth, and so are hard links. A directory renamed in that brings one along stops the goal, naming the file.
 - **Network is off** unless the contract turns it on. Each goal gets its own 10 loopback ports. Those ports are TCP only, and a service you start later on a port the agent took first is cut off from it within seconds. Other Unix sockets stay closed, including `docker.sock` and ssh-agent.
 - **Clean teardown.** When a run ends, every process the kernel places in that sandbox is stopped, and none of yours.
@@ -103,7 +103,7 @@ On macOS each goal runs under its own Seatbelt profile, which denies by default:
 | **[Pi](https://github.com/earendil-works/pi)** (default) | Native JSONL RPC | Full | 7 fixed tools: `read` `bash` `edit` `write` `ask_user` `log` `submit` |
 | **Claude Code** | ACP | Full | Only Tower's sandboxed MCP tools. Built-in tools, hooks and other MCPs are removed. |
 | **Codex CLI · Gemini CLI · OpenCode** | ACP | Restricted | A request for any tool outside Tower's is refused and logged |
-| **Any ACP adapter** | ACP | Experimental | Labeled as experimental everywhere |
+| **Any other engine** | — | — | Not run. The goal pauses with "Could not start the engine"; Tower never falls back to another engine's adapter. |
 
 Every `bash` command goes through a real POSIX shell parser first. Commands that can't be undone stop and wait for you. An agent that is truly stuck can say so with `submit(outcome: "blocked")`, without having to fake a pass.
 
@@ -198,7 +198,7 @@ pi            # then /login
 
 ## 🔐 Security
 
-[`SECURITY.md`](SECURITY.md) holds the threat model and **245 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
+[`SECURITY.md`](SECURITY.md) holds the threat model and **340 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
 
 **Being honest about where it stops:**
 
@@ -244,7 +244,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 
 | Variable | Effect |
 |---|---|
-| `TOWER_HOME` | The data folder. The default is `~/.tower`, and an empty value also means the default. A relative path is refused. |
+| `TOWER_HOME` | The data folder. The default is `~/.tower`, and an empty value also means the default. A relative path is refused. Only one Tower can use a data folder at a time, so a second one needs another folder. Before an update migrates the database, Tower keeps a copy in `db-backups/` (the last three), and it refuses to open a damaged database. |
 | `TOWER_OPEN` | A view to open at launch: `goal/G-0001`, `review/G-0001`, `inbox`, … |
 | `TOWER_LANG` | The supervisor's language until Settings picks one: `zh…` for Chinese, anything else for English. |
 | `TOWER_FLAKY_RERUN` | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no` overrides the Settings choice to re-run a failing test once. |
@@ -265,7 +265,7 @@ Tower sets every other `TOWER_*` name itself. If your models come from a Pi exte
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | The interface design in long form |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | What shipped and what's next |
 
-The full design specification lives in [`docs/`](docs/), written in Chinese, with 244 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
+The full design specification lives in [`docs/`](docs/), written in Chinese, with 251 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
 
 ## 🤝 Contributing
 

@@ -157,7 +157,7 @@ async fn a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing()
     let checkout_kept = checkout.is_dir();
     h.sup.shutdown().await;
 
-    let err = second.err().expect("the second Tower must not start on a data folder in use");
+    let err = second.expect_err("the second Tower must not start on a data folder in use");
     assert!(err.to_string().contains("Another Tower"), "{err}");
     assert_eq!((after.state, after.run_no), (LifecycleState::Running, g.run_no), "the first Tower's run goes on");
     assert!(!interrupted, "the run was not recovered as interrupted");

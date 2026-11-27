@@ -20,12 +20,13 @@ impl Bench<'_> {
     /// with none of them is a pass without tests when a file holding them
     /// started (its first statement ran: program code may have ended the
     /// process while the file imported it) or loaded (its tests were
-    /// registered and never ran). The same holds for one node:test file whose
-    /// canaries were registered while its process, of its own under Node's
-    /// runner, still ended with status 0 (F-091): it ended before or inside
-    /// its tests, whatever another file's canaries showed. Text in
-    /// the change is no such evidence:
-    /// a command may load no planted file at all. A command that runs only
+    /// registered and never ran). The same holds for one node:test file, a
+    /// process of its own under Node's runner, whose canaries were registered
+    /// and none of them nor any changed assertion of it ran, or whose process
+    /// still ended with status 0, or that ended inside Tower's own planted
+    /// tail (F-091): it ended before or inside its tests, whatever another
+    /// file's canaries showed. Text in the change is no such evidence: a
+    /// command may load no planted file at all. A command that runs only
     /// some tests by name is left out: Tower's tests are not among those it
     /// picks.
     pub(super) async fn canary_step(

@@ -188,15 +188,14 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         verify::spawn_asked(inner.clone(), goal.into());
         return Ok(());
     }
+    // What you changed meanwhile is recorded as yours first.
+    let edits = human_edits(inner, goal).await.unwrap_or_default();
     // Paused after the agent handed its work in and before a verification judged it (while the hand-in finished, or
-    // during its verification): the submission stands and is verified, as it is now (docs/03 §3.2.1, F-094). What you
-    // changed meanwhile is recorded as yours first.
+    // during its verification): the submission stands and is verified, as it is now (docs/03 §3.2.1, F-094).
     if kept_submission(inner, goal)? {
-        human_edits(inner, goal).await.unwrap_or_default();
         verify::spawn_asked(inner.clone(), goal.into());
         return Ok(());
     }
-    let edits = human_edits(inner, goal).await.unwrap_or_default();
     let notes = human_notes_since_last_run(inner, goal);
     // The prompt is for the agent, so the reason is in English. A goal whose
     // agent never ran (its first start failed) starts as a first run: the
@@ -221,13 +220,20 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     start_claimed(inner, goal, purpose, message, starting).await
 }
 
-/// Whether the goal's last run ended handing its work in, and no verification has finished since.
+/// Whether the goal's last run ended handing its work in, and since then no verification has finished, you wrote
+/// nothing to the agent and changed none of its files. A note or an edit is for the agent to hear: the resume then
+/// starts it with them, as for any pause, since a verification's automatic rework would carry neither.
 fn kept_submission(inner: &Inner, goal: &str) -> Result<bool> {
     let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(false) };
     if !matches!(&ended.event, EventKind::RunEnded { outcome, .. } if outcome == "submitted") {
         return Ok(false);
     }
-    Ok(inner.store(|s| s.last_event(goal, "verify_finished"))?.is_none_or(|v| v.seq < ended.seq))
+    for kind in ["verify_finished", "steered", "human_edited"] {
+        if inner.store(|s| s.last_event(goal, kind))?.is_some_and(|e| e.seq > ended.seq) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Snapshots the workspace; returns the new pin when it changed.

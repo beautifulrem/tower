@@ -102,6 +102,27 @@ impl Paths {
     pub fn demo_projects(&self) -> PathBuf {
         self.root.join("demo")
     }
+
+    /// The file whose lock says which Tower is using this data folder.
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join("tower.lock")
+    }
+
+    /// Takes the data folder for this process (F-036): an exclusive advisory
+    /// lock (`flock`) on [`Self::lock_file`], held while the returned file is
+    /// open. The operating system lets go of it when the process ends, a
+    /// crash or a forced quit too, so nothing is left to clean up; the file
+    /// is closed on exec, so nothing Tower starts inherits it. `None`:
+    /// another process holds it.
+    pub fn lock(&self) -> std::io::Result<Option<std::fs::File>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(self.lock_file())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
 }
 
 /// The data folder for a `TOWER_HOME` value and a home directory. An empty

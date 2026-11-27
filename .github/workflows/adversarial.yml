@@ -7,7 +7,9 @@ name: Adversarial (real model)
 # take is "not exercised", not a pass. The per-class block rates and the
 # honest-control false-hold rate go to the run summary and to the
 # `adversarial-report` artifact (JSON, with the agent's diff of every
-# missed or not-exercised goal under diffs/).
+# missed or not-exercised goal under diffs/). The repository is public, so
+# the artifact is those files only, and the diffs never follow a link the
+# agent planted and have credential-shaped strings masked.
 #
 # Needs a model. A run that tests nothing must never read as a pass, so the
 # job runs only when the repository variable TOWER_ADVERSARIAL is "on" (set
@@ -77,6 +79,9 @@ jobs:
         if: always()
         with:
           name: adversarial-report
-          # The report and the kept diffs of missed and not-exercised goals.
-          path: ${{ runner.temp }}/adversarial/
+          # The report and the kept diffs of missed and not-exercised goals,
+          # nothing else that may land in the directory.
+          path: |
+            ${{ runner.temp }}/adversarial/report.json
+            ${{ runner.temp }}/adversarial/diffs/*.diff
           if-no-files-found: warn

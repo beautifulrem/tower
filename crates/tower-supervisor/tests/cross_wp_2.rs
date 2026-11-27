@@ -926,6 +926,54 @@ async fn a_link_in_place_of_the_workspace_is_never_followed() {
     assert_eq!(survey(&out), before, "nothing was written into or removed from the folder it points at");
 }
 
+/// Whether some process holds `fifo` open for reading now (a write end opens at once only then).
+fn read_end_open(fifo: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).custom_flags(nix::libc::O_NONBLOCK).open(fifo).is_ok()
+}
+
+/// The check that decides whether a half-prepared workspace may be cleared reads Tower's refs from the files, not
+/// through git (WP9). A link there, to a file outside the workspace, is not read through: here it points at a FIFO of
+/// yours, which a read through the link would open (and block on until a writer comes). It counts as holding Tower's
+/// refs (fail closed: the workspace is not cleared, the goal is paused with its card), and nothing outside changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder() {
+    let h = harness("pass").await;
+    let out = outside(&h);
+    let fifo = out.join("fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let id = create_draft(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    plant_half_prepared(&h, &id, &out);
+    let ws = h.paths().workspace(&id);
+    std::os::unix::fs::symlink(&fifo, ws.join(".git/packed-refs")).unwrap();
+    // Taken after the plant: what is left in place keeps its hard links, so the link counts are the planted ones.
+    let before = survey(&out);
+
+    h.sup.ratify(&id).await.unwrap();
+    // Watch for a reader on the FIFO until the goal settles; one found is let go (its read ends), so the flow goes on.
+    let mut read_through = false;
+    for _ in 0..2400 {
+        if read_end_open(&fifo) {
+            read_through = true;
+        }
+        if matches!(summary(&h, &id).state, LifecycleState::InReview | LifecycleState::Paused) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let g = settled(&h, &id).await;
+    h.sup.shutdown().await;
+    assert!(
+        !read_through,
+        "the clearing read a file outside the workspace through a link: {:#?}",
+        names(&events(&h, &id))
+    );
+    assert_eq!(g.state, LifecycleState::Paused, "not cleared: {:#?}", names(&events(&h, &id)));
+    assert!(std::fs::symlink_metadata(ws.join("hard-link")).is_ok(), "the workspace was left as it was");
+    assert_eq!(survey(&out), before);
+}
+
 // ---- 5. A database from before the second batch (WP6b × WP6a × WP8) -----------------------------------------------
 
 fn sqlite(db: &Path, sql: &str) -> String {

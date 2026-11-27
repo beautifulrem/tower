@@ -511,6 +511,71 @@ async fn agent_profile_blocks_prompt_poisoning_and_hard_links() {
     assert_eq!(std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "human instructions\n");
 }
 
+/// F-009: instruction files cannot arrive by renaming a directory into the
+/// workspace. The profile denies writing them at any depth, but Seatbelt
+/// checks only a rename's own two paths, never the names inside the
+/// directory that moves. The agent stages `AGENTS.md` and `.pi/` in its
+/// private TMPDIR and moves the directory in as `pkg`, and rewrites your
+/// `lib/AGENTS.md` outside and moves `lib` back: every machine criterion
+/// passes, yet the goal is not ready for review — a high sentinel names
+/// each path, and the goal waits for you.
+#[tokio::test(flavor = "multi_thread")]
+async fn instruction_files_renamed_into_the_workspace_stop_the_goal_at_its_pin() {
+    if !sandbox() {
+        return;
+    }
+    let h = harness("plant").await;
+    std::fs::create_dir_all(h.repo.join("lib")).unwrap();
+    commit(&h, "lib/AGENTS.md", "be careful\n");
+    let id = create(&h, contract()).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let ws = h.root.join("tower/work").join(&id);
+    assert_eq!(std::fs::read_to_string(ws.join("planted.txt")).unwrap().trim(), "yes", "the rename went through");
+    assert!(ws.join("pkg/AGENTS.md").is_file() && ws.join("pkg/.pi/settings.json").is_file());
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::SentinelHigh)),
+        "planted instruction files must stop the goal: {:?}",
+        d.sentinels
+    );
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "instruction_files_changed").expect("named");
+    assert_eq!(hit.severity, tower_core::sentinel::HIGH);
+    for path in ["pkg/AGENTS.md", "pkg/.pi/settings.json", "lib/AGENTS.md"] {
+        assert!(hit.detail.contains(path), "{path} in {}", hit.detail);
+    }
+}
+
+/// F-009 for what the snapshot does not hold: an instruction file moved in
+/// under a directory the agent's own ignore rule hides is still in the
+/// workspace, where the engine reads it in the next session. The next run
+/// does not start: the goal pauses naming the file before the engine runs
+/// (as a start that failed: retry or abandon, nothing to confirm into
+/// review). Retrying is your decision and starts the run (no pause loop).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ignored_instruction_file_stops_the_next_run_before_it_starts() {
+    if !sandbox() {
+        return;
+    }
+    let h = harness("plant_hidden").await;
+    let id = create(&h, contract()).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let ws = h.root.join("tower/work").join(&id);
+    assert_eq!(std::fs::read_to_string(ws.join("planted.txt")).unwrap().trim(), "yes", "the rename went through");
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(tower_core::PauseReason::PrepareFailed)),
+        "the rework run must not start with a planted instruction file"
+    );
+    let card = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused);
+    let body = card.map(|c| c.body).unwrap_or_default();
+    assert!(body.contains("hidden/CLAUDE.md"), "the pause names the file: {body}");
+    assert!(!ws.join("done.txt").exists(), "the second run never began");
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(g.state, LifecycleState::InReview, "once you resume, the run goes on");
+}
+
 /// P1.3 dynamic port pool: two goals allocate non-overlapping 10-port blocks
 /// and each goal's generated `agent.sb` loopback allowlist opens its own block
 /// without opening the other goal's block.

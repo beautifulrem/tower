@@ -272,6 +272,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         })
         .collect();
     let mut hits = tower_core::sentinel::scan_with(&files, &rec.contract.scope, &commands, lang);
+    hits.extend(crate::instructions::at_pin(&files, lang));
     // Special cases for the values the base's tests use (read from your
     // repository at the base, so the agent's edits to tests do not count).
     let git = inner.git.clone();

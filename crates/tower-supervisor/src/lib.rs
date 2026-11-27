@@ -21,6 +21,7 @@ mod environment;
 pub mod fs_helper;
 mod goal_contract;
 mod inner;
+mod instructions;
 mod jail;
 mod learning;
 pub mod look;

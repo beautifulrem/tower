@@ -301,9 +301,24 @@ impl Git {
 
     /// Copies git-ignored files of the user's repository that match
     /// `patterns` (e.g. `.env`, `config/*.local.json`) into `dest`, keeping
-    /// their relative paths. Tracked files never qualify: they arrive with
-    /// the clone. Returns the copied paths.
+    /// their relative paths, and lists them in `dest`'s `.git/info/exclude`
+    /// so no snapshot takes them in. Tracked files never qualify: they
+    /// arrive with the clone. Returns the copied paths.
     pub fn copy_local_files(&self, project_root: &Path, dest: &Path, patterns: &[String]) -> Result<Vec<String>> {
+        let copied = self.copy_ignored(project_root, dest, patterns)?;
+        keep_out_of_snapshots(dest, &copied)?;
+        Ok(copied)
+    }
+
+    /// Copies held-out tests as [`Git::copy_local_files`] copies local
+    /// files, but names them nowhere else in `dest` (no `.git/info/exclude`
+    /// line): code under test there can read all of it, and the agent must
+    /// not learn their names. Snapshots are never taken where they go.
+    pub fn copy_held_out_files(&self, project_root: &Path, dest: &Path, patterns: &[String]) -> Result<Vec<String>> {
+        self.copy_ignored(project_root, dest, patterns)
+    }
+
+    fn copy_ignored(&self, project_root: &Path, dest: &Path, patterns: &[String]) -> Result<Vec<String>> {
         const MAX_BYTES: u64 = 5 * 1024 * 1024;
         if patterns.iter().all(|p| p.trim().is_empty()) {
             return Ok(Vec::new());
@@ -329,7 +344,6 @@ impl Git {
             copied.push(rel.to_string());
         }
         copied.sort();
-        keep_out_of_snapshots(dest, &copied)?;
         Ok(copied)
     }
 

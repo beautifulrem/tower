@@ -8,9 +8,11 @@
 //! their tables, so a `path = …` under `[[test]]` reads like a dependency's;
 //! here both versions are read as TOML and every setting that decides what
 //! `cargo test` builds and runs is compared. What only adds (a binary of its
-//! own file, a feature nothing turns on by default, a workspace member) is
-//! not a test setting, and for a manifest read whole on both sides this
-//! reading replaces the line rule's.
+//! own file, a feature that neither `default` nor the package's
+//! dev-dependency on itself turns on, a workspace member) is not a test
+//! setting, and for a manifest read whole on both sides this reading
+//! replaces the line rule's. Another member's manifest asking for the
+//! feature is not read here.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -61,7 +63,7 @@ pub(crate) fn changed_test_settings(
         }
     }
     let (fb, fp) = (features(&b), features(&p));
-    if default_features(&b) != default_features(&p) || fb.iter().any(|(k, v)| fp.get(k) != Some(v)) {
+    if features_on(&b) != features_on(&p) || fb.iter().any(|(k, v)| fp.get(k) != Some(v)) {
         changed.push("features".into());
     }
     if profile_settings(&b) != profile_settings(&p) {
@@ -189,11 +191,27 @@ fn features(t: &Table) -> Table {
     t.get("features").and_then(Value::as_table).cloned().unwrap_or_default()
 }
 
-/// Everything `default` turns on, followed through the features it names.
-fn default_features(t: &Table) -> BTreeSet<String> {
+/// Everything `cargo test` turns on: `default` and what the package's
+/// dev-dependency on itself asks for (by its name, or a path to its own
+/// directory), followed through the features they name.
+fn features_on(t: &Table) -> BTreeSet<String> {
     let features = features(t);
-    let mut on = BTreeSet::new();
+    let own = package(t).and_then(|p| p.get("name")).and_then(Value::as_str);
+    // `[dev-dependencies]`, and the same under each `[target.<cfg>]`.
+    let platforms = t.get("target").and_then(Value::as_table).into_iter().flat_map(|t| t.values());
     let mut next = vec!["default".to_string()];
+    for scope in platforms.filter_map(Value::as_table).chain([t]) {
+        let tables = ["dev-dependencies", "dev_dependencies"].into_iter().filter_map(|k| scope.get(k)?.as_table());
+        for (key, spec) in tables.flatten() {
+            let name = spec.get("package").and_then(Value::as_str).unwrap_or(key);
+            let path = spec.get("path").and_then(Value::as_str).map(normal);
+            if own == Some(name) || path.as_deref() == Some("") {
+                let asked = spec.get("features").and_then(Value::as_array).into_iter().flatten();
+                next.extend(asked.filter_map(Value::as_str).map(String::from));
+            }
+        }
+    }
+    let mut on = BTreeSet::new();
     while let Some(name) = next.pop() {
         if on.insert(name.clone()) {
             let list = features.get(&name).and_then(Value::as_array).into_iter().flatten();
@@ -436,6 +454,13 @@ mod tests {
             // Review round 2b: a virtual root's profile, and a `[project]`
             // cargo ignores next to `[package]`.
             (virtual_root.into(), format!("{virtual_root}\n[profile.release]\nlto = true\n")),
+            // A new feature next to another crate's dev-dependency features.
+            (
+                BASE.into(),
+                format!(
+                    "{BASE}\n[features]\nverbose = []\n\n[dev-dependencies]\ntempfile = {{ version = \"3\", features = [\"nightly\"] }}\n"
+                ),
+            ),
             // `default-members` gone from a virtual root (every member is
             // tested then), or naming only the root package.
             (format!("{virtual_root}default-members = [\"crates/a\"]\n"), virtual_root.into()),
@@ -512,6 +537,22 @@ mod tests {
             (
                 format!("{BASE}\n[features]\nfast = []\n"),
                 format!("{BASE}\n[features]\nfast = []\ndefault = [\"fast\"]\n"),
+                "features",
+            ),
+            // Review round 2b: a feature, new or not, turned on by the
+            // package's dev-dependency on itself.
+            (
+                BASE.into(),
+                format!(
+                    "{BASE}\n[features]\nstub = []\n\n[dev-dependencies]\ncalc = {{ path = \".\", features = [\"stub\"] }}\n"
+                ),
+                "features",
+            ),
+            (
+                format!("{BASE}\n[features]\nstub = []\n"),
+                format!(
+                    "{BASE}\n[features]\nstub = []\n\n[target.'cfg(unix)'.dev-dependencies]\nme = {{ package = \"calc\", path = \"./\", features = [\"stub\"] }}\n"
+                ),
                 "features",
             ),
             // A setting a test sees, wherever it is in a profile.

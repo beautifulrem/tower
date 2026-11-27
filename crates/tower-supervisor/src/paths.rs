@@ -11,7 +11,10 @@
 //!   extensions/tower-goal/   the bundled Pi extension
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -108,19 +111,77 @@ impl Paths {
         self.root.join("tower.lock")
     }
 
-    /// Takes the data folder for this process (F-036): an exclusive advisory
-    /// lock (`flock`) on [`Self::lock_file`], held while the returned file is
-    /// open. The operating system lets go of it when the process ends, a
-    /// crash or a forced quit too, so nothing is left to clean up; the file
-    /// is closed on exec, so nothing Tower starts inherits it. `None`:
-    /// another process holds it.
-    pub fn lock(&self) -> std::io::Result<Option<std::fs::File>> {
+    /// Takes the data folder (F-036): an exclusive advisory lock (`flock`) on [`Self::lock_file`], held until this
+    /// process ends. The operating system lets go of it then, a crash or a forced quit too, so nothing is left to
+    /// clean up; the file is closed on exec, so nothing Tower starts inherits it. A Tower that has quit
+    /// ([`DataLock::quit`]) keeps it from other processes, since what it is winding down may still write, and hands
+    /// it over to the next Tower started in this process. `None`: another Tower, here or in another process, holds
+    /// it.
+    pub fn lock(&self) -> std::io::Result<Option<DataLock>> {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut held = held();
+        let id = NEXT_HOLDER.fetch_add(1, Ordering::Relaxed);
+        if let Some(h) = held.get_mut(&self.root) {
+            if h.in_use {
+                return Ok(None);
+            }
+            (h.holder, h.in_use) = (id, true);
+            return Ok(Some(DataLock { root: self.root.clone(), id }));
+        }
         let file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(self.lock_file())?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => {
+                held.insert(self.root.clone(), Held { _file: file, holder: id, in_use: true });
+                Ok(Some(DataLock { root: self.root.clone(), id }))
+            }
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+/// The data folders this process holds. The operating system's lock belongs to the open file, so the folder is held
+/// by keeping that file open here, not by the Tower that took it: a Tower that has quit while its process lives on
+/// does not free it for another process.
+static HELD: Mutex<BTreeMap<PathBuf, Held>> = Mutex::new(BTreeMap::new());
+static NEXT_HOLDER: AtomicU64 = AtomicU64::new(1);
+
+struct Held {
+    _file: std::fs::File,
+    /// The [`DataLock`] that has it now.
+    holder: u64,
+    /// That Tower has not quit.
+    in_use: bool,
+}
+
+fn held() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A Tower's hold on its data folder ([`Paths::lock`]).
+#[derive(Debug)]
+pub struct DataLock {
+    root: PathBuf,
+    id: u64,
+}
+
+impl DataLock {
+    /// The Tower holding it has quit: the folder stays taken for other processes until this one ends, and a Tower
+    /// started next in this process takes it over.
+    pub fn quit(&self) {
+        if let Some(h) = held().get_mut(&self.root).filter(|h| h.holder == self.id) {
+            h.in_use = false;
+        }
+    }
+}
+
+impl Drop for DataLock {
+    /// The Tower is gone from this process (it never is in the app, which keeps it until the process ends): the
+    /// folder is free unless another Tower here took it over.
+    fn drop(&mut self) {
+        let mut held = held();
+        if held.get(&self.root).is_some_and(|h| h.holder == self.id) {
+            held.remove(&self.root);
         }
     }
 }

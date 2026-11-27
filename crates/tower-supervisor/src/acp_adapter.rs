@@ -292,11 +292,6 @@ pub fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
     if id.eq_ignore_ascii_case("claude-code") {
         return Some(inner.claude_acp_command());
     }
-    // Optional explicit per-engine env override (e.g. `TOWER_ACP_COMMAND_CODEX`).
-    let env_key = format!("TOWER_ACP_COMMAND_{}", id.to_ascii_uppercase().replace('-', "_"));
-    if let Some(cmd) = inner.env.get(&env_key).map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(cmd.to_string());
-    }
     let prof = profile(id)?;
     for bin in prof.binary_candidates {
         if let Some(found) = inner.env.which(bin) {

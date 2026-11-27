@@ -332,6 +332,8 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             detail,
         });
     }
+    // What the run raised itself (a tool the trust gate refused) holds what it made, at every verification of it.
+    hits.extend(inner.store(|s| s.run_time_hits(goal))?);
     for h in &hits {
         append_hit(inner, goal, h)?;
     }

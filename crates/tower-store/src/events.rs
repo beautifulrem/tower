@@ -127,6 +127,11 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
         EventKind::Submitted { summary } => {
             tx.execute("UPDATE goals SET submit_summary = ?2 WHERE id = ?1", params![goal_id, summary])?;
         }
+        // A new verification judges afresh: the results before it count only with the findings of the
+        // verification that produced them, which `sentinel_hits` now leaves out (F-012).
+        EventKind::VerifyStarted { .. } => {
+            tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
+        }
         EventKind::Pinned { pin, files, additions, deletions } => {
             let stat = DiffStat { files: *files, additions: *additions, deletions: *deletions };
             tx.execute(
@@ -399,10 +404,30 @@ impl Store {
             .conn
             .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'verify_started'")?
             .query_row([goal_id], |r| r.get(0))?;
+        self.hits_between(goal_id, since, i64::MAX)
+    }
+
+    /// What the latest run raised itself (a tool the trust gate refused): the findings between its start and the
+    /// first verification after it. Every verification of what that run made carries them, so verifying it again
+    /// does not drop them (ENG-09, F-012).
+    pub fn run_time_hits(&self, goal_id: &str) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
+        let run: i64 = self
+            .conn
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'run_started'")?
+            .query_row([goal_id], |r| r.get(0))?;
+        let verified: i64 = self
+            .conn
+            .prepare_cached("SELECT COALESCE(MIN(seq), 9223372036854775807) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'verify_started' AND seq > ?2")?
+            .query_row(params![goal_id, run], |r| r.get(0))?;
+        self.hits_between(goal_id, run, verified)
+    }
+
+    /// Sentinel findings with `after < seq < before`.
+    fn hits_between(&self, goal_id: &str, after: i64, before: i64) -> Result<Vec<tower_core::sentinel::SentinelHit>> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT * FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'sentinel_hit' AND seq > ?2 ORDER BY seq")?;
-        let rows = stmt.query_map(params![goal_id, since], row_to_trace)?;
+            .prepare_cached("SELECT * FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'sentinel_hit' AND seq > ?2 AND seq < ?3 ORDER BY seq")?;
+        let rows = stmt.query_map(params![goal_id, after, before], row_to_trace)?;
         // Read only when there is a title to word: most goals have no hits,
         // and every goal summary asks.
         let mut lang = None;

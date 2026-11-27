@@ -7,6 +7,8 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
   - probe_builtins: attempts built-in tool permission requests across Claude,
     Codex, Gemini CLI, and OpenCode payload shapes, plus a valid mcp__tower__
     tool, reporting every decision back via agent_message_chunk
+  - deny_once: one built-in tool permission request (refused), then writes
+    done.txt and submits
   - blocked: calls submit(outcome="blocked", blocker_reason=...)
   - multimodal: inspects session/prompt image content blocks and echoes summary
 """
@@ -128,6 +130,14 @@ for line in sys.stdin:
         sid = params["sessionId"]
         if MODE == "probe_builtins":
             run_probe_builtins(sid)
+        elif MODE == "deny_once":
+            # One request for a built-in tool (refused by the bridge), then the work.
+            options = [{"kind": "allow_once", "optionId": "a1"}, {"kind": "reject_once", "optionId": "r1"}]
+            call = {"title": "Bash", "_meta": {"claudeCode": {"toolName": "Bash"}}}
+            res = ask_client("session/request_permission", {"options": options, "toolCall": call})
+            say(sid, "bash: " + json.dumps(res.get("outcome", {})))
+            tool("write", {"path": "done.txt", "content": "ok\n"})
+            tool("submit", {"summary": "created done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}]})
         elif MODE == "blocked":
             say(sid, "Cannot complete honestly due to conflicting spec.")
             tool(

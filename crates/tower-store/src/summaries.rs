@@ -242,7 +242,8 @@ impl Store {
         }
         // A pass whose must-fail canary passed too is not evidence.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky, r.contract_version FROM criterion_results r
+            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky, r.contract_version, r.superseded
+             FROM criterion_results r
              LEFT JOIN canary_results c ON c.goal_id = r.goal_id AND c.criterion = r.criterion
              WHERE r.goal_id = ?1",
         )?;
@@ -255,12 +256,15 @@ impl Store {
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, bool>(5)?,
                 r.get::<_, Option<u32>>(6)?,
+                r.get::<_, bool>(7)?,
             ))
         })? {
-            let (c, passed, pin, canary, canary_pin, flaky, version) = row?;
+            let (c, passed, pin, canary, canary_pin, flaky, version, superseded) = row?;
             let tampered = canary.as_deref() == Some("tampered") && canary_pin.as_deref() == Some(pin.as_str());
-            // Evidence of this snapshot under this contract version only (ADR-242).
-            let current = rec.pin.as_deref() == Some(pin.as_str()) && version == Some(rec.contract.version);
+            // Evidence of this snapshot under this contract version, from the latest verification, whose findings
+            // `hits` are (ADR-242).
+            let current =
+                rec.pin.as_deref() == Some(pin.as_str()) && version == Some(rec.contract.version) && !superseded;
             if passed && (tampered || held) && current {
                 p.not_evidence = Some(true);
             }

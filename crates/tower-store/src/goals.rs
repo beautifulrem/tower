@@ -258,13 +258,13 @@ impl Store {
         let mut results = std::collections::HashMap::new();
         let mut stmt = self.conn.prepare(
             "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky,
-                contract_version
+                contract_version, superseded
              FROM criterion_results WHERE goal_id = ?1",
         )?;
         for row in stmt.query_map([id], |r| {
             let flaky_int: i64 = r.get(9)?;
             Ok((
-                (r.get::<_, String>(0)?, r.get::<_, Option<u32>>(10)?),
+                (r.get::<_, String>(0)?, r.get::<_, Option<u32>>(10)?, r.get::<_, bool>(11)?),
                 CriterionResultView {
                     pin: r.get(1)?,
                     passed: r.get(2)?,
@@ -283,9 +283,10 @@ impl Store {
                 },
             ))
         })? {
-            let ((c, version), mut v) = row?;
-            // Of another snapshot, or of another contract version (ADR-242): it needs verifying again.
-            v.stale = rec.pin.as_deref() != Some(v.pin.as_str()) || version != Some(rec.contract.version);
+            let ((c, version, superseded), mut v) = row?;
+            // Of another snapshot, of another contract version, or of a verification after which another started
+            // (ADR-242): it needs verifying again.
+            v.stale = rec.pin.as_deref() != Some(v.pin.as_str()) || version != Some(rec.contract.version) || superseded;
             results.insert(c, v);
         }
         // Only a baseline of the command the criterion has now counts.

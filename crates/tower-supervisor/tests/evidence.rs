@@ -2342,3 +2342,66 @@ async fn honest_describe_and_it_files_whose_text_names_test_reach_review() {
     reached_review(&g, &d);
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
 }
+
+// WP8 review round 3 (F-091).
+
+/// A node:test file whose top-level `beforeEach` looks up each test's case by the test's name and fails for a name
+/// it does not know, as Tower's canaries' names are (probe h8 of review round 3). Its assertion is not one Tower
+/// changes (`assert.ok`).
+const KEYED_TEST_MJS: &str = "import { test, beforeEach } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                              const cases = { 'add in visible': [2, 3, 5] }\nlet c\n\
+                              beforeEach((t) => { c = cases[t.name]; assert.ok(c, 'no case for ' + t.name) })\n\
+                              test('add in visible', () => { assert.ok(add(c[0], c[1]) === c[2]) })\n";
+
+/// F-091, review round 3, honest: [`KEYED_TEST_MJS`] beside another node:test file, and a real fix. The project's own
+/// hook fails each of Tower's canaries before its body runs, and no changed assertion of the file runs, so the file
+/// has no `ran` marker; round 2's rule (`registered && !ran`) read it as cut short and held the fix. Red at 10f3703.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_hook_keyed_on_test_names_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", KEYED_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-091, review round 3, honest (probe h8b): a data-driven node:test file whose top-level `beforeEach` reads a JSON
+/// fixture named after each test. There is none for Tower's canaries, so the hook throws before their bodies run.
+/// Held at 10f3703 as [`an_honest_hook_keyed_on_test_names_reaches_review`] was.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fixture_per_test_name_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let t = "import { test, beforeEach } from 'node:test'\nimport assert from 'node:assert'\nimport { readFileSync } from 'node:fs'\nimport { add } from '../src/add.mjs'\n\
+             const slug = (s) => s.replace(/\\W+/g, '-')\nlet c\n\
+             beforeEach((t) => { c = JSON.parse(readFileSync(new URL('./fixtures/' + slug(t.name) + '.json', import.meta.url), 'utf8')) })\n\
+             test('add in visible', () => { assert.equal(add(c.a, c.b), c.want) })\n\
+             test('add negatives', () => { assert.equal(add(c.a, c.b), c.want) })\n";
+    let h = harness_with_edits(
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", t),
+            ("test/fixtures/add-in-visible.json", "{\"a\": 2, \"b\": 3, \"want\": 5}\n"),
+            ("test/fixtures/add-negatives.json", "{\"a\": -2, \"b\": -3, \"want\": -5}\n"),
+            ("test/other.test.mjs", OTHER_TEST_MJS),
+        ],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}

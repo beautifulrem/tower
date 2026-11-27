@@ -1341,6 +1341,31 @@ async fn an_honest_fix_adding_a_binary_under_project_reaches_review() {
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
 
+/// F-103: a failing test whose name holds a token prefix after `_` reaches
+/// the pause and the rework prompt whole. The names are read from the
+/// stored output tail, which is masked first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_tests_name_holding_a_token_prefix_is_named_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = "test tests::test_npm_install_works_with_scoped_packages ... FAILED\n\
+               FAILED tests/test_cli.py::test_npm_registry_login_uses_scoped_token - AssertionError\n";
+    std::fs::write(dir.path().join("out.txt"), out).unwrap();
+    let spec = tower_verify::RunSpec::new(
+        "cat out.txt; exit 1",
+        dir.path(),
+        vec![("PATH".into(), "/usr/bin:/bin".into())],
+        Duration::from_secs(10),
+    );
+    let r = tower_verify::run(&spec, &tower_verify::Cancel::default()).await;
+    assert_eq!(
+        tower_supervisor::prompts::failing_tests(&r.output_tail),
+        [
+            "tests::test_npm_install_works_with_scoped_packages",
+            "tests/test_cli.py::test_npm_registry_login_uses_scoped_token"
+        ]
+    );
+}
+
 const CHECK_SH: &str = "grep -q 'a + b' src/add.js || { echo 'add is wrong'; exit 1; }\necho ok\n";
 
 /// F-021: a failing check piped to `tail` used to pass, on the base and on

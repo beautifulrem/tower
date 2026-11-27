@@ -140,10 +140,11 @@ fn changes(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) ->
 }
 
 /// What changed among the workspace's instruction files since Tower last
-/// looked, recording what is there now. The first run's start (`first`)
-/// only records: before the agent ever ran, the workspace holds your base,
-/// your local files and your setup's output. With no record on a later run
-/// (a goal from before this check), your base is the reference.
+/// looked, recording what is there now. A record, once there, is always
+/// the reference. Without one, the first run's start (`first`) only
+/// records: before the agent ever ran, the workspace holds your base, your
+/// local files and your setup's output; on a later run (a goal from before
+/// this check), your base is the reference.
 pub(crate) fn changed_since_last_look(
     git: &tower_git::Git,
     project_root: &Path,
@@ -157,8 +158,8 @@ pub(crate) fn changed_since_last_look(
     let known: Option<BTreeMap<String, String>> =
         std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let changed = match known {
-        _ if first => Vec::new(),
         Some(before) => changes(&before, &now),
+        None if first => Vec::new(),
         None => now
             .iter()
             .filter(|(p, d)| git.file_at(project_root, base, p).map(|c| digest(c.as_bytes())).as_ref() != Some(*d))

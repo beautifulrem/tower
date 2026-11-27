@@ -245,7 +245,7 @@ export const zhLater = {
     sandboxMicrovm: "macOS 26+ MicroVM",
     sandboxMicrovmUnavailable: "MicroVM（需 macOS 26+）",
     flakyRerun: "失败标准重跑一次（不稳定检测）",
-    flakyRerunHint: "重跑通过记为不稳定，不消耗返工次数。",
+    flakyRerunHint: "重跑通过记为不稳定；基线上通过的标准才算数。",
   },
   contract: {
     defaultCriterion: "现有测试全部通过",

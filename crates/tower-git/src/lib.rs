@@ -12,6 +12,8 @@ mod confine;
 pub mod diff;
 mod push;
 mod satellite;
+#[cfg(test)]
+mod seal_tests;
 pub mod timeline;
 
 pub use timeline::MergeQueueCheckItem;

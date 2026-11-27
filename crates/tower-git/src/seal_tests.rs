@@ -1,10 +1,12 @@
-//! What Tower seals is the tree verification ran (F-088).
+//! What Tower seals is the tree verification ran (F-088). A unit test
+//! module (not `tests/`): it uses `ToSeal`, which an older Tower lacks, and
+//! must not keep the crate's integration tests from compiling there.
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use tower_git::{Git, GitError, ToSeal};
+use crate::{Git, GitError, ToSeal};
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")

@@ -123,16 +123,12 @@ fn migrations_20_to_23_persist_all_new_entities_and_projections() {
     s.append(&g1.id, EventKind::Pinned { pin: "pin1".into(), files: 1, additions: 2, deletions: 0 }).unwrap();
     s.append(
         &g1.id,
-        EventKind::CriterionResult {
-            criterion: "C1".into(),
-            pin: "pin1".into(),
-            passed: true,
-            exit_code: Some(0),
-            duration_ms: 42,
-            output_tail: "ok".into(),
-            held_out: false,
-            held_out_proof: None,
-        },
+        // Written as the log keeps it, so this reads the same with or without the optional fields (ADR-242).
+        serde_json::from_value::<EventKind>(serde_json::json!({
+            "kind": "criterion_result", "criterion": "C1", "pin": "pin1", "passed": true, "exit_code": 0,
+            "duration_ms": 42, "output_tail": "ok", "held_out": false, "contract_version": 1,
+        }))
+        .unwrap(),
     )
     .unwrap();
     s.append(

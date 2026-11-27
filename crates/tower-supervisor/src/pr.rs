@@ -65,7 +65,8 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
             };
             body.push_str(&format!("- **{}** {} — {mark}\n", c.criterion.id, c.criterion.title));
         }
-        if let Some(s) = &rec.submit_summary {
+        if let Some(s) = rec.submit_summary.as_deref() {
+            let s = quote_claim(s, true);
             body.push_str(&tr!(
                 lang,
                 "\n> Agent 的说明（声明，未经验证）：{s}\n",
@@ -115,6 +116,24 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
         },
     );
     Ok(pr_url)
+}
+
+/// The agent's words, put after a label that marks them as a claim: every line after the first starts with `> `
+/// (a blank one with `>`), so nothing in them begins a line of Tower's own — a commit trailer such
+/// as `Tower-Verified:` in the sealed commit, a list item, heading or "✅ verified by Tower" line in a pull request
+/// body (F-015). A carriage return ends a line wherever it is, as a newline does (CommonMark reads a lone one as a
+/// line ending, a terminal as a return over the quote mark). In `markdown`, `<` is written `&lt;`: no raw HTML,
+/// such as `</blockquote>`, can close the quote.
+pub(crate) fn quote_claim(text: &str, markdown: bool) -> String {
+    let text = text.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let text = if markdown { text.replace('<', "&lt;") } else { text };
+    let mut lines = text.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        out.push_str(if line.trim().is_empty() { "\n>" } else { "\n> " });
+        out.push_str(line.trim_end());
+    }
+    out
 }
 
 /// `url` without `user:password@` (an https remote may carry a token

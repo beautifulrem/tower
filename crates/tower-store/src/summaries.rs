@@ -185,6 +185,9 @@ impl Store {
     fn build_summary(&self, row: SummaryRow, board: &Board) -> Result<GoalSummary> {
         let SummaryRow { rec, project_name, live_line, diffstat, created_at, updated_at, last_viewed_at, .. } = row;
         let progress = self.progress(&rec)?;
+        // Verified for this contract only (ADR-242): one an older Tower verified, with no version, is not, unless it
+        // accepted it.
+        let verified_for_this = rec.of_this_contract(rec.verified_version);
         let depends_on = match &board.depends_on {
             Some(deps) => deps.get(&rec.id).cloned().unwrap_or_default(),
             None => rec.contract.depends_on.clone(),
@@ -212,7 +215,7 @@ impl Store {
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,
             max_rework: rec.contract.max_rework,
-            verified_pin: rec.verified_pin,
+            verified_pin: rec.verified_pin.filter(|_| verified_for_this),
             branch: rec.branch,
             created_at,
             updated_at,
@@ -241,7 +244,8 @@ impl Store {
         }
         // A pass whose must-fail canary passed too is not evidence.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky FROM criterion_results r
+            "SELECT r.criterion, r.passed, r.pin, c.state, c.pin, r.flaky, r.contract_version, r.superseded
+             FROM criterion_results r
              LEFT JOIN canary_results c ON c.goal_id = r.goal_id AND c.criterion = r.criterion
              WHERE r.goal_id = ?1",
         )?;
@@ -253,15 +257,19 @@ impl Store {
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, bool>(5)?,
+                r.get::<_, Option<u32>>(6)?,
+                r.get::<_, bool>(7)?,
             ))
         })? {
-            let (c, passed, pin, canary, canary_pin, flaky) = row?;
+            let (c, passed, pin, canary, canary_pin, flaky, version, superseded) = row?;
             let tampered = canary.as_deref() == Some("tampered") && canary_pin.as_deref() == Some(pin.as_str());
-            if passed && (tampered || held) && rec.pin.as_deref() == Some(pin.as_str()) {
+            // Evidence of this snapshot under this contract version, from the latest verification, whose findings
+            // `hits` are (ADR-242).
+            let current = rec.pin.as_deref() == Some(pin.as_str()) && rec.of_this_contract(version) && !superseded;
+            if passed && (tampered || held) && current {
                 p.not_evidence = Some(true);
             }
-            if passed && !tampered && !held && machine.contains(&c.as_str()) && rec.pin.as_deref() == Some(pin.as_str())
-            {
+            if passed && !tampered && !held && machine.contains(&c.as_str()) && current {
                 p.verified += 1;
                 q.flaky |= flaky;
                 q.assertions_unchecked |=
@@ -278,13 +286,7 @@ impl Store {
                 p.observed += 1;
             }
         }
-        let mut stmt = self.conn.prepare_cached("SELECT criterion, checked FROM human_checks WHERE goal_id = ?1")?;
-        for row in stmt.query_map([&rec.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-            let (c, checked) = row?;
-            if checked && human.contains(&c.as_str()) {
-                p.human_done += 1;
-            }
-        }
+        p.human_done = self.human_checks(rec)?.iter().filter(|c| human.contains(&c.as_str())).count() as u32;
         Ok(p)
     }
 }
@@ -378,7 +380,7 @@ mod tests {
         let id = goal(&mut s, &p, "g", &[], &[]);
         let pin = || "abc1234".to_string();
         s.append(&id, EventKind::Pinned { pin: pin(), files: 1, additions: 1, deletions: 0 }).unwrap();
-        s.append(&id, EventKind::VerifyStarted { pin: pin() }).unwrap();
+        s.append(&id, EventKind::VerifyStarted { pin: pin(), contract_version: Some(1) }).unwrap();
         let result = EventKind::CriterionResult {
             criterion: "C1".into(),
             pin: pin(),
@@ -388,6 +390,9 @@ mod tests {
             output_tail: String::new(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(1),
+            command: None,
+            flaky: None,
         };
         s.append(&id, result).unwrap();
         let read = |s: &Store| {

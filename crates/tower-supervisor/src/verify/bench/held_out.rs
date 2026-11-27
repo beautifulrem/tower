@@ -257,6 +257,10 @@ impl Bench<'_> {
                     output_tail: r.output_tail.clone(),
                     held_out: !proof.ran.is_empty(),
                     held_out_proof: Some(proof),
+                    contract_version: Some(self.rec.contract.version),
+                    command: Some(command.clone()),
+                    // A flag from the visible run of this criterion stays (the store keeps it).
+                    flaky: None,
                 },
             )?;
             if !r.passed {

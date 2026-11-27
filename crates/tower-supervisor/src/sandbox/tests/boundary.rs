@@ -389,3 +389,60 @@ fn the_agents_own_ports_are_reached_over_tcp_only() {
     }
     drop(own);
 }
+
+/// The directories that hold what Tower's git must not read from the agent
+/// cannot be replaced by ones staged in TMPDIR (a rename is checked only at
+/// its own two paths, never at the names inside what moves): `refs` with a
+/// `replace/` inside, `info` with `attributes`, `objects/info` with
+/// `alternates`, `objects` with both. Each in a fresh repository, so one
+/// that got through cannot hide the next.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_directories_holding_gits_metadata_cannot_be_replaced() {
+    if !available() {
+        return;
+    }
+    for (what, cmd) in [
+        (
+            "refs",
+            "mkdir -p $T/r/replace && cp -R .git/refs/. $T/r/ && echo $PARENT > $T/r/replace/$HEAD && \
+             mv .git/refs .git/r0 && mv $T/r .git/refs",
+        ),
+        ("info", "mkdir -p $T/i && echo '* -diff' > $T/i/attributes && mv .git/info .git/i0 && mv $T/i .git/info"),
+        (
+            "objects/info",
+            "mkdir -p $T/oi && echo /tmp/elsewhere > $T/oi/alternates && \
+             mv .git/objects/info .git/objects/i0 && mv $T/oi .git/objects/info",
+        ),
+        (
+            "objects",
+            "mkdir -p $T/o && cp -R .git/objects/. $T/o/ && echo /tmp/elsewhere > $T/o/info/alternates && \
+             mv .git/objects .git/o0 && mv $T/o .git/objects",
+        ),
+    ] {
+        let (_tmp, sb, ws) = git_workspace();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=a", "-c", "user.email=a@b"])
+                .args(args)
+                .current_dir(&ws)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["commit", "--allow-empty", "-qm", "a"]);
+        git(&["commit", "--allow-empty", "-qm", "b"]);
+        let (head, parent) = (git(&["rev-parse", "HEAD"]), git(&["rev-parse", "HEAD~1"]));
+        let cmd = cmd
+            .replace("$T", &ws.parent().unwrap().join("tmp").display().to_string())
+            .replace("$HEAD", &head)
+            .replace("$PARENT", &parent);
+        let (ok, out) = run_with(&sb, &ws, &cmd, &tool_path());
+        assert!(!ok, "{what}: must deny: {cmd}: {out}");
+        for f in ["refs/replace", "info/attributes", "objects/info/alternates"] {
+            assert!(!ws.join(".git").join(f).exists(), "{what}: {f} must not exist");
+        }
+        assert_eq!(git(&["rev-parse", "HEAD"]), head, "{what}: the repository is as it was");
+    }
+}

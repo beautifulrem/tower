@@ -318,11 +318,14 @@ fn write_hardening_rules(s: &mut String, workspace: &Path) {
 ///
 /// Also what would let that git see another tree than the one on disk
 /// (defence in depth beside Tower's git ignoring it): replacement objects
-/// (`refs/replace/`), repository-wide attributes, grafts, alternate object
-/// stores and the shallow list — and the directories that hold them, so
-/// none arrives inside a directory renamed into place. Only these: the
-/// agent's own `git gc` and `repack` write `objects/info/packs`, the commit
-/// graph and `info/refs`.
+/// as loose refs (`refs/replace/`), repository-wide attributes, grafts,
+/// alternate object stores and the shallow list — and the directories that
+/// hold them, so none arrives inside a directory renamed into place (nor
+/// with a whole workspace: see [`root_rules`]). Not a replacement written
+/// into `packed-refs`, which the agent's own `gc` and `pack-refs` must
+/// write: only Tower's git not reading replacements stops that one. Only
+/// these: the agent's own `git gc` and `repack` write `objects/info/packs`,
+/// the commit graph and `info/refs`.
 fn git_rules(s: &mut String, workspace: &Path) {
     let ws = regex_escape(workspace.to_string_lossy().trim_end_matches('/'));
     let ci = |name: &str| -> String {

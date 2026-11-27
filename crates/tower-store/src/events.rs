@@ -86,6 +86,8 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                  WHERE id = ?1",
                 params![goal_id, run_no, at, purpose],
             )?;
+            // The agent is changing what was verified; the pin moves only at the next snapshot (F-014).
+            tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
         EventKind::RunEnded { run_no, outcome } => {
             tx.execute(
@@ -128,7 +130,8 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             tx.execute("UPDATE goals SET submit_summary = ?2 WHERE id = ?1", params![goal_id, summary])?;
         }
         // A new verification judges afresh: the results before it count only with the findings of the
-        // verification that produced them, which `sentinel_hits` now leaves out (F-012).
+        // verification that produced them, which `sentinel_hits` now leaves out (F-012). A run's start does the
+        // same (below).
         EventKind::VerifyStarted { .. } => {
             tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }

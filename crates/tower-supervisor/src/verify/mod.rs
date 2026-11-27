@@ -236,6 +236,13 @@ pub(crate) fn criterion_command_for(raw: &str, profile: Option<&Path>) -> String
     command_for(&format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{raw}"), profile)
 }
 
+/// The line a bench run gives the shell: a criterion's (a run with a
+/// phase) as `criterion_command_for`; setup as written, since it is not a
+/// verdict and `yes | installer` would fail under pipefail.
+pub(crate) fn run_line(raw: &str, profile: Option<&Path>, criterion: bool) -> String {
+    if criterion { criterion_command_for(raw, profile) } else { command_for(raw, profile) }
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -729,6 +736,8 @@ mod tests {
             assert_eq!(run("/bin/dash", "exit 3"), Some(3), "a refused option does not end the script");
         }
         assert_eq!(command_for("false | tail -1", None), "false | tail -1", "setup and the rest run as written");
+        assert_eq!(run_line("false | tail -1", None, true), criterion_command_for("false | tail -1", None));
+        assert_eq!(run_line("yes | head -1", None, false), "yes | head -1", "a bench's setup is not a verdict");
     }
 
     /// A pause cancels a verification and forgets it at once; "verify

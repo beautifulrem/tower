@@ -52,7 +52,7 @@ When an agent claims it is done, Tower pins a snapshot and checks it on its own 
 
 1. **Base run.** A criterion that already passes on the base commit can't prove anything.
 2. **Visible criteria.** These run under the goal's sandbox, offline unless the contract allows network. A pipe fails when any command in it fails.
-3. **Held-out tests.** The agent never sees them, and Tower confirms that each file actually ran.
+3. **Held-out tests.** The agent never sees them, and Tower confirms that each file actually ran. Changing them, their patterns or the project's setup command (when the contract sets none) after verification means verifying again.
 4. **Source-only re-run.** Every non-source edit is reverted (tests, fixtures, config, scripts), and the criteria run again. `Cargo.toml` is kept, so an edit to the settings that decide which tests are built holds the goal for you.
 5. **Tamper checks.** A must-fail canary and changed expected values catch a test harness that always passes. A pass also needs evidence that the tests ran.
 6. **Perturbation and flaky checks.** Changed inputs catch some hard-coded answers, and one re-run tells a flaky test from a real failure. A pass on the re-run counts only for a criterion that already passed on the base, where it can only show that nothing broke. Any other criterion has to pass on its first run.
@@ -114,7 +114,7 @@ Every `bash` command goes through a real POSIX shell parser first. Commands that
 - **Risk first.** Changes come in units of up to 300 lines, riskiest first. Moved code and formatting-only changes are folded away.
 - **A snapshot timeline.** Compare everything, the changes since your last review, the last turn, or any two runs.
 - **Steer in place.** Line comments go back to the agent as one message (`⌘↩`). You can also mark a hunk read (`A`) or revert it.
-- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh and verified under the current contract version, there are no high-severity sentinels, your own checks are done on this snapshot, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch. The commit names the goal, the contract version and any sentinel you overrode to accept it.
+- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh and verified under the current contract version, setup and held-out tests, there are no high-severity sentinels, your own checks are done on this snapshot, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch. The commit names the goal, the contract version and any sentinel you overrode to accept it.
 - **Push when you decide.** Push sends that branch to `origin` and can open a pull request. Tower then follows the checks, and a failed CI run comes back as a card you can hand to the agent.
 
 ### 🗂️ And the rest of the deck
@@ -198,7 +198,7 @@ pi            # then /login
 
 ## 🔐 Security
 
-[`SECURITY.md`](SECURITY.md) holds the threat model and **340 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
+[`SECURITY.md`](SECURITY.md) holds the threat model and **367 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
 
 **Being honest about where it stops:**
 

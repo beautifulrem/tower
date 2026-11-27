@@ -62,6 +62,7 @@ before the fix (see F-102). Issue 4 changes tests only. Its red comes from a mut
 | renamed, features on top | `[workspace.dependencies] me = { package = "calc", path = "." }`; `[dev-dependencies] me = { workspace = true, features = ["stub"] }` | `cargo test` | `ok. 1 passed` |
 | inherited `default` | `default = ["stub"]`; `[workspace.dependencies] calc = { path = "." }`; `calc = { workspace = true }` | `cargo test --no-default-features` | `ok. 1 passed`: the self dev-dependency turns `default` on |
 | inherited `default-features = false` | the same with `default-features = false` in the workspace entry | `cargo test --no-default-features` | `adds ... FAILED` |
+| member's `default-features = false` over an inherited entry | `default = ["stub"]`; `[workspace.dependencies] calc = { path = "." }`; `calc = { workspace = true, default-features = false }` | `cargo test --no-default-features` | `ok. 1 passed`, with `warning: ... default-features is ignored for calc, since default-features was not specified for workspace.dependencies.calc` |
 | issue 2, base | `[features] stub = []`; `[dev-dependencies] calc = { path = ".", features = ["stub"] }`; `tests/add.rs` gated `#![cfg(feature = "stub")]`, `add` is `a - b` | `cargo test --no-default-features` | `adds ... FAILED` |
 | issue 2, pin | `[features] default = ["stub"]`, `stub = []`; no dev-dependency | `cargo test --no-default-features` | `ok. 0 passed` in every target: the gated test is not built |
 | issue 2, pin | the same | `cargo test` | `adds ... FAILED` (only the `--no-default-features` criterion is fooled) |
@@ -126,8 +127,8 @@ An entry counts as one when its key or `package` matches the package's name, or 
 package's own directory. Each of these is read from the entry or from the entry it inherits.
 
 These dependencies are compared whole. That is the reading that cannot under-approximate: it does not model how cargo
-merges features added on top, `default-features` (where a member's `false` is ignored unless the workspace entry also
-says `false`) or renames. Any edit to the dependency, or to the workspace entry it inherits, shows as a change.
+merges features added on top, `default-features` (a member's `false` is ignored, with a warning, when the workspace
+entry does not say `false`; table above) or renames. Any edit to the dependency, or to the workspace entry it inherits, shows as a change.
 Comparing (2) and (4) apart is enough: the features a test build sees are what follows from (2) together with (4).
 A change there with both dependency specs unchanged must show in (2), in (4) or in an existing feature (1).
 
@@ -325,6 +326,11 @@ None of these was ever held, and no line rule names them.
 
 ### SECURITY.md rows to add (`test | property`)
 
+`tools/security-tests.mjs` resolves a bare name to a `#[test]`/`#[tokio::test]` function anywhere in the workspace.
+I checked these five rows against the gate: a scratch copy of SECURITY.md with them added to the table, run by the
+script over this tree, gave `all 124 tests SECURITY.md names exist and CI runs them` (118 + 5, plus `tests/evidence.rs`
+named as a file). The tower-verify test file runs under CI's `cargo test --workspace`.
+
 | Test | Property |
 |---|---|
 | `a_feature_a_self_dev_dependency_inherits_from_the_workspace_is_held` (crates/tower-supervisor/tests/evidence.rs) | A feature turned on for `cargo test` by the package's dev-dependency on itself through the same manifest's `[workspace.dependencies]` (`workspace = true`) holds the goal |
@@ -363,6 +369,12 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
   "已知前缀只在词外开始一个令牌（前面不是字母、数字，或接在词里的 `_`/`-`），令牌遇到 `/` 结束。"
   docs/17 line 152 ("脱敏") itself needs no change.
 - **README / README.zh-CN:** no behaviour they describe changes, so no change is needed.
+- **docs/07 §7.5 and docs/11 §11.7, the sections the two source headers cite:** checked; no change needed.
+  - Neither states where a token may start in `tower_verify::redact`. §11.7.1's patterns describe the tower-goal
+    `tool_result` redaction, a different component. docs/07 §7.6.6 lists secret patterns with no boundary rule.
+  - Neither states the merged `default` and self dev-dependency set.
+  - docs/07 §7.4.11.1 says failing test names reach the agent masked and cut to 120 characters. With this fix a
+    name such as `test_npm_…` comes through masked only where it holds a token.
 
 ### FINDINGS
 

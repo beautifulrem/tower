@@ -15,6 +15,7 @@ pub mod timeline;
 
 pub use timeline::MergeQueueCheckItem;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -277,24 +278,22 @@ impl Git {
     }
 
     /// Whether `commit`'s changes are in `base_branch` of the user's repo:
-    /// either the commit itself is an ancestor, or the branch tip contains
-    /// the same tree changes (squash or rebase merges).
+    /// either the commit itself is an ancestor, or the branch tip has the
+    /// goal's content in every file the goal changed (squash or rebase
+    /// merges). The goal's change is all of it since it left the branch,
+    /// not only `commit`'s own step: a fix that puts a file back to its
+    /// base content is no sign that anything was merged.
     pub fn is_integrated(&self, project_root: &Path, base_branch: &str, commit: &str) -> bool {
         if self.run(project_root, &["merge-base", "--is-ancestor", commit, base_branch]).is_ok() {
             return true;
         }
-        // Same patch already applied: the commit's diff against the branch tip
-        // touches nothing the commit itself changed.
-        let Ok(files) = self.run(project_root, &["diff", "--name-only", &format!("{commit}^"), commit]) else {
-            return false;
+        let names = |from: &str, to: &str| -> Option<BTreeSet<String>> {
+            let out = self.run(project_root, &["diff", "--name-only", "-z", "--no-renames", from, to]).ok()?;
+            Some(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
         };
-        let files: Vec<&str> = files.lines().collect();
-        if files.is_empty() {
-            return false;
-        }
-        let mut args = vec!["diff", "--quiet", commit, base_branch, "--"];
-        args.extend(files.iter().copied());
-        self.run(project_root, &args).is_ok()
+        let Ok(fork) = self.run_trim(project_root, &["merge-base", commit, base_branch]) else { return false };
+        let (Some(goal), Some(differs)) = (names(&fork, commit), names(commit, base_branch)) else { return false };
+        !goal.is_empty() && goal.is_disjoint(&differs)
     }
 
     /// Copies git-ignored files of the user's repository that match

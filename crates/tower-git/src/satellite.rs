@@ -5,11 +5,11 @@
 //! runs or what it shows. It sees configuration as the agent's own git does
 //! in its sandbox (no global or system file, so none of your filters, LFS,
 //! excludes or attributes), never looks inside a nested repository, never
-//! follows a replace ref (`Git::command`), and reads the evidence (a pin's
-//! stats and diff) with no attributes from anywhere the agent can write.
-//! Snapshots use an index of their own in a temporary directory of Tower's.
-//! Every call writes only inside the repository and that directory
-//! (`crate::confine`, ADR-244).
+//! follows a replace ref (`Git::command`) or a commit graph, and reads the
+//! evidence (a pin's stats and diff) with no attributes from anywhere the
+//! agent can write. Snapshots use an index of their own in a temporary
+//! directory of Tower's. Every call writes only inside the repository and
+//! that directory (`crate::confine`, ADR-244).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +25,13 @@ use crate::{AGENT_EMAIL, AGENT_NAME, Git, GitError, PLAIN_A, PLAIN_B, Result, SN
 /// runs `status` there, under that repository's own configuration). Paths
 /// are printed as they are, not C-quoted, whatever `core.quotePath` the
 /// repository sets (names git must still quote are unquoted when parsed).
+/// No commit graph: the agent's own `git gc` writes one (so its sandbox
+/// leaves it writable), and git takes a commit's tree from it rather than
+/// from the commit, so a graph naming the base's tree for the pin would
+/// empty the pin's diff (WP7).
 const ISOLATED: &[&str] = &[
+    "-c",
+    "core.commitGraph=false",
     "-c",
     "core.quotePath=false",
     "-c",

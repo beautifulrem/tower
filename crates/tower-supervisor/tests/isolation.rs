@@ -220,6 +220,97 @@ async fn loopback_reaches_only_the_agents_own_and_declared_ports() {
     drop(declared);
 }
 
+/// F-008: a service of yours listening on one loopback address only (as
+/// Ollama, Chrome's debugging port and many dev servers do on 127.0.0.1)
+/// does not become reachable when the agent listens on the same port on the
+/// other address family ([::1]): a Seatbelt rule names `localhost:P`, both
+/// families at once, so a port anything else listens on is never the
+/// agent's own. The agent's own port on its own is still followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_other_loopback_family_does_not_open_a_port_of_yours() {
+    other_family_case(false).await;
+}
+
+/// F-008 with loopback open (everything but what listened when the command
+/// started): the agent's listener on [::1]:P does not take your 127.0.0.1:P
+/// off the closed list.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_other_loopback_family_does_not_open_a_port_of_yours_with_loopback_open() {
+    other_family_case(true).await;
+}
+
+async fn other_family_case(open: bool) {
+    if !sandbox() {
+        return;
+    }
+    // Yours, on 127.0.0.1 only, before and after the agent's sandbox is set up.
+    let yours = TcpListener::bind("127.0.0.1:0").unwrap();
+    let twin = yours.local_addr().unwrap().port();
+    if TcpListener::bind(("::1", twin)).is_err() {
+        // No IPv6 loopback on this Mac (or the port taken there): nothing to test.
+        return;
+    }
+    let own = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let h = harness(&format!("loopback_twin:{twin}:{own}")).await;
+    let mut c = contract();
+    c.loopback_open = open;
+    let id = create(&h, c).await;
+    let q = wait_question(&h, &id).await;
+    // The agent's twin listener came up before its own one: once the profile
+    // names its own port, Tower has looked at both. With loopback open no
+    // rule names it (it is not on the closed list either way): Tower looks
+    // every two seconds, so three looks.
+    let profile = h.root.join("tower/goals").join(&id).join("agent.sb");
+    let own_rule = format!("(remote ip \"localhost:{own}\")");
+    let mut text = String::new();
+    if open {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        text = std::fs::read_to_string(&profile).unwrap_or_default();
+    } else {
+        for _ in 0..300 {
+            text = std::fs::read_to_string(&profile).unwrap_or_default();
+            if text.contains(&own_rule) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let twin_rule = format!("(remote ip \"localhost:{twin}\")");
+    // Closed mode: no rule may allow it; open mode: it must stay denied.
+    let reachable_by_rule = if open { !text.contains(&twin_rule) } else { text.contains(&twin_rule) };
+    h.sup.answer(&q.id, "a").await.unwrap();
+    wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let seen = std::fs::read_to_string(h.root.join("tower/work").join(&id).join("loopback.txt")).unwrap();
+    assert_eq!(
+        seen.trim(),
+        "twin=closed own=open",
+        "your service stays closed (loopback open: {open}; the profile lets it through: {reachable_by_rule})"
+    );
+    assert!(!reachable_by_rule, "the profile keeps the port your service holds closed");
+    if !open {
+        assert!(text.contains(&own_rule), "Tower followed the agent's own listener");
+    }
+    drop(yours);
+}
+
+/// F-008: a goal's port block is never one a service of yours already
+/// listens on, on either loopback address: the block is opened to the agent
+/// as `localhost:P`, which reaches [::1] as well as 127.0.0.1.
+#[test]
+fn a_port_block_skips_ports_held_on_the_ipv6_loopback() {
+    let Ok(yours) = TcpListener::bind("[::1]:0") else {
+        return; // no IPv6 loopback here
+    };
+    let port = yours.local_addr().unwrap().port();
+    if TcpListener::bind(("127.0.0.1", port)).is_err() {
+        return; // taken on 127.0.0.1 as well: not the case under test
+    }
+    let pool = tower_supervisor::ports_pool::PortPool::with_range(None, port, port, 1);
+    let got = pool.allocate("g");
+    assert!(got.is_err(), "a port your service holds on [::1] must not be handed out: {got:?}");
+    drop(yours);
+}
+
 /// Item 4: a `look` whose port another program already holds is not
 /// photographed; the goal pauses for the environment and says so.
 #[tokio::test(flavor = "multi_thread")]

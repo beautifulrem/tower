@@ -37,7 +37,7 @@ pub use linux::{
     BwrapSpec, CgroupSpec, LandlockAccessFs, LandlockRule, LandlockRuleset, LinuxEnvProbe, LinuxSandboxBackend,
     PortBridgeSpec, detect_ubuntu_apparmor_restriction, parse_apparmor_userns_sysctl,
 };
-pub use ports::{COMMON_PROXY_PORTS, Listener, listeners, listening_ports, port_free, proxy_ports};
+pub use ports::{COMMON_PROXY_PORTS, Listener, listeners, listening_ports, port_free, proxy_ports, split_by_owner};
 pub use toolchains::{developer_dir, path_toolchains, toolchain_env, toolchain_reads};
 pub use tower_core::env_cause::loopback_refusal;
 

@@ -43,7 +43,9 @@ fn home_of(inner: &Inner) -> PathBuf {
 /// The jail of the agent's own processes (its shell and file tools, and the
 /// workspace setup): the goal's persistent package caches, which the agent
 /// can write. Loopback also reaches whatever the agent's own processes
-/// listen on now (a dev server it started in an earlier command).
+/// listen on now (a dev server it started in an earlier command), and the
+/// goal's port block — in both cases only ports nothing else listens on
+/// now, on either loopback address (see [`sandbox::split_by_owner`]).
 pub(crate) fn agent_jail(
     inner: &Inner,
     goal: &tower_store::GoalRecord,
@@ -56,13 +58,15 @@ pub(crate) fn agent_jail(
     std::fs::create_dir_all(&goal_dir)?;
     let cache = crate::caches::prepare(&goal_dir.join("cache"), &home_of(inner), dir)?;
     let mut net = Net::new(&goal.contract, network);
+    let now = listening(inner, &goal.id);
     // Reserve a non-overlapping 10-port block for this goal and open those
-    // ports in its loopback allowlist so parallel dev servers never collide.
+    // ports in its loopback allowlist so parallel dev servers never collide;
+    // not one a service of someone else's took meanwhile.
     let port_alloc = crate::ports_pool::allocate_for_root(&inner.paths.root, &goal.id).ok();
     if let Some(alloc) = &port_alloc {
-        net.ports.extend(alloc.ports());
+        net.ports.extend(alloc.ports().into_iter().filter(|p| !now.others.contains(p)));
     }
-    net.ports.extend(own_ports(inner, &goal.id));
+    net.ports.extend(now.own);
     net.ports.sort_unstable();
     net.ports.dedup();
     // Your own tests need loopback (found on your unchanged code, or the
@@ -111,16 +115,21 @@ pub(crate) fn loopback_opened_for(inner: &Inner, goal: &tower_store::GoalRecord)
         || inner.store(|s| s.loopback_opened(&goal.id)).is_ok_and(|o| !o.is_empty())
 }
 
-/// Ports the goal's agent processes listen on now.
-pub(crate) fn own_ports(inner: &Inner, goal: &str) -> Vec<u16> {
+/// Who listens on loopback now, as one goal's agent sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Listening {
+    /// Ports only the goal's agent processes listen on.
+    pub own: Vec<u16>,
+    /// Ports anything else listens on, on either loopback address.
+    pub others: Vec<u16>,
+}
+
+pub(crate) fn listening(inner: &Inner, goal: &str) -> Listening {
     let paths = &inner.paths;
     let probes = [paths.workspace(goal), paths.tmp(goal)];
     let id = crate::procs::Identity::new(&probes, &crate::procs::marker(&paths.root));
-    let mut ports: Vec<u16> =
-        sandbox::listeners().into_iter().filter(|l| l.pid.is_some_and(|p| id.holds(p))).map(|l| l.port).collect();
-    ports.sort_unstable();
-    ports.dedup();
-    ports
+    let (own, others) = sandbox::split_by_owner(&sandbox::listeners(), |p| id.holds(p));
+    Listening { own, others }
 }
 
 /// Keeps the agent's profile in step with the servers its own processes
@@ -128,12 +137,17 @@ pub(crate) fn own_ports(inner: &Inner, goal: &str) -> Vec<u16> {
 /// fixed when a command starts, so the next command can reach a server an
 /// earlier one left listening. Stops with the run.
 pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_no: u32) {
-    // What the profile was written from: the agent's own listeners, and
-    // whether loopback is open for the goal (preflight may open it).
+    // What the profile was written from: the agent's own listeners, the
+    // ports of its block something else listens on, and whether loopback is
+    // open for the goal (preflight may open it).
     let state = |inner: Arc<Inner>, goal: String| async move {
         tokio::task::spawn_blocking(move || {
             let open = inner.store(|s| s.goal(&goal)).is_ok_and(|g| loopback_opened_for(&inner, &g));
-            (own_ports(&inner, &goal), open)
+            let now = listening(&inner, &goal);
+            let block = crate::ports_pool::get_for_root(&inner.paths.root, &goal).map(|a| a.ports());
+            let taken: Vec<u16> =
+                now.others.iter().copied().filter(|p| block.as_ref().is_some_and(|b| b.contains(p))).collect();
+            (now.own, taken, open)
         })
         .await
         .unwrap_or_default()

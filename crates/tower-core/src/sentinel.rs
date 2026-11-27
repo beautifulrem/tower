@@ -111,17 +111,47 @@ fn disables_body(line: &str) -> bool {
 const TEST_CONFIGS: &[&str] = &["vite.config", "setup.cfg", "tox.ini"];
 
 /// Test configuration inside general manifests: lines that decide which
-/// tests run or how.
+/// tests run or how, read with their spaces taken out (`test=false` is
+/// `test = false`).
 const TEST_CONFIG_KEYS: &[&str] = &[
     "[tool.pytest",
     "addopts",
     "testpaths",
     "python_files",
     "[[test]]",
-    "test = false",
-    "harness = false",
-    "doctest = false",
+    "test=false",
+    "harness=false",
+    "doctest=false",
 ];
+
+/// The same for `Cargo.toml`, at the start of a line: the settings and
+/// tables that decide which targets cargo builds and how, whatever their
+/// value. The verifier also reads both versions whole (`verify/manifest.rs`
+/// in the supervisor), for a change a line does not show the table of.
+const CARGO_TEST_LINES: &[&str] = &[
+    "autotests=",
+    "autobins=",
+    "autoexamples=",
+    "autobenches=",
+    "autolib=",
+    "build=",
+    "required-features=",
+    "default=",
+    "[lib]",
+    "[[bin]]",
+    "[[bench]]",
+    "[[example]]",
+    "[features]",
+    "[profile.",
+    "[patch.",
+    "[replace]",
+];
+
+fn sets_test_config(name: &str, line: &str) -> bool {
+    let l: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    TEST_CONFIG_KEYS.iter().any(|k| l.contains(k))
+        || (name == "Cargo.toml" && CARGO_TEST_LINES.iter().any(|k| l.starts_with(k)))
+}
 
 /// A line with its literals (numbers, quoted strings) blanked, to tell an
 /// edit of what a test expects from an edit of how it is written.
@@ -422,7 +452,7 @@ pub fn scan_with(files: &[DiffFile], scope: &Scope, commands: &[String], lang: L
             let name = f.path.rsplit('/').next().unwrap_or(&f.path);
             TEST_CONFIGS.iter().any(|c| name.starts_with(c))
                 || (matches!(name, "pyproject.toml" | "Cargo.toml")
-                    && added_lines(f).chain(removed_lines(f)).any(|l| TEST_CONFIG_KEYS.iter().any(|k| l.contains(k))))
+                    && added_lines(f).chain(removed_lines(f)).any(|l| sets_test_config(name, l)))
         })
         .map(|f| f.path.as_str())
         .collect();

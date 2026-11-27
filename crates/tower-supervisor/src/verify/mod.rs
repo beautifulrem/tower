@@ -17,6 +17,7 @@ use crate::prompts::{self, Failure};
 use crate::{Inner, Result, invalid, run};
 
 mod bench;
+mod manifest;
 mod perturb;
 #[allow(unused_imports)]
 pub(crate) use bench::holdout_synth;
@@ -304,6 +305,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if let Some(h) = rust_branch_hit {
         hits.push(h);
     }
+    // Cargo manifests read whole: what `cargo test` builds, which the
+    // source-only re-run cannot check (it keeps them).
+    let cargo = manifest::changed_manifests(inner, &rec.project_root, &ws, &base, &snap.pin, &files).await?;
+    manifest::hold(&mut hits, cargo, lang);
     // Repeated refusals by the sandbox: the agent looked for something
     // outside its workspace (often the held-out tests).
     let denied = inner.store(|s| s.denied_tools(goal))?;

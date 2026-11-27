@@ -145,6 +145,25 @@ fn a_pass_counts_only_with_the_findings_of_the_verification_that_produced_it() {
     assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
 }
 
+/// F-013 (VER-04): a criterion that failed once and passed on its rerun keeps that said, also when the held-out
+/// tests re-run it in the same verification.
+#[test]
+fn a_flaky_pass_keeps_its_flag_through_the_verification() {
+    let (mut s, id, _) = goal();
+    let held_out_rerun = json!({
+        "kind": "criterion_result", "criterion": "C1", "pin": "fff", "passed": true, "exit_code": 0,
+        "duration_ms": 5, "output_tail": "ok", "held_out": false,
+        "held_out_proof": {"ran": [], "not_ran": [], "unprovable": []},
+        "contract_version": 1, "command": "pnpm test",
+    });
+    verified(&mut s, &id, "fff", 1, true, &[held_out_rerun]);
+    let d = s.detail(&id).unwrap();
+    assert_eq!(d.criteria[0].verified.as_ref().and_then(|v| v.flaky), Some(true), "{:?}", d.criteria[0].verified);
+    let p = d.summary.progress;
+    assert_eq!(p.verified, 1);
+    assert!(p.qualified.is_some_and(|q| q.flaky), "the pass is counted with its caveat said: {p:?}");
+}
+
 /// F-014 (DOM-09): once a run has started after the verification, the workspace is no longer what was verified;
 /// the pin only moves at the next snapshot, so the passes must stop counting when the run starts.
 #[test]

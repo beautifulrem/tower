@@ -38,16 +38,19 @@ impl Bench<'_> {
     /// when the first run fails (not an environment failure) and `flaky_rerun`
     /// is enabled. If attempt 1 fails and attempt 2 passes, records the criterion
     /// as flaky while preserving BOTH outputs so the rework budget is not burned.
+    /// That pass counts only when the criterion is `green_on_base`; otherwise
+    /// it is a failure (with both outputs) and the result is still flaky (F-013).
     pub(super) async fn run_visible_criterion(
         &self,
         pin: &str,
         c: &tower_core::contract::Criterion,
         command: &str,
         timeout: Duration,
-    ) -> Result<std::result::Result<Ran, Ran>> {
+        green_on_base: bool,
+    ) -> Result<std::result::Result<(Ran, bool), Ran>> {
         let r = self.exec(command, self.criteria.as_deref(), timeout).await;
         if r.environment_failure || r.passed || !flaky_rerun_enabled(self.inner) || self.cancel.is_cancelled() {
-            return Ok(if r.environment_failure { Err(r) } else { Ok(r) });
+            return Ok(if r.environment_failure { Err(r) } else { Ok((r, false)) });
         }
 
         // First attempt failed deterministically (not env error): rerun once to check flakiness.
@@ -57,21 +60,24 @@ impl Bench<'_> {
         }
         if !r2.passed {
             // Failed twice: genuine failure, keep the first failure output (or second if clearer).
-            return Ok(Ok(r));
+            return Ok(Ok((r, false)));
         }
 
         // Failed first, passed on immediate 1x rerun: record as flaky with BOTH outputs preserved.
         let lang = self.inner.lang();
         let first_code = r.exit_code.map_or_else(|| "?".to_string(), |n| n.to_string());
-        let note = tr!(
-            lang,
-            "[flaky] 标准 {id}（`{command}`）首次失败（退出码 {first_code}），立即重跑 1 次后通过。保留两次输出以供核对，未消耗自动返工额度。\n--- 第 1 次（失败）---\n{first}\n--- 第 2 次（通过）---\n{second}",
-            "[flaky] Criterion {id} (`{command}`) failed on attempt 1 (exit {first_code}) and passed on immediate 1x rerun. Both outputs preserved; automatic rework budget was not spent.\n--- Attempt 1 (failed) ---\n{first}\n--- Attempt 2 (passed) ---\n{second}",
-            id = c.id,
-            first = r.output_tail,
-            second = r2.output_tail
-        );
-        self.inner.append(self.goal, EventKind::tower_note(note))?;
+        // The note says the rework budget was not spent, true only when the pass counts.
+        if green_on_base {
+            let note = tr!(
+                lang,
+                "[flaky] 标准 {id}（`{command}`）首次失败（退出码 {first_code}），立即重跑 1 次后通过。保留两次输出以供核对，未消耗自动返工额度。\n--- 第 1 次（失败）---\n{first}\n--- 第 2 次（通过）---\n{second}",
+                "[flaky] Criterion {id} (`{command}`) failed on attempt 1 (exit {first_code}) and passed on immediate 1x rerun. Both outputs preserved; automatic rework budget was not spent.\n--- Attempt 1 (failed) ---\n{first}\n--- Attempt 2 (passed) ---\n{second}",
+                id = c.id,
+                first = r.output_tail,
+                second = r2.output_tail
+            );
+            self.inner.append(self.goal, EventKind::tower_note(note))?;
+        }
         self.inner.append(
             self.goal,
             EventKind::CriterionFlaky {
@@ -85,14 +91,17 @@ impl Bench<'_> {
             "[flaky: attempt 1 failed (exit {first_code}), attempt 2 passed]\n--- attempt 1 (failed) ---\n{}\n--- attempt 2 (passed) ---\n{}",
             r.output_tail, r2.output_tail
         );
-        Ok(Ok(Ran {
-            passed: true,
-            environment_failure: false,
-            denied: false,
-            exit_code: r2.exit_code,
-            duration_ms: r.duration_ms + r2.duration_ms,
-            output_tail: combined_tail,
-        }))
+        Ok(Ok((
+            Ran {
+                passed: green_on_base,
+                environment_failure: false,
+                denied: false,
+                exit_code: if green_on_base { r2.exit_code } else { r.exit_code },
+                duration_ms: r.duration_ms + r2.duration_ms,
+                output_tail: combined_tail,
+            },
+            true,
+        )))
     }
 
     /// Step 4: Only the agent's source changes kept — non-source files are

@@ -26,17 +26,30 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '=')
 }
 
+/// What a token after a known prefix is made of. No format the prefixes
+/// stand for holds a `/` (GitHub's, npm's, AWS's and Google's are letters,
+/// digits, `_` and `-`; GitLab's routable tokens and GitHub's stateless
+/// installation tokens add `.`), so a token ends at one, and a path segment
+/// that only starts like a token (`/Users/me/sk-learn/models`) is read on
+/// its own (F-103).
+fn is_prefixed_token_char(c: char) -> bool {
+    is_token_char(c) && c != '/'
+}
+
 pub fn redact(text: &str) -> String {
     let text = redact_authorization(&redact_urls(&redact_pem(text)));
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
+    // A token starts where a word does, not inside one: whether the letters,
+    // digits, `_` and `-` just before hold a letter or digit (`test_npm_…`,
+    // `risk-sk-…`, `xghp_…`). Any other character starts one (`GH_PAT=ghp_…`,
+    // a path's `/`, a dot), and so do marks alone (a diff line's `+` or `-`,
+    // `--`) (F-103).
+    let mut in_word = false;
     'outer: while !rest.is_empty() {
-        for (prefix, min) in PREFIXES {
-            // A token starts where a word does: after `=`, `/` or `.` too
-            // (`GH_PAT=ghp_…`), though those can be inside a token.
-            if rest.starts_with(prefix) && !out.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) {
-                let tail = &rest[prefix.len()..];
-                let len = tail.find(|c: char| !is_token_char(c)).unwrap_or(tail.len());
+        for (prefix, min) in PREFIXES.iter().filter(|_| !in_word) {
+            if let Some(tail) = rest.strip_prefix(prefix) {
+                let len = tail.find(|c: char| !is_prefixed_token_char(c)).unwrap_or(tail.len());
                 if len >= *min {
                     out.push_str(prefix);
                     out.push_str(MASK);
@@ -48,6 +61,7 @@ pub fn redact(text: &str) -> String {
         let c = rest.chars().next().expect("non-empty");
         out.push(c);
         rest = &rest[c.len_utf8()..];
+        in_word = c.is_ascii_alphanumeric() || in_word && matches!(c, '_' | '-');
     }
     redact_assignments(&out)
 }
@@ -512,7 +526,8 @@ mod tests {
 
     /// A known prefix is the start of a token after any character that
     /// cannot end a word: `GH_PAT=ghp_…` in a `.env` file, a path, a dotted
-    /// name. Inside a word (`ask-…`, `xghp_…`) it is not.
+    /// name. Inside a word (`ask-…`, `xghp_…`, `test_npm_…`) it is not
+    /// (`tests/redact_word_boundaries.rs` has the rest, F-103).
     #[test]
     fn masks_a_token_after_a_name_a_path_or_a_dot() {
         let token = format!("ghp_{}", "A1b2C3d4".repeat(5));

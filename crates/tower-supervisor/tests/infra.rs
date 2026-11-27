@@ -285,7 +285,9 @@ async fn a_phone_answer_that_outlasts_its_reply_is_carried_out() {
     let (status, reply) =
         tokio::task::spawn_blocking(move || http(port, "POST", "/api/answer", Some(&token), &body)).await.unwrap();
 
-    let g = wait_for(&h, &id, |g| g.state != LifecycleState::Paused).await;
+    // The retried start ran: the goal left its pause and its run began (the state turns Running a moment before the
+    // run is counted, so wait for both).
+    let g = wait_for(&h, &id, |g| g.state != LifecycleState::Paused && g.run_no >= 1).await;
     h.sup.save_settings(Settings { remote_enabled: false, ..h.sup.settings() }).unwrap();
     h.sup.shutdown().await;
     assert!((200..300).contains(&status), "the page hears the answer was taken: {status} {reply}");

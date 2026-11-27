@@ -277,8 +277,10 @@ panicked at crates/tower-supervisor/tests/lifecycle.rs:472:5:
   Snapshotting, `Pinned` and `VerifyStarted` follow. The base transitioned after the snapshot, so a pause in between
   was undone (Paused→Verifying).
 - **Resume verifies a kept submission** (`control::resume`, `kept_submission`). Kept means the last `RunEnded` is
-  `submitted` and no `VerifyFinished` came after it: the pause landed while the hand-in finished, or during its
-  verification. In that case resume records what you changed meanwhile (`HumanEdited`, as for any resume) and
+  `submitted` and no `VerifyFinished` came after it: the pause landed while the hand-in finished, or during the
+  first verification of that hand-in. A pause during a later verification of the same hand-in ("verify again" from
+  review, a re-verify from a card) is not covered: a verdict already exists, so resume starts the agent as on base
+  (Known limitations). In the covered case resume records what you changed meanwhile (`HumanEdited`, as for any resume) and
   verifies, instead of starting the agent again. This is docs/03 §3.2.1: a pause from `claimed`/`verifying` has the
   continuation `verify{pin}`, and `resume` "若暂停于验证：继续目标 verify 以同一 pin 重新验证". See Known limitations on "the
   same pin".
@@ -358,7 +360,7 @@ HEAD `39e084d`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3` (another worktree's tes
 | `cargo test -p tower-supervisor --test evidence_scope` | 10 passed |
 | `cargo test -p tower-supervisor --test adversarial` | 8 passed, 1 ignored (the real-model run, as on base) |
 | `cargo test -p tower-supervisor --test demo` | 1 passed (runs a project check: `prepare_workspace`'s other caller) |
-| `cargo test -p tower-supervisor --test evidence --test loopback_protocols --test isolation` | 84 passed (after F-093, before the F-094/F-055 commit; they touch the verifier's base phase and loopback) |
+| `cargo test -p tower-supervisor --test evidence --test loopback_protocols --test isolation --test perf_verify` | 62 + 1 + 21 passed; `perf_verify` 1 ignored (as on base). Run on HEAD `5da02ef`, after every fix |
 | `cargo test -p tower-git` | 41 passed, incl. `prepare_recovery` 6/6 |
 | `cargo test -p tower-verify` | 16 + 1 passed |
 | `cargo fmt --all --check` | clean |
@@ -410,8 +412,8 @@ Under `### Fixed`:
   not show. It pauses with "Could not start the engine" and names what Tower looked for.
 - Pausing a goal while its agent is handing in its work no longer shows "Tower internal error" or loses the
   submission. The goal pauses with the submission kept, and continuing it verifies that submission instead of
-  starting the agent again. The same applies to a pause during verification, and to an agent's "blocked" report,
-  whose card is kept.
+  starting the agent again. The same applies to a pause during the first verification of a hand-in, and to an
+  agent's "blocked" report, whose card is kept.
 - "Verify again" while a resume is starting the agent is refused ("This goal is already starting"). A goal can no
   longer end up paused with its agent still running, where pause and the budget caps had no effect.
 - Pausing during the first checks of your own code no longer leaves a "could not run on the base" result behind that
@@ -428,15 +430,16 @@ Under `### Fixed`:
   installed, or written otherwise than its id runs no adapter; the goal pauses with '启动引擎失败' and names what Tower
   looked for. Claude Code's adapter is never a fallback." The tier the desk shows is the tier of the adapter that runs.
 - **docs/17, the paragraph on pausing** (step 6, "声称"; and line 67 on quitting):
-  - Add that a pause while the agent hands in, or during verification, keeps the submission, and continuing verifies
-    it, in place of a new run.
+  - Add that a pause while the agent hands in, or during the first verification of that hand-in, keeps the
+    submission, and continuing verifies it, in place of a new run. A pause during a later verification (after
+    "再次验证") still continues the agent, as before.
   - Add that a pause waits for a hand-in's end that is already under way.
   - Replace the claim that the agent is resumed after a pause in verification, if docs/17 makes it anywhere.
 - **docs/17, "再次验证"**: refused while the goal is starting ("这个目标正在启动").
 - **docs/17 code map**: `tower-git` `prepare_workspace` / `clear_unrecorded_workspace` (satellite.rs);
   `verify::claim`; `run::EndOwner` / `Flags.ended`.
 - **README / README.zh-CN**: no current sentence is wrong. If the features list mentions pause and resume, add to
-  both: "pausing while a goal is verified keeps its submission; continuing verifies it."
+  both: "pausing while a hand-in is first verified keeps the submission; continuing verifies it."
 
 ## ADR text (proposal; the integrator decides whether it is needed)
 
@@ -486,6 +489,17 @@ mechanism is new and may deserve one:
   workspace is prepared again. Until then the storage view lists it as an orphan of id `.<id>.preparing-…`, which you
   can reclaim from there.
 
+- **A pause during a later verification** of the same hand-in (review → "verify again" → pause → resume) still
+  starts the agent again, as on base. `kept_submission` asks only whether any verdict followed the last hand-in.
+  Covering it needs a record of which verification a pause cut short (docs/03's `continuation`), which Tower does
+  not store yet.
+- **A variant id can still install an adapter**: `ensure_for` (the lockfile-verified install of a bundled adapter)
+  runs before `engine_config` refuses an id like "Codex". It can install Tower's own bundled Codex adapter, checked
+  against its lockfile; nothing runs, and the start is then refused.
+- **F-055 test margin**: `verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent` asks at 14 s,
+  inside the resume's second 10 s snapshot wait (10–20 s). A machine slow enough to shift that by about 4 s would
+  move the call out of the window; the test would then fail on "verify again was refused", not pass silently.
+
 ## Deferred
 
 - The ideal "engine not installed" string (above) needs the i18n budget.
@@ -498,8 +512,8 @@ mechanism is new and may deserve one:
   `65db42c` (its two tests are the F-094 ones). Add WP9-impl-1 (dropped cancel) as a new finding fixed by `5efbd55`.
 - SECURITY.md: the four rows above.
 - CHANGELOG, docs/17 and README: as above. Optionally the ADR.
-- Behaviour change to call out in review: resuming a goal paused during verification, or while it handed in, now
-  verifies instead of resuming the agent. This follows docs/03, but base did otherwise. No existing test encoded the
+- Behaviour change to call out in review: resuming a goal paused while it handed in, or during the first
+  verification of that hand-in, now verifies instead of resuming the agent. This follows docs/03, but base did otherwise. No existing test encoded the
   old behaviour: `flow`, `identity`, `evidence_scope`, `adversarial` (its non-model tests) and the unit tests pass
   unchanged, and no existing test was edited. The `run/asks.rs` unit tests call `settle_on`, whose return type is now
   `Result<bool>`; they compile and pass unchanged.

@@ -140,7 +140,7 @@ impl Bench<'_> {
             let Some(base_src) = base_src else { continue };
             let git2 = inner.git.clone();
             let (ws, pin_rev, p2) = (self.ws.clone(), pin.to_string(), f.path.clone());
-            let pin_src = tokio::task::spawn_blocking(move || git2.file_at(Path::new(&ws), &pin_rev, &p2))
+            let pin_src = tokio::task::spawn_blocking(move || git2.ws_file_at(Path::new(&ws), &pin_rev, &p2))
                 .await
                 .map_err(|e| invalid(e.to_string()))?;
             let Some(pin_src) = pin_src else { continue };

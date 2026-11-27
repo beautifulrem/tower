@@ -417,6 +417,24 @@ impl Git {
         })?;
         Ok(crate::diff::parse(&out))
     }
+
+    /// [`Git::file_at`] in a directory the agent can write (its workspace,
+    /// a verification checkout): that repository and its own configuration
+    /// only ([`Git::satellite`]).
+    pub fn ws_file_at(&self, dir: &Path, rev: &str, path: &str) -> Option<String> {
+        self.ws_run(dir, &["show", &format!("{rev}:{path}")]).ok()
+    }
+
+    /// [`Git::ls_files`] in a directory the agent can write.
+    pub fn ws_ls_files(&self, dir: &Path) -> Result<Vec<String>> {
+        let out = self.ws_run(dir, &["ls-files", "-z"])?;
+        Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// [`Git::resolve`] in a directory the agent can write.
+    pub fn ws_resolve(&self, dir: &Path, rev: &str) -> Result<String> {
+        self.ws_run_trim(dir, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
+    }
 }
 
 /// `dir/.git` is a directory, and not one that redirects git elsewhere.

@@ -517,7 +517,8 @@ Tests  1 failed | 19 passed (20)
 ```
 
 **Green** with the line: `Tests 20 passed (20)`. That includes the control: with `machine 0` it still says "no
-machine criteria".
+machine criteria". With the patch applied, `pnpm --dir apps/desktop check` (`tsc --noEmit`) passed, exit 0; then it
+was reverted.
 
 **Measured** (`pnpm --dir apps/desktop build`, then `tools/bundle-budget.sh`, before and after):
 
@@ -568,7 +569,8 @@ it is not byte-neutral, so under this programme's rule it is not committed. Reve
   });
 ```
 
-The same false sentence was already reachable before XWP after a contract amendment (ADR-242).
+The reviewer says the same false sentence was already reachable before XWP after a contract amendment (ADR-242).
+That was not checked here.
 
 ### Issue 2 — the PR footer still says "verified snapshot <pin>" for a pass that is not evidence (valid; fixed, `2806430`)
 
@@ -662,6 +664,12 @@ test result: FAILED. 0 passed; 1 failed; …
 
 **Fix:** `.stdin(Stdio::null())` on the probe. **Green:** `a_refusal_the_output_names_is_checked_without_towers_stdin
 ... ok`. That `checks.rs` was the only change shows the probe was the reader.
+
+**Honest-use controls** (existing, in `flow.rs`; both passed in the full run at `a34d0d8`):
+- `criteria_that_cannot_run_in_the_sandbox_pause_the_goal_early`: a real refusal (`cat ~/.ssh/id` in the criterion)
+  is still confirmed by the probe, and the goal pauses `CriteriaCannotRun`.
+- `a_printed_permission_error_is_not_mistaken_for_the_sandbox`: a printed refusal of a missing path is still not
+  counted.
 
 **Also done.**
 - `npm ci` for an ACP adapter gets `.stdin(Stdio::null())` (`a34d0d8`). It is a trusted tool that reads no input, so
@@ -763,7 +771,8 @@ So Tower's isolated git holds on Apple Git 2.54.0, with the agent writing the re
 | `an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said` | Control for `7e8c646` and `2806430`. |
 | `held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diffs_and_the_seal` | No-defect test (XWP-4). The held-out-copy mutation fails it. Since `c4a3682` it also asserts the refusals (issue 5). |
 
-The reviewer's description is right for all of them. None was meant as a red test.
+The reviewer's description is right for all of them. None was meant as a red test. The mutation runs cited (2a, 2b,
+`held = false`, the held-out copy) are from the first round and were not rerun in round 1.
 
 ### Runs after round 1 (HEAD `a34d0d8`)
 

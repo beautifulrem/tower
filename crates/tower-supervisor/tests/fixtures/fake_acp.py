@@ -15,6 +15,10 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     waits; once resumed after a pause, writes done.txt and submits
   - blocked: calls submit(outcome="blocked", blocker_reason=...)
   - multimodal: inspects session/prompt image content blocks and echoes summary
+  - u2028: writes its JSON unescaped (U+2028 and U+2029 raw, as JSON.stringify
+    and serde_json do), echoes the prompt, runs Tower's bash with a command
+    whose output holds U+2028/U+2029, asks a question holding them, says
+    each result back, and submits a summary holding one
 FAKE_ACP_LOAD says whether it can load a saved session: unset (no), `ok`
 (session/load works), `fail` (it says it can, and session/load errors).
 """
@@ -28,10 +32,18 @@ mcp_id = [0]
 client_req_id = [9000]
 MODE = os.environ.get("FAKE_ACP_MODE", "normal")
 LOAD = os.environ.get("FAKE_ACP_LOAD", "")
+# JSON as Node and serde_json write it: non-ASCII left as it is (U+2028 too).
+RAW = MODE == "u2028"
+for stream in (sys.stdin, sys.stdout):
+    stream.reconfigure(encoding="utf-8")
+
+
+def dumps(obj):
+    return json.dumps(obj, ensure_ascii=not RAW)
 
 
 def out(obj):
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **obj}) + "\n")
+    sys.stdout.write(dumps({"jsonrpc": "2.0", **obj}) + "\n")
     sys.stdout.flush()
 
 
@@ -51,7 +63,7 @@ def ask_client(method, params):
 def mcp_call(method, params):
     mcp_id[0] += 1
     mcp.stdin.write(
-        json.dumps({"jsonrpc": "2.0", "id": mcp_id[0], "method": method, "params": params}) + "\n"
+        dumps({"jsonrpc": "2.0", "id": mcp_id[0], "method": method, "params": params}) + "\n"
     )
     mcp.stdin.flush()
     while True:
@@ -129,7 +141,7 @@ for line in sys.stdin:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env=env,
-            text=True,
+            encoding="utf-8",
         )
         mcp_call(
             "initialize",
@@ -176,6 +188,14 @@ for line in sys.stdin:
                     "criteria": [],
                 },
             )
+        elif MODE == "u2028":
+            text = "".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+            say(sid, "echo:" + text + "\n")
+            ran = tool("bash", {"command": "printf '%s' 'out\u2028put\u2029end'"})
+            say(sid, "ran:" + ran + "\n")
+            answered = tool("ask_user", {"question": "q\u2028x", "options": ["a\u2029b"]})
+            say(sid, "asked:" + answered + "\n")
+            tool("submit", {"summary": "s\u2028t", "criteria": []})
         elif MODE == "multimodal":
             blocks = params.get("prompt", [])
             images = [b for b in blocks if b.get("type") == "image"]

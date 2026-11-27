@@ -36,8 +36,12 @@ const ISOLATED: &[&str] = &[
     "status.submoduleSummary=false",
 ];
 
-/// A directory of Tower's own for one call: an empty directory evidence
-/// diffs run in. Removed when dropped.
+/// The empty tree, in the two object formats git has.
+const EMPTY_TREES: [&str; 2] =
+    ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"];
+
+/// A directory of Tower's own for one call: a snapshot's index, and an empty
+/// directory evidence diffs run in. Removed when dropped.
 struct Scratch(tempfile::TempDir);
 
 impl Scratch {
@@ -45,6 +49,10 @@ impl Scratch {
         let dir = tempfile::Builder::new().prefix("tower-git-").tempdir()?;
         std::fs::create_dir(dir.path().join("empty"))?;
         Ok(Self(dir))
+    }
+
+    fn index(&self) -> PathBuf {
+        self.0.path().join("index")
     }
 
     /// An index that does not exist: no paths, and no `.gitattributes` in it.
@@ -157,17 +165,20 @@ impl Git {
     /// ignore rules do not exclude.
     pub fn snapshot(&self, ws: &Path, base: &str) -> Result<Snapshot> {
         refuse_hidden_attributes(ws)?;
-        let index = ws.join(".git").join("tower-snapshot-index");
-        let _ = std::fs::remove_file(&index);
-        let index_str = index.to_string_lossy().into_owned();
+        let scratch = Scratch::new()?;
+        let index = scratch.index();
         let with_index = |c: &mut Command| {
-            c.env("GIT_INDEX_FILE", &index_str);
+            c.env("GIT_INDEX_FILE", &index);
         };
         // Tracked files stay tracked: an ignore rule only keeps new files out.
         self.ws_run_with(ws, &["read-tree", base], with_index)?;
         self.ws_run_with(ws, &["add", "--all", "."], with_index)?;
         let tree = self.ws_run_with(ws, &["write-tree"], with_index)?.trim().to_string();
-        let _ = std::fs::remove_file(&index);
+        if EMPTY_TREES.contains(&tree.as_str())
+            && !EMPTY_TREES.contains(&self.ws_run_trim(ws, &["rev-parse", &format!("{base}^{{tree}}")])?.as_str())
+        {
+            return Err(GitError::Invalid(format!("the snapshot of {} came out empty; not pinning it", ws.display())));
+        }
         let pin = self
             .ws_run_with(ws, &["commit-tree", &tree, "-p", base, "-m", "tower snapshot"], |c| {
                 c.env("GIT_AUTHOR_NAME", AGENT_NAME)
@@ -179,7 +190,9 @@ impl Git {
             })?
             .trim()
             .to_string();
-        self.ws_run(ws, &["update-ref", "refs/tower/pin", &pin])?;
+        // Another snapshot of this workspace may hold the ref's lock (often
+        // writing this very pin): wait for it rather than fail.
+        self.ws_run(ws, &["-c", "core.filesRefLockTimeout=10000", "update-ref", "refs/tower/pin", &pin])?;
         let (stat, changed) = self.numstat(ws, base, &pin)?;
         Ok(Snapshot { pin, stat, changed })
     }

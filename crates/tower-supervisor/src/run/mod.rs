@@ -150,6 +150,9 @@ pub struct Flags {
     last_stream: Option<Instant>,
     /// Engine dialog id -> (inbox id, dialog method).
     pub dialogs: HashMap<String, (String, String)>,
+    /// The contract version of the brief the engine took with the run's first
+    /// message (it accepted the message), recorded on the run's end.
+    briefed: Option<u32>,
 }
 
 impl Flags {
@@ -500,7 +503,12 @@ async fn launch(
             inner.set_mode(goal_id, Mode::Thinking)?;
         }
     }
-    if let Err(e) = run.engine.prompt_with_images(&message, &images).await {
+    let sent = run.engine.prompt_with_images(&message, &images).await;
+    if sent.is_ok() && brief.is_some() {
+        // Taken: a session that resumes this one knows the contract.
+        run.flags().briefed = brief;
+    }
+    if let Err(e) = sent {
         if run.flags().stopping.is_some() {
             // Stopped while the message was on its way: whoever stopped it
             // has recorded why.

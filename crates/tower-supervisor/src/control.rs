@@ -244,8 +244,15 @@ async fn snapshot(inner: &Arc<Inner>, goal: &str, record: bool) -> Result<Option
 /// then no edit is said to be the human's. A submission's snapshot is not
 /// recorded as the goal's pin: its verification records that, first thing,
 /// and may wait (for a preflight still running); the end pin covers a pause
-/// before it.
-pub(crate) async fn end_run(inner: &Arc<Inner>, goal: &str, run_no: u32, outcome: &str) -> Result<()> {
+/// before it. `brief` is the contract version of the brief the run's engine
+/// took, if it took one.
+pub(crate) async fn end_run(
+    inner: &Arc<Inner>,
+    goal: &str,
+    run_no: u32,
+    outcome: &str,
+    brief: Option<u32>,
+) -> Result<()> {
     let end_pin = match snapshot(inner, goal, outcome != "submitted").await {
         Ok(pinned) => pinned.map(|(pin, _)| pin),
         Err(e) => {
@@ -253,7 +260,7 @@ pub(crate) async fn end_run(inner: &Arc<Inner>, goal: &str, run_no: u32, outcome
             None
         }
     };
-    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin })?;
+    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin, brief })?;
     Ok(())
 }
 

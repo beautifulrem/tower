@@ -403,22 +403,23 @@ impl Store {
         Ok(out)
     }
 
-    /// The most recent event of a kind, used e.g. to find the last failure.
-    /// The contract version of the last goal brief Tower sent the goal's agent (`Injected::brief`, ADR-243).
-    pub fn last_brief(&self, goal_id: &str) -> Result<Option<u32>> {
+    /// The last goal brief an engine of the goal took (`RunEnded::brief`, ADR-243): the seq of the run end that
+    /// records it and the contract version it briefed. A brief that was sent but not taken is not one.
+    pub fn last_brief(&self, goal_id: &str) -> Result<Option<(i64, u32)>> {
         use rusqlite::OptionalExtension;
         Ok(self
             .conn
             .query_row(
-                "SELECT json_extract(payload, '$.brief') FROM events INDEXED BY events_goal_kind
-                 WHERE goal_id = ?1 AND kind = 'injected' AND json_extract(payload, '$.brief') IS NOT NULL
+                "SELECT seq, json_extract(payload, '$.brief') FROM events INDEXED BY events_goal_kind
+                 WHERE goal_id = ?1 AND kind = 'run_ended' AND json_extract(payload, '$.brief') IS NOT NULL
                  ORDER BY seq DESC LIMIT 1",
                 [goal_id],
-                |r| r.get::<_, u32>(0),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?)),
             )
             .optional()?)
     }
 
+    /// The most recent event of a kind, used e.g. to find the last failure.
     pub fn last_event(&self, goal_id: &str, kind: &str) -> Result<Option<TraceEntry>> {
         use rusqlite::OptionalExtension;
         Ok(self
@@ -458,18 +459,25 @@ mod tests {
         .id
     }
 
-    /// ADR-243: the last brief is the newest prompt that carried one, whatever was injected after it.
+    /// ADR-243: the last brief is the newest one a run's end records as taken, whatever ran after it; a brief that
+    /// was only sent (the prompt that carried it) is not one.
     #[test]
-    fn the_last_brief_is_the_newest_injected_brief() {
+    fn the_last_brief_is_the_newest_one_a_run_took() {
         let (mut s, _) = store();
         let id = goal(&mut s);
         assert_eq!(s.last_brief(&id).unwrap(), None);
         let injected = |text: &str, brief| EventKind::Injected { channel: "prompt".into(), text: text.into(), brief };
+        let ended = |run_no, brief| EventKind::RunEnded { run_no, outcome: "paused".into(), end_pin: None, brief };
         s.append(&id, injected("# Goal v1", Some(1))).unwrap();
+        assert_eq!(s.last_brief(&id).unwrap(), None, "sent, not yet taken");
+        let first = s.append(&id, ended(1, Some(1))).unwrap();
         s.append(&id, injected("# Goal v2", Some(2))).unwrap();
-        s.append(&id, injected("rework", None)).unwrap();
-        s.append(&id, EventKind::Injected { channel: "steer".into(), text: "faster".into(), brief: None }).unwrap();
-        assert_eq!(s.last_brief(&id).unwrap(), Some(2));
+        s.append(&id, ended(2, None)).unwrap();
+        s.append(&id, injected("continue", None)).unwrap();
+        s.append(&id, ended(3, None)).unwrap();
+        assert_eq!(s.last_brief(&id).unwrap(), Some((first.seq, 1)), "v2 was refused");
+        let third = s.append(&id, ended(4, Some(2))).unwrap();
+        assert_eq!(s.last_brief(&id).unwrap(), Some((third.seq, 2)));
     }
 
     /// Iteration 24: an event with no row of its own reaches the desk with its words, read back or just appended, in

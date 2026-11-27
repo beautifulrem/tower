@@ -550,7 +550,8 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
 async fn finish_blocked(inner: &Arc<Inner>, run: &Arc<Run>, blocked: &BlockedReport) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
-    end_run(inner, g, run.run_no, "blocked").await?;
+    let briefed = run.flags().briefed;
+    end_run(inner, g, run.run_no, "blocked", briefed).await?;
     let detail = format_blocked_detail(blocked, inner.lang());
     pause_after_stop(inner, g, AGENT_REPORTED_BLOCKED_PAUSE_REASON, &detail)?;
     schedule(inner).await;
@@ -575,7 +576,8 @@ async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
     // What the run left, for a pause before its verification pins it.
-    end_run(inner, g, run.run_no, "submitted").await?;
+    let briefed = run.flags().briefed;
+    end_run(inner, g, run.run_no, "submitted", briefed).await?;
     inner.transition(g, Transition::Submitted, None, "")?;
     verify::spawn(inner.clone(), g.to_string());
     schedule(inner).await;
@@ -600,7 +602,8 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
     let detail = tr!(lang, "pi 意外退出（{how}）{tail}", "Pi exited unexpectedly ({how}){tail}");
     // What the crashed run left is its own: pinned before the pause, so a
     // resume tells the human's later edits from the agent's (F-030).
-    let r = match end_run(inner, g, run.run_no, "crashed").await {
+    let briefed = run.flags().briefed;
+    let r = match end_run(inner, g, run.run_no, "crashed", briefed).await {
         Ok(()) => inner
             .append(g, EventKind::EngineError { message: detail.clone() })
             .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
@@ -653,7 +656,8 @@ pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
         Stop::Submitted => "submitted",
         Stop::Abandon => "abandoned",
     };
-    if let Err(e) = end_run(inner, &run.goal_id, run.run_no, outcome).await {
+    let briefed = run.flags().briefed;
+    if let Err(e) = end_run(inner, &run.goal_id, run.run_no, outcome, briefed).await {
         tracing::warn!(goal = %run.goal_id, error = %e, "could not record the end of a run");
     }
 }

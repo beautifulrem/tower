@@ -108,6 +108,14 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         end_pin: Option<String>,
+        /// The contract version of the goal brief this run's engine took: the
+        /// run's first message carried it and the engine accepted it
+        /// (ADR-243). Absent when the run sent no brief, or Tower could not
+        /// tell (the engine refused or never answered, or Tower quit first):
+        /// the next session that resumes it is briefed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        brief: Option<u32>,
     },
     ModeChanged {
         mode: Mode,
@@ -118,7 +126,8 @@ pub enum EventKind {
         channel: String,
         text: String,
         /// The text carries the goal brief built from this contract version
-        /// (ADR-243): the agent's session has been told this contract.
+        /// (ADR-243). Whether the engine took it is on the run's end
+        /// (`RunEnded::brief`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         brief: Option<u32>,
@@ -527,16 +536,19 @@ mod tests {
         assert_eq!(older, EventKind::Note { text: "Run 2 ended".into(), tower: false });
     }
 
-    /// ADR-243: a run's end pin is optional both ways: a run end an older Tower wrote reads as before (no end pin:
-    /// no edit after it is said to be the human's), and one without it reads the same in an older Tower.
+    /// ADR-243: a run's end pin and brief are optional both ways: a run end an older Tower wrote reads as before (no
+    /// end pin: no edit after it is said to be the human's; no brief: the next session is briefed), and one without
+    /// them reads the same in an older Tower.
     #[test]
     fn a_runs_end_pin_is_optional_both_ways() {
         let older: EventKind =
             serde_json::from_value(serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})).unwrap();
-        assert_eq!(older, EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None });
-        let ended = EventKind::RunEnded { run_no: 2, outcome: "crashed".into(), end_pin: Some("abc".into()) };
+        assert_eq!(older, EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None });
+        let ended =
+            EventKind::RunEnded { run_no: 2, outcome: "crashed".into(), end_pin: Some("abc".into()), brief: Some(3) };
         assert_eq!(serde_json::to_value(&ended).unwrap()["end_pin"], "abc");
-        let plain = EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None };
+        assert_eq!(serde_json::to_value(&ended).unwrap()["brief"], 3);
+        let plain = EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None };
         assert_eq!(
             serde_json::to_value(plain).unwrap(),
             serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})

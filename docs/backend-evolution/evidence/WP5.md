@@ -53,6 +53,11 @@ that pass on base are guards by design (`a_resumed_session_is_not_briefed_again`
 - Guard `a_resumed_session_is_not_briefed_again`: a resumed session on an unchanged contract gets only the resume
   message, with no repeated brief.
 
+`a_lost_session_is_briefed_again` also asserts that the delivered brief carries a recorded fact, the
+"## Where the goal stands (recorded by Tower)" section with "- Last stop: paused (". That assertion was added after
+the red check (commit after `739d4b6`) and passes on HEAD. Passed and failed criteria in the brief are covered only
+by the unit test `prompts::tests::a_later_brief_names_the_amendment_and_the_recorded_facts`, not end to end.
+
 **Red output (base):**
 
 ```
@@ -196,6 +201,7 @@ the agent's file recorded as the human's: ["agent_only.txt"]
 | `cargo test -p tower-supervisor --test evidence` / `--test demo` / `--test isolation` | ok, 12 / 1 / 10 passed |
 | `cargo test -p tower-store` | ok, 35 + 2 + 2 passed (includes `the_last_brief_is_the_newest_injected_brief`) |
 | `cargo test -p tower-core` | ok, 139 + 4 passed (includes `a_runs_end_pin_is_optional_both_ways`, `a_sessions_engine_and_a_briefs_version_are_optional_both_ways`) |
+| `cargo check --workspace --all-targets` | ok (no other crate or the Tauri app builds the changed variants) |
 | `cargo fmt --all --check` | ok |
 | `cargo clippy -p tower-supervisor -p tower-core -p tower-store --all-targets -- -D warnings` | clean |
 | `tools/line-limit.sh` | ok (run/mod.rs 658, control.rs 381, prompts.rs 460, run/events.rs 722, run/config.rs 134, run/session.rs 100) |
@@ -228,12 +234,12 @@ No other frontend file changed. No user-visible strings were added; the JS bundl
 
 ## SECURITY.md rows to add
 
-Checked with a copy of `tools/security-tests.mjs` against a temporary SECURITY.md with these rows appended: "all 132
-tests SECURITY.md names exist and CI runs them".
+Checked by running a copy of `tools/security-tests.mjs` against a temporary copy of SECURITY.md with exactly the three
+rows below appended (extracted from this file). The check printed "security tests: all 132 tests SECURITY.md names exist and CI runs them" (118 existing plus 14 new names).
 
 | Property | Test |
 |---|---|
-| A run's edits are never recorded as yours: every run end (submit, block, crash, stop, a forced quit found at the next start) pins what the run left, and HumanEdited counts only changes since a pin taken once Tower knew the run had stopped | flow (`tests/identity.rs`) `an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits`, `a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans`, `an_edit_made_while_paused_is_the_humans` |
+| A run's edits are never recorded as yours: a run that blocks, crashes, is stopped or is found interrupted at the next start is pinned at its end, a submitted run is pinned by its verification, and HumanEdited counts only changes since a pin taken once Tower knew the run had stopped | flow (`tests/identity.rs`) `an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits`, `a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans`, `an_edit_made_while_paused_is_the_humans` |
 | One engine's session is never handed to another, and the ACP bridge never writes over a session file it could not load | flow (`tests/identity.rs`) `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one`; extension `ACP bridge never writes over a session file that is not its own (Pi's transcript)`, `ACP bridge never writes over a saved session the agent could not load` |
 | The agent works from the current contract: the brief, built from the contract and what Tower recorded (never the agent's claims), is sent at every first start, whenever the session is lost or belongs to another engine, and after an amendment | flow (`tests/identity.rs`) `a_retried_first_start_brings_the_goal_brief`, `an_amended_contract_reaches_the_resumed_session`, `a_lost_session_is_briefed_again`, `a_resumed_session_is_not_briefed_again`; `prompts::tests::a_later_brief_names_the_amendment_and_the_recorded_facts` |
 
@@ -247,6 +253,10 @@ Under `### Fixed`:
 - The agent always gets the goal: a retried first start, a lost session, a new engine, and an amended contract each start with the current contract (an amendment says which version it is), built from the contract and what Tower verified, never from what the agent said.
 - Switching a goal to another engine no longer overwrites the previous engine's session file; the ACP bridge never writes over a session file it could not load, and starts a new one instead.
 
+Possible extra line (user-visible once, after the upgrade; the integrator decides):
+
+- The first run of each existing goal after this update starts a new, briefed engine session instead of resuming the old one, because older session records do not say which engine wrote them.
+
 ## What docs/17 and README must say differently
 
 - **docs/17 §17.3 step 3** ("第一条消息是合同"): state that the first message of every new session carries the goal
@@ -256,9 +266,10 @@ Under `### Fixed`:
     pause being left) and contains none of the agent's claims;
   - after an amendment it says "amended to v<n>";
   - each delivery is recorded in the trace with the contract version (`Injected.brief`).
-- **docs/17, the paragraph on quitting** ("应用被强制结束时，未结束的运行在下次启动时记为“被中断”"): add that every
-  run end (submit, block, crash, stop, interrupted) pins the workspace, and that "you changed these files" is
-  computed only against a pin taken once Tower knew the run had stopped.
+- **docs/17, the paragraph on quitting** ("应用被强制结束时，未结束的运行在下次启动时记为“被中断”"): add that a run
+  that blocks, crashes, is stopped or is found interrupted pins the workspace at its end, and that a submitted run is
+  pinned by its verification. Also add that "you changed these files" is computed only against a pin taken once
+  Tower knew the run had stopped.
 - **docs/17, the engine row in the table at line 95**: a session handle belongs to the engine that wrote it, and a
   goal switched to another engine starts a new, briefed session. The ACP bridge resumes only its own session record
   for the same engine, and only when the agent can load it.
@@ -286,6 +297,19 @@ Under `### Fixed`:
 - **Brief facts**: only verification results on the current pin appear. After a crash or stop that moved the pin,
   earlier results are not listed as passed or failed. Hypotheses, assumptions and the agent's logs are left out by
   design (ADR-243: facts only).
+- **Forced-quit test and a surviving engine**: the test kills the engine through `kill_on_drop` when supervisor #1
+  is dropped. After a real SIGKILL of Tower the engine (Pi, unsandboxed, its own process group) gets stdin EOF,
+  which is its orderly-shutdown signal. `procs::stop_all_leftovers` runs in `Supervisor::start` before `recover()`
+  and stops every process in a goal's Seatbelt sandbox, which includes the sandboxed tool processes that write the
+  workspace. It does not stop the engine process itself. An engine that outlived Tower and started new tool
+  processes after recovery took the "interrupted" pin is not exercised by any test.
+- **"Resumed" depends on the engine's report**: a session counts as resumed only when the engine's `get_state`
+  `sessionFile` is the exact path string Tower passed with `--session`. This is proven against `fake_pi.py` and the
+  ACP bridge, not against real Pi (`real_pi` was not run). If real Pi reported a different spelling of the same
+  path, every resume would be briefed again: extra prompt text, not a loss of the goal.
+- **Brief recorded at injection**: `Injected.brief` is appended before the prompt is sent, not when the engine
+  acknowledges it. If the prompt never reaches the engine, the brief is still counted as delivered for that
+  version, and that run ends anyway (the engine failed).
 - **Engine-switch test without node**: `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` returns
   early when `node` is not on PATH. CI installs node.
 

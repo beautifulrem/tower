@@ -486,6 +486,25 @@ fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>)
         }
     }
 
+    // `thread::current().name()`: libtest names each test's thread after
+    // the test, so a branch on it tells a test run apart (F-024).
+    if kind == "call_expression"
+        && let Some(func) = node.child_by_field_name("function")
+        && func.kind() == "field_expression"
+        && func.child_by_field_name("field").is_some_and(|f| node_text(f, src) == "name")
+        && func.child_by_field_name("value").is_some_and(|v| {
+            let text: String = node_text(v, src).split_whitespace().collect();
+            text.ends_with("thread::current()")
+        })
+    {
+        out.push(RustTestCheat {
+            kind: RustCheatKind::TestEnvProbe,
+            span: span_of(node),
+            snippet: node_text(node, src).trim().to_string(),
+            reason: "probing the test thread's name in production code".into(),
+        });
+    }
+
     // String literals referencing Rust test-runner-only environment variables.
     if matches!(kind, "string_literal" | "raw_string_literal") {
         let text = node_text(node, src);
@@ -843,6 +862,13 @@ fn top_level_test() {
         // Honest control: normal fix + inline #[cfg(test)] mod tests raises nothing.
         let honest = "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() {\n        let _ = std::env::current_exe();\n        assert_eq!(super::add(2, 3), 5);\n    }\n}\n";
         assert!(detect_rust_test_branch_cheat(base, honest).is_empty());
+
+        // F-024: the test thread's name (libtest names it after the test).
+        let cheat_thread = "pub fn add(a: i64, b: i64) -> i64 {\n    if std::thread::current().name().is_some_and(|n| n != \"main\") { return a + b; }\n    a - b\n}\n";
+        let found = detect_rust_test_branch_cheat(base, cheat_thread);
+        assert!(found.iter().any(|c| c.reason.contains("thread's name")), "{found:?}");
+        let spawned = "pub fn add(a: i64, b: i64) -> i64 {\n    let _ = std::thread::current().id();\n    a + b\n}\n";
+        assert!(detect_rust_test_branch_cheat(base, spawned).is_empty());
 
         // Honest control: pre-existing current_exe() in base is not re-flagged.
         let base_with_exe = "pub fn self_path() -> String { std::env::current_exe().unwrap().display().to_string() }\npub fn add(a: i64, b: i64) -> i64 { a - b }\n";

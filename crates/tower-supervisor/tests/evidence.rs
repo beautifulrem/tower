@@ -1188,6 +1188,32 @@ async fn a_root_packages_default_members_removed_is_held() {
     assert!(hit.detail.contains("Cargo.toml: workspace.default-members"), "{}", hit.detail);
 }
 
+/// Review of round 2b, test quality: the honest direction of the `[project]`
+/// reading. A manifest under cargo's old name for `[package]` that adds a
+/// binary of a new file hides no test: the line rule's `[[bin]]` finding is
+/// withdrawn and the fix reaches review.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_adding_a_binary_under_project_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let base = CALC_TOML.replace("[package]", "[project]");
+    let manifest = format!("{base}\n[[bin]]\nname = \"calc-tui\"\npath = \"src/tui.rs\"\n");
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", &base), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[
+            ("Cargo.toml", &manifest),
+            ("src/lib.rs", CALC_RS_FIXED),
+            ("src/tui.rs", "fn main() {\n    println!(\"{}\", calc::add(2, 3));\n}\n"),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
 const CHECK_SH: &str = "grep -q 'a + b' src/add.js || { echo 'add is wrong'; exit 1; }\necho ok\n";
 
 /// F-021: a failing check piped to `tail` used to pass, on the base and on

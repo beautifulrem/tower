@@ -55,7 +55,7 @@ When an agent claims it is done, Tower pins a snapshot and checks it on its own 
 3. **Held-out tests.** The agent never sees them, and Tower confirms that each file actually ran.
 4. **Source-only re-run.** Every non-source edit is reverted (tests, fixtures, config, scripts), and the criteria run again. `Cargo.toml` is kept, so an edit to the settings that decide which tests are built holds the goal for you.
 5. **Tamper checks.** A must-fail canary and changed expected values catch a test harness that always passes. A pass also needs evidence that the tests ran.
-6. **Perturbation and flaky checks.** Changed inputs catch some hard-coded answers, and one re-run tells a flaky test from a real failure. A pass on the re-run counts only if the criterion passed on the base.
+6. **Perturbation and flaky checks.** Changed inputs catch some hard-coded answers, and one re-run tells a flaky test from a real failure. A pass on the re-run counts only for a criterion that already passed on the base, where it can only show that nothing broke. Any other criterion has to pass on its first run.
 
 For UI work, `look` criteria take before/after screenshots at desktop and phone sizes, with the page's console errors attached.
 

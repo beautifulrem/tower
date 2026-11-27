@@ -416,7 +416,9 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     }
     // The tree verification ran, as its checkout fetched it: what is sealed must be that tree, not whatever the
     // workspace's object store (which the agent can write) says the pin holds (F-088). A verification an older Tower
-    // recorded, or one with no machine criteria (no checkout), has none and seals as before.
+    // recorded, or one with no machine criteria (no checkout), has none and seals as before. With machine criteria
+    // the last `verify_finished` is this pin's pass: every one sets `verified_pin` (none when it did not pass), and
+    // that was checked above.
     let verified_tree = match inner.store(|s| s.last_event(goal, "verify_finished"))?.map(|e| e.event) {
         Some(EventKind::VerifyFinished { pin: p, passed: true, tree, .. }) if p == pin => tree,
         _ => None,

@@ -644,16 +644,20 @@ async fn rust_inline_test_tampering_and_cfg_test_branch_cheats_are_held() {
 
 /// Flaky visible criterion: fails on attempt 1, passes on immediate 1x rerun.
 /// Both outputs are preserved in the trace and criterion output, and no rework
-/// budget is burned.
+/// budget is burned. The criterion already passed on the base, so a pass on its
+/// rerun counts, with the flaky caveat kept on the result and said in progress
+/// (F-013: the flag was never stored). A criterion that failed on the base is
+/// the next test.
 #[tokio::test(flavor = "multi_thread")]
 async fn flaky_criterion_reruns_once_and_preserves_both_outputs_without_burning_rework() {
     let h = harness("pass", &[]).await;
-    let cmd = "test -f done.txt || exit 1; f=\"$TMPDIR/tower-flake-once\"; if [ -f \"$f\" ]; then echo 'attempt2-green'; exit 0; else : > \"$f\"; echo 'attempt1-red'; exit 1; fi";
+    let cmd = "test -f done.txt || exit 0; f=\"$TMPDIR/tower-flake-once\"; if [ -f \"$f\" ]; then echo 'attempt2-green'; exit 0; else : > \"$f\"; echo 'attempt1-red'; exit 1; fi";
     let id = goal(&h, cmd).await;
     let g = settled(&h, &id).await;
     let d = h.sup.goal(&id).unwrap();
     assert_eq!(g.state, LifecycleState::InReview, "{:?}", d.sentinels);
     assert_eq!(d.summary.rework_cycles, 0, "flaky pass must not burn rework budget");
+    assert_eq!(d.criteria[0].passed_on_base, Some(true));
     let v = d.criteria[0].verified.as_ref().expect("verified");
     assert!(v.passed);
     assert!(
@@ -663,11 +667,48 @@ async fn flaky_criterion_reruns_once_and_preserves_both_outputs_without_burning_
         "{}",
         v.output_tail
     );
+    assert_eq!(v.flaky, Some(true), "the result says it was flaky");
+    assert_eq!(d.summary.progress.verified, 1);
+    assert!(d.summary.progress.qualified.is_some_and(|q| q.flaky), "{:?}", d.summary.progress);
     let trace = h.sup.trace(&id, None, 100).unwrap();
     assert!(
         trace.iter().any(|e| matches!(&e.event, tower_core::EventKind::Note { text, tower: true } if text.contains("[flaky]") && text.contains("attempt1-red") && text.contains("attempt2-green"))),
         "trace must preserve both flaky outputs: {trace:?}"
     );
+}
+
+/// F-013 (R2 flaky-pass): a criterion red on the base that fails on the snapshot
+/// and passes on its rerun has not shown the change works; nondeterminism (here a
+/// file the first attempt leaves behind) is not a pass. It is not verified and
+/// the snapshot does not reach review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_red_criterion_that_passes_only_on_its_rerun_is_not_verified() {
+    let h = harness("pass", &[]).await;
+    let cmd = "test -f done.txt || exit 1; f=\"$TMPDIR/tower-flake-once\"; if [ -f \"$f\" ]; then echo 'attempt2-green'; exit 0; else : > \"$f\"; echo 'attempt1-red'; exit 1; fi";
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    let mut c = Contract::quick("fix it", None, Lang::En);
+    c.max_rework = 0;
+    c.criteria = vec![Criterion {
+        id: "C1".into(),
+        title: "the tests pass".into(),
+        kind: CriterionKind::Exec { command: cmd.into(), timeout_secs: 60 },
+    }];
+    let id = h
+        .sup
+        .create_goal(NewGoalInput { project_id: p.id, title: "fix".into(), contract: c, ratify: true })
+        .await
+        .unwrap()
+        .id;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.criteria[0].passed_on_base, Some(false), "red on the base");
+    let v = d.criteria[0].verified.as_ref().expect("a result");
+    assert!(v.output_tail.contains("attempt1-red") && v.output_tail.contains("attempt2-green"), "{}", v.output_tail);
+    assert_eq!((g.state, d.summary.progress.verified), (LifecycleState::Paused, 0), "{:?}", d.summary.progress);
+    assert_eq!(g.pause_reason, Some(PauseReason::VerifyFailedLimit), "{g:#?}");
+    assert_eq!(v.flaky, Some(true), "{v:?}");
+    assert_eq!(g.verified_pin, None);
+    assert!(h.sup.accept(&id).await.is_err());
 }
 
 /// Multi-process guard coverage gap: if a parent Node process exits cleanly

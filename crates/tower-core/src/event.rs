@@ -186,6 +186,11 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         command: Option<String>,
+        /// It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
+        /// a pass on a rerun counts only for a criterion that passed on the base (F-013).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        flaky: Option<bool>,
     },
     VerifyFinished {
         pin: String,
@@ -548,6 +553,7 @@ mod tests {
             held_out_proof: None,
             contract_version: Some(2),
             command: Some("npm test".into()),
+            flaky: Some(true),
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"criterion_result\""));
@@ -563,7 +569,7 @@ mod tests {
             "duration_ms": 1, "output_tail": ""
         }))
         .unwrap();
-        assert!(matches!(older, EventKind::CriterionResult { contract_version: None, command: None, .. }));
+        assert!(matches!(older, EventKind::CriterionResult { contract_version: None, command: None, flaky: None, .. }));
         let older: EventKind = serde_json::from_value(serde_json::json!({
             "kind": "verify_finished", "pin": "abc", "passed": true, "env_error": false
         }))

@@ -50,7 +50,12 @@ contract_version?: number,
  * The command that ran, for the record and for display only. Whether a result counts is decided by the
  * contract version: setup, the network, the scope and the held-out set feed verification too.
  */
-command?: string, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
+command?: string, 
+/**
+ * It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
+ * a pass on a rerun counts only for a criterion that passed on the base (F-013).
+ */
+flaky?: boolean, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
 /**
  * The contract version it verified. The snapshot is verified only if that is still the goal's version
  * when it finishes (an amendment while it ran is not verified).

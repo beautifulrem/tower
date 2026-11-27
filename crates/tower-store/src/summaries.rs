@@ -391,6 +391,7 @@ mod tests {
             held_out_proof: None,
             contract_version: Some(1),
             command: None,
+            flaky: None,
         };
         s.append(&id, result).unwrap();
         let read = |s: &Store| {

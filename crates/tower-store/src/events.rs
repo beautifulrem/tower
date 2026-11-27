@@ -153,13 +153,18 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             held_out_proof,
             contract_version,
             command,
+            flaky,
         } => {
             let proof = held_out_proof.as_ref().map(serde_json::to_string).transpose()?;
+            // A later result of the same verification (the held-out run of the same criterion) keeps the flag of
+            // the rerun before it: a new verification or run supersedes the row first (F-013).
             tx.execute(
                 "INSERT OR REPLACE INTO criterion_results
                     (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof,
-                     contract_version, command)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     contract_version, command, flaky)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                    ?13 OR COALESCE((SELECT flaky FROM criterion_results WHERE goal_id = ?1 AND criterion = ?2
+                        AND pin = ?3 AND superseded = 0 AND contract_version IS ?11), 0))",
                 params![
                     goal_id,
                     criterion,
@@ -172,7 +177,8 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                     held_out,
                     proof,
                     contract_version,
-                    command
+                    command,
+                    *flaky == Some(true)
                 ],
             )?;
         }

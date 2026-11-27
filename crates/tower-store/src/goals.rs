@@ -635,6 +635,7 @@ pub(crate) mod tests {
                 held_out_proof: None,
                 contract_version: Some(1),
                 command: None,
+                flaky: None,
             },
         )
         .unwrap();
@@ -676,6 +677,7 @@ pub(crate) mod tests {
                 held_out_proof: None,
                 contract_version: Some(1),
                 command: None,
+                flaky: None,
             },
         )
         .unwrap();
@@ -710,6 +712,7 @@ pub(crate) mod tests {
             held_out_proof: None,
             contract_version: Some(1),
             command: None,
+            flaky: None,
         };
         s.append(&id, result).unwrap();
         let claim = &s.detail(&id).unwrap().claims[0];

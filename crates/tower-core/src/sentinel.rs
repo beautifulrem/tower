@@ -936,6 +936,8 @@ mod tests {
             "source_patches_tests",
             "assertions_replaced",
             "assertion_identity_unchecked",
+            "source_exits_process",
+            "tests_not_run",
         ] {
             for lang in Lang::ALL {
                 assert!(sentinel_title(id, lang).is_some(), "{id} {lang:?}");

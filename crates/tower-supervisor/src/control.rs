@@ -121,12 +121,17 @@ pub fn paused_item(
 /// Pauses a goal: stops its engine or verification, then records the pause.
 pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
-    if rec.state == LifecycleState::Paused {
+    // Paused with a run still the goal's (one whose end is being recorded): its end is waited for below.
+    if rec.state == LifecycleState::Paused && inner.run_of(goal).is_none() {
         return Ok(());
     }
     if !matches!(
         rec.state,
-        LifecycleState::Ready | LifecycleState::Running | LifecycleState::Claimed | LifecycleState::Verifying
+        LifecycleState::Ready
+            | LifecycleState::Running
+            | LifecycleState::Claimed
+            | LifecycleState::Verifying
+            | LifecycleState::Paused
     ) {
         let lang = inner.lang();
         let state = state_label(rec.state, lang);
@@ -137,10 +142,15 @@ pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: 
         // made while paused are the human's.
         stop_engine(inner, &run, Stop::Pause(reason)).await;
     }
-    if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
-        c.cancel();
+    {
+        // Under the verifications' lock: none starts between this cancel and the pause (one waiting on another that
+        // ended meanwhile, F-094); one that starts after it finds the goal paused (`verify::claim`).
+        let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = verifications.remove(goal) {
+            c.cancel();
+        }
+        pause_after_stop(inner, goal, reason, detail)?;
     }
-    pause_after_stop(inner, goal, reason, detail)?;
     // A start that began its run just before this pause was recorded.
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Pause(reason)).await;
@@ -178,6 +188,14 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         verify::spawn_asked(inner.clone(), goal.into());
         return Ok(());
     }
+    // Paused after the agent handed its work in and before a verification judged it (while the hand-in finished, or
+    // during its verification): the submission stands and is verified, as it is now (docs/03 §3.2.1, F-094). What you
+    // changed meanwhile is recorded as yours first.
+    if kept_submission(inner, goal)? {
+        human_edits(inner, goal).await.unwrap_or_default();
+        verify::spawn_asked(inner.clone(), goal.into());
+        return Ok(());
+    }
     let edits = human_edits(inner, goal).await.unwrap_or_default();
     let notes = human_notes_since_last_run(inner, goal);
     // The prompt is for the agent, so the reason is in English. A goal whose
@@ -201,6 +219,15 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     // Tower quitting is not a new attempt: the same run continues.
     let purpose = if reason == PauseReason::AppQuit { "continue" } else { "resume" };
     start_claimed(inner, goal, purpose, message, starting).await
+}
+
+/// Whether the goal's last run ended handing its work in, and no verification has finished since.
+fn kept_submission(inner: &Inner, goal: &str) -> Result<bool> {
+    let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(false) };
+    if !matches!(&ended.event, EventKind::RunEnded { outcome, .. } if outcome == "submitted") {
+        return Ok(false);
+    }
+    Ok(inner.store(|s| s.last_event(goal, "verify_finished"))?.is_none_or(|v| v.seq < ended.seq))
 }
 
 /// Snapshots the workspace; returns the new pin when it changed.
@@ -309,13 +336,17 @@ pub async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Abandon).await;
     }
-    if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
-        c.cancel();
-    }
     let cards =
         [InboxKind::Question, InboxKind::Approval, InboxKind::Assumption, InboxKind::Paused, InboxKind::ReviewReady];
     let why = tr!(inner.lang(), "目标已放弃", "The goal was abandoned");
-    settle(inner, goal, &[(&cards[..], why)], Transition::Abandon, "", None)?;
+    {
+        // As in `pause`: no verification starts between the cancel and the abandon.
+        let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = verifications.remove(goal) {
+            c.cancel();
+        }
+        settle(inner, goal, &[(&cards[..], why)], Transition::Abandon, "", None)?;
+    }
     // A start that began its run just before the goal was abandoned.
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Abandon).await;

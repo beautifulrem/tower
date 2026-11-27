@@ -7,8 +7,8 @@
 //!   package managers' configuration), the workspace, the goal's private
 //!   directories and explicitly allowed paths; credential stores are denied
 //!   even inside those; shared temporary folders are not readable;
-//! - **writes**: only the workspace, the goal's private TMPDIR and cache
-//!   directory;
+//! - **writes**: only inside the workspace, the goal's private TMPDIR and
+//!   cache directory (the directories themselves stay where they are);
 //! - **network**: none beyond this machine unless the contract allows it;
 //!   and on this machine, closed by default too (see [`Loopback`]);
 //! - **git**: the satellite's configuration and hooks are read-only, because
@@ -470,9 +470,31 @@ pub fn profile(spec: &Spec) -> String {
     if let Some(d) = &spec.drop {
         s.push_str(&format!("(allow file-write* (subpath {0}))\n(deny file-read* (subpath {0}))\n", q(d)));
     }
+    root_rules(&mut s, rw.iter().copied().chain(spec.drop.as_ref()));
     write_hardening_rules(&mut s, &spec.workspace);
     network_rules(&mut s, spec, &rw);
     s
+}
+
+/// The directories a profile opens for writing stay where Tower put them.
+/// `(subpath d)` covers `d` itself, so without this the agent could move
+/// one away (or remove it once empty) and put a directory it staged in its
+/// place — a workspace with its own `.git/config`, which Tower's git reads
+/// outside the sandbox — or a link: Tower writes the next profile from the
+/// real path ([`crate::paths::real`]), so the link's target, anywhere in
+/// your home, would become the agent's to write. Unlinking the node is what
+/// moving it away, replacing it by a rename (onto it, or a swap) and
+/// removing it all need; as it never leaves, nothing can be created in its
+/// place. Only the node itself: everything inside it, and its own times and
+/// mode, stay writable — and "may create files here", which
+/// [`crate::procs::Identity`] asks of these directories to know the
+/// sandbox's processes, stays true.
+fn root_rules<'a>(s: &mut String, roots: impl Iterator<Item = &'a PathBuf>) {
+    s.push_str("(deny file-write-unlink\n");
+    for p in roots {
+        s.push_str(&format!("  (literal {})\n", q(p)));
+    }
+    s.push_str(")\n");
 }
 
 /// Network: servers may listen on loopback; what they may reach there is

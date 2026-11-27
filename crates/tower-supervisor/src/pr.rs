@@ -49,9 +49,12 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
         })?;
         let detail = inner.store(|s| s.detail(goal))?;
         let mut body = format!("{}\n\n", rec.contract.intent.trim());
+        // A pass held by a high finding or a must-fail canary that passed is not evidence, even once you let the
+        // goal through: the pull request does not call it verified (XWP).
+        let evidence = detail.summary.progress.not_evidence != Some(true);
         for c in &detail.criteria {
             let mark = match &c.verified {
-                Some(v) if v.passed && !v.stale => {
+                Some(v) if v.passed && !v.stale && evidence => {
                     lang.pick("✅ 已由 Tower 在干净环境中验证", "✅ verified by Tower in a clean checkout")
                 }
                 _ if matches!(

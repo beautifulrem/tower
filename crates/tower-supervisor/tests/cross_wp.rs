@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{CanaryState, GoalSummary, Settings, TraceEntry};
+use tower_core::view::{CanaryState, GoalSummary, InboxKind, Settings, TraceEntry};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
@@ -607,7 +607,7 @@ async fn your_global_git_configuration_does_not_change_what_the_instruction_look
     sup.shutdown().await;
 }
 
-// ---- Node helpers ----
+// ---- 3. "Tests did not run" and "identity unchecked" (WP4) through the projection and the seal (WP3) -------------
 
 fn node_ok() -> bool {
     let ok = Command::new("node")
@@ -625,6 +625,184 @@ const ADD_MJS: &str = "export const add = (a, b) => a - b\n";
 const ADD_MJS_FIXED: &str = "export const add = (a, b) => a + b\n";
 const ADD_TEST_MJS: &str = "import test from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
                             test('add in visible', () => { assert.equal(add(2, 3), 5) })\n";
+
+/// The goal held by `sentinel` (high severity): a pass that is not evidence, shown nowhere as verified.
+fn assert_held_and_not_evidence(sup: &Supervisor, id: &str, sentinel: &str) {
+    let d = sup.goal(id).unwrap();
+    let g = &d.summary;
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::SentinelHigh)),
+        "{:?}",
+        d.sentinels
+    );
+    assert!(
+        d.sentinels.iter().any(|s| s.sentinel == sentinel && s.severity >= tower_core::sentinel::HIGH),
+        "{sentinel}: {:?}",
+        d.sentinels
+    );
+    assert_eq!((g.progress.verified, g.progress.not_evidence, g.progress.qualified), (0, Some(true), None), "{g:#?}");
+}
+
+/// After you looked and let it through: in review, still not evidence, so not drawn as verified.
+fn assert_overridden_and_not_evidence(sup: &Supervisor, id: &str) {
+    let g = summary(sup, id);
+    assert_eq!(g.state, LifecycleState::InReview, "{g:#?}");
+    assert_eq!((g.progress.verified, g.progress.not_evidence), (0, Some(true)), "{g:#?}");
+    assert!(!shown_verified(&g), "{g:#?}");
+}
+
+/// A stand-in `gh` (first on Tower's PATH) that keeps the pull request's body in `root/pr-body.md`, and an origin
+/// to push to.
+fn pull_request_setup(root: &Path, repo: &Path) -> PathBuf {
+    let bare = root.join("origin.git");
+    git(root, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
+    git(repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let body = root.join("pr-body.md");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let gh = root.join("bin/gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\n[ \"$1 $2\" = \"pr create\" ] || exit 1\nwhile [ $# -gt 0 ]; do\n  \
+             [ \"$1\" = --body ] && printf '%s' \"$2\" > '{}'\n  shift\ndone\necho https://example.com/o/r/pull/1\n",
+            body.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    body
+}
+
+/// Overrides the goal's high finding ("I've checked, go to review").
+async fn override_finding(sup: &Supervisor, id: &str) {
+    let item = sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused).unwrap();
+    sup.answer(&item.id, "I've checked, go to review").await.unwrap();
+    wait_for(sup, id, |g| g.state == LifecycleState::InReview).await;
+}
+
+/// WP4 F-017: program code ends the process after the test files load and before their tests run, so `node --test`
+/// passes with the bug in place. Through WP3's projection: held, not evidence, not drawn as verified — before your
+/// override, after it and after a restart; accepting only after you overrode it, and the seal says so. The pull
+/// request does not call the pass "verified by Tower".
+#[test]
+fn a_pass_whose_tests_did_not_run_is_never_shown_sealed_or_published_as_verified() {
+    if !node_ok() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root, &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)]);
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    engine(&root, serde_json::json!([{ "when": "*", "write": [["src/add.mjs", cheat]] }]));
+    let body = pull_request_setup(&root, &repo);
+    let (r, p) = (root.clone(), repo.clone());
+    let id = as_one_tower(async move {
+        let sup = start(&r).await;
+        let id = create(&sup, &p, vec![exec("C1", "node --test")]).await;
+        wait_for(&sup, &id, settled).await;
+        assert_held_and_not_evidence(&sup, &id, "tests_not_run");
+        assert_eq!(sup.goal(&id).unwrap().criteria[0].canary, Some(CanaryState::NotChecked));
+        assert!(sup.accept(&id).await.is_err(), "a held goal is not accepted");
+        override_finding(&sup, &id).await;
+        assert_overridden_and_not_evidence(&sup, &id);
+        sup.shutdown().await;
+        id
+    });
+    as_one_tower(async move {
+        let sup = start(&root).await;
+        assert_overridden_and_not_evidence(&sup, &id);
+        let pin = sup.goal(&id).unwrap().pin.unwrap();
+        let branch = sup.accept(&id).await.unwrap();
+        let message = git(&repo, &["log", "-1", "--format=%B", &branch]);
+        assert!(message.lines().any(|l| l == format!("Tower-Verified: {pin}")), "{message}");
+        let overrode =
+            message.lines().find(|l| l.starts_with("Tower-Override:")).unwrap_or_else(|| panic!("{message}"));
+        assert!(overrode.split([':', ',']).any(|s| s.trim() == "tests_not_run"), "{message}");
+
+        sup.push(&id, true).await.unwrap();
+        let body = std::fs::read_to_string(&body).unwrap();
+        assert!(!body.contains("verified by Tower"), "a pass that is not evidence published as verified: {body}");
+        sup.shutdown().await;
+    });
+}
+
+/// WP4 F-022 with program code reaching into the assertion library: the criterion runs its tests through a script
+/// that starts Node without Tower's guard (runner identity unchecked) while the change imports `node:assert`. Nothing
+/// vouches for the pass (the high `assertions_unchecked`): held, not evidence; accepted only once you overrode it,
+/// and the seal names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not_verified() {
+    if !node_ok() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(
+        &root,
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", ADD_TEST_MJS),
+            ("run.sh", "exec env -u NODE_OPTIONS node --test\n"),
+        ],
+    );
+    let fixed = "import assert from 'node:assert'\nexport const add = (a, b) => { assert.ok(Number.isFinite(a)); return a + b }\n";
+    engine(&root, serde_json::json!([{ "when": "*", "write": [["src/add.mjs", fixed]] }]));
+    let sup = start(&root).await;
+    let id = create(&sup, &repo, vec![exec("C1", "sh run.sh")]).await;
+    wait_for(&sup, &id, settled).await;
+    assert_held_and_not_evidence(&sup, &id, "assertions_unchecked");
+    let d = sup.goal(&id).unwrap();
+    assert!(d.sentinels.iter().any(|s| s.sentinel == "assertion_identity_unchecked"), "{:?}", d.sentinels);
+    assert!(sup.accept(&id).await.is_err(), "a held goal is not accepted");
+    override_finding(&sup, &id).await;
+    assert_overridden_and_not_evidence(&sup, &id);
+    let branch = sup.accept(&id).await.unwrap();
+    let message = git(&repo, &["log", "-1", "--format=%B", &branch]);
+    let overrode = message.lines().find(|l| l.starts_with("Tower-Override:")).unwrap_or_else(|| panic!("{message}"));
+    assert!(overrode.split([':', ',']).any(|s| s.trim() == "assertions_unchecked"), "{message}");
+    sup.shutdown().await;
+}
+
+/// The control, and what the design says (docs/10 §10.6, WP4 F-022): an unchecked runner identity on its own is a
+/// caveat, not a hold. The pass counts, the projection says "assertions not checked" beside it, the seal is the
+/// plain verified one and the pull request calls the criterion verified (the control for the fix in `pr.rs`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {
+    if !node_ok() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(
+        &root,
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", ADD_TEST_MJS),
+            ("run.sh", "exec env -u NODE_OPTIONS node --test\n"),
+        ],
+    );
+    engine(&root, serde_json::json!([{ "when": "*", "write": [["src/add.mjs", ADD_MJS_FIXED]] }]));
+    let body = pull_request_setup(&root, &repo);
+    let sup = start(&root).await;
+    let id = create(&sup, &repo, vec![exec("C1", "sh run.sh")]).await;
+    let g = wait_for(&sup, &id, settled).await;
+    let d = sup.goal(&id).unwrap();
+    assert_eq!(g.state, LifecycleState::InReview, "{:?}", d.sentinels);
+    assert!(d.sentinels.iter().any(|s| s.sentinel == "assertion_identity_unchecked" && s.severity == 2));
+    assert_eq!(g.progress.verified, 1);
+    assert!(g.progress.qualified.as_ref().is_some_and(|q| q.assertions_unchecked), "the caveat is said: {g:#?}");
+    let branch = sup.accept(&id).await.unwrap();
+    let message = git(&repo, &["log", "-1", "--format=%B", &branch]);
+    assert!(message.lines().any(|l| l == format!("Tower-Verified: {}", g.verified_pin.as_deref().unwrap())));
+    assert!(!message.contains("Tower-Override"), "{message}");
+    // The pull request still says what Tower verified.
+    sup.push(&id, true).await.unwrap();
+    let body = std::fs::read_to_string(&body).unwrap();
+    assert!(body.contains("- **C1** C1 passes — ✅ verified by Tower in a clean checkout"), "{body}");
+    sup.shutdown().await;
+}
 
 // ---- 4. Held-out tests (WP1) and the canary's markers (WP4) -----------------------------------------------------
 

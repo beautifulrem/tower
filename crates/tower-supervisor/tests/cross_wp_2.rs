@@ -571,6 +571,200 @@ async fn a_pause_during_re_verification_holds_across_a_restart() {
     assert_eq!(g.run_no, runs);
 }
 
+/// A `git` first on the `PATH` Tower runs with. While `hold` is on, each listing of your repository's ignored files
+/// (how Tower reads the held-out tests: `ls-files --ignored`) waits until the test lets it go, standing in for a slow
+/// one (a repository with large ignored trees); let go with `fail`, it fails as git does. Every other call, and every
+/// listing while `hold` is off, goes straight to the real git. A held listing gives up by itself after 60 s, and at
+/// once when this is dropped (a failed test leaves no process behind).
+struct SlowListing {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    path: String,
+}
+
+impl SlowListing {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let real = path.split(':').map(|d| Path::new(d).join("git")).find(|p| p.is_file()).expect("git on PATH");
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+d='{dir}'
+case " $* " in
+*" ls-files "*" --ignored "*)
+  if [ -e "$d/hold" ]; then
+    : > "$d/held.$$"
+    i=0
+    while [ ! -e "$d/go.$$" ] && [ ! -e "$d/open" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+    if [ -e "$d/fail.$$" ]; then
+      echo "fatal: cannot list the ignored files (test)" >&2
+      : > "$d/done.$$"
+      exit 128
+    fi
+    '{real}' "$@"
+    rc=$?
+    : > "$d/done.$$"
+    exit $rc
+  fi
+  ;;
+esac
+exec '{real}' "$@"
+"#,
+            dir = dir.display(),
+            real = real.display()
+        );
+        let git = bin.join("git");
+        std::fs::write(&git, script).unwrap();
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = format!("{}:{path}", bin.display());
+        Self { _tmp: tmp, dir, path }
+    }
+
+    fn hold(&self, on: bool) {
+        if on {
+            std::fs::write(self.dir.join("hold"), "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(self.dir.join("hold"));
+        }
+    }
+
+    /// The listings waiting to be let go (by process id).
+    fn held(&self) -> Vec<String> {
+        let mut held: Vec<String> = std::fs::read_dir(&self.dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_prefix("held.").map(str::to_string))
+            .filter(|pid| !self.dir.join(format!("go.{pid}")).exists())
+            .collect();
+        held.sort();
+        held
+    }
+
+    fn release(&self, pid: &str, fail: bool) {
+        if fail {
+            std::fs::write(self.dir.join(format!("fail.{pid}")), "").unwrap();
+        }
+        std::fs::write(self.dir.join(format!("go.{pid}")), "").unwrap();
+    }
+
+    fn release_all(&self) {
+        for pid in self.held() {
+            self.release(&pid, false);
+        }
+    }
+
+    /// The listing let go has returned (its git ended).
+    fn returned(&self, pid: &str) -> bool {
+        self.dir.join(format!("done.{pid}")).exists()
+    }
+}
+
+impl Drop for SlowListing {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.join("open"), "");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Lets each held listing go until the one made after this verification recorded its pass (`finished` passes before
+/// it): the carry's read of the held-out tests (`verify::passed`), returned still held. Exact, because a listing is
+/// held until let go: one begun before the pass was recorded keeps the verification from recording it.
+async fn the_carrys_read(h: &Harness, id: &str, slow: &SlowListing, finished: usize) -> String {
+    for _ in 0..2400 {
+        for pid in slow.held() {
+            if count(h, id, "verify_finished") > finished {
+                return pid;
+            }
+            slow.release(&pid, false);
+        }
+        if count(h, id, "verify_finished") > finished && summary(h, id).state != LifecycleState::Verifying {
+            panic!(
+                "the verification ended with no read of the held-out tests after its pass: {:#?}",
+                names(&events(h, id))
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no read of the held-out tests after the pass: {:#?}", names(&events(h, id)));
+}
+
+fn states_to(trace: &[TraceEntry]) -> Vec<LifecycleState> {
+    trace
+        .iter()
+        .filter_map(|e| match e.event {
+            EventKind::StateChanged { to, .. } => Some(to),
+            _ => None,
+        })
+        .collect()
+}
+
+/// XWP-2 review: carrying an acceptance reads the held-out tests again first (XWP2-1), which can take seconds on a
+/// repository with large ignored trees. You pause in that read and click "verify again": the next verification takes
+/// the goal (paused, then verifying), and the one the pause cut off must not change it when its read returns (a cut-off
+/// verification gives no outcome). The verification you asked for decides alone: it carries the acceptance after its
+/// own pass, with no error and no run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification() {
+    let slow = SlowListing::new();
+    let h = harness_with("pass", &[("PATH", slow.path.as_str())]).await;
+    held_out_project(&h).await;
+    let id = accepted_and_queued(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let runs = summary(&h, &id).run_no;
+    let finished = count(&h, &id, "verify_finished");
+
+    slow.hold(true);
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    let carry = the_carrys_read(&h, &id, &slow, finished).await;
+    let from = events(&h, &id).len();
+    h.sup.pause(&id).await.unwrap();
+    assert_eq!(summary(&h, &id).state, LifecycleState::Paused);
+    h.sup.retry_verify(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    // The cut-off verification's read returns. The one you asked for is held in its own reads, so nothing of it can
+    // finish meanwhile: whatever changes the goal now is the cut-off one's.
+    slow.release(&carry, false);
+    wait_until("the held read to return", || slow.returned(&carry)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let meanwhile = since(&h, &id, from);
+    let state = summary(&h, &id).state;
+    slow.hold(false);
+    wait_until("the verification asked for after the pause to end", || {
+        slow.release_all();
+        summary(&h, &id).state != LifecycleState::Verifying && count(&h, &id, "verify_finished") > finished + 1
+    })
+    .await;
+    // Not left retesting for ever: whichever way the entry settles, it settles.
+    wait_until("the entry to leave retesting", || {
+        queue_entry(&h, &id).is_none_or(|e| e.status != MergeQueueStatus::Retesting)
+    })
+    .await;
+
+    let g = summary(&h, &id);
+    let after = since(&h, &id, from);
+    h.sup.shutdown().await;
+    assert_eq!(
+        state,
+        LifecycleState::Verifying,
+        "the verification the pause cut off changed the goal after the pause: {:#?}",
+        names(&meanwhile)
+    );
+    assert_eq!(
+        states_to(&meanwhile),
+        [LifecycleState::Paused, LifecycleState::Verifying],
+        "only the pause and the next claim"
+    );
+    assert_eq!(g.state, LifecycleState::Accepted, "{:#?}", names(&after));
+    let last_pass = after.iter().rposition(|e| e.event.name() == "verify_finished").unwrap();
+    let carried = after.iter().rposition(|e| states_to(std::slice::from_ref(e)) == [LifecycleState::Accepted]).unwrap();
+    assert!(carried > last_pass, "carried by the verification asked for, after its pass: {:#?}", names(&after));
+    assert_eq!(states_to(&after).iter().filter(|s| **s == LifecycleState::Accepted).count(), 1, "carried once");
+    assert!(errors(&h, &id).is_empty(), "{:?}", errors(&h, &id));
+    assert_eq!(g.run_no, runs, "no agent ran");
+}
+
 // ---- 3. A pause while a hand-in finishes (WP9, F-094) against the goal's budget (WP6a) -----------------------------
 
 /// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms).

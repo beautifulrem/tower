@@ -323,6 +323,33 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_already_sent_at_a_message_end_is_not_lost() {
+        // The bridge sent a queued note as soon as the prompt before it ended:
+        // the count read at that end has the next prompt under way, priced
+        // when it ends.
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.observe(Count { usd: Some(0.3), short: Some(true) });
+        l.begin();
+        l.observe(Count { usd: Some(0.6), short: Some(false) });
+        assert!(!l.unmeasured());
+        assert!((l.total() - 0.6).abs() < 1e-9);
+        // Stopped in the middle of the second: the bridge did not price it.
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.observe(Count { usd: Some(0.3), short: Some(true) });
+        l.begin();
+        l.stopped(Some(Count { usd: Some(0.3), short: Some(true) }));
+        assert!(l.unmeasured());
+        // A cancelled prompt whose end was read before the stop: still unpriced.
+        let mut l = Ledger::new(0.0);
+        l.begin();
+        l.observe(Count { usd: Some(0.3), short: Some(true) });
+        l.stopped(Some(Count { usd: Some(0.3), short: Some(true) }));
+        assert!(l.unmeasured());
+    }
+
+    #[test]
     fn an_engine_that_dies_during_a_call_leaves_it_unknown() {
         let mut l = Ledger::new(0.0);
         l.observe(usd(0.2));

@@ -15,6 +15,8 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     waits; once resumed after a pause, writes done.txt and submits
   - blocked: calls submit(outcome="blocked", blocker_reason=...)
   - multimodal: inspects session/prompt image content blocks and echoes summary
+FAKE_ACP_LOAD says whether it can load a saved session: unset (no), `ok`
+(session/load works), `fail` (it says it can, and session/load errors).
 """
 import json
 import os
@@ -25,6 +27,7 @@ mcp = None
 mcp_id = [0]
 client_req_id = [9000]
 MODE = os.environ.get("FAKE_ACP_MODE", "normal")
+LOAD = os.environ.get("FAKE_ACP_LOAD", "")
 
 
 def out(obj):
@@ -109,13 +112,16 @@ for line in sys.stdin:
                 "result": {
                     "protocolVersion": 1,
                     "agentCapabilities": {
-                        "loadSession": False,
+                        "loadSession": LOAD in ("ok", "fail"),
                         "promptCapabilities": {"image": True},
                     },
                 },
             }
         )
-    elif method == "session/new":
+    elif method in ("session/new", "session/load"):
+        if method == "session/load" and LOAD != "ok":
+            out({"id": rid, "error": {"code": -32000, "message": "no such session"}})
+            continue
         s = params["mcpServers"][0]
         env = {**os.environ, **{e["name"]: e["value"] for e in s.get("env", [])}}
         mcp = subprocess.Popen(
@@ -129,7 +135,7 @@ for line in sys.stdin:
             "initialize",
             {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake"}},
         )
-        out({"id": rid, "result": {"sessionId": "fake-session"}})
+        out({"id": rid, "result": {} if method == "session/load" else {"sessionId": "fake-session"}})
     elif method == "session/prompt":
         sid = params["sessionId"]
         if MODE == "probe_builtins":

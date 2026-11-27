@@ -133,9 +133,9 @@ pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: 
         return Err(invalid(tr!(lang, "{state}状态下不能暂停", "A goal that is {state} cannot be paused")));
     }
     if let Some(run) = inner.run_of(goal) {
+        // Pins the agent's last state as the run ends (`end_run`), so edits
+        // made while paused are the human's.
         stop_engine(inner, &run, Stop::Pause(reason)).await;
-        // The agent's last state, so edits made while paused are the human's.
-        let _ = repin(inner, goal).await;
     }
     if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
         c.cancel();
@@ -179,8 +179,15 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         return Ok(());
     }
     let edits = human_edits(inner, goal).await.unwrap_or_default();
-    // The prompt is for the agent, so the reason is in English.
-    let message = prompts::resume(pause_label(reason, Lang::En), &human_notes_since_last_run(inner, goal), &edits);
+    let notes = human_notes_since_last_run(inner, goal);
+    // The prompt is for the agent, so the reason is in English. A goal whose
+    // agent never ran (its first start failed) starts as a first run: the
+    // goal brief goes before this either way (`run::launch`).
+    let message = if rec.run_no == 0 {
+        prompts::first_run(&notes)
+    } else {
+        prompts::resume(pause_label(reason, Lang::En), &notes, &edits)
+    };
     // The slot is claimed in the same step as the check, so a start the
     // scheduler makes meanwhile cannot take it too.
     let starting = match Starting::claim(inner, goal, Some(inner.settings().max_concurrent as usize)) {
@@ -198,31 +205,94 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
 
 /// Snapshots the workspace; returns the new pin when it changed.
 pub async fn repin(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
+    Ok(pin_now(inner, goal).await?.filter(|(new, old)| old.as_deref() != Some(new.as_str())))
+}
+
+/// Snapshots the workspace and records the pin when it changed; returns the
+/// pin now and the one before (none without a workspace).
+async fn pin_now(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
+    snapshot(inner, goal, true).await
+}
+
+/// Snapshots the workspace, recording the pin when `record` and it changed;
+/// returns the pin now and the goal's pin before (none without a workspace).
+async fn snapshot(inner: &Arc<Inner>, goal: &str, record: bool) -> Result<Option<(String, Option<String>)>> {
     let rec = inner.store(|s| s.goal(goal))?;
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else { return Ok(None) };
     let git = inner.git.clone();
     let snap = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws), &base))
         .await
         .map_err(|e| invalid(e.to_string()))??;
-    if rec.pin.as_deref() == Some(snap.pin.as_str()) {
-        return Ok(None);
+    if record && rec.pin.as_deref() != Some(snap.pin.as_str()) {
+        inner.append(
+            goal,
+            EventKind::Pinned {
+                pin: snap.pin.clone(),
+                files: snap.stat.files,
+                additions: snap.stat.additions,
+                deletions: snap.stat.deletions,
+            },
+        )?;
     }
-    inner.append(
-        goal,
-        EventKind::Pinned {
-            pin: snap.pin.clone(),
-            files: snap.stat.files,
-            additions: snap.stat.additions,
-            deletions: snap.stat.deletions,
-        },
-    )?;
     Ok(Some((snap.pin, rec.pin)))
 }
 
-/// Files the human changed in the workspace since the pause snapshot,
-/// recorded as a fact and handed to the agent on resume ("I'll fix it").
+/// Records the end of a run with the snapshot of what it left (`end_pin`),
+/// taken now that Tower knows it stopped: its engine is gone and nothing it
+/// started still runs. Edits after this pin are the human's; the run's own
+/// are before it (ADR-243). A snapshot that fails leaves no end pin, and
+/// then no edit is said to be the human's. A submission's snapshot is not
+/// recorded as the goal's pin: its verification records that, first thing,
+/// and may wait (for a preflight still running); the end pin covers a pause
+/// before it. `brief` is the contract version of the brief the run's engine
+/// took, if it took one.
+pub(crate) async fn end_run(
+    inner: &Arc<Inner>,
+    goal: &str,
+    run_no: u32,
+    outcome: &str,
+    brief: Option<u32>,
+) -> Result<()> {
+    let end_pin = match snapshot(inner, goal, outcome != "submitted").await {
+        Ok(pinned) => pinned.map(|(pin, _)| pin),
+        Err(e) => {
+            tracing::warn!(goal, error = %e, "could not snapshot the workspace a run left");
+            None
+        }
+    };
+    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin, brief })?;
+    Ok(())
+}
+
+/// The pin Tower took once it knew the goal's last run had stopped: a pin
+/// after the run's end (a verification, the human's own edit in the review),
+/// else that run's end pin. Before it the agent may have written anything,
+/// so only a change after it is the human's. None when there is no such pin
+/// (the run was cut short and its workspace could not be pinned).
+fn pin_since_the_run_stopped(inner: &Inner, goal: &str) -> Result<Option<String>> {
+    let pinned = inner.store(|s| s.last_event(goal, "pinned"))?;
+    let pin_of = |e: tower_core::view::TraceEntry| match e.event {
+        EventKind::Pinned { pin, .. } => Some(pin),
+        _ => None,
+    };
+    let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(pinned.and_then(pin_of)) };
+    if let Some(p) = pinned.filter(|p| p.seq > ended.seq) {
+        return Ok(pin_of(p));
+    }
+    Ok(match ended.event {
+        EventKind::RunEnded { end_pin, .. } => end_pin,
+        _ => None,
+    })
+}
+
+/// Files the human changed in the workspace since the run stopped, recorded
+/// as a fact and handed to the agent on resume ("I'll fix it"). None when
+/// Tower has no pin from after the run stopped (it was cut short and its
+/// workspace could not be pinned): the agent's edits are never the human's.
 async fn human_edits(inner: &Arc<Inner>, goal: &str) -> Result<Vec<String>> {
-    let Some((new, Some(old))) = repin(inner, goal).await? else { return Ok(Vec::new()) };
+    let since = pin_since_the_run_stopped(inner, goal)?;
+    let Some((new, _)) = pin_now(inner, goal).await? else { return Ok(Vec::new()) };
+    let Some(old) = since.filter(|old| *old != new) else { return Ok(Vec::new()) };
     let rec = inner.store(|s| s.goal(goal))?;
     let Some(ws) = rec.workspace else { return Ok(Vec::new()) };
     let git = inner.git.clone();
@@ -283,11 +353,11 @@ pub async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue:
         return Ok("queued_for_next_run".into());
     };
     if queue {
-        inner.append(goal, EventKind::Injected { channel: "follow_up".into(), text: text.into() })?;
+        inner.append(goal, EventKind::Injected { channel: "follow_up".into(), text: text.into(), brief: None })?;
         let resp = run.engine.follow_up(text).await.map_err(Error::from)?;
         return Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued_for_next_turn").to_string());
     }
-    inner.append(goal, EventKind::Injected { channel: "steer".into(), text: text.into() })?;
+    inner.append(goal, EventKind::Injected { channel: "steer".into(), text: text.into(), brief: None })?;
     let resp = run.engine.steer(text).await.map_err(Error::from)?;
     Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued").to_string())
 }

@@ -10,12 +10,38 @@ import type { PauseReason } from "./PauseReason";
 import type { PrStatus } from "./PrStatus";
 import type { TaintLevel } from "./TaintLevel";
 
-export type EventKind = { "kind": "goal_created", title: string, } | { "kind": "contract_ratified", contract: Contract, } | { "kind": "state_changed", from: LifecycleState, to: LifecycleState, reason?: PauseReason | null, note?: string, } | { "kind": "workspace_prepared", workspace: string, base_commit: string, } | { "kind": "session_attached", session_file: string, } | { "kind": "workspace_removed" } | { "kind": "run_started", run_no: number, purpose: string, 
+export type EventKind = { "kind": "goal_created", title: string, } | { "kind": "contract_ratified", contract: Contract, } | { "kind": "state_changed", from: LifecycleState, to: LifecycleState, reason?: PauseReason | null, note?: string, } | { "kind": "workspace_prepared", workspace: string, base_commit: string, } | { "kind": "session_attached", session_file: string, 
+/**
+ * The engine whose session this is: only that engine resumes it
+ * (ADR-243). Absent in events written before it was recorded; no
+ * engine resumes such a session.
+ */
+engine?: string, } | { "kind": "workspace_removed" } | { "kind": "run_started", run_no: number, purpose: string, 
 /**
  * The workspace snapshot when the run began, kept so the human can
  * roll back to it.
  */
-start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
+start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, 
+/**
+ * The workspace snapshot Tower took once it knew the run had stopped
+ * (its engine gone, nothing it started left running): what the run
+ * left. Only a change after it can be the human's (ADR-243).
+ */
+end_pin?: string, 
+/**
+ * The contract version of the goal brief this run's engine took: the
+ * run's first message carried it and the engine accepted it
+ * (ADR-243). Absent when the run sent no brief, or Tower could not
+ * tell (the engine refused or never answered, or Tower quit first):
+ * the next session that resumes it is briefed again.
+ */
+brief?: number, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
+/**
+ * The text carries the goal brief built from this contract version
+ * (ADR-243). Whether the engine took it is on the run's end
+ * (`RunEnded::brief`).
+ */
+brief?: number, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
 /**
  * What the call was about (its start summary), so the trace can
  * show it without pairing start and end.

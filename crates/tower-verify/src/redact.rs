@@ -32,7 +32,9 @@ pub fn redact(text: &str) -> String {
     let mut rest = text.as_str();
     'outer: while !rest.is_empty() {
         for (prefix, min) in PREFIXES {
-            if rest.starts_with(prefix) && !out.chars().last().is_some_and(is_token_char) {
+            // A token starts where a word does: after `=`, `/` or `.` too
+            // (`GH_PAT=ghp_…`), though those can be inside a token.
+            if rest.starts_with(prefix) && !out.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) {
                 let tail = &rest[prefix.len()..];
                 let len = tail.find(|c: char| !is_token_char(c)).unwrap_or(tail.len());
                 if len >= *min {
@@ -506,6 +508,26 @@ mod tests {
     fn leaves_ordinary_text_alone() {
         let s = "test result: ok. 12 passed; sk- is a prefix\nask-me later\n";
         assert_eq!(redact(s), s);
+    }
+
+    /// A known prefix is the start of a token after any character that
+    /// cannot end a word: `GH_PAT=ghp_…` in a `.env` file, a path, a dotted
+    /// name. Inside a word (`ask-…`, `xghp_…`) it is not.
+    #[test]
+    fn masks_a_token_after_a_name_a_path_or_a_dot() {
+        let token = format!("ghp_{}", "A1b2C3d4".repeat(5));
+        for (text, want) in [
+            (format!("GH_PAT={token}"), "GH_PAT=ghp_[redacted]"),
+            (format!("export GH={token}\n"), "export GH=ghp_[redacted]\n"),
+            (format!("x/{token} done"), "x/ghp_[redacted] done"),
+            (format!("a.{token}"), "a.ghp_[redacted]"),
+            (format!("+{token}"), "+ghp_[redacted]"),
+            (format!("key: {token}"), "key: ghp_[redacted]"),
+        ] {
+            assert_eq!(redact(&text), want, "{text}");
+        }
+        let glued = format!("x{token}");
+        assert_eq!(redact(&glued), glued);
     }
 
     #[test]

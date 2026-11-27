@@ -507,9 +507,7 @@ async fn verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_age
     let resume = async { sup.resume(&id).await };
     let again = async {
         // The resume's engine is spawned just before its start pin waits on the lock.
-        while engine_starts() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_until("the resume's engine to start", || engine_starts() >= 2).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         sup.retry_verify(&id).await
     };
@@ -613,6 +611,23 @@ async fn a_note_written_while_a_hand_in_is_paused_reaches_the_agent() {
     let first = second_runs_first_message(&h, &id).await;
     h.sup.abandon(&id).await.unwrap();
     assert!(first.contains("NOTE-XYZ"), "the note never reached the agent; run 2 began with:\n{first}");
+}
+
+/// The same for a note written while the hand-in finishes (its engine shutting down, the run not yet ended): the
+/// engine it was sent to is going, so the next run carries it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_while_a_hand_in_finishes_reaches_the_agent() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("test -f never.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    // Sent to the closing engine, or refused by it: either way it is recorded for the next run.
+    let _ = h.sup.steer(&id, "NOTE-LATE also handle the empty input").await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    h.sup.resume(&id).await.unwrap();
+    let first = second_runs_first_message(&h, &id).await;
+    h.sup.abandon(&id).await.unwrap();
+    assert!(first.contains("NOTE-LATE"), "the note never reached the agent; run 2 began with:\n{first}");
 }
 
 /// Review round 1: the same for a file you changed while the hand-in was

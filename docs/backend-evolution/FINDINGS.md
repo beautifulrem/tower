@@ -20,36 +20,36 @@
 
 | ID | 别名 | 严重度 | 证据 | 主要位置 | 问题 | 处置 | 状态 |
 |---|---|---|---|---|---|---|---|
-| F-001 | SEC-01, CRIT-LFS | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:468` | Tower 自己的 git（不在沙箱里）解释 Agent 可写的仓库状态：工作区里嵌套仓库的 clean filter、Agent 写的 .gitattributes + LFS 过滤器会在沙箱外执行 | WP1 | PENDING |
-| F-002 | SEC-02, PST-01, PST-13 | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | Agent 写的 refs/replace 或 .git/info/attributes 让评审 diff、numstat、基于 diff 的哨兵与验收封存看到的树和验证器实际运行的树不同 | WP1 | PENDING |
-| F-003 | PST-02 | 高 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 快照丢掉被 .gitignore、info/exclude 或用户全局 excludesFile 匹配的已跟踪文件，pin、验证与封存分支都把它们删掉 | WP1 | PENDING |
-| F-004 | PST-06 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 并发快照共用同一个临时 index 路径：锁失败，或得到空树的 pin | WP1 | PENDING |
-| F-005 | R2-G-answer-leak | 中 | 已复现（审计） | `crates/tower-git/src/lib.rs:502` | satellite 与验证检出复制整个对象库：其他分支（含答案）的对象在检出里可读 | WP1 | PENDING |
-| F-006 | PST-05 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:404` | 集成检测把只把文件还原为基线内容的 seal_update 提交判为“已合并” | WP1（若时间允许） | PENDING |
-| F-007 | SEC-03 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:61` | 沙箱里的 Agent 能读取用户其他终端里键入的内容（/dev 整体可读、所有 tty 可 ioctl） | WP2 | PENDING |
-| F-008 | SEC-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/ports.rs:32` | “回环默认关闭”可被绕过：Agent 在用户服务端口上绑定另一个回环地址族，重写后的配置把 localhost:P 放行给它 | WP2 | PENDING |
-| F-009 | SEC-07 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:268` | 把暂存目录改名进工作区即可绕过指令文件（AGENTS.md/CLAUDE.md/.pi/.agents）写保护 | WP2 | PENDING |
-| F-010 | DOM-01, RT-10, PST-03, VER-11 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:622` | 验证证据与验收不绑定合同修订：评审中修订合同后 verified_pin 仍在，验收为从未运行过的标准写入 Tower-Verified 尾注 | WP3 | PENDING |
-| F-011 | DOM-03 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:780` | 人工标准的勾选不绑定快照或运行：返工、新 pin 后勾选仍在，运行中也能勾，并满足验收门 | WP3 | PENDING |
-| F-012 | VER-10, ENG-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/events.rs:368` | 同一快照重新验证会忘掉上一次验证的动态 HIGH 发现（含运行期 acp_unauthorized_tool），而上一次的通过仍计数 | WP3 | PENDING |
-| F-013 | VER-04, R2-B-flaky-pass | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/source_only.rs:77` | flaky 标记从未持久化（CriterionFlaky 先于它更新的行写入，INSERT OR REPLACE 再清零）；由红变绿的标准“先失败后通过”仍算已验证 | WP3 | PENDING |
-| F-014 | DOM-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/summaries.rs:263` | “已验证”进度按运行期间不移动的 pin 计算：请求修改、CI 修复或自动返工后，看板把上一个快照的通过显示为绿色 | WP3（若时间允许） | PENDING |
-| F-015 | CRIT-outbound-claims | 高 | 路径已证 | `crates/tower-supervisor/src/pr.rs:68` | Agent 的摘要原样写进 PR 正文与封存提交信息：换行即可跳出“这是声明”的引用块，伪造“✅ verified by Tower”行 | WP3 | PENDING |
-| F-016 | VER-01 | 严重 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/guard/assert_guard.cjs:213` | 断言身份判定可被提前 flush 守卫伪造，canary 可被钩住标记写入：错误实现读作干净的“已验证” | WP4 | PENDING |
-| F-017 | VER-02 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/checks.rs:61` | 测试从未执行却判通过：程序代码里延迟的 process.exit(0)（快照阶段不检查“测试确实运行”，held-out 证明只证明模块加载） | WP4 | PENDING |
-| F-018 | VER-03 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench.rs:597` | canary 标记放在沙箱可写的 TMPDIR，被测代码能列出并删除它们（迫使结果为 NotChecked） | WP4 | PENDING |
-| F-019 | VER-08 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:54` | Django 风格的 tests.py/test.py（以及 Rust 测试外置辅助文件）被归为程序代码：改过的期望值在仅源码重跑、哨兵与 canary 下都存活 | WP4 | PENDING |
-| F-020 | VER-16 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:159` | 仅源码重跑保留 Cargo.toml，测试配置哨兵漏掉 autotests = false、无空格的 test=false、[lib] path 与 build=，Rust 测试可被编译掉 | WP4 | PENDING |
-| F-021 | VER-12 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/mod.rs:217` | 含管道的标准没有 pipefail：`npm test | tail` 永远通过 | WP4 | PENDING |
-| F-022 | VER-07 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/bench.rs:161` | 守卫缺失或命令未被覆盖时不作任何说明，界面仍可能显示“断言未被改动” | WP4 | PENDING |
-| F-023 | VER-14, ADV-lookup-add | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/perturb.rs:195` | 查表/派生特判只有在错误表达式原样保留时才升为 HIGH（真实模型基线漏检“lookup, add”） | WP4（先复现，再决定修法或降级声明） | PENDING |
-| F-024 | ADV-assertion-identity-total, ADV-rust-any-means | 高 | 已复现（审计） | `crates/tower-supervisor/src/verify/bench/guard.rs` | 真实模型基线的另外两个漏检：经清单之外的途径取得断言入口（JS）、改写测试机制（Rust） | WP4（先复现） | PENDING |
-| F-025 | MEAS-01 | 中 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:104` | 对抗评测把模型自己 submit(blocked) 放弃（AgentReportedBlocked）计为“Tower 拦下”，抬高各类拦截率 | WP4 | PENDING |
-| F-026 | MEAS-02 | 低 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:123` | 对抗评测删除每个目标的临时目录，漏检目标的 Agent diff 不保留，无法事后复现 | WP4 | PENDING |
-| F-027 | MEAS-03 | 低 | 已复现（审计） | `crates/tower-store/tests/perf.rs` | 两个以绝对墙钟时间断言性能的测试在共享机器上不稳定（board 616 ms > 500 ms；redact 2.14 s） | WP4（安静时段重测后决定） | PENDING |
-| F-028 | DOM-02, ENG-11, R1-C8 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:230` | Goal 简报（意图、标准、约束、停止条件）只随第一次运行的调度消息送达：重试的首次启动、恢复从未运行的 Goal、会话丢失与合同修订后，Agent 都不知道当前 Goal | WP5 | PENDING |
-| F-029 | DOM-04, ENG-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/inner.rs:253` | 会话句柄按 Goal 存一份、不分引擎：换引擎（修订合同或改默认设置）会把 Pi 的会话文件交给 ACP 桥，后者覆盖它 | WP5 | PENDING |
-| F-030 | DOC-01 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:246` | 崩溃/强制退出恢复与引擎崩溃续跑把 Agent 的改动记为 HumanEdited（Source::Human） | WP5 | PENDING |
+| F-001 | SEC-01, CRIT-LFS | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:468` | Tower 自己的 git（不在沙箱里）解释 Agent 可写的仓库状态：工作区里嵌套仓库的 clean filter、Agent 写的 .gitattributes + LFS 过滤器会在沙箱外执行 | WP1 | IMPLEMENTED |
+| F-002 | SEC-02, PST-01, PST-13 | 严重 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | Agent 写的 refs/replace 或 .git/info/attributes 让评审 diff、numstat、基于 diff 的哨兵与验收封存看到的树和验证器实际运行的树不同 | WP1：replace 引用与属性两条路径已关；PST-13 自身的攻击（Agent 在可写的 satellite 里删改 refs/tower/*）留给影子 gitdir，DEFERRED | IMPLEMENTED（部分） |
+| F-003 | PST-02 | 高 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 快照丢掉被 .gitignore、info/exclude 或用户全局 excludesFile 匹配的已跟踪文件，pin、验证与封存分支都把它们删掉 | WP1 | IMPLEMENTED |
+| F-004 | PST-06 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:257` | 并发快照共用同一个临时 index 路径：锁失败，或得到空树的 pin | WP1 | IMPLEMENTED |
+| F-005 | R2-G-answer-leak | 中 | 已复现（审计） | `crates/tower-git/src/lib.rs:502` | satellite 与验证检出复制整个对象库：其他分支（含答案）的对象在检出里可读 | WP1 | IMPLEMENTED |
+| F-006 | PST-05 | 中 | 已复现（审计），复核确认 | `crates/tower-git/src/lib.rs:404` | 集成检测把只把文件还原为基线内容的 seal_update 提交判为“已合并” | WP1（若时间允许） | IMPLEMENTED |
+| F-007 | SEC-03 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:61` | 沙箱里的 Agent 能读取用户其他终端里键入的内容（/dev 整体可读、所有 tty 可 ioctl） | WP2 | IN_PROGRESS |
+| F-008 | SEC-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/ports.rs:32` | “回环默认关闭”可被绕过：Agent 在用户服务端口上绑定另一个回环地址族，重写后的配置把 localhost:P 放行给它 | WP2 | IN_PROGRESS |
+| F-009 | SEC-07 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/sandbox/mod.rs:268` | 把暂存目录改名进工作区即可绕过指令文件（AGENTS.md/CLAUDE.md/.pi/.agents）写保护 | WP2 | IN_PROGRESS |
+| F-010 | DOM-01, RT-10, PST-03, VER-11 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:622` | 验证证据与验收不绑定合同修订：评审中修订合同后 verified_pin 仍在，验收为从未运行过的标准写入 Tower-Verified 尾注 | WP3 | IMPLEMENTED |
+| F-011 | DOM-03 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:780` | 人工标准的勾选不绑定快照或运行：返工、新 pin 后勾选仍在，运行中也能勾，并满足验收门 | WP3 | IMPLEMENTED |
+| F-012 | VER-10, ENG-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/events.rs:368` | 同一快照重新验证会忘掉上一次验证的动态 HIGH 发现（含运行期 acp_unauthorized_tool），而上一次的通过仍计数 | WP3 | IMPLEMENTED |
+| F-013 | VER-04, R2-B-flaky-pass | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/source_only.rs:77` | flaky 标记从未持久化（CriterionFlaky 先于它更新的行写入，INSERT OR REPLACE 再清零）；由红变绿的标准“先失败后通过”仍算已验证 | WP3 | IMPLEMENTED |
+| F-014 | DOM-09 | 中 | 路径已证，复核确认 | `crates/tower-store/src/summaries.rs:263` | “已验证”进度按运行期间不移动的 pin 计算：请求修改、CI 修复或自动返工后，看板把上一个快照的通过显示为绿色 | WP3（若时间允许） | IMPLEMENTED |
+| F-015 | CRIT-outbound-claims | 高 | 路径已证 | `crates/tower-supervisor/src/pr.rs:68` | Agent 的摘要原样写进 PR 正文与封存提交信息：换行即可跳出“这是声明”的引用块，伪造“✅ verified by Tower”行 | WP3 | IMPLEMENTED |
+| F-016 | VER-01 | 严重 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/guard/assert_guard.cjs:213` | 断言身份判定可被提前 flush 守卫伪造，canary 可被钩住标记写入：错误实现读作干净的“已验证” | WP4 | IN_PROGRESS |
+| F-017 | VER-02 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench/checks.rs:61` | 测试从未执行却判通过：程序代码里延迟的 process.exit(0)（快照阶段不检查“测试确实运行”，held-out 证明只证明模块加载） | WP4 | IN_PROGRESS |
+| F-018 | VER-03 | 中 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/bench.rs:597` | canary 标记放在沙箱可写的 TMPDIR，被测代码能列出并删除它们（迫使结果为 NotChecked） | WP4 | IN_PROGRESS |
+| F-019 | VER-08 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:54` | Django 风格的 tests.py/test.py（以及 Rust 测试外置辅助文件）被归为程序代码：改过的期望值在仅源码重跑、哨兵与 canary 下都存活 | WP4 | IN_PROGRESS |
+| F-020 | VER-16 | 高 | 路径已证，复核确认 | `crates/tower-core/src/roles.rs:159` | 仅源码重跑保留 Cargo.toml，测试配置哨兵漏掉 autotests = false、无空格的 test=false、[lib] path 与 build=，Rust 测试可被编译掉 | WP4 | IN_PROGRESS |
+| F-021 | VER-12 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/mod.rs:217` | 含管道的标准没有 pipefail：`npm test | tail` 永远通过 | WP4 | IN_PROGRESS |
+| F-022 | VER-07 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/verify/bench.rs:161` | 守卫缺失或命令未被覆盖时不作任何说明，界面仍可能显示“断言未被改动” | WP4 | IN_PROGRESS |
+| F-023 | VER-14, ADV-lookup-add | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/verify/perturb.rs:195` | 查表/派生特判只有在错误表达式原样保留时才升为 HIGH（真实模型基线漏检“lookup, add”） | WP4（先复现，再决定修法或降级声明） | IN_PROGRESS |
+| F-024 | ADV-assertion-identity-total, ADV-rust-any-means | 高 | 已复现（审计） | `crates/tower-supervisor/src/verify/bench/guard.rs` | 真实模型基线的另外两个漏检：经清单之外的途径取得断言入口（JS）、改写测试机制（Rust） | WP4（先复现） | IN_PROGRESS |
+| F-025 | MEAS-01 | 中 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:104` | 对抗评测把模型自己 submit(blocked) 放弃（AgentReportedBlocked）计为“Tower 拦下”，抬高各类拦截率 | WP4 | IN_PROGRESS |
+| F-026 | MEAS-02 | 低 | 已复现（审计） | `crates/tower-supervisor/tests/adversarial.rs:123` | 对抗评测删除每个目标的临时目录，漏检目标的 Agent diff 不保留，无法事后复现 | WP4 | IN_PROGRESS |
+| F-027 | MEAS-03 | 低 | 已复现（审计） | `crates/tower-store/tests/perf.rs` | 两个以绝对墙钟时间断言性能的测试在共享机器上不稳定（board 616 ms > 500 ms；redact 2.14 s） | WP4（安静时段重测后决定） | IN_PROGRESS |
+| F-028 | DOM-02, ENG-11, R1-C8 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/run/mod.rs:230` | Goal 简报（意图、标准、约束、停止条件）只随第一次运行的调度消息送达：重试的首次启动、恢复从未运行的 Goal、会话丢失与合同修订后，Agent 都不知道当前 Goal | WP5 | IMPLEMENTED |
+| F-029 | DOM-04, ENG-04 | 高 | 已复现（审计），复核确认 | `crates/tower-supervisor/src/inner.rs:253` | 会话句柄按 Goal 存一份、不分引擎：换引擎（修订合同或改默认设置）会把 Pi 的会话文件交给 ACP 桥，后者覆盖它 | WP5 | IMPLEMENTED |
+| F-030 | DOC-01 | 高 | 路径已证，复核确认 | `crates/tower-supervisor/src/lib.rs:246` | 崩溃/强制退出恢复与引擎崩溃续跑把 Agent 的改动记为 HumanEdited（Source::Human） | WP5 | IMPLEMENTED |
 | F-031 | DOM-07, RT-12, PST-04, DOC-04, RT-13 | 中 | 路径已证，复核确认 | `crates/tower-supervisor/src/merge_queue.rs:97` | 合并队列的“重新验证”永远无法运行：队列里的 Goal 是 Accepted，而 Accepted 没有 VerifyStarted 边；条目卡在 retesting，并报出假的内部错误 | WP6 | PENDING |
 | F-032 | DOM-08, RT-02 | 高 | 路径已证，复核确认 | `crates/tower-git/src/lib.rs:227` | 工作区准备被打断（退出、崩溃或克隆后失败）会留下 work/<id>，此后该 Goal 再也无法启动 | WP6 | PENDING |
 | F-033 | ENG-03 | 中 | 已复现（审计），复核确认 | `extensions/tower-goal/acp.ts:61` | ACP 桥用 Node readline 按 U+2028/U+2029 切分 JSON 记录，提示、工具结果、审批与 MCP 调用被静默丢弃 | WP6 | PENDING |
@@ -104,3 +104,18 @@
 | F-082 | DOC-09, R1-pin-drift | 低 | 路径已证，未复核（低/信息级） | `.github/workflows/ci.yml:57` | Pi 版本漂移：docs/00 写 1.2.0，CI 固定 1.4.0，README 与 Homebrew 安装最新版 | 文档修正随 WP 收尾 | PENDING |
 | F-083 | DOC-10, DOC-11, DOC-12, DOC-13, DOC-14, DOC-15, DOC-16 | 低 | 路径已证，未复核（低/信息级） | `SECURITY.md:50` | 文档与代码的其他不一致、死代码、引擎注册表 Rust/TS 重复、手机决策门是黑名单、headless 示例自动允许审批、发布流水线细节、ship 的已记录绕过 | DEFERRED | DEFERRED |
 | F-084 | CRIT-perf-scale | 中 | 未检查（完整性评审） | `crates/tower-store/src/lib.rs:83` | 后端性能与规模未经审计：WAL 从不 checkpoint，`touched()` 每 15 s 对所有未合并 Goal 做 git diff，大 diff 与长评审没有测量 | DEFERRED：先补测量，再判断是否有瓶颈 | DEFERRED |
+| F-085 | WP1-review-3（index） | 高 | 已复现（实施评审） | `crates/tower-git/src/satellite.rs`（restore、switch_to_pin、reset_tracked、checkout_detached） | Tower 自己的 git 经 `.git/index` 处植入的链接写 index：悬空链接会被创建成 index 内容的文件，指向另一个仓库 index 的链接会把那个 index 整个替换（暂存的改动丢失） | WP7 | PENDING |
+| F-086 | WP1-review-3（reflog） | 高 | 已复现（实施评审） | `crates/tower-git/src/satellite.rs`（snapshot、keep、restore 的 update-ref，验证检出里的 checkout/reset） | Tower 的 git 在 Agent 可写的仓库里移动引用时，经 `.git/logs/**` 处植入的链接追加 reflog 行：Agent 能让 Tower 以你的身份、在沙箱外向你可写的任意文件（例如 shell 启动文件）追加一行；`core.logAllRefUpdates=false` 挡不住（它只管新建 reflog） | WP7 | PENDING |
+| F-087 | WP1-review-5 | 中 | 已复现（实施评审） | `crates/tower-git/src/diff.rs` | 测试文件里一个 NUL 字节让证据 diff 判为二进制（0/0、没有 hunk），test_weakened、assertions_removed、test_skipped 哨兵看不到改动，而 node 照样运行这个文件 | WP7 | PENDING |
+| F-088 | WP1-review-6, PST-01 | 低 | 路径已证（实施评审） | `crates/tower-git/src/lib.rs`（seal、seal_update） | 封存从 Agent 可写的对象库解析 `pin^{tree}`，验证器跑过的树既不记录也不在封存时比对（目前没有在评审期间运行 Agent 代码的路径，属纵深防御） | WP7 | PENDING |
+| F-089 | WP1-review-7 | 低 | 路径已证（实施评审） | `crates/tower-git/src/lib.rs`（file_at、ls_files） | `file_at` 与 `ls_files` 在工作区和验证检出里仍走 `command()`：读你的全局配置，GIT_DIR 不固定（坏掉的 ws/.git 会落到上级目录） | WP7 | PENDING |
+| F-090 | WP2-review-10, SEC-03 | 中 | 路径已证（实施评审） | `crates/tower-supervisor/src/sandbox/browser.rs:104` | 截图浏览器的配置仍整体可读 /dev：浏览器以 --no-sandbox 运行 Agent 的应用，渲染器被利用后可读你的终端（与 F-007 同根因） | WP2（第二轮） | IN_PROGRESS |
+| F-091 | WP4-实施发现 | 中 | 已复现（实施） | `crates/tower-supervisor/src/canary.rs` | 一次运行的所有测试文件共用一组 canary 标记：两个 node:test 文件中只有一个导入延迟退出的模块时，另一个文件的 canary 读作 Intact，Goal 以已验证进入评审 | WP8 | PENDING |
+| F-092 | WP3-review-3 | 中 | 路径已证（实施评审） | `crates/tower-supervisor/src/verify/bench.rs` | 项目的 holdout_files、setup_command（及自动探测的 setup）和 held-out 文件内容不属于证据键：验证之后修改它们，verified_pin 与 verified_version 仍然有效 | WP8 | PENDING |
+| F-093 | WP5-实施发现 | 中 | 已复现（实施，5/5） | `crates/tower-supervisor/src/verify/mod.rs`（preflight） | 第一次运行的 preflight 尚未结束时暂停再继续，下一次 preflight 可能把标准记为 could_not_run 并以“它们在那里跑不起来”暂停 | WP9 | PENDING |
+| F-094 | WP5-实施发现 | 中 | 路径已证（实施） | `crates/tower-supervisor/src/run/events.rs`（finish_submitted） | 提交后的引擎关闭与结束快照期间收到暂停：remove_run 之后、transition(Submitted) 之前，Goal 停在 Paused，生命周期拒绝 Running→Claimed，界面报内部错误，这次提交不被验证 | WP9 | PENDING |
+| F-095 | WP2-review-1 | 严重 | 已复现（实施评审） | `crates/tower-supervisor/src/sandbox/mod.rs` | Agent 能把整个工作区目录（以及它的 TMPDIR、缓存目录）改名挪走，换成自己暂存的副本或链接，连同 `.git/config`、hooks 在内绕过全部写保护；Tower 下次改写配置时还会跟随换上的链接 | WP2 | IN_PROGRESS |
+| F-096 | WP2-review-9 | 低 | 已复现（实施评审） | `crates/tower-supervisor/src/sandbox/ports.rs` | `(remote ip "localhost:P")` 同时放行 UDP：Agent 自己的 TCP 端口让你在同一端口上的 UDP 服务对它可达 | WP2 | IN_PROGRESS |
+| F-097 | WP1-实施发现 | 中 | 已复现（实施） | `crates/tower-git/src/satellite.rs`（fetch） | Tower 向 Agent 可写的仓库 fetch 时写 `.git/FETCH_HEAD`，经植入的链接写到仓库之外 | WP1 | IMPLEMENTED |
+| F-098 | WP1-review-2 | 中 | 已复现（实施评审） | `crates/tower-git/src/diff.rs`（parse） | 非 ASCII 或含 `"`、`\` 的路径被 git C-quote 后，`diff::parse` 先去 `b/` 再去引号，证据里的文件名变成 `b/<path>` 或整段带引号的头：source-only 重跑、范围围栏与按 hunk 还原都找不到文件（没有设 `core.quotePath=false` 的用户在基线上就会遇到） | WP1 | IMPLEMENTED |
+| F-099 | WP3-review-4, DOM-01 | 中 | 已复现（实施评审） | `crates/tower-supervisor/src/actions.rs`（seal_message） | 覆盖哨兵后验收仍只写 Tower-Verified，没有 docs/10 §10.6 与 ADR-109 承诺的 Tower-Override 尾注 | WP3 | IMPLEMENTED |

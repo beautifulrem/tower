@@ -6,7 +6,7 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 |---|---|---|---|
 | F-066 (VER-05) | `730cb1f`, `383ac52` | fixed, reproduced | `a_nested_copy_of_an_assertion_library_is_not_tampering`, `a_package_subpath_beside_the_package_is_not_tampering`, `the_import_and_require_entries_of_one_package_are_not_tampering` (crates/tower-supervisor/tests/esm_guard.rs); `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`, `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review` (crates/tower-supervisor/tests/evidence.rs) |
 | F-066 (VER-06) | `730cb1f` | fixed, reproduced | `the_guard_is_chosen_by_the_node_the_criteria_run` (evidence.rs) |
-| F-091 | `bc99087`; `9a2ee18` and `9ec7c9e` (review round 1); `e596400` (review round 2); `1a73ddd` (review round 3); `7d010db` and `4693218` (review round 3) reverted in review round 4 (`d820deb`, `4b0b205`), hold tests `9c41cf1` | partial: the Node variants are fixed (a deferred exit, an exit while importing, and, since review round 1, an exit with status 0 inside the asserted call; since review round 2, a deferred exit whose status program code sets back to 0; since review round 3, an exit inside Tower's planted tail); a node:test file whose own hooks fail Tower's canaries is held, honest or not (a disclosed false hold, new against base `36e00fe`); Python checked (already held); open: a Rust goal with two test binaries, a `&&` chain whose cut-short file is in a later command, and the node:test residuals listed under "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, `an_exit_inside_towers_planted_tail_is_not_a_pass`, `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`, `a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass`, `a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass` (evidence.rs); unit tests `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file`, `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended` |
+| F-091 | `bc99087`; `9a2ee18` and `9ec7c9e` (review round 1); `e596400` (review round 2); `1a73ddd` (review round 3); `7d010db` and `4693218` (review round 3) reverted in review round 4 (`d820deb`, `4b0b205`), hold tests `9c41cf1` | partial: the Node variants are fixed (a deferred exit, an exit while importing, and, since review round 1, an exit with status 0 inside the asserted call; since review round 2, a deferred exit whose status program code sets back to 0; since review round 3, an exit inside Tower's planted tail); a node:test file whose own hooks fail Tower's canaries before they run, and in which no assertion Tower changes runs, is held, honest or not (a disclosed false hold, new against base `36e00fe`); Python checked (already held); open: a Rust goal with two test binaries, a `&&` chain whose cut-short file is in a later command, and the node:test residuals listed under "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass`, `an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_whose_status_is_reset_is_not_a_pass`, `an_exit_inside_towers_planted_tail_is_not_a_pass`, `a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`, `a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass`, `a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass` (evidence.rs); unit tests `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file`, `canary::tests::a_node_test_file_is_vouched_for_by_how_its_own_process_ended` |
 | F-092 | `2ac271d` | fixed, reproduced | `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again` (crates/tower-supervisor/tests/evidence_scope.rs) |
 
 ## How to reproduce the reds (independent checker)
@@ -403,7 +403,7 @@ Additions to existing rows:
   program code sets back to 0 from an exit listener of its own, inside or after a changed assertion or a canary of
   the file (also at the process's natural end, with the file's report muted), is not seen; nor are markers forged by
   program code that reads the planted file or stands in for `node:test`. A node:test file whose own hooks fail
-  Tower's canaries before they run is held, honest or not".
+  Tower's canaries before they run, and in which no assertion Tower changes runs, is held, honest or not".
 - **Row 52** (assertion identity):
   - Add these tests:
     - `an_entry_point_replaced_in_any_copy_is_still_caught` (tests/esm_guard.rs)
@@ -424,7 +424,7 @@ verification. Their names are unchanged.
 - Fixed: a project whose tests load a nested copy of an assertion library, a package subpath (`chai/register-expect.js`, `vitest/config`) or both entries of a dual package is no longer held for "assertion entry points replaced"; an entry point replaced in any copy still is.
 - Fixed: whether a verification preloads Tower's ES module assertion guard is decided by the `node` your criteria run, asked inside their sandbox; a project on an older Node no longer fails every criterion run.
 - Fixed: with `node --test`, one test file's must-fail canary no longer stands for another node:test file that program code ended with success before that file's tests ran (also when it set the status back to 0 from an exit listener of its own), or with a plain exit while they ran. With test commands chained by `&&`, the same holds for a file in the first command that program code ends before its tests run. The goal is held with "tests did not run".
-- Changed: with `node --test`, a test file whose own hooks fail every test whose name they do not know (a case table or a fixture file looked up by test name, for example) now pauses the goal with "tests did not run" when other test files run beside it, even for a real fix. Tower's must-fail canaries cannot run in such a file, and another file's canaries no longer stand for it.
+- Changed: with `node --test`, a test file whose own hooks fail every test whose name they do not know (a case table or a fixture file looked up by test name, for example), and whose assertions Tower cannot check on their own (`assert.ok(...)`, or an expected value that is not a literal), now pauses the goal with "tests did not run" when other test files run beside it, even for a real fix. Tower's must-fail canaries cannot run in such a file, and another file's canaries no longer stand for it.
 - Changed: changing a project's setup command (when the contract has none), its held-out test patterns, or a held-out test file after verification now means the goal is verified again before accept, as a contract amendment does. Goals that an earlier Tower verified and that are not yet accepted are verified again.
 
 ## docs/17 (Chinese) and README (integrator)
@@ -441,7 +441,7 @@ verification. Their names are unchanged.
     inside or after a changed assertion or a canary of the file, and sets the status back to 0 from an exit listener
     of its own, is not seen.
   - The hold this brings (new against base `36e00fe`), as a sentence to add: “如果一个 `node:test` 文件自己的钩子会让它不认识名字的测试失败（比如按测试名查用例表或夹具文件的
-    `beforeEach`），Tower 的必败金丝雀就没法在这个文件里跑，别的文件的金丝雀也不再替它作证：这时即使修复是真的，只要旁边还有别的测试文件，目标也会以“测试没有运行”暂停，交给你判断。这是有意的取舍：宁可多暂停一次，也不把没有验证过的文件当作通过。”
+    `beforeEach`），而文件里也没有 Tower 能改写的断言在跑（只用 `assert.ok(...)`，或期望值不是字面量），Tower 的必败金丝雀就没法在这个文件里跑，别的文件的金丝雀也不再替它作证：这时即使修复是真的，只要旁边还有别的测试文件，目标也会以“测试没有运行”暂停，交给你判断。这是有意的取舍：宁可多暂停一次，也不把没有验证过的文件当作通过。”
 - docs/17, item 7, the 断言入口的身份 paragraph:
   - The ES module guard (`--import`, `module.registerHooks`) decides identity by request (specifier, importing
     module, conditions) instead of package name, and every loaded copy's entry points are locked.
@@ -579,7 +579,8 @@ in the new test.
     no in-process marker tells it from an honest run, so only evidence from outside the process (the parent
     runner's own report of the `tower canary` tests) can close it;
   - (review round 4) honest false holds, `tests_not_run` (HIGH): a node:test file whose own hooks fail Tower's
-    canaries before they run (h8, h8b; new against base `36e00fe`, where they reach review); and, held at `10f3703`
+    canaries before they run and in which no assertion Tower changes runs (`assert.ok(...)`, or an expected value
+    that is not a literal; h8, h8b; new against base `36e00fe`, where they reach review); and, held at `10f3703`
     by the review's runs and not changed here (not checked at base `36e00fe`): selective commands such as
     `node --test --experimental-test-tag-filter=…` (`selects_tests` does not list the flag, and Tower's suite has no
     tags), a `{ only: true }` option under `--test-isolation=none` (`focuses()` matches `.only(` only), a hook that
@@ -589,13 +590,18 @@ in the new test.
 - **`canary.rs` is at 744 of 800 non-test lines** after review round 4 (768 after round 3, 737 after round 2,
   where `93d0709` moved the Python marker placement to `canary/python.rs`). Another WP that splits it further must
   keep `mod tests` at `canary::tests`: SECURITY.md row 51 names those paths.
-- **Node versions:** the round-1 probes and tests ran on Node v26.10.0 only; CI runs Node 24, and no other node is
-  installed here. The cheat flows rely on each cheat passing the normal run on the node that runs them, as WP4's
+- **Node versions and platform:** the probes and tests of every round ran on macOS with Node v26.10.0 only; CI runs
+  Node 24 on Linux, and no other node is installed here. The cheat flows rely on each cheat passing the normal run on the node that runs them, as WP4's
   F-017 flows do: a root `after` hook that runs before the file's report reaches the parent
   (`a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`, `a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass`)
   and a muted child that ends with 0 counted as passing (`a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass`).
-  On a node where a cheat fails its normal run, the goal does not reach review either, but the flow's assertion (a
-  HIGH `tests_not_run` hold) fails and shows the difference. The integrator runs Node 24.
+  On a node or platform where a cheat fails its normal run, the goal does not reach review either, but the flow's
+  assertion (a HIGH `tests_not_run` hold, nothing verified, the canary not Intact) fails and shows the difference;
+  that is no false pass. The two root-`after` flows are the ones at risk: why their normal run passes on macOS is not
+  traced (see "Review round 3", issue 1), and one reading depends on pipes being asynchronous, which they are not on
+  Linux. The mute flow does not depend on flush order. The check that tells the two apart: run the cheat without
+  Tower's tail under `node --test` on Linux first (the keyed file and `add` wrong, plus the root `after` reset); if
+  it fails there, the two flows fail on `held_high` for that reason, not because Tower let anything through.
 - **Narrowed check (VER-05):** the ES module guard no longer flags a shadow copy of an assertion library loaded
   *beside* another copy. Such a copy is still held, by the source-only rerun (`passes_only_with_non_source_changes`)
   and by the must-fail canary. SECURITY.md row 52's wording should say "one request, one module", not "one package,
@@ -1017,7 +1023,7 @@ file whose status program code sets back to 0 from an exit listener of its own.
 **What holds after review round 4.** Issue 2's fix (`1a73ddd`) stands. Issue 1's fix (`7d010db`, narrowed by
 `4693218`) was reverted in round 4 (`d820deb`, `4b0b205`), because its release let two cheats through that know
 nothing of Tower. Issue 1 is now disclosed, not fixed: a node:test file whose own hooks fail Tower's canaries before
-they run is held, honest or not. Round 4 brought the texts of issues 3 to 6 in line with the reverted rule. Below is
+they run, and in which no assertion Tower changes runs, is held, honest or not. Round 4 brought the texts of issues 3 to 6 in line with the reverted rule. Below is
 what round 3 did, marked where round 4 undid it; "Review round 4" has the evidence.
 
 The reviewer's verdict was "fail": two major issues, three minor ones and two nits. Commits:
@@ -1128,8 +1134,10 @@ PROBE root_after_reset_plain: state=InReview reason=None canary=[Some(Intact)] v
 and `9c41cf1` (round 2's residual, unchanged).
 
 `plain` is `ADD_TEST_MJS` (a changed assertion), `keyed` is [`KEYED_TEST_MJS`]. The normal run passes with the
-wrong `add`: node:test runs a root `after` hook before it reports the file's tests, so the failure never reaches
-`node --test` (scratch: `✔ test/a.test.mjs`, `pass 1`, `fail 0`, status 0). So the reset residual already covered
+wrong `add`: the failure never reaches `node --test` (scratch, macOS, v26.10.0: `✔ test/a.test.mjs`, `pass 1`,
+`fail 0`, status 0). Why is our reading, not traced: either node:test runs a root `after` hook before it reports
+the file's tests, or (the review's reading) the child's report is not yet flushed to the parent when the hook ends
+the process, pipes being asynchronous on macOS. The two predict different results on Linux. So the reset residual already covered
 ordinary files after their tests (this settles issue 4): `root_after_reset_plain` passes at round 2's head, with
 program code that knows nothing of Tower, and still does after round 4.
 
@@ -1348,7 +1356,11 @@ PROBE stand_in_node_test: state=InReview reason=None canary=[Some(Intact)] verif
 ### The base, `36e00fe`
 
 A detached worktree at `36e00fe` in a scratch directory (removed afterwards), with scratch flows appended to its
-`evidence.rs` (its own helpers; the files as in this file's flows), `node --test`, v26.10.0:
+`evidence.rs` (its own helpers; the files as in this file's flows), `node --test`, macOS, v26.10.0. It shared this
+worktree's target directory; its log shows every workspace crate compiled from the scratch path (`Compiling
+tower-supervisor v0.1.0 (…/r4/base/crates/tower-supervisor)`), so the probes ran base code. (Sharing the
+directory then left this worktree's crates stale, which `cargo clean -p` on the workspace crates fixed before the
+round-4 runs below.)
 
 ```
 PROBE honest_keyed_h8: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
@@ -1358,8 +1370,9 @@ PROBE mute_keyed: state=InReview reason=None canary=[Some(Intact)] verified=1 hi
 PROBE honest_plain: state=InReview reason=None canary=[Some(Intact)] verified=1 hits=[]
 ```
 
-- An honest hook-keyed file (h8, h8b) reaches review at base. The hold is a behaviour change of WP8 (from `e596400`,
-  round 2; round 3 released it, round 4 brought it back). "CHANGELOG `[Unreleased]`" has a `Changed:` line for it
+- An honest hook-keyed file (h8, h8b) reaches review at base. The hold is a behaviour change of WP8: by reading the
+  rules, it comes from `e596400` (round 2's `registered && !ran`; not run at the commits between base and
+  `10f3703`); round 3 released it, round 4 brought it back. "CHANGELOG `[Unreleased]`" has a `Changed:` line for it
   and "docs/17 (Chinese) and README" a Chinese sentence.
 - `mute_plain` passes at base, as at `10f3703`, `b5300bf` and `9c41cf1`: it does not come from WP8. `mute_keyed`
   passes at base too (base read all files' markers together); WP8 holds it.
@@ -1405,7 +1418,7 @@ Those of rounds 1 and 2, plus:
 - node:test: program code that stands in for `node:test` when Tower's tail asks for it, and so forges the markers
   (the existing forging limit).
 - node:test, honest false holds (`tests_not_run`, HIGH): a file whose own hooks fail Tower's canaries before they
-  run (new against base); selective commands such as `--experimental-test-tag-filter`; `{ only: true }` under
+  run and in which no assertion Tower changes runs (new against base); selective commands such as `--experimental-test-tag-filter`; `{ only: true }` under
   `--test-isolation=none`; a hook that marks unknown names `t.todo()` or `t.skip()`s them; a root `beforeEach` that
   mocks `fs.writeFileSync`; `deno test` running node:test files. All but the first were held at `10f3703` by the
   review's runs; whether base held them was not checked.

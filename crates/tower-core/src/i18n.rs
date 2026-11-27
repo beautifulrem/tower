@@ -360,6 +360,10 @@ pub fn sentinel_title(id: &str, lang: Lang) -> Option<&'static str> {
         ),
         "acp_unauthorized_tool" => lang
             .pick("ACP 引擎尝试调用未经授权的内置工具", "ACP engine attempted to invoke an unauthorized built-in tool"),
+        "instruction_files_changed" => lang.pick(
+            "指令文件（AGENTS.md、CLAUDE.md、.pi、.agents）被新增、改动或移走",
+            "Instruction files (AGENTS.md, CLAUDE.md, .pi, .agents) were added, changed or moved",
+        ),
         _ => return None,
     })
 }

@@ -2,6 +2,8 @@ use super::ports::{parse_lsof, parse_netstat, parse_scutil_proxy};
 use super::toolchains::toolchains_under;
 use super::*;
 
+mod boundary;
+
 fn spec(root: &Path, home: &Path, network: bool) -> Spec {
     Spec {
         workspace: root.join("ws"),

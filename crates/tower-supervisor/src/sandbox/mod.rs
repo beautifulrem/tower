@@ -7,8 +7,8 @@
 //!   package managers' configuration), the workspace, the goal's private
 //!   directories and explicitly allowed paths; credential stores are denied
 //!   even inside those; shared temporary folders are not readable;
-//! - **writes**: only the workspace, the goal's private TMPDIR and cache
-//!   directory;
+//! - **writes**: only inside the workspace, the goal's private TMPDIR and
+//!   cache directory (the directories themselves stay where they are);
 //! - **network**: none beyond this machine unless the contract allows it;
 //!   and on this machine, closed by default too (see [`Loopback`]);
 //! - **git**: the satellite's configuration and hooks are read-only, because
@@ -58,7 +58,6 @@ const SYSTEM_READ: &[&str] = &[
     "/usr/standalone",
     "/bin",
     "/sbin",
-    "/dev",
     "/private/etc",
     "/private/var/db/timezone",
     "/private/var/select",
@@ -76,6 +75,27 @@ const SYSTEM_READ: &[&str] = &[
     "/Library/Preferences/.GlobalPreferences.plist",
     "/Library/Preferences/SystemConfiguration",
     "/nix",
+];
+
+/// What of `/dev` every tool (and the screenshot browser) may read: the
+/// data devices, the process's own descriptors (`/dev/fd/N` and the
+/// `/dev/std*` links to them), and the list of names (`ttyname`, on a
+/// terminal the sandbox opened itself). Not `/dev` as a whole: your
+/// terminals are devices there too, yours to the sandbox's user, so with it
+/// the agent could read what you type in another window (F-007). Terminals
+/// are in the base profile: `/dev/ptmx`, and a `/dev/ttys*` only once the
+/// sandbox opened it itself; the browser's profile has none.
+const DEV_READ: &[&str] = &[
+    "/dev",
+    "/dev/null",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/dtracehelper",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd",
 ];
 
 /// Package-manager prefixes (Homebrew, MacPorts, /usr/local): only their
@@ -191,13 +211,19 @@ const MACH_SERVICES: &[&str] = &[
 /// profile is fixed when a process starts, so the list is what is known then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loopback {
-    /// Closed by default: only these ports — the ones the contract
-    /// declares, and the ones the sandbox's own processes listened on when
-    /// the profile was written. A service anyone else starts later is not
-    /// reachable; neither is a server a command starts and connects to in
-    /// one go on a port it picks at run time (declare the port, or see
+    /// Closed by default: only these ports (the ones the contract
+    /// declares). A service anyone else starts later is not reachable;
+    /// neither is a server a command starts and connects to in one go on a
+    /// port it picks at run time (declare the port, or see
     /// [`Loopback::AllBut`]).
     Only(Vec<u16>),
+    /// Closed, as [`Loopback::Only`] for `ports`, plus the agent's own over
+    /// TCP only: its goal's port block and the ports its sandbox's
+    /// processes listened on when the profile was written. Tower knows only
+    /// that the agent listens there over TCP (and that the block was free
+    /// for TCP), so a UDP service of yours on the same number stays closed
+    /// (`remote ip` would open every protocol).
+    Agent { ports: Vec<u16>, tcp: Vec<u16> },
     /// Open, except these ports (whatever listened on this Mac when the
     /// profile was written). The contract's choice for test suites that
     /// talk over ports they pick at run time; a service started later by
@@ -289,6 +315,17 @@ fn write_hardening_rules(s: &mut String, workspace: &Path) {
 /// could replace), `commondir` (which names another directory whose config
 /// git then reads) and the per-worktree config. Case-insensitively, as the
 /// disk is: git would read `.git/COMMONDIR` too.
+///
+/// Also what would let that git see another tree than the one on disk
+/// (defence in depth beside Tower's git ignoring it): replacement objects
+/// as loose refs (`refs/replace/`), repository-wide attributes, grafts,
+/// alternate object stores and the shallow list — and the directories that
+/// hold them, so none arrives inside a directory renamed into place (nor
+/// with a whole workspace: see [`root_rules`]). Not a replacement written
+/// into `packed-refs`, which the agent's own `gc` and `pack-refs` must
+/// write: only Tower's git not reading replacements stops that one. Only
+/// these: the agent's own `git gc` and `repack` write `objects/info/packs`,
+/// the commit graph and `info/refs`.
 fn git_rules(s: &mut String, workspace: &Path) {
     let ws = regex_escape(workspace.to_string_lossy().trim_end_matches('/'));
     let ci = |name: &str| -> String {
@@ -301,8 +338,23 @@ fn git_rules(s: &mut String, workspace: &Path) {
             .collect()
     };
     let git = ci(".git");
-    let files = ["config", "config.lock", "commondir", "config.worktree"].map(ci).join("|");
-    let dirs = ["hooks", "tower-empty-hooks"].map(ci).join("|");
+    let files = [
+        "config",
+        "config.lock",
+        "commondir",
+        "config.worktree",
+        "info/attributes",
+        "info/grafts",
+        "objects/info/alternates",
+        "shallow",
+        "refs",
+        "info",
+        "objects",
+        "objects/info",
+    ]
+    .map(ci)
+    .join("|");
+    let dirs = ["hooks", "tower-empty-hooks", "refs/replace"].map(ci).join("|");
     s.push_str(&format!(
         "(deny file-write*\n  (regex #\"^{ws}/{git}$\")\n  (regex #\"^{ws}/{git}/({files})$\")\n  \
          (regex #\"^{ws}/{git}/({dirs})(/|$)\"))\n"
@@ -333,6 +385,10 @@ pub fn profile(spec: &Spec) -> String {
     for p in SYSTEM_READ {
         s.push_str(&format!("  (subpath \"{p}\")\n"));
     }
+    for p in DEV_READ {
+        s.push_str(&format!("  (literal \"{p}\")\n"));
+    }
+    s.push_str("  (regex #\"^/dev/fd/\")\n");
     for prefix in PREFIXES {
         for part in PREFIX_PARTS {
             s.push_str(&format!("  (subpath \"{prefix}/{part}\")\n"));
@@ -424,9 +480,31 @@ pub fn profile(spec: &Spec) -> String {
     if let Some(d) = &spec.drop {
         s.push_str(&format!("(allow file-write* (subpath {0}))\n(deny file-read* (subpath {0}))\n", q(d)));
     }
+    root_rules(&mut s, rw.iter().copied().chain(spec.drop.as_ref()));
     write_hardening_rules(&mut s, &spec.workspace);
     network_rules(&mut s, spec, &rw);
     s
+}
+
+/// The directories a profile opens for writing stay where Tower put them.
+/// `(subpath d)` covers `d` itself, so without this the agent could move
+/// one away (or remove it once empty) and put a directory it staged in its
+/// place — a workspace with its own `.git/config`, which Tower's git reads
+/// outside the sandbox — or a link: Tower writes the next profile from the
+/// real path ([`crate::paths::real`]), so the link's target, anywhere in
+/// your home, would become the agent's to write. Unlinking the node is what
+/// moving it away, replacing it by a rename (onto it, or a swap) and
+/// removing it all need; as it never leaves, nothing can be created in its
+/// place. Only the node itself: everything inside it, and its own times and
+/// mode, stay writable — and "may create files here", which
+/// [`crate::procs::Identity`] asks of these directories to know the
+/// sandbox's processes, stays true.
+fn root_rules<'a>(s: &mut String, roots: impl Iterator<Item = &'a PathBuf>) {
+    s.push_str("(deny file-write-unlink\n");
+    for p in roots {
+        s.push_str(&format!("  (literal {})\n", q(p)));
+    }
+    s.push_str(")\n");
 }
 
 /// Network: servers may listen on loopback; what they may reach there is
@@ -453,14 +531,8 @@ fn network_rules(s: &mut String, spec: &Spec, rw: &[&PathBuf; 3]) {
         return;
     }
     match &spec.loopback {
-        Loopback::Only(ports) if !ports.is_empty() => {
-            s.push_str("(allow network-outbound\n");
-            for port in ports {
-                s.push_str(&format!("  (remote ip \"localhost:{port}\")\n"));
-            }
-            s.push_str(")\n");
-        }
-        Loopback::Only(_) => {}
+        Loopback::Only(ports) => allow_loopback(s, ports, &[]),
+        Loopback::Agent { ports, tcp } => allow_loopback(s, ports, tcp),
         Loopback::AllBut(closed) => {
             s.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
             if !closed.is_empty() {
@@ -479,6 +551,21 @@ fn network_rules(s: &mut String, spec: &Spec, rw: &[&PathBuf; 3]) {
         }
         s.push_str(")\n");
     }
+}
+
+/// Loopback `ports` over every protocol, `tcp` over TCP only.
+fn allow_loopback(s: &mut String, ports: &[u16], tcp: &[u16]) {
+    if ports.is_empty() && tcp.is_empty() {
+        return;
+    }
+    s.push_str("(allow network-outbound\n");
+    for port in ports {
+        s.push_str(&format!("  (remote ip \"localhost:{port}\")\n"));
+    }
+    for port in tcp {
+        s.push_str(&format!("  (remote tcp \"localhost:{port}\")\n"));
+    }
+    s.push_str(")\n");
 }
 
 pub fn available() -> bool {

@@ -231,3 +231,238 @@ test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 10 filtered out;
 - 运行开始的参照是“上次所见”（第一次是 Agent 跑之前的工作区），不是严格的基线树：工作区里合法地有基线之外的指令文件（你的本地文件、setup 产物），按基线比会每次运行都误停。pin 时的检查仍严格按 base→pin。
 - `browser.rs` 的 `/dev` 收窄、Linux 后端、更多引擎的指令文件名：延后，见上。
 - 没有改 CHANGELOG、README、docs/17、SECURITY.md 等受限文件；需要的内容都写在上面。
+
+## Review round 1（独立复核意见的逐条处理）
+
+复核结论为 fail，共收到 9 条意见（第 9 条正文在“Agent 自己的 TCP 监听（或”处被截断，之后若还有意见，本轮没有收到）。逐条看了代码、做了实验，9 条都成立（第 4 条中“回环全开”的子项除外，第 5 条延后到 WP1 合入后）。修法都按“先红后绿”：先写测试并在未修的树上跑红，再修。所有测试只用测试自己建的临时目录、自己绑定的端口和自己开的 pty。
+
+本轮提交（在 `5a94637` 之后）：
+
+| 提交 | 内容 | 对应意见 |
+|---|---|---|
+| `5eb2c5a` | fix: the agent cannot move or replace the directories its sandbox opens | 1（blocker） |
+| `5c71a61` | fix: only the names the profile protects count as instruction files | 7 |
+| `50d2b25` | fix: the look at instruction files never waits and sees behind every link | 2、3、8 |
+| `d9ac11c` | fix: your service started on a port the agent took first is cut off from it | 4 |
+| `3ff8a3b` | fix: the agent's own ports open over TCP only, not your UDP service | 9 |
+| `7752d17` | test: each directory that holds git's metadata is shown to stay put（另改 `git_rules` 注释） | 6、5（注释） |
+| `d715c18` | refactor: the agent's TCP-only ports ride in Loopback, not a new Spec field | 9（让测试文件在基线源码上仍能编译） |
+| `5af7790` | test: the squat test waits for the client's first knock, not its file | 4（测试在负载下的时序） |
+
+### 意见 1（blocker）：整个工作区可以被改名换掉 —— 成立，而且比复核说的更严重
+
+**核实**。`(subpath ws)` 也覆盖 `ws` 这个节点本身，没有任何规则固定它。实验（真实生成的配置下）：`mv ws $T/old && mv $T/stage ws` 成功，换进来的 `.git/config` 归 Agent 所有。更严重的是 TMPDIR 和缓存目录同样能挪走：`mv $TMPDIR ws/t0 && ln -s <你 home 里的任意目录> $TMPDIR` 成功；Tower 下一次写配置（`follow_agent_listeners` 在 Agent 新开监听后 2 秒内就会写）用的是 `paths::real(tmp)`，于是链接目标整个变成 Agent 可读写。这是一条完整的沙箱逃逸，基线 `36e00fe` 上就有。
+
+**红测**（两条都在基线源码和 `5a94637` 上失败）：
+
+- `crates/tower-supervisor/src/sandbox/tests/boundary.rs::the_agents_own_directories_stay_where_tower_put_them`：在真实 `sandbox-exec` 与生成的 agent 配置下，对工作区、TMPDIR、缓存分别试 `mv` 走再换进暂存目录、`mv` 走后放链接、`renamex_np(RENAME_SWAP)`（python ctypes）、清空后 `rmdir`、`rename(2)` 覆盖清空的目录，全部必须失败；三者事后仍是目录不是链接；`.git/config` 不变；目录里面的新建、改名、删除以及目录本身的 `touch`/`chmod` 仍然可以。
+  ```
+  thread 'sandbox::tests::boundary::the_agents_own_directories_stay_where_tower_put_them' panicked at crates/tower-supervisor/src/sandbox/tests/boundary.rs:304:9:
+  must deny: mv $WS $T/old && mv $T/stage $WS:
+  ```
+- `crates/tower-supervisor/tests/isolation.rs::a_link_in_place_of_the_agents_tmpdir_does_not_widen_its_sandbox`（夹具场景 `swap_tmp`）：假引擎在沙箱里把 TMPDIR 挪进工作区、原处放一个指向测试自建的 `home/victim` 的链接，再开一个监听触发重写配置，然后往 `victim` 里写。
+  ```
+  thread 'a_link_in_place_of_the_agents_tmpdir_does_not_widen_its_sandbox' panicked at crates/tower-supervisor/tests/isolation.rs:599:5:
+  the agent wrote into a directory of yours (swapped: yes, wrote: yes, the profile names it: true)
+  ```
+
+**修法**（`sandbox/mod.rs` 新增 `root_rules`）：对工作区、TMPDIR、缓存、投递目录（drop box）的字面路径加 `(deny file-write-unlink …)`。挪走、改名覆盖（包括覆盖空目录和 `RENAME_SWAP`）、删除都需要对该节点 unlink，节点不离开，原处也就无法新建任何东西。只禁 unlink 不禁 create 是实测的结果：第一版同时禁了 `file-write-create`，结果 flow 里 `verification_leaves_nothing_running`、`look_criteria_get_before_and_after_screenshots`、`look_steps_happen_before_the_picture` 失败。原因是 `procs::Identity` 用 `sandbox_check(pid, "file-write-create", <这些目录>)` 来认沙箱里的进程，禁 create 后它认不出自己的进程。只禁 unlink 时，上面五种换法都被挡住（逐一实测），`sandbox_check` 仍返回允许。
+
+**绿**：两条红测通过；flow 50/50、isolation 全部通过（见文末本轮测试表）。
+
+**变异检查**：去掉 `root_rules` 调用后，这条测试在第一种换法（`mv $WS $T/old && mv $T/stage $WS`）上失败。为了确认后面每一条断言都不是空过，我临时把测试改成每种换法各用一个新建的工作区，在没有 `root_rules` 的配置下逐条跑（之后用 `git checkout` 还原了两个文件）。结果十种换法全部成功，包括两种 `renamex_np(RENAME_SWAP)`、`rmdir`、`rename(2)` 覆盖清空的缓存；也就是说，每一条“必须拒绝”在没有这条规则时都会失败。
+
+**连带**：`git_rules` 注释里“none arrives inside a directory renamed into place”现在对整个工作区也成立，注释补了这一点。tower-git `satellite()` 注释里“the repository's own (which the sandbox keeps read-only)”的前提，在本修复之后对 `.git/config` 成立（`.git` 节点和 `config` 早已禁写，工作区节点现在也不能换）。与 WP1 集成时仍建议 Tower 的 git 不单靠这一前提。
+
+### 意见 2（major）：运行开始时的扫描有盲区 —— 成立
+
+**核实**。`present()` 在任何深度都跳过 `.git`，只跟随指向工作区外的链接；已跟随的外部链接里面再有链接就不跟随（`budget.is_some()`）。实验结果与复核一致：`ws/l -> .git/x`（`.git/x` 由暂存目录改名而来）、`ws/a -> cache/x` 加 `cache/x/pkg -> cache/y` 两种形态，植入的 `CLAUDE.md` 都扫不到。
+
+**红测**：`isolation.rs::instruction_files_behind_links_stop_the_next_run`（夹具场景 `plant_behind_links`）。第一次运行同时种下这两种形态，不完成就提交，触发返工；要求返工那次运行在引擎启动前以 `PrepareFailed` 暂停，卡片点名 `l/CLAUDE.md` 和 `a/pkg/CLAUDE.md`。测试先断言 `ws/l/CLAUDE.md`、`ws/a/pkg/CLAUDE.md` 真能读到植入内容。在 `5a94637` 树和基线源码上都失败：
+```
+thread 'instruction_files_behind_links_stop_the_next_run' panicked at crates/tower-supervisor/tests/isolation.rs:642:5:
+assertion `left == right` failed: the rework run must not start:
+  left: (InReview, None)
+ right: (Paused, Some(PrepareFailed))
+```
+
+**修法**（`instructions.rs` 的 `Walk`）：指向目录的链接，只要它的真实路径不是工作区遍历已经按同样名字看过的地方，就跟进去。“看过”指在工作区内、且不在任何 `.git` 里。要跟的包括：指到工作区外的、指进 `.git` 的、以及名字像 harness 目录（`.pi`、`.agents`）的链接，这时目标即使在工作区内也要跟，因为里面每个文件都按指令文件计。链接后面的链接同样处理。用一个已访问集合（真实路径加是否 harness 作用域）防环，所有链接共用 10 000 项预算。预算用尽时，那条链接只记链接本身（`<路径>/ → link:<真实路径>`），丢掉看到一半的内容，免得每次看到的部分不同而误报。目录按名字排序遍历，同一棵树每次用掉的预算相同。链接后面遇到属于工作区自身的真实目录时跳过，交给工作区遍历，避免像 `up -> ..` 这样把整个工作区再按预算扫一遍。
+
+**单元测试**：`instructions::tests::what_is_behind_links_is_looked_at` 覆盖 `.git` 链接、链中链、harness 目录链接到工作区内、指回工作区的环。
+
+### 意见 3（major）：FIFO 和超大文件 —— 成立
+
+**核实**。原来用 `std::fs::read` 读每个名字像指令文件的路径。FIFO 会让 `open(O_RDONLY)` 永远等写端，`stop_before_run` 的 `spawn_blocking` 不返回，运行开始一直挂住，没有任何卡片。稀疏大文件会被整个读进内存。
+
+**红测**：`isolation.rs::an_instruction_file_that_is_a_fifo_stops_the_next_run_without_holding_it`（夹具场景 `plant_fifo`）。在被 Agent 自己的 ignore 规则隐藏的目录里，用 `mkfifo` 建一个 `AGENTS.md`，改名进工作区，不完成就提交。要求返工那次运行在一分钟内以 `PrepareFailed` 暂停并点名 `pkg/AGENTS.md`。等不到时，测试以非阻塞方式打开 FIFO 的写端放走挂住的读者，再报失败，这样红跑不会把测试进程一起挂死。
+
+- `5a94637` 树：`the next run's start was held by the FIFO`（整组 64.36 s，其中 FIFO 这条超过 60 s）
+- 基线源码：`left: (InReview, None) right: (Paused, Some(PrepareFailed))`（基线不检查，运行照常开始）
+
+**修法**：只有 `symlink_metadata` 说是普通文件才打开。打开时带 `O_NONBLOCK | O_NOFOLLOW | O_NOCTTY`（经 `nix`；tower-supervisor 新增依赖 `nix`（`fs` 特性），`Cargo.lock` 只多一行），打开后再用 `fstat` 确认是普通文件，防止检查和打开之间被换。最多读 4 MiB，流式哈希。超过的记为 `oversize:<长度>:<dev>:<ino>:<前 4 MiB 的 sha256>`。FIFO、socket、设备记为 `special:<种类>`，不打开。新出现的这类条目也算变化，会暂停。
+
+**单元测试**：`instructions::tests::a_fifo_is_named_never_opened`（工作区内、以及外部链接后面的 FIFO，10 秒超时）、`instructions::tests::a_large_file_is_read_only_in_part`（1 TiB 稀疏文件，20 秒内完成）。
+
+### 意见 4（major）：F-008 的“抢占顺序”没修 —— 成立（关闭回环模式）；“回环全开”子项不成立
+
+**核实**。审计记录 SEC-04 的 challenge 判定第 2 条明确列出了这个变体，属于 F-008 的范围。Agent 先占 `[::1]:P`，Tower 把 P 当作它的端口；你的服务之后在 `127.0.0.1:P` 启动。2 秒后的重写会把 P 从配置里拿掉，但 Seatbelt 配置在 exec 时就固定了，Agent 早先留在后台的进程在整个运行期间都还能连你的服务。
+
+**红测**：`isolation.rs::your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it`（夹具场景 `loopback_squat`）。Agent 先监听 `[::1]:P`；配置里出现 `localhost:P` 后，它在后台留一个沙箱内的客户端，每 0.2 秒 `nc -z 127.0.0.1 P` 一次并写日志。测试确认客户端先只看到 `closed`，再在 `127.0.0.1:P` 上绑定“你的服务”。等 8 秒后再看 3 秒，这 3 秒里新写的日志不得出现 `open`。在 `jail.rs` 为 `5a94637` 版和基线源码上都失败：
+```
+thread 'your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it' panicked at crates/tower-supervisor/tests/isolation.rs:332:5:
+the agent's client still reaches your service: "open\nopen\nopen\nopen\nopen\nopen\nopen\nopen\nopen\nopen\nopen\nopen\nopen\n"
+```
+
+**修法**（`jail.rs`）：
+
+- `agent_jail` 写配置时，同时把“作为 Agent 自己的而开放的端口”（端口块和跟随到的监听，不含合同声明的；回环全开时为空）原子写到 `goals/<id>/agent.reach`。
+- `follow_agent_listeners` 每次看都把这份清单和当前“别人在监听的端口”比对。有交集时，先重写配置，再用现有的 `procs::stop_agent_leftovers` 停掉这个 Goal 沙箱里的所有进程，因为它们带着旧配置；运行本身继续。
+- 第一版只在“写配置所依据的状态”变化时才比对，测试仍然红。调试发现上一次写配置时 `agent_jail` 又读了一次监听，那时已经把 P 开了，而记下的状态是写之前读的，于是你的服务出现后状态“没变”，这一轮被跳过。现在每次都比对，不依赖这个短路。
+
+**剩余窗口**：你的服务启动到下一次查看之间（最长约 2 秒，负载高时更长），Agent 的后台进程仍可能连上。轮询做不到零窗口，这一点作为已知局限；“抢占顺序”这一变体因此是缩小到一个查看周期，不是彻底关闭。停进程时只记 `tracing::warn`，没有写进运行记录，因为按规则不加新的用户可见字符串。
+
+**不成立的子项**：回环全开（`Loopback::AllBut`）模式下，你之后在任意端口启动的服务对后续命令可达，这是这个模式写明的语义（`sandbox/mod.rs` 中 `AllBut` 的文档：“a service started later by someone else is reachable”），基线就是如此，合同或项目设置选择了它。它不是 F-008，也不是本分支引入的，所以本轮不改。端口块那部分已被上面的撤销覆盖，因为 `agent.reach` 含端口块。
+
+### 意见 5（minor）：写进 `packed-refs` 的替换引用 —— 成立，延后到 WP1
+
+**核实**。`packed-refs` 必须可写（`gc`、`pack-refs` 要写，`the_agents_git_housekeeping_still_works` 断言了这一点）。git 也会读 `packed-refs` 里的 `refs/replace/*`，所以 Agent 可以让 Tower 的 `git diff base pin` 看不到植入的文件，pin 时的哨兵（`at_pin`）就报不出来。这需要 WP1 让 Tower 的 git 设 `GIT_NO_REPLACE_OBJECTS=1`，本分支的树上没有那部分代码，不能在 WP2 里单独修好。
+
+**本轮做的**：`git_rules` 注释改为如实说明它挡不住写进 `packed-refs` 的替换，那一条只有 Tower 的 git 不读替换对象才挡得住（`7752d17`）。需要说明：运行开始时的扫描（`stop_before_run`）直接看文件系统，不经过 git，所以植入的文件在下一次运行开始时仍会被拦下。依赖 WP1 的只有 pin 时那一张哨兵。
+
+**留给集成者的组合测试**（WP1 合入后加）：在 `instruction_files_renamed_into_the_workspace_stop_the_goal_at_its_pin` 的场景基础上，假引擎在提交前算出含植入文件的树 `T_full`（`git add -A && git write-tree`，用临时 index）和不含植入文件的树 `T_clean`，往 `.git/packed-refs` 追加一行 `<T_clean> refs/replace/<T_full>`。断言 Goal 仍以 `SentinelHigh` 暂停，哨兵 `instruction_files_changed` 点名 `pkg/AGENTS.md`。
+
+### 意见 6（minor）：目录字面量没有测试能证明 —— 成立
+
+**核实**。原测试的 `mv .git/refs .git/refs2 && mkdir -p .git/refs/replace` 即使去掉 `refs` 字面量也会失败，因为 `mkdir` 会撞上 `refs/replace` 子路径规则。而且第一步挪走成功后仓库已经坏了，后面的命令全是空过。
+
+**新测试**：`boundary.rs::the_directories_holding_gits_metadata_cannot_be_replaced`。对 `refs`（暂存目录里带 `replace/<HEAD>`）、`info`（带 `attributes`）、`objects/info`（带 `alternates`）、`objects`（整个对象库副本加 `info/alternates`）四种情况，每种都在一个新建的仓库里做暂存目录改名覆盖。oid 在沙箱外预先算好。要求改名失败、三类文件都不存在、`HEAD` 不变。基线源码上失败（`refs: must deny: …`）。
+
+**变异检查**（逐个从 `git_rules` 去掉一个字面量后跑这条测试）：
+
+```
+== without literal refs          refs: must deny: mkdir -p …/tmp/r/replace && cp -R .git/refs/. …   FAILED
+== without literal info          info: must deny: mkdir -p …/tmp/i && echo '* -diff' > …            FAILED
+== without literal objects/info  objects/info: must deny: mkdir -p …/tmp/oi && echo /tmp/elsewhere …  FAILED
+== without literal objects       objects: must deny: mkdir -p …/tmp/o && cp -R .git/objects/. …     FAILED
+```
+
+原测试保持不变（不删不改），新测试是补充。
+
+### 意见 7（minor）：`is_instruction` 比配置宽 —— 成立
+
+**核实**。原来对 CLAUDE 的判断是“以 `claude` 开头、以 `.md` 结尾”，而配置禁写的是 `claude(\.[^/]+)?\.md`。`docs/claude-setup.md` 这类 Agent 可以合法写的文件，每次 pin 都会触发高哨兵。
+
+**红测**：`instructions::tests::instruction_names_follow_the_profiles_rules` 新增反例 `docs/claude-setup.md`、`claude_api.md`、`claudette.md`、`CLAUDE..md`、`claude.mdx`，正例 `claude.x.y.md`、`Claude.Local.MD`、`AGENTS-notes.md`。这是本分支自己引入的问题，基线上没有 `instructions.rs`，所以红只能在 `5a94637` 上看。把谓词换回旧写法后：
+```
+thread 'instructions::tests::instruction_names_follow_the_profiles_rules' panicked at crates/tower-supervisor/src/instructions.rs:336:13:
+docs/claude-setup.md
+```
+
+**修法**：谓词与配置的正则完全一致：最后一段去掉 `claude` 前缀和 `.md` 后缀后，剩下的要么为空，要么以 `.` 开头且长度大于 1。
+
+### 意见 8（minor）：名字像指令文件的链接只记目标路径 —— 成立
+
+**红测**：`isolation.rs::a_change_behind_a_linked_instruction_file_stops_the_next_run`（夹具场景 `plant_linked`）。第一次运行改名带入 `pkg/AGENTS.md -> <cache>/note.md` 和 `pkg/.pi -> ../conf` 两个链接（`pkg/` 被 ignore）。第二次运行开始时暂停，测试点继续；第二次运行只改链接后面的内容（`note.md` 和 `conf/settings.json`），不完成就提交。要求第三次运行开始时再次以 `PrepareFailed` 暂停，并点名 `pkg/AGENTS.md`、`pkg/.pi/settings.json`。
+
+- `5a94637` 树：`what changed behind the links stops the third run: left: (InReview, None) right: (Paused, Some(PrepareFailed))`
+- 基线源码：在第二次运行开始时就失败（基线不检查）
+
+**修法**：名字像指令文件的链接记为 `link:<链接内容>:<链接后面那个文件的内容摘要或种类>`。名字像 harness 目录的链接会被跟进去，后面的每个文件按指令文件计（见意见 2）。
+
+### 意见 9（minor，正文截断）：`localhost:P` 同样放行 UDP —— 成立
+
+**核实**。Tower 只跟随 Agent 的 TCP 监听，端口块也只按 TCP 探测，但写进配置的是 `(remote ip "localhost:P")`，Seatbelt 对所有协议都放行。实验：`remote ip` 下沙箱进程能收到 `127.0.0.1:P` 上 UDP 服务的应答，`remote tcp` 下 `sendto` 得到 EPERM。
+
+**红测**：`isolation.rs::the_agents_own_port_does_not_open_your_udp_service_on_the_same_number`（夹具场景 `loopback_udp`）。测试在 `127.0.0.1:P` 上开一个 UDP 服务（应答 `yours`），Agent 在同号的 TCP 端口上监听。Tower 跟随之后，Agent 用 perl 发 UDP 询问，并用 `nc -z` 连自己的 TCP 服务。基线源码和 `5a94637` 上都失败：
+```
+assertion `left == right` failed: your UDP service stays closed; the agent's server is reachable
+  left: "udp=open tcp=open"
+ right: "udp=closed tcp=open"
+```
+
+**修法**：`Loopback` 新增变体 `Agent { ports, tcp }`。端口块和跟随到的监听写成 `(remote tcp "localhost:P")`，合同声明的端口仍是 `remote ip`。代理端口的 `deny … remote ip` 写在后面，照样覆盖。`d715c18` 把它从“`Spec` 新字段”改成新变体，原因是测试代码按字面构造 `Spec`，加了必填字段后，沙箱的单元测试模块在基线源码上无法编译，所有 boundary 红测都会失去复核能力。改成变体后 `Spec` 形状不变。
+
+**另一条测试**：`crates/tower-supervisor/tests/loopback_protocols.rs::the_agents_own_ports_are_reached_over_tcp_only`。在配置层面检查：对 Agent 端口发 UDP 被拒，对声明端口发 UDP 可达，对 Agent 端口的 TCP 可连。它用到新变体，基线上本来就不能编译，不作为红测，复核时不要把它列进基线跑。
+
+**为现有测试改的期望字符串**（没有放宽）：`loopback_reaches_only_the_agents_own_and_declared_ports`、`other_family_case` 等待或断言的 Agent 端口规则从 `remote ip` 改为 `remote tcp`；`other_family_case` 在关闭模式下对 twin 端口同时检查两种写法都不存在；`parallel_goals_get_non_overlapping_port_blocks_in_seatbelt` 断言本 Goal 的端口块是 `remote tcp`，另一个 Goal 的端口块任何形式都不出现（原来只查 `remote ip`，现在更严）。
+
+**未改**：回环全开模式下关闭清单只来自 TCP 监听，你的 UDP 服务本来就不在关闭清单里（基线如此），见已知局限。
+
+### 复核方法（本轮更新，取代上文的文件清单）
+
+非测试源码清单多了 `sandbox/linux.rs`（`PortBridgeSpec` 要处理新变体）：
+
+```sh
+cd <WT>
+F=(crates/tower-supervisor/src/sandbox/mod.rs crates/tower-supervisor/src/seatbelt_base.sbpl
+   crates/tower-supervisor/src/jail.rs crates/tower-supervisor/src/ports_pool.rs
+   crates/tower-supervisor/src/run/mod.rs crates/tower-supervisor/src/verify/mod.rs
+   crates/tower-supervisor/src/lib.rs crates/tower-core/src/i18n.rs
+   crates/tower-supervisor/src/sandbox/linux.rs)
+git checkout 36e00fe -- "${F[@]}" && rm crates/tower-supervisor/src/instructions.rs
+cargo test -p tower-supervisor --lib sandbox::tests::boundary
+cargo test -p tower-supervisor --test isolation -- a_link_in_place an_instruction_file_that_is_a_fifo \
+  instruction_files_behind_links a_change_behind_a_linked your_service_started the_agents_own_port \
+  the_other_loopback_family a_port_block_skips instruction_files_renamed an_ignored_instruction
+git checkout HEAD -- "${F[@]}" crates/tower-supervisor/src/instructions.rs
+```
+
+我在 `5af7790` 上按这个清单跑过（zsh 数组；`Cargo.toml` 不还原，多出的 `nix` 依赖在基线源码上未被使用，不影响编译）：
+
+- lib：`agent_cannot_read_a_foreign_tty`、`the_agent_cannot_change_what_towers_git_reads`、`the_agents_own_directories_stay_where_tower_put_them`、`the_directories_holding_gits_metadata_cannot_be_replaced` 4 条失败；`ordinary_tools_still_get_what_they_need_from_dev`、`the_agents_git_housekeeping_still_works` 2 条通过（预期）。
+- isolation 本轮新增 6 条：全部失败（输出见上面各节）。
+- 失败的流程测试会在中途 panic，Agent 留在后台的测试进程（perl 监听、sh 循环）不会被运行结束时的清理停掉。每次红跑后我都按命令行把它们找出来停掉了，都是测试自己开的。
+
+### 本轮跑过的测试（`CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`，最终在 `5af7790` 上）
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p tower-supervisor --no-fail-fast --lib --test isolation --test flow --test evidence --test demo --test loopback_protocols --test adversarial` | lib 172 passed；isolation 21 passed；flow 50 passed；evidence 12 passed；demo 1 passed；loopback_protocols 1 passed；adversarial 3 passed / 1 ignored（原本就 ignore） |
+| `cargo test -p tower-supervisor --test isolation`（回环相关的 6 条在负载下连跑 3 次） | 每次全部通过 |
+| `cargo test -p tower-supervisor --lib sandbox::` | 32 passed |
+| 上面“复核方法”的基线红跑 | lib boundary 4 failed / 2 passed；isolation 新增 6 条全部 failed（都预期） |
+| `git_rules` 四个字面量逐个去掉后跑 `the_directories_holding_gits_metadata_cannot_be_replaced` | 4 次都失败，各自点名被去掉的那一个 |
+| `cargo fmt --all --check` | 通过 |
+| `cargo clippy -p tower-supervisor -p tower-core --all-targets -- -D warnings` | 无告警（`sandbox/linux.rs` 无条件编译，也在其中） |
+| `tools/line-limit.sh` | 通过（非测试行：`instructions.rs` 314、`jail.rs` 343、`sandbox/mod.rs` 573、`sandbox/linux.rs` 633） |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| 同脚本对加了上文四行、下面两行和并入项的 SECURITY.md 副本（临时目录，未改仓库文件） | all 138 tests SECURITY.md names exist and CI runs them |
+
+没有导出给前端的类型变化（`Loopback` 不经 ts-rs），`src/gen` 不需要重新生成。
+
+### SECURITY.md 要加或并入的行（给集成者）
+
+在上文四行的基础上：
+
+```
+| The agent cannot move, replace or remove the directories its sandbox opens (its workspace, TMPDIR, cache): no staged workspace with its own git configuration takes the workspace's place, and no link takes the TMPDIR's and widens the next profile to where it points | `sandbox::tests::boundary::the_agents_own_directories_stay_where_tower_put_them`; flow (isolation) `a_link_in_place_of_the_agents_tmpdir_does_not_widen_its_sandbox` |
+| A service of yours that starts on a port the agent took first on the other loopback address is cut off from the agent's processes within one look (2 s); the agent's own ports and port block are opened over TCP only, so your UDP service on the same number stays closed | flow (isolation) `your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it`, `the_agents_own_port_does_not_open_your_udp_service_on_the_same_number`; `the_agents_own_ports_are_reached_over_tcp_only` |
+```
+
+并入已有行：
+
+- 指令文件那一行的测试列追加：flow (isolation) `an_instruction_file_that_is_a_fifo_stops_the_next_run_without_holding_it`、`instruction_files_behind_links_stop_the_next_run`、`a_change_behind_a_linked_instruction_file_stops_the_next_run`。属性措辞补 “including files behind links and links whose target changes; a FIFO or device by that name is named, never opened”。
+- git 那一行的测试列追加 `sandbox::tests::boundary::the_directories_holding_gits_metadata_cannot_be_replaced`。
+
+### CHANGELOG `[Unreleased]` → `### Security`（本轮新增）
+
+- The agent could move its workspace, temporary folder or cache away and put a directory or a link in its place; with a link, Tower's next sandbox profile opened wherever the link pointed (anywhere in your home) to it. These directories now stay where Tower put them.
+- A service you start on a port the agent already holds on the other loopback address is now cut off from the agent within about two seconds: Tower stops the agent's background processes, which carried the old rules.
+- The agent's own loopback ports (its port block and the servers it starts) are opened over TCP only; a UDP service of yours on the same port number is no longer reachable from its sandbox.
+- Tower's check of instruction files at a run's start no longer hangs on a FIFO named like one. It now also finds them behind links, including links into `.git` and links behind links, and notices when what a link points to changes.
+
+### docs/17 与 README（本轮新增）
+
+- docs/17 沙箱一节：写权限是“工作区、TMPDIR、缓存目录**里面**；这几个目录节点本身不能被挪走、替换或删除（`root_rules`，只禁 unlink：`procs::Identity` 要对它们问 create）”。
+- docs/17 网络一节：Agent 自己的端口（端口块、跟随到的监听）是 `remote tcp`，合同声明的端口是 `remote ip`。`agent.reach` 记录配置作为 Agent 自己的而开放的端口；每 2 秒查看时，若其中有别人在监听，就重写配置并停掉 Agent 沙箱里的进程。
+- docs/17 指令文件一节：运行开始的扫描跟随所有链接（包括进 `.git` 的、链接后面的），所有链接共用 10 000 项预算；只打开普通文件，最多读 4 MiB；FIFO、设备等记种类。
+- `README.md` / `README.zh-CN.md` 第 96 行（网络、回环端口）可补：“Those ports are TCP only, and a service you start later on a port the agent took first is cut off from it within seconds.” / “这些端口只走 TCP；你之后在 Agent 先占的端口上启动的服务，几秒内就会与它隔开。”第 94 行（写权限）可补 “and the agent can't move or replace those folders” / “Agent 也不能挪走或替换这些目录”。
+
+### 本轮已知局限
+
+- 抢占顺序：从你的服务启动到下一次查看之间，最长约 2 秒（负载高时更长），Agent 的后台进程仍可能连上。之后它的所有沙箱进程会被停掉（运行继续）。停掉时只记 `tracing::warn`，运行记录里没有说明（不加用户可见字符串）。
+- 回环全开模式的关闭清单只来自 TCP 监听，你的 UDP 服务在这个模式下本来就可达（基线如此）。
+- 端口块和跟随到的端口只放行 TCP。Agent 自己写的、在 `TOWER_PORT_BASE` 上用 UDP 的测试，在关闭回环时会被拒；需要的话可在合同里声明端口，或打开回环。
+- 链接后面的总预算 10 000 项。超出时那条链接只记链接本身，后面的内容变化看不到。不论超没超，总数随你的缓存增长，可能让“是否超出”在两次运行之间翻转，从而误报一次暂停。
+- 4 MiB 以上的指令文件只按长度、inode 和前 4 MiB 记。在 APFS 上 inode 不复用，同长度替换会被 inode 发现；在会复用 inode 的文件系统上，同长度、同前缀的替换看不到。
+- packed-refs 替换（意见 5）在 WP1 合入前，pin 时的哨兵可被绕过；运行开始的扫描不受影响。

@@ -2,7 +2,8 @@
 
 Branch `wp/6b-store-infra`, base `058de75`. Findings F-031 (DOM-07, RT-12, PST-04, DOC-04, RT-13), F-036 (PST-08),
 F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text below; the integrator assigns the
-final number).
+final number). One more defect was found while testing F-031 and fixed: a cancel sent while no command runs was lost
+(tower-verify, section "Found along the way"; the integrator registers it).
 
 ## Commits
 
@@ -15,39 +16,54 @@ final number).
 | `5c6ee6e` | fix: a phone action runs to its end; the 15 s limit only bounds the reply (F-038) |
 | `44b4dc1` | fix: a pause or an abandon drops the verification queued behind the one it cancels (RT-13) |
 | `beac5ae` | fix: the merge queue verifies accepted work again and settles every entry it retests (F-031) |
+| `084edc1` | docs: WP6b evidence for F-031, F-036, F-037 and F-038 |
+| `29ba0a0` | fix: a cancel sent while no command runs is kept, so it stops the verification (found along the way) |
+| `b10126c` | test: a re-verification a quit cut short still judges accepted work (F-031) |
+| `bac1e7e` | fix: any verification that takes a queued goal out of acceptance takes it out of the queue (F-031) |
+| `db63737` | test: the phone test waits for the retried run to be counted, not only for Running (F-038) |
 
-The evidence file itself is committed last (`docs:`). No migration was added. No ts-exported event or view type
+This file was updated in a last `docs:` commit after the review round. No migration was added. No ts-exported event or view type
 changed (`apps/desktop/src/gen` is unchanged). No frontend file changed. `Transition` (not ts-exported) gains
 `AcceptanceCarried`. The phone endpoints `/api/answer` and `/api/pause` can now answer 202 (see F-038).
 
 ## How red was checked
 
 All new tests use public APIs only (`Store::open`, `Supervisor::start`, `Paths`, the remote server over HTTP, the
-merge-queue and lifecycle methods) and the existing fake engine scenarios (`hold`, `pass`). They compile against the
-base sources. Checker procedure (run at the end, with the final tests; results below):
+merge-queue and lifecycle methods, `tower_verify::{run, Cancel}`) and the existing fake engine scenarios (`hold`,
+`pass`). They compile against the base sources. Checker procedure (results below):
 
 ```sh
 cd /Volumes/Remi/Tower/tower-wp6b
+# The 12 changed non-test sources. Leave out crates/tower-store/src/backup.rs: it is new, so git would refuse the
+# whole checkout for it; with the base lib.rs it is not declared, so it is not compiled.
 git checkout 058de75 -- crates/tower-core/src/lifecycle.rs crates/tower-store/src/lib.rs \
   crates/tower-store/src/schema.rs crates/tower-supervisor/src/control.rs crates/tower-supervisor/src/inner.rs \
   crates/tower-supervisor/src/lib.rs crates/tower-supervisor/src/merge_queue.rs crates/tower-supervisor/src/paths.rs \
-  crates/tower-supervisor/src/recovery.rs crates/tower-supervisor/src/remote.rs crates/tower-supervisor/src/verify/mod.rs
-# crates/tower-store/src/backup.rs is new; with the base lib.rs it is not declared, so it is not compiled.
+  crates/tower-supervisor/src/recovery.rs crates/tower-supervisor/src/remote.rs crates/tower-supervisor/src/verify/mod.rs \
+  crates/tower-verify/src/lib.rs
 export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
 cargo test -p tower-store --test backup
 cargo test -p tower-supervisor --test infra
+cargo test -p tower-verify --test cancel
 git checkout HEAD -- <same files>
 ```
 
-Result with base sources (run at the end, after all commits):
+Result with base sources (run at the end, at `db63737`, all 12 files reverted at once):
 
 ```
+cargo test -p tower-verify --test cancel
+test a_cancel_sent_while_no_command_runs_is_kept ... FAILED
+test a_cancel_while_a_command_runs_stops_it ... ok                 (control)
+test a_cancel_after_a_command_ended_stops_the_next_one ... FAILED
+    left: Exited(0)  right: Cancelled
+test result: FAILED. 1 passed; 2 failed
+
 cargo test -p tower-store --test backup
 test a_migration_without_a_backup_does_not_run ... FAILED
 test a_backup_is_taken_before_migrating ... FAILED
 test an_up_to_date_database_opens_without_a_copy ... ok          (control)
-test a_damaged_database_is_refused_and_left_unwritten ... FAILED
 test only_the_newest_copies_are_kept ... FAILED
+test a_damaged_database_is_refused_and_left_unwritten ... FAILED
 test result: FAILED. 1 passed; 4 failed
 
 cargo test -p tower-supervisor --test infra
@@ -56,15 +72,16 @@ test a_queue_entry_a_quit_left_retesting_is_checked_again_at_start ... FAILED
     left: Some(Retesting)  right: Some(Ready)
 test a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... FAILED
     left: (Verifying, None)  right: (Paused, Some(Human))
-test a_queued_goal_that_fails_again_is_paused_with_the_reason ... FAILED
 test a_phone_answer_that_outlasts_its_reply_is_carried_out ... FAILED
+test a_queued_goal_that_fails_again_is_paused_with_the_reason ... FAILED
 test a_queued_goal_verified_again_is_ready_to_merge ... FAILED
-test a_tower_that_died_leaves_the_data_folder_free ... FAILED
 test a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing ... FAILED
-test the_data_folder_is_free_again_once_tower_has_quit ... ok     (control)
+test a_tower_that_died_leaves_the_data_folder_free ... FAILED
 test a_verification_asked_for_while_another_runs_runs_after_it ... ok   (control)
+test the_data_folder_is_free_again_once_tower_has_quit ... ok     (control)
 test a_queued_goal_whose_work_changed_goes_back_to_review ... FAILED
-test result: FAILED. 2 passed; 9 failed; finished in 141.82s
+test a_re_verification_a_quit_cut_short_still_judges_accepted_work ... FAILED
+test result: FAILED. 2 passed; 10 failed; finished in 173.77s
 ```
 
 The unit tests added inside non-test source files (`lifecycle::tests::accepted_work_verified_again_comes_back_accepted_or_goes_to_review`,
@@ -223,6 +240,12 @@ fake engine, accepts it and enqueues it, then `reverify_merge_queue_entry`):
   `recovery.rs` back alone: `left: Some(Retesting)`, `right: Some(Ready)`.
 - `a_goal_sent_back_leaves_the_queue_at_the_next_check`: a queued goal sent back (`request_changes`) that reaches
   review again is dropped from the queue by the next `check_merge_queue`.
+- `a_re_verification_a_quit_cut_short_still_judges_accepted_work` (review round): quit while "verify again" runs
+  (criterion `sleep 5; test -f done.txt`), remove `done.txt`, start again; the resumed verification must still judge
+  accepted work: Paused (`VerifyFailedLimit`), `run_no` unchanged, out of the queue. With the read-back of
+  `of_accepted_work` disabled (`Verifying => false`) it fails with `left: (Running, None)` (automatic rework). Before
+  the lost-cancel fix below it passed for the wrong reason: the verification the quit had cancelled was not really
+  cancelled and settled the goal itself.
 - RT-13: `a_pause_drops_the_verification_queued_behind_the_one_it_cancels`: criterion `sleep 6; test -f done.txt`;
   while the first verification runs, "verify again" queues a second; a pause must leave the goal Paused (Human) and no
   `verify_started` may follow. Control: `a_verification_asked_for_while_another_runs_runs_after_it` (without a pause,
@@ -267,9 +290,11 @@ test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tes
     finish: …" text, instead of a second refused transition.
 - `merge_queue.rs`:
   - `after_verification` runs at the end of every verification task (passed, failed, cancelled or unable to start).
-    For an entry in `retesting`: goal Accepted (or Integrated/Archived) → a fresh `git merge-tree` check sets
-    `ready`/`conflict`/`merged`, and if that check fails the entry goes back to `queued` (never left `retesting`); goal
-    in review or paused → removed from the queue; still Verifying (another verification began) → left to that one.
+    Goal in review or paused → its entry, whatever its status, leaves the queue (the only path found that verifies a
+    queued goal is "verify again" itself, so for other statuses this is a guard, commit `bac1e7e`); goal Accepted (or
+    Integrated/Archived) and the entry `retesting` → a fresh `git merge-tree` check sets `ready`/`conflict`/`merged`,
+    and if that check fails the entry goes back to `queued` (never left `retesting`); still Verifying (another
+    verification began) → left to that one.
   - `check` (behind `check_merge_queue`): an entry whose goal is no longer Accepted (and not Integrated/Archived or
     being verified) is removed; one being verified keeps `retesting`.
   - `reverify_merge_queue_entry` refuses a goal that is not Accepted, with the existing message "现在不能重新验证" /
@@ -280,8 +305,47 @@ test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tes
   remove the `verify_again` request queued behind the cancelled one, so a paused goal is not verified (and moved to
   review) after the pause.
 
-**Green**: all infra tests pass; `cargo test -p tower-core` (lifecycle), `cargo test -p tower-supervisor --lib verify::`
-(44) and the flow tests pass (see "Green runs").
+**Green**: all infra tests pass (12); `cargo test -p tower-core` (lifecycle), `cargo test -p tower-supervisor --lib
+verify::` (44) and the flow tests pass (see "Green runs").
+
+## Found along the way — a cancel sent while no command runs was lost (tower-verify)
+
+Not in the WP's finding list; found while testing F-031's restart path. The integrator should register it (suggested
+title: "verification cancel lost between commands"; related to RT-13 and F-031).
+
+`tower_verify::Cancel::cancel` called `watch::Sender::send(true)`. Tokio's `send` fails, and does not store the value,
+when no receiver exists, and the only receiver is the one `run` subscribes while a command runs. So a pause, an
+abandon, a quit or `stop_verification` that came while the verification was checking out, pinning, or between two
+commands was lost: `is_cancelled()` stayed false, the next command ran, and the verification went on to record its
+result and try its transition on a goal that had left it (for a paused goal that transition is refused and ends as an
+engine error; in a quit during "verify again", the cut-off verification settled the goal itself). A cancel between
+`run`'s own `is_cancelled` check and its `subscribe` was lost the same way.
+
+**Red tests** (`crates/tower-verify/tests/cancel.rs`): `a_cancel_sent_while_no_command_runs_is_kept`,
+`a_cancel_after_a_command_ended_stops_the_next_one`; control `a_cancel_while_a_command_runs_stops_it` (also checks
+that a signal never cancelled runs its commands).
+
+**Red output on base** (`cargo test -p tower-verify --test cancel`; `crates/tower-verify/src/lib.rs` was unchanged from
+base when it ran):
+
+```
+test a_cancel_sent_while_no_command_runs_is_kept ... FAILED
+test a_cancel_while_a_command_runs_stops_it ... ok
+test a_cancel_after_a_command_ended_stops_the_next_one ... FAILED
+panicked at crates/tower-verify/tests/cancel.rs:19:5:   (assert!(cancel.is_cancelled()))
+panicked at crates/tower-verify/tests/cancel.rs:36:5:
+  left: Exited(0)      (`sleep 10` ran to its end)
+ right: Cancelled
+test result: FAILED. 1 passed; 2 failed; finished in 10.06s
+```
+
+**Fix** (`crates/tower-verify/src/lib.rs`): `cancel` uses `send_replace(true)`, which always stores the value; `run`
+checks the current value (`borrow_and_update`) before waiting for a change, so a cancel from before the command
+started stops it at once. A cancel during a command behaves as before; a channel whose sender is gone still counts as
+cancelled, as before.
+
+**Green**: `cargo test -p tower-verify --test cancel` 3 passed; the tower-verify and tower-supervisor suites (see
+"Green runs").
 
 ## ADR-245 合并队列的“重新验证”对已验收的工作重新运行验收标准：通过且快照与合同版本未变则验收延续，否则交回评审或暂停并移出队列 — Accepted（后端演进 WP6b；实现 `docs/03` I2 的验收延续）
 
@@ -304,11 +368,14 @@ test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tes
 - 其余去向：通过但工作变了 → `in_review`（普通评审卡片）；失败 → 暂停（`verify_failed_limit`，卡片列出失败的标准），
   **不**自动返工：已验收的工作由人决定是否交回 Agent；环境问题、哨兵 → 与任何 Goal 相同的暂停；验证根本没能开始 →
   Goal 留在 `accepted`，记录引擎错误并给出错误提示，不再尝试一次被拒绝的转换。
-- 队列只放已验收的工作：每次验证结束时，`retesting` 的条目按 Goal 的去向结算：回到 `accepted` → 立即用
-  `git merge-tree` 重新判断（`ready`/`conflict`），判断失败则回到 `queued`；进入评审或暂停 → 移出队列，再次验收时
-  重新入队。队列检查移除已离开 `accepted` 的条目；对非 `accepted` 的 Goal 拒绝“重新验证”；启动时结算上次退出留下的
+- 队列只放已验收的工作：每次验证结束时按 Goal 的去向结算它的条目：进入评审或暂停 → 不论条目是什么状态都移出队列，
+  再次验收时重新入队；回到 `accepted` 的 `retesting` 条目 → 立即用 `git merge-tree` 重新判断（`ready`/`conflict`），
+  判断失败则回到 `queued`。队列检查移除已离开 `accepted` 的条目；对非 `accepted` 的 Goal 拒绝“重新验证”；启动时结算上次退出留下的
   `retesting` 条目。`ready` 仍然只是 git 对能否干净合并的判断，不是验证结论。
-- 暂停、放弃、停止验证同时丢弃排在后面的“再验证一次”请求（RT-13）。
+- 暂停、放弃、停止验证同时丢弃排在后面的“再验证一次”请求（RT-13）；取消信号一经发出就保留，不论当时有没有命令在运行
+  （否则在两条命令之间到达的暂停或退出会丢失，被取消的验证照样记下结论）。
+- 一次验证是否在判断已验收的工作，在 Tower 重启后从事件日志读回，所以退出时被打断的“重新验证”在下次启动时仍按本 ADR
+  的规则收尾。
 
 备选：
 - 不改变 Goal 状态的“旁路验证”（Goal 一直是 `accepted`，结论只写在队列条目上）。落选：结论要能阻止合并并说明原因，
@@ -326,38 +393,51 @@ test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tes
 - 重新验证只针对 Goal 自己的快照，不验证“base 最新提交 + 队列前序条目 + 本条目”的合并结果；base 前进时也不会自动
   重新验证。这两点留待合并队列的后续工作。
 - 在重新验证期间暂停再继续，按现有“继续”语义会启动 Agent（不是回到 `accepted`）；这是暂停的既有行为，未改。
+- 验收前被人放行过的哨兵命中，在重新验证时会再次命中并暂停（放行不随验收延续）；Goal 因此离开验收与队列，由人再决定。
 
 ## Green runs
 
-HEAD `beac5ae` (sources as committed), `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, with six other agents compiling
-on the machine:
+`CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, with six other agents compiling on the machine (load average 40 to 124).
 
-`cargo test -p tower-core -p tower-store -p tower-supervisor` — every binary passed:
+Run 1, HEAD `beac5ae`: `cargo test -p tower-core -p tower-store -p tower-supervisor`. Every binary passed. Run 2,
+HEAD `bac1e7e` (after the cancel fix): `cargo test --no-fail-fast -p tower-verify -p tower-supervisor`. Then `infra` and
+the redact tests again (see below).
 
-| Crate | Binary | Result |
-|---|---|---|
-| tower-core | unit | 141 passed |
-| tower-core | cargo_test_settings, piped_criteria, sentinel_corpus, test_files_by_convention | 2, 1, 4, 2 passed |
-| tower-store | unit | 41 passed |
-| tower-store | backup (new) | 5 passed |
-| tower-store | evidence_scope, perf, wal_and_ops | 7, 2, 2 passed |
-| tower-supervisor | unit | 191 passed |
-| tower-supervisor | adversarial | 8 passed, 1 ignored (pre-existing `#[ignore]`) |
-| tower-supervisor | demo, evidence, evidence_scope, flow, identity | 1, 62, 10, 50, 12 passed |
-| tower-supervisor | infra (new) | 11 passed |
-| tower-supervisor | isolation, loopback_protocols, real_pi | 21, 1, 2 passed |
-| tower-supervisor | perf_verify | 0 passed, 1 ignored (pre-existing) |
+| Crate | Binary | Run 1 (`beac5ae`) | Run 2 (`bac1e7e`) |
+|---|---|---|---|
+| tower-core | unit | 141 passed | (not touched since) |
+| tower-core | cargo_test_settings, piped_criteria, sentinel_corpus, test_files_by_convention | 2, 1, 4, 2 passed | |
+| tower-store | unit | 41 passed | (not touched since) |
+| tower-store | backup (new) | 5 passed | |
+| tower-store | evidence_scope, perf, wal_and_ops | 7, 2, 2 passed | |
+| tower-verify | unit | | 14 passed, 2 failed: the redact timing tests (F-027), see below |
+| tower-verify | cancel (new) | | 3 passed |
+| tower-supervisor | unit | 191 passed | 191 passed |
+| tower-supervisor | adversarial | 8 passed, 1 ignored (pre-existing `#[ignore]`) | same |
+| tower-supervisor | demo, evidence, evidence_scope, flow, identity | 1, 62, 10, 50, 12 passed | same |
+| tower-supervisor | infra (new) | 11 passed | 11 passed, 1 failed (phone test race, below) |
+| tower-supervisor | isolation, loopback_protocols, real_pi | 21, 1, 2 passed | same |
+| tower-supervisor | perf_verify | 0 passed, 1 ignored (pre-existing) | same |
 
-`perf.rs` passed in the full run (no rerun needed). `apps/desktop/src/gen` is unchanged after it (`git status` clean).
-
-Also run: the e2e fixture dump (`make_demo_repo.sh`, then `seed_demo` and `dump_views` as two processes on one
-`TOWER_HOME`, as `tools/e2e.sh` does): "4 goals → … (premises hold)", so the lock does not get in the way of the
-sequential seed-then-dump.
+- **Phone test race** (run 2): `a_phone_answer_that_outlasts_its_reply_is_carried_out` waited for the goal to leave
+  its pause and then asserted `run_no >= 1`. Under load it read the goal between the `Running` transition and the
+  `RunStarted` write (state Running, run 0). This was the test's own race, not the product: the start went on to its
+  end. Commit `db63737` waits for both. `cargo test -p tower-supervisor --test infra` at `db63737`: 12 passed. On base
+  sources it still fails at the same wait (checker run above).
+- **Redact timing tests** (`redact::tests::unclosed_private_keys_are_read_in_one_pass`,
+  `a_url_full_of_ats_is_read_in_one_pass`, 2 s wall-clock limits in a debug build, finding F-027). `redact.rs` is
+  unchanged from base (`git diff 058de75 -- crates/tower-verify/src/redact.rs` is empty) and the cancel change does not
+  reach it. Rerun alone: `a_url_full_of_ats…` passed (1.76 s). `unclosed_private_keys…` took 6.03 s, 3.77 s and 2.51 s
+  as the load average fell from 124 to 43. At load average ~30 it passed alone three times in a row (1.83 s, 1.45 s, 1.52 s). In a whole `cargo test -p tower-verify` run at the same load (three test threads, next to the other redact timing tests) it failed once more, and the other 15 lib tests passed. This is F-027's timing flake, not this branch.
+- `apps/desktop/src/gen` is unchanged after both runs (`git status` clean).
+- Also run: the e2e fixture dump (`make_demo_repo.sh`, then `seed_demo` and `dump_views` as two processes on one
+  `TOWER_HOME`, as `tools/e2e.sh` does) printed "4 goals → … (premises hold)". The lock does not get in the way of the
+  sequential seed-then-dump.
 
 ## Gates
 
 - `cargo fmt --all --check`: clean.
-- `cargo clippy -p tower-core -p tower-store -p tower-supervisor --all-targets -- -D warnings`: no issues.
+- `cargo clippy -p tower-core -p tower-store -p tower-verify -p tower-supervisor --all-targets -- -D warnings`: no issues.
 - `tools/line-limit.sh`: passes (largest touched file `verify/mod.rs`; `merge_queue.rs` 156 lines; `backup.rs` 105).
 - `node tools/security-tests.mjs`: "all 118 tests SECURITY.md names exist and CI runs them" (current table); with the
   three rows below appended to a temporary copy: "all 129 tests SECURITY.md names exist and CI runs them".
@@ -380,10 +460,13 @@ Under `### Fixed`:
 
 - "Verify again" in the merge queue now works: the criteria run again on the accepted work; if they pass on the very
   snapshot you accepted the goal stays accepted and the queue says whether it merges cleanly; if the work changed it
-  goes back to review, and if a criterion fails it is paused with the failing criteria and leaves the queue. It no
-  longer sticks at "retesting" with an internal error.
+  goes back to review, and if a criterion fails it is paused with the failing criteria and leaves the queue. The goal
+  no longer gets an internal error, and its queue entry is settled when the verification ends (the Operations list
+  shows the new status once reopened).
 - Pausing or abandoning a goal while a second verification was waiting behind the running one no longer lets that
   second verification start after the pause.
+- A pause, an abandon or quitting Tower now always stops a running verification; one that came between two commands
+  (during the checkout, or between two criteria) used to be missed, and the verification went on to record a result.
 - A pause or an answer sent from the phone that takes longer than 15 seconds now finishes: the phone hears that it is
   under way instead of a timeout, and the goal is no longer left half-paused or half-started.
 
@@ -437,6 +520,14 @@ Under `### Added` (or `### Changed`):
   return the goal to Accepted.
 - The Operations panel fetches the queue when it opens and after its own actions, so after "verify again" it shows
   `retesting` until it is reopened (unchanged frontend; the goal's own view is refreshed through `emit_goal_now`).
+  The stored entry is settled; only the open list is stale. Refreshing it on goal updates is a frontend change left
+  for a WP that may touch the UI budget.
+- A sentinel hit you overrode before accepting is found again by "verify again" and pauses the goal (`SentinelHigh`):
+  the override is not carried over with the acceptance, so the goal leaves acceptance and the queue, and you decide
+  again.
+- `after_verification` removes the entry of a queued goal that any verification leaves out of acceptance. The only
+  path found that verifies a queued goal is "verify again" (`retry_verify` refuses Accepted goals; resume and card
+  answers act on paused goals), so the non-`retesting` branch has no test; it is a guard.
 - A phone action still running after its reply is not limited in number by `MAX_CONCURRENT_REQUESTS` (the request task
   ends; the action task goes on). Each is a real pause or answer the human sent, so this is bounded by what the phone
   page can send.
@@ -468,10 +559,14 @@ Under `### Added` (or `### Changed`):
   `StoreError::Backup`.
 - **Phone protocol**: `/api/answer` and `/api/pause` can now answer 202 `{"ok":true,"pending":true}`; they no longer
   answer 504. `remote.html` already treats 2xx as success; nothing else calls these endpoints.
+- **New defect to register**: the lost cancel in `tower_verify::Cancel` (section "Found along the way"), fixed here
+  in `crates/tower-verify/src/lib.rs` with `crates/tower-verify/tests/cancel.rs`.
 - **Merge with other WPs**: `verify/mod.rs` (start's error arm, `verify` outcome arms), `control.rs` (pause/abandon),
-  `merge_queue.rs` and `recovery.rs` were touched. If another WP changes how verification failures pause or rework,
+  `merge_queue.rs`, `recovery.rs` and `tower-verify/src/lib.rs` (`Cancel`, `run`'s cancel arm) were touched. If another WP changes how verification failures pause or rework,
   keep `!reverify` in `can_rework` and the `passed()` helper for both pass paths.
 - **SECURITY.md**: three rows above; `node tools/security-tests.mjs` passes on this branch with the current table (no
   test it names was renamed, moved or removed).
-- **Test time**: `tests/infra.rs` takes about 1–2 minutes (real git, fake engine, a 20 s setup in the phone test and a
-  6 s criterion in the RT-13 tests).
+- **Test time**: `tests/infra.rs` takes about 1–2 minutes (real git, fake engine, a 20 s setup in the phone test, a
+  6 s criterion in the RT-13 tests and a quit-and-restart test); `tower-verify/tests/cancel.rs` about 1 s.
+- **`Store::open` and `quick_check`**: `Store::open` is called once per start (`Supervisor::start`); the read pool
+  opens its connections with `ReadStore::open`, which does not check, so the check runs once per start.

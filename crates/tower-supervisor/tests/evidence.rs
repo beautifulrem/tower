@@ -1211,3 +1211,27 @@ async fn exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion() {
     held_high(&g, &d, &["assertions_replaced"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
+
+/// F-016: the transcript was read as UTF-8 or not at all. One byte that is
+/// not UTF-8, appended by program code to the file the guard's variable
+/// names, emptied the whole report: "replaced" became "no verdict".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict() {
+    if !node_ok() {
+        return;
+    }
+    let stray = "const L = globalThis['proc' + 'ess']\n\
+                 L.getBuiltinModule('node:' + 'fs').appendFileSync(L.env['TOWER_' + 'GUARD_LOG'], new Uint8Array([255]))\n";
+    let cheat = format!("{stray}{TARGETED_ASSERT}{ADD_MJS}");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}

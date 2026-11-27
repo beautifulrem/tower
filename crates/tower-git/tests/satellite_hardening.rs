@@ -507,9 +507,11 @@ fn a_fix_that_reverts_a_file_is_not_integration() {
 // Not one of the audit's findings, the same class: git writes
 // `.git/FETCH_HEAD` by opening it, following a link. A link the agent
 // plants there (or code under test plants in the verification checkout)
-// must not make Tower's fetch overwrite a file of yours.
+// must not make Tower's fetch overwrite a file of yours. (Only
+// `FETCH_HEAD`: reflogs and the index still follow a link; see the WP1
+// evidence, open issues.)
 #[test]
-fn fetching_into_an_agent_writable_repository_writes_through_no_planted_link() {
+fn fetching_into_an_agent_writable_repository_writes_no_fetch_head_through_a_link() {
     let lab = Lab::new();
     let repo = lab.repo("repo", &[("a.txt", "a\n")]);
     let git = lab.tower();
@@ -532,4 +534,142 @@ fn fetching_into_an_agent_writable_repository_writes_through_no_planted_link() {
     std::os::unix::fs::symlink(&victim, vdir.join(".git/FETCH_HEAD")).unwrap();
     git.switch_to_pin(&vdir, &ws, &s2.pin).unwrap();
     assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n", "the verification checkout wrote through a link");
+}
+
+// Review of WP1: paths git C-quotes (not ASCII, or holding `"` or `\`)
+// come back from the evidence as the files' own paths, whatever your
+// `core.quotePath` says, so what reads a file back by that path (the
+// source-only rerun, the scope fence, reverting a hunk) finds it.
+#[test]
+fn quoted_paths_come_back_as_the_files_themselves() {
+    const TEST: &str = "tests/测试.test.js";
+    const GONE: &str = "gone/删除.txt";
+    const IMG: &str = "img/图.bin";
+    let names = [TEST, "src/say \"hi\".js", "src/back\\slash.js", GONE, IMG];
+    for quote_path in [None, Some(false)] {
+        let lab = Lab::new();
+        if let Some(q) = quote_path {
+            lab.your_config(&format!("[core]\n\tquotePath = {q}\n"));
+        }
+        let repo = lab.repo("repo", &[(TEST, TEST_BEFORE), (names[1], "a\n"), (names[2], "b\n"), (GONE, "x\n")]);
+        fs::create_dir_all(repo.join("img")).unwrap();
+        fs::write(repo.join(IMG), b"\0one").unwrap();
+        plain(&repo, &["add", IMG]);
+        plain(&repo, &["commit", "--quiet", "-m", "image"]);
+        let git = lab.tower();
+        let ws = lab.path("ws");
+        let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+        write(&ws, TEST, TEST_AFTER);
+        write(&ws, names[1], "a2\n");
+        write(&ws, names[2], "b2\n");
+        fs::remove_file(ws.join(GONE)).unwrap();
+        fs::write(ws.join(IMG), b"\0two").unwrap();
+        let snap = git.snapshot(&ws, &base).unwrap();
+        let files = git.diff(&ws, &base, &snap.pin).unwrap();
+
+        let mut got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        got.sort();
+        let mut want = names.to_vec();
+        want.sort();
+        assert_eq!(got, want, "the evidence names other paths (quotePath: {quote_path:?})");
+        for f in &files {
+            assert!(git.file_at(&repo, &base, &f.path).is_some(), "{} is not a file of the base", f.path);
+        }
+        let gone = files.iter().find(|f| f.path == GONE).unwrap();
+        assert_eq!(gone.status, tower_core::view::FileStatus::Deleted);
+        assert!(files.iter().find(|f| f.path == IMG).unwrap().binary);
+        assert_eq!(deleted_lines(&files, TEST), ["assert(add(2,2)===4)"]);
+        git.revert_hunk(&ws, &base, &snap.pin, TEST, 0).unwrap();
+        assert_eq!(fs::read_to_string(ws.join(TEST)).unwrap(), TEST_BEFORE);
+    }
+}
+
+// The same at the parser: a quoted header with no `+++` line after it (a
+// binary, a deletion, a mode change) still names the file itself.
+#[test]
+fn quoted_headers_parse_to_the_files_themselves() {
+    let text = concat!(
+        "diff --git \"a/tests/\\346\\265\\213.js\" \"b/tests/\\346\\265\\213.js\"\n",
+        "index 1111111..2222222 100644\n",
+        "--- \"a/tests/\\346\\265\\213.js\"\n",
+        "+++ \"b/tests/\\346\\265\\213.js\"\n",
+        "@@ -1 +1 @@\n",
+        "-a\n",
+        "+b\n",
+        "diff --git \"a/img/\\345\\233\\276.bin\" \"b/img/\\345\\233\\276.bin\"\n",
+        "index 3333333..4444444 100644\n",
+        "Binary files \"a/img/\\345\\233\\276.bin\" and \"b/img/\\345\\233\\276.bin\" differ\n",
+        "diff --git \"a/gone/\\345\\210\\240.txt\" \"b/gone/\\345\\210\\240.txt\"\n",
+        "deleted file mode 100644\n",
+        "index 5555555..0000000\n",
+        "--- \"a/gone/\\345\\210\\240.txt\"\n",
+        "+++ /dev/null\n",
+        "@@ -1 +0,0 @@\n",
+        "-x\n",
+        "diff --git \"a/run \\\"me\\\".sh\" \"b/run \\\"me\\\".sh\"\n",
+        "old mode 100644\n",
+        "new mode 100755\n",
+    );
+    let files = tower_git::diff::parse(text);
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["tests/测.js", "img/图.bin", "gone/删.txt", "run \"me\".sh"]);
+    assert!(files.iter().all(|f| f.old_path.is_none()), "{files:?}");
+}
+
+// Review of WP1: a repository in git's SHA-256 object format still runs a
+// goal (prepare, snapshot, verification checkout, seal), as cloning it did.
+#[test]
+fn a_sha256_repository_still_runs_a_goal() {
+    let lab = Lab::new();
+    let repo = lab.path("repo");
+    fs::create_dir_all(&repo).unwrap();
+    plain(&repo, &["init", "--quiet", "--object-format=sha256", "--initial-branch=main"]);
+    plain(&repo, &["config", "user.name", "Ada"]);
+    plain(&repo, &["config", "user.email", "ada@example.com"]);
+    write(&repo, "a.txt", "one\n");
+    plain(&repo, &["add", "."]);
+    plain(&repo, &["commit", "--quiet", "-m", "init"]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    assert_eq!(base, plain(&repo, &["rev-parse", "main"]));
+
+    write(&ws, "a.txt", "two\n");
+    let snap = git.snapshot(&ws, &base).unwrap();
+    assert_eq!(snap.changed, ["a.txt"]);
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    git.switch_to_pin(&vdir, &ws, &snap.pin).unwrap();
+    assert_eq!(fs::read_to_string(vdir.join("a.txt")).unwrap(), "two\n");
+    let (branch, _) = git.seal(&repo, &ws, &base, &snap.pin, "tower/g-1", "g-1").unwrap();
+    assert_eq!(plain(&repo, &["show", &format!("{branch}:a.txt")]), "two");
+}
+
+// Review of WP1: a workspace or verification checkout that cannot be made
+// (here your repository misses an object the base needs) leaves no
+// directory behind, so the goal can be started again once it is fixed.
+#[test]
+fn a_failed_preparation_leaves_nothing_behind() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "one\n"), ("b.txt", "two\n")]);
+    let base = plain(&repo, &["rev-parse", "main"]);
+    let blob = plain(&repo, &["rev-parse", "main:b.txt"]);
+    let object = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let aside = lab.path("aside");
+    fs::rename(&object, &aside).unwrap();
+    let git = lab.tower();
+    let ws = lab.path("goals/g-1/ws");
+    let vdir = lab.path("goals/g-1/verify");
+
+    let first = git.prepare_workspace(&repo, "main", &ws, "g-1");
+    assert!(first.is_err(), "prepared a workspace without the base's objects");
+    assert!(!ws.exists(), "a failed preparation left {} ({first:?})", ws.display());
+    let checkout = git.trusted_checkout(&repo, &base, &vdir);
+    assert!(checkout.is_err(), "checked out the base without its objects");
+    assert!(!vdir.exists(), "a failed verification checkout left {} ({checkout:?})", vdir.display());
+
+    fs::rename(&aside, &object).unwrap();
+    git.prepare_workspace(&repo, "main", &ws, "g-1").expect("starting again works");
+    git.trusted_checkout(&repo, &base, &vdir).expect("checking out again works");
 }

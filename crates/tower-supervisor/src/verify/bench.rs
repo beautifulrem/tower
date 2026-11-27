@@ -98,6 +98,9 @@ pub(super) struct Bench<'a> {
     cancel: &'a Cancel,
     /// Loopback opened for criteria your own code needs it for.
     loopback: loopback::OpenLoopback,
+    /// The tree the checkout switched to for the agent's snapshot, as its
+    /// own fetch hashed it (F-088).
+    ran_tree: std::sync::OnceLock<String>,
     _cache: RemoveOnDrop,
     _guard_dir: GuardDir,
 }
@@ -225,9 +228,15 @@ impl<'a> Bench<'a> {
             guard,
             cancel,
             loopback,
+            ran_tree: std::sync::OnceLock::new(),
             _cache: cleanup,
             _guard_dir: guard_cleanup,
         })
+    }
+
+    /// The tree the agent's snapshot was checked out as, once it was.
+    pub(super) fn ran_tree(&self) -> Option<String> {
+        self.ran_tree.get().cloned()
     }
 
     pub(super) async fn close(&self) {
@@ -467,9 +476,10 @@ impl<'a> Bench<'a> {
         // 2. The agent's snapshot.
         let git = inner.git.clone();
         let (dir, ws, p) = (self.dir.clone(), self.ws.clone(), pin.to_string());
-        tokio::task::spawn_blocking(move || git.switch_to_pin(&dir, Path::new(&ws), &p))
+        let tree = tokio::task::spawn_blocking(move || git.switch_to_pin(&dir, Path::new(&ws), &p))
             .await
             .map_err(|e| invalid(e.to_string()))??;
+        let _ = self.ran_tree.set(tree);
         // Leftovers of the base phase that git does not track (outputs of the
         // base's criteria) must not leak into the agent's verdict; ignored
         // files such as installed dependencies stay.

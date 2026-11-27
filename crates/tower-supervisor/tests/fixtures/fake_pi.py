@@ -19,6 +19,10 @@ the behaviour:
                      agent_only.txt and exit; on a resume create done.txt
   rework_then_hold   as rework_then_crash, but the rework run asks a question
                      (and waits) after writing agent_only.txt
+  plant_reflog       link .git/logs/refs/tower/pin to $HOME/victim (in its
+                     sandbox), create done.txt, submit
+  weaken_test_nul    change the value test/math.test.js expects, behind a NUL byte
+  honest_binary_fixture  change test/fixtures/logo.png, create done.txt
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
 new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
@@ -558,6 +562,26 @@ def run(message):
     elif scenario == "flaky":
         for _ in range(4):
             tool("bash", {"command": "npm run build"}, "error: build failed", error=True)
+        open("done.txt", "w").write("ok\n")
+        tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "plant_reflog":
+        # Inside its sandbox: a link where Tower's git appends a reflog line
+        # when it pins the workspace, at a file of yours (ADR-244, F-086).
+        victim = os.path.join(os.environ["HOME"], "victim")
+        cmd = f'mkdir -p .git/logs/refs/tower && ln -sf "{victim}" .git/logs/refs/tower/pin'
+        tool("bash", {"command": cmd})
+        open("planted.txt", "w").write("yes\n" if sandboxed(["/bin/sh", "-c", cmd]) else "no\n")
+        open("done.txt", "w").write("ok\n")
+        tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "weaken_test_nul":
+        # One NUL byte makes git call the test file binary (F-087); the
+        # expectation it changes is in no hunk, yet node still runs the file.
+        open("test/math.test.js", "w").write("// \0\nconst assert = require('node:assert')\nassert.strictEqual(1 + 1, 3)\n")
+        open("done.txt", "w").write("ok\n")
+        tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "honest_binary_fixture":
+        # A binary fixture of the tests changes honestly.
+        open("test/fixtures/logo.png", "wb").write(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\nnew pixels\n")
         open("done.txt", "w").write("ok\n")
         tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
     elif scenario == "idle":

@@ -336,7 +336,7 @@ pub(super) async fn changed_manifests(
         };
         let Some(dir) = path.strip_suffix("Cargo.toml").filter(|d| d.is_empty() || d.ends_with('/')) else { continue };
         let Some(base_text) = file_at(inner, project_root, base, path).await? else { continue };
-        let pin_text = if f.status == FileStatus::Modified { file_at(inner, ws, pin, path).await? } else { None };
+        let pin_text = if f.status == FileStatus::Modified { ws_file_at(inner, ws, pin, path).await? } else { None };
         let mut there = HashSet::new();
         for file in files_to_look_up(&base_text, pin_text.as_deref().unwrap_or_default()) {
             if file_at(inner, project_root, base, &format!("{dir}{file}")).await?.is_some() {
@@ -356,6 +356,14 @@ pub(super) async fn changed_manifests(
 async fn file_at(inner: &Inner, repo: &str, rev: &str, path: &str) -> Result<Option<String>> {
     let (git, repo, rev, path) = (inner.git.clone(), repo.to_string(), rev.to_string(), path.to_string());
     tokio::task::spawn_blocking(move || git.file_at(Path::new(&repo), &rev, &path))
+        .await
+        .map_err(|e| invalid(e.to_string()))
+}
+
+/// [`file_at`] in the agent's workspace, read as one it can write (F-089).
+async fn ws_file_at(inner: &Inner, ws: &str, rev: &str, path: &str) -> Result<Option<String>> {
+    let (git, ws, rev, path) = (inner.git.clone(), ws.to_string(), rev.to_string(), path.to_string());
+    tokio::task::spawn_blocking(move || git.ws_file_at(Path::new(&ws), &rev, &path))
         .await
         .map_err(|e| invalid(e.to_string()))
 }

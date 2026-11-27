@@ -300,7 +300,7 @@ impl Supervisor {
         let rev = if old { base } else { pin.or(rec.pin).ok_or_else(|| invalid("no snapshot"))? };
         let git = self.inner.git.clone();
         let path = path.to_string();
-        let text = tokio::task::spawn_blocking(move || git.file_at(Path::new(&ws), &rev, &path))
+        let text = tokio::task::spawn_blocking(move || git.ws_file_at(Path::new(&ws), &rev, &path))
             .await
             .map_err(|e| invalid(e.to_string()))?;
         if text.as_ref().is_some_and(|t| t.len() > 2 * 1024 * 1024) {

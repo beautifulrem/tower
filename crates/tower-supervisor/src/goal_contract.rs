@@ -65,6 +65,11 @@ impl Supervisor {
         if self.inner.run_of(id).is_some() {
             return Err(invalid(tr!(lang, "Agent 正在运行，先暂停", "The agent is running; pause it first")));
         }
+        // A resume is starting the agent: the two are never both under way (F-055). The verification checks this
+        // again when it takes the goal (`verify::claim`).
+        if self.inner.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id) {
+            return Err(crate::run::already_starting(&self.inner));
+        }
         self.inner.withdraw(
             id,
             &[InboxKind::Paused, InboxKind::ReviewReady],

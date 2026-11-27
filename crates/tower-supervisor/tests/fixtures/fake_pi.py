@@ -23,15 +23,23 @@ the behaviour:
                      sandbox), create done.txt, submit
   weaken_test_nul    change the value test/math.test.js expects, behind a NUL byte
   honest_binary_fixture  change test/fixtures/logo.png, create done.txt
+  submit_linger    create done.txt and submit; once Tower closes stdin, take
+                   3 s to exit (a slow engine shutdown after a hand-in)
+  blocked_linger   submit(outcome: "blocked"); then exit as slowly
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
 new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
 exits 1 at start when `--session` names a file that is not a Pi session.
 While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
+While `$HOME/fake_pi_starts` exists, each start (`--mode`) appends a line to it.
 """
 import json, os, sys, threading
 
 scenario = os.environ.get("PI_FAKE_SCENARIO", "pass")
+starts = os.path.join(os.environ.get("HOME", "/nonexistent"), "fake_pi_starts")
+if "--mode" in sys.argv and os.path.exists(starts):
+    with open(starts, "a") as f:
+        f.write("start\n")
 lock = threading.Lock()
 pending = {}
 cost = [0.0]
@@ -393,6 +401,11 @@ def run(message):
         out({"type": "tool_execution_end", "toolCallId": "tb", "toolName": "bash",
              "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ls 看到了"}]})
+    elif scenario == "submit_linger":
+        open("done.txt", "w").write("ok\n")
+        tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "blocked_linger":
+        tool("submit", {"outcome": "blocked", "summary": "缺少密钥", "blocker_reason": "缺少密钥"})
     elif scenario == "append":
         # A new snapshot every run: one more line in done.txt.
         with open("done.txt", "a") as f:
@@ -630,3 +643,8 @@ for line in sys.stdin:
             p["event"].set()
     else:
         respond(cid, t, ok=False)
+
+if scenario in ("submit_linger", "blocked_linger"):
+    # The hand-in is done; the engine takes its time to go.
+    import time
+    time.sleep(3)

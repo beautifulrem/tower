@@ -487,10 +487,15 @@ async fn check_budget(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
 }
 
 /// The run is stopping, settled: under the mode's lock, so a settle already under way lands before it, and none after.
-pub(super) fn settle_on(inner: &Inner, run: &Run, why: Stop) -> Result<()> {
+/// False when another stop came first: that one owns the run's end.
+pub(super) fn settle_on(inner: &Inner, run: &Run, why: Stop) -> Result<bool> {
     let _mode = run.lock_mode();
+    if run.flags().stopping.is_some() {
+        return Ok(false);
+    }
+    inner.set_mode(&run.goal_id, Mode::Settled)?;
     run.flags().stopping = Some(why);
-    inner.set_mode(&run.goal_id, Mode::Settled)
+    Ok(true)
 }
 
 async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
@@ -503,25 +508,27 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
         return Ok(());
     }
     if let Some(blocked) = blocked_report {
-        settle_on(inner, run, Stop::Pause(AGENT_REPORTED_BLOCKED_PAUSE_REASON))?;
-        let inner = inner.clone();
-        let run = run.clone();
-        tokio::spawn(async move {
-            run.engine.shutdown(Duration::from_secs(5)).await;
-            let r = finish_blocked(&inner, &run, &blocked).await;
-            report(&inner, &run.goal_id, r).await;
-        });
+        if settle_on(inner, run, Stop::Pause(AGENT_REPORTED_BLOCKED_PAUSE_REASON))? {
+            let (inner, run) = (inner.clone(), run.clone());
+            tokio::spawn(async move {
+                let end = EndOwner(run.clone());
+                run.engine.shutdown(Duration::from_secs(5)).await;
+                let r = finish_blocked(&inner, &run, &blocked).await;
+                ended(&inner, end, r).await;
+            });
+        }
         return Ok(());
     }
     if submitted {
-        settle_on(inner, run, Stop::Submitted)?;
-        let inner = inner.clone();
-        let run = run.clone();
-        tokio::spawn(async move {
-            run.engine.shutdown(Duration::from_secs(5)).await;
-            let r = finish_submitted(&inner, &run).await;
-            report(&inner, &run.goal_id, r).await;
-        });
+        if settle_on(inner, run, Stop::Submitted)? {
+            let (inner, run) = (inner.clone(), run.clone());
+            tokio::spawn(async move {
+                let end = EndOwner(run.clone());
+                run.engine.shutdown(Duration::from_secs(5)).await;
+                let r = finish_submitted(&inner, &run).await;
+                ended(&inner, end, r).await;
+            });
+        }
         return Ok(());
     }
     if let Some(err) = last_error {
@@ -547,13 +554,27 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     Ok(())
 }
 
+/// The end of a run the agent ended (a hand-in, a blocked report): recorded, and the run let go even when recording
+/// failed; then whoever waits on the end goes on, before a failure is reported (its pause would wait on it too).
+async fn ended(inner: &Arc<Inner>, end: EndOwner, r: Result<()>) {
+    if r.is_err() {
+        remove_run(inner, &end.0);
+    }
+    let goal = end.0.goal_id.clone();
+    drop(end);
+    report(inner, &goal, r).await;
+}
+
+/// The run stays the goal's until its end is recorded and the goal's state changed: a pause meanwhile finds it and
+/// waits for this end (`stop_engine`), one after it finds the goal paused with its card (F-094).
 async fn finish_blocked(inner: &Arc<Inner>, run: &Arc<Run>, blocked: &BlockedReport) -> Result<()> {
     let g = run.goal_id.as_str();
-    remove_run(inner, run);
+    stop_leftovers(inner, run);
     let briefed = run.flags().briefed;
     end_run(inner, g, run.run_no, "blocked", briefed).await?;
     let detail = format_blocked_detail(blocked, inner.lang());
     pause_after_stop(inner, g, AGENT_REPORTED_BLOCKED_PAUSE_REASON, &detail)?;
+    forget_run(inner, run);
     schedule(inner).await;
     Ok(())
 }
@@ -572,14 +593,30 @@ pub(crate) fn format_blocked_detail(blocked: &BlockedReport, lang: tower_core::L
     }
 }
 
+/// As `finish_blocked`: a pause while the hand-in finishes waits for it, then pauses the claimed goal; one after it
+/// finds the goal claimed. Either way the submission is kept, and a resume verifies it (`control::resume`). A goal no
+/// longer running when the hand-in is recorded keeps it the same way.
 async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
-    remove_run(inner, run);
+    stop_leftovers(inner, run);
     // What the run left, for a pause before its verification pins it.
     let briefed = run.flags().briefed;
     end_run(inner, g, run.run_no, "submitted", briefed).await?;
-    inner.transition(g, Transition::Submitted, None, "")?;
-    verify::spawn(inner.clone(), g.to_string());
+    let claimed = inner.store(|s| {
+        if s.goal(g)?.state != LifecycleState::Running {
+            return Ok(None);
+        }
+        s.transition(g, Transition::Submitted, None, "").map(Some)
+    })?;
+    if let Some(entry) = &claimed {
+        inner.traces.lock().unwrap_or_else(PoisonError::into_inner).push(entry.clone());
+        inner.flush_traces();
+        inner.emit_goal_now(g);
+    }
+    forget_run(inner, run);
+    if claimed.is_some() {
+        verify::spawn(inner.clone(), g.to_string());
+    }
     schedule(inner).await;
     Ok(())
 }
@@ -614,6 +651,11 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
 }
 
 fn remove_run(inner: &Inner, run: &Run) {
+    forget_run(inner, run);
+    stop_leftovers(inner, run);
+}
+
+fn forget_run(inner: &Inner, run: &Run) {
     {
         let mut runs = inner.runs.lock().unwrap_or_else(PoisonError::into_inner);
         if runs.get(&run.goal_id).is_some_and(|r| r.run_no == run.run_no) {
@@ -627,6 +669,9 @@ fn remove_run(inner: &Inner, run: &Run) {
     // the same lock).
     drop(run.profile.lock().unwrap_or_else(PoisonError::into_inner));
     inner.update_keep_awake();
+}
+
+fn stop_leftovers(inner: &Inner, run: &Run) {
     // Nothing the agent started outlives its run (submitted, paused,
     // abandoned or crashed): a server or watcher it left in the background
     // would keep running agent code while nobody watches.
@@ -643,11 +688,23 @@ fn remove_run(inner: &Inner, run: &Run) {
 
 pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
     // Marked under the mode's lock: a settle under way finishes before it, and none after it writes a mode or a running
-    // live line over the stop's (review 21, record only: a pause beside a settle read idle, then working).
-    {
+    // live line over the stop's (review 21, record only: a pause beside a settle read idle, then working). The first
+    // stop owns the run's end; a later one (a pause while the hand-in finishes, or beside another pause) waits for
+    // that end to be recorded and records none of its own (F-094).
+    let first = {
         let _mode = run.lock_mode();
-        run.flags().stopping = Some(why);
+        let mut flags = run.flags();
+        let first = flags.stopping.is_none();
+        if first {
+            flags.stopping = Some(why);
+        }
+        first
+    };
+    if !first {
+        run.ended().await;
+        return;
     }
+    let _end = EndOwner(run.clone());
     let _ = tokio::time::timeout(Duration::from_secs(3), run.engine.abort()).await;
     run.engine.shutdown(Duration::from_secs(5)).await;
     remove_run(inner, run);

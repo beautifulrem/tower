@@ -281,13 +281,7 @@ impl Store {
                 p.observed += 1;
             }
         }
-        let mut stmt = self.conn.prepare_cached("SELECT criterion, checked FROM human_checks WHERE goal_id = ?1")?;
-        for row in stmt.query_map([&rec.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-            let (c, checked) = row?;
-            if checked && human.contains(&c.as_str()) {
-                p.human_done += 1;
-            }
-        }
+        p.human_done = self.human_checks(rec)?.iter().filter(|c| human.contains(&c.as_str())).count() as u32;
         Ok(p)
     }
 }

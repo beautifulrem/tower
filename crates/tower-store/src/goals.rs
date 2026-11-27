@@ -204,8 +204,10 @@ impl Store {
         Ok(())
     }
 
+    /// A human's check of a criterion, on the goal's snapshot now: it counts only while that is the snapshot.
     pub fn set_human_check(&mut self, goal_id: &str, criterion: &str, checked: bool) -> Result<()> {
-        self.append(goal_id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
+        let pin = self.goal(goal_id)?.pin;
+        self.append(goal_id, EventKind::HumanCheck { criterion: criterion.into(), checked, pin })?;
         Ok(())
     }
 
@@ -217,6 +219,24 @@ impl Store {
             .conn
             .execute("UPDATE goals SET touched = ?2 WHERE id = ?1 AND touched != ?2", rusqlite::params![goal, json])?;
         Ok(n > 0)
+    }
+
+    /// The criteria a human has checked on the goal's current snapshot (ADR-242): a check of another snapshot, or
+    /// of none (made before checks kept theirs), is not a judgement of this one.
+    pub(crate) fn human_checks(&self, rec: &GoalRecord) -> Result<std::collections::HashSet<String>> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT criterion, checked, pin FROM human_checks WHERE goal_id = ?1")?;
+        let rows = stmt.query_map([&rec.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            let (c, checked, pin) = row?;
+            if checked && pin.is_some() && pin == rec.pin {
+                out.insert(c);
+            }
+        }
+        Ok(out)
     }
 
     /// Each criterion's baseline as stored: the command it ran, whether it
@@ -344,12 +364,7 @@ impl Store {
         }
         // Loopback opened for a criterion's command, and why.
         let opened = self.loopback_opened(id)?;
-        let mut checks = std::collections::HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT criterion, checked FROM human_checks WHERE goal_id = ?1")?;
-        for row in stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-            let (c, v) = row?;
-            checks.insert(c, v);
-        }
+        let checks = self.human_checks(&rec)?;
 
         let criteria = rec
             .contract
@@ -386,7 +401,7 @@ impl Store {
                     CriterionKind::Human | CriterionKind::Look { .. } => None,
                 },
                 observed: observed.get(&c.id).cloned(),
-                human_checked: checks.get(&c.id).copied().unwrap_or(false),
+                human_checked: checks.contains(&c.id),
             })
             .collect();
 

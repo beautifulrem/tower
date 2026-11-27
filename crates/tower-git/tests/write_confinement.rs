@@ -20,6 +20,7 @@ struct Lab {
 }
 
 impl Lab {
+    #[cfg(target_os = "macos")]
     fn new() -> Self {
         Self::in_dir("")
     }
@@ -61,6 +62,7 @@ impl Lab {
     }
 
     /// A file of yours outside every repository (a shell start-up file).
+    #[cfg(target_os = "macos")]
     fn victim(&self, name: &str) -> PathBuf {
         let p = self.path(name);
         fs::write(&p, "mine\n").unwrap();
@@ -94,6 +96,7 @@ fn plain(dir: &Path, args: &[&str]) -> String {
 
 /// What the agent (or code under test) does: `rel` in `dir` becomes a link
 /// to `target`, whatever was there.
+#[cfg(target_os = "macos")]
 fn plant(dir: &Path, rel: &str, target: &Path) {
     let p = dir.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -107,11 +110,13 @@ fn reflog_lines(dir: &Path) -> usize {
 
 /// One Tower call against the planted links: what it wrote outside (each
 /// victim's bytes, each dangling target's existence) and whether it failed.
+#[cfg(target_os = "macos")]
 struct Probe {
     wrote: Vec<String>,
     succeeded: Vec<String>,
 }
 
+#[cfg(target_os = "macos")]
 impl Probe {
     fn new() -> Self {
         Self { wrote: Vec::new(), succeeded: Vec::new() }

@@ -47,6 +47,7 @@ pub(crate) fn root_of(dir: &Path) -> Result<PathBuf> {
 
 /// The Seatbelt profile: everything as by default, but no write outside
 /// `writable` and `/dev/null`, and no hard link.
+#[cfg(target_os = "macos")]
 pub(crate) fn profile(writable: &[&Path]) -> Result<String> {
     let mut s = String::from("(version 1)\n(allow default)\n(deny file-write*\n  (require-not (require-any\n");
     s.push_str("    (literal \"/dev/null\")\n");
@@ -59,6 +60,7 @@ pub(crate) fn profile(writable: &[&Path]) -> Result<String> {
 
 /// `p` as an SBPL string literal. A path that is not UTF-8 is refused
 /// rather than written lossily (which would confine git elsewhere).
+#[cfg(target_os = "macos")]
 fn quoted(p: &Path) -> Result<String> {
     let s = p.to_str().ok_or_else(|| GitError::Invalid(format!("{} is not UTF-8", p.display())))?;
     Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
@@ -90,6 +92,7 @@ impl Git {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn paths_are_quoted_for_the_profile() {
         let p = profile(&[Path::new("/a \"b\"\\c")]).unwrap();

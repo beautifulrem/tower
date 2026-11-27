@@ -499,11 +499,13 @@ impl Git {
 /// start and at each snapshot) exist there, loose or packed. Read from the
 /// files, not through git, and never through a link: a link on the way (to
 /// a file or folder outside the workspace, a FIFO) is not followed and
-/// counts as holding them, as does anything that cannot be read or is not
-/// what git keeps there, a `.git` that is not a plain directory included.
+/// counts as holding them, as does a hard link at `packed-refs` (which
+/// cannot be told from the file it links, outside maybe), anything that
+/// cannot be read or is not what git keeps there, and a `.git` that is not
+/// a plain directory.
 fn holds_tower_refs(ws: &Path) -> bool {
     use std::io::BufRead;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let git = ws.join(".git");
     match std::fs::symlink_metadata(&git) {
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
@@ -523,13 +525,21 @@ fn holds_tower_refs(ws: &Path) -> bool {
         }
         std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
     };
+    // `packed-refs` read only as a file of the workspace's own: one link, looked at before it is opened (a FIFO
+    // opened even without blocking lets a writer waiting on it through), then opened without following a link and
+    // looked at again.
+    let own = |m: &std::fs::Metadata| m.is_file() && m.nlink() == 1;
+    let packed_refs = git.join("packed-refs");
     let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
-    let packed = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(git.join("packed-refs")) {
-        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => std::io::BufReader::new(file)
-            .split(b'\n')
-            .any(|line| line.map_or(true, |l| l.windows(12).any(|w| w == b" refs/tower/"))),
-        Ok(_) => true,
+    let packed = match std::fs::symlink_metadata(&packed_refs) {
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(m) if !own(&m) => true,
+        Ok(_) => match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(&packed_refs) {
+            Ok(file) if file.metadata().is_ok_and(|m| own(&m)) => std::io::BufReader::new(file)
+                .split(b'\n')
+                .any(|line| line.map_or(true, |l| l.windows(12).any(|w| w == b" refs/tower/"))),
+            _ => true,
+        },
     };
     any(&["refs", "tower"]) || any(&["logs", "refs", "tower"]) || packed
 }

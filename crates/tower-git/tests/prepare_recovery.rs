@@ -196,3 +196,66 @@ fn a_link_on_the_way_to_towers_refs_is_not_followed_and_keeps_the_workspace() {
     assert!(ws.join("half").is_file());
     assert!(fs::symlink_metadata(&out).unwrap().is_dir() && names(&out).is_empty());
 }
+
+/// XWP-2 review: `.git/packed-refs` as a hard link to a file of yours outside the workspace. A path rule cannot tell
+/// a hard link from the file it links, so `O_NOFOLLOW` does not stop it: the file is not read; a `packed-refs` with
+/// more than one link counts as holding Tower's refs, and the workspace is not cleared. The file is as it was.
+#[test]
+fn a_packed_refs_hard_linked_to_a_file_outside_is_not_read_and_keeps_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path().canonicalize().unwrap();
+    let (ws, out) = half_made_with_outside(&tmp, "G-0001", "files");
+    let yours = out.join("notes.txt");
+    let text =
+        "# pack-refs with: peeled fully-peeled sorted \n0123456789012345678901234567890123456789 refs/heads/main\n";
+    fs::write(&yours, text).unwrap();
+    fs::hard_link(&yours, ws.join(".git/packed-refs")).unwrap();
+
+    assert!(Git::clear_unrecorded_workspace(&ws).is_err(), "read a file outside the workspace through a hard link");
+    assert!(ws.join("half").is_file(), "the workspace was left as it was");
+    assert_eq!(fs::read_to_string(&yours).unwrap(), text);
+    // Honest control: the same `packed-refs`, the workspace's own (one link), is read and the workspace cleared.
+    let (own, _) = half_made_with_outside(&tmp, "G-0002", "unused");
+    fs::write(own.join(".git/packed-refs"), text).unwrap();
+    Git::clear_unrecorded_workspace(&own).expect("a packed-refs of its own without Tower's refs");
+    assert!(!own.exists());
+}
+
+/// XWP-2 review: `.git/packed-refs` as a hard link to a FIFO of yours outside the workspace. It is never opened: an
+/// open for reading, even a non-blocking one, lets a writer blocked on that FIFO through (here, a thread standing in
+/// for your process). It counts as holding Tower's refs; the workspace is not cleared.
+#[test]
+fn a_fifo_hard_linked_at_packed_refs_is_never_opened() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path().canonicalize().unwrap();
+    let (ws, out) = half_made_with_outside(&tmp, "G-0001", "fifos");
+    let fifo = out.join("fifo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    fs::hard_link(&fifo, ws.join(".git/packed-refs")).unwrap();
+    // Your process, waiting for a reader on its FIFO.
+    let let_through = std::sync::Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (fifo, let_through) = (fifo.clone(), let_through.clone());
+        std::thread::spawn(move || {
+            let opened = fs::OpenOptions::new().write(true).open(&fifo);
+            let_through.store(opened.is_ok(), Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!let_through.load(Ordering::SeqCst), "the writer is waiting for a reader");
+
+    let cleared = Git::clear_unrecorded_workspace(&ws);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let opened_by_the_check = let_through.load(Ordering::SeqCst);
+    // Let the writer go whatever happened, so the thread ends.
+    let release = fs::OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK).open(&fifo).unwrap();
+    writer.join().unwrap();
+    drop(release);
+
+    assert!(!opened_by_the_check, "the check opened a FIFO outside the workspace through a hard link");
+    assert!(cleared.is_err(), "a FIFO at packed-refs did not keep the workspace");
+    assert!(ws.join("half").is_file());
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::symlink_metadata(&fifo).unwrap().file_type()));
+}

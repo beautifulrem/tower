@@ -466,3 +466,88 @@ git checkout HEAD -- "${F[@]}" crates/tower-supervisor/src/instructions.rs
 - 链接后面的总预算 10 000 项。超出时那条链接只记链接本身，后面的内容变化看不到。不论超没超，总数随你的缓存增长，可能让“是否超出”在两次运行之间翻转，从而误报一次暂停。
 - 4 MiB 以上的指令文件只按长度、inode 和前 4 MiB 记。在 APFS 上 inode 不复用，同长度替换会被 inode 发现；在会复用 inode 的文件系统上，同长度、同前缀的替换看不到。
 - packed-refs 替换（意见 5）在 WP1 合入前，pin 时的哨兵可被绕过；运行开始的扫描不受影响。
+
+## Review round 2（复核意见第 10 条）
+
+上一轮收到的复核正文被截断，第 10 条没有处理。本轮只处理这一条。提交（在 `e684b0a` 之后）：
+
+| 提交 | 内容 | 对应意见 |
+|---|---|---|
+| `ffbc8eb` | fix: the screenshot browser no longer reads your other terminals | 10 |
+
+### 意见 10（minor，与 F-007 同根）：截图浏览器的配置仍整体放行读 `/dev` —— 成立
+
+**核实**。`sandbox/browser.rs` 的 `browser_profile` 自己从 `(version 1)(deny default)` 起写配置，不含 `seatbelt_base.sbpl`，所以 F-007 的修法（`DEV_READ` 字面量、tty 需 `com.apple.sandbox.pty` 扩展）完全没覆盖到它。它的读规则里有 `(subpath "/dev")`。`look` 截图时浏览器以 `--no-sandbox` 跑 Agent 的页面，被攻破的渲染进程拿到的就是这份配置允许的东西：打开你另一个终端标签页的 tty（同一用户、0620），读走排队中的输入。`file-ioctl` 在这份配置里只对 `/dev/dtracehelper` 放行，所以 `stty -f` 本来就改不了外来终端的设置；漏的是读。
+
+**红测**：`crates/tower-supervisor/src/sandbox/tests/boundary.rs::the_screenshot_browser_cannot_read_a_foreign_tty`。用 `/bin/sh` 代替浏览器（`bundle()` 找不到 `.app` 时取其目录 `/bin` 当 app 目录，于是 `/bin` 可读可执行），生成浏览器配置，在真实 `sandbox-exec` 下：先确认 `echo alive` 能跑（活性对照，免得 shell 起不来时 `!ok` 空过）；用 `openpty` 自开一个 pty，主端写入合成的 `hunter2-synthetic\n`，沙箱里 `exec 3<tty; read`，要求失败、输出不含该行、且含 `Operation not permitted`（确是沙箱拒绝）；`stty -f tty -echo` 要求失败；最后测试在沙箱外从从端读回该行，确认没被拿走；配置文本不含 `(subpath "/dev")`（`available()` 为假时只做这一条文本断言）。
+
+红（`e684b0a` 的 `browser.rs`，测试已加）：
+
+```
+$ cargo test -p tower-supervisor --lib sandbox::tests::boundary::the_screenshot_browser
+test sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty ... FAILED
+test sandbox::tests::boundary::the_screenshot_browser_still_reads_the_dev_nodes_it_needs ... ok
+thread 'sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty' panicked at crates/tower-supervisor/src/sandbox/tests/boundary.rs:423:5:
+a foreign terminal must not be readable: got=hunter2-synthetic
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.89s
+```
+
+**修法**（`browser.rs`）：去掉 `(subpath "/dev")`，改为逐条 `(literal …)` 写入 `super::DEV_READ`（和 Agent 配置同一个常量：`/dev` 目录本身、`/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`、`/dev/dtracehelper`、`/dev/std{in,out,err}`、`/dev/fd`），外加 `(regex #"^/dev/fd/")`。写规则不变（`/dev/null`、`/dev/dtracehelper`、`^/dev/fd/`）。`DEV_READ` 和模块头的注释同步改为“也用于截图浏览器”。
+
+**与建议的偏离：没有加 pty 规则。** 建议是“用和 Agent 配置同样的 `/dev` 列表和 pty 规则”。Agent 的 pty 规则是 `(allow pseudo-tty)`、`/dev/ptmx` 读写 ioctl、带扩展的 `/dev/ttys*`。浏览器配置原来就没有这些，加上反而放宽（渲染进程可以自己开 pty）。无头 Chromium 不开终端，去掉 `/dev` 整体读之后它对任何 tty 都没有读权限，比 Agent 的规则更严。真实 Chrome 在没有 pty 规则的情况下跑通（见下），所以不需要。
+
+**诚实使用的对照**：
+
+- `boundary.rs::the_screenshot_browser_still_reads_the_dev_nodes_it_needs`：同一份浏览器配置下（只用 `/bin` 工具和 shell 内建，配置只允许执行 app 目录里的程序）`dd` 读 `/dev/urandom`、`/dev/random`、`/dev/zero` 写 `/dev/null`，`cat /dev/null`，`echo` 写 `/dev/null`、`/dev/stderr`、`/dev/stdout`，`echo x | cat /dev/stdin`，`ls /dev/fd`，`ls /dev`（列名字）。修前修后都通过。
+- 本机装有真实浏览器（Google Chrome 158.0.8127.89），所以没有退回到“只用 shell 测配置”：`flow::look_criteria_get_before_and_after_screenshots`、`flow::look_steps_happen_before_the_picture`、`isolation::a_look_port_held_by_another_program_pauses_for_the_environment` 在修前（`e684b0a`）和修后都通过，`--nocapture` 下没有打印 “skipping: no Chromium-based browser”，即真的启动了 Chrome 并截了图（PNG > 1000 字节）。
+
+**怎样确认浏览器需要哪些 `/dev` 节点**：原计划在修后的真实 Chrome 运行之后，用 `log show` 查 Sandbox 对 Chrome 的 `/dev` 拒绝记录。本机（Darwin 27.2）上沙箱拒绝不进统一日志：用一个合成探针（`deny default` 配置下 `cat` 草稿目录里的合成文件，得到 `Operation not permitted`）验证过，加 `--info --debug`、加 `(with report)` 都查不到拒绝记录，只有 “Sandbox apply”。所以只能按行为确认：上面三个真实 Chrome 流程通过，说明 `DEV_READ` 之外的 `/dev` 节点不是截图所需。没有凭记忆加任何节点（例如 `/dev/autofs_nowait`）。
+
+**复核方法**：只还原 `browser.rs`（`mod.rs` 的改动只有注释，新测试在基线 `browser.rs` 上能编译）：
+
+```sh
+cd <WT>
+git checkout e684b0a -- crates/tower-supervisor/src/sandbox/browser.rs
+cargo test -p tower-supervisor --lib sandbox::tests::boundary
+git checkout HEAD -- crates/tower-supervisor/src/sandbox/browser.rs
+```
+
+我在 `ffbc8eb` 上按这个跑过：boundary 8 条中 `the_screenshot_browser_cannot_read_a_foreign_tty` 失败（`got=hunter2-synthetic`），其余 7 条通过（含新加的 `/dev` 对照，预期）。
+
+### 本轮跑过的测试（`CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`，在 `ffbc8eb` 上）
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test -p tower-supervisor --lib -- sandbox:: look::` | 36 passed（含 boundary 8 条、`the_browser_profile_keeps_pages_on_this_machine`、`the_browser_with_the_network_on_reaches_no_outside_unix_socket`） |
+| `cargo test -p tower-supervisor --test flow -- look_criteria_get_before_and_after_screenshots look_steps_happen_before_the_picture --nocapture` | 2 passed（修前修后各一次，真实 Chrome） |
+| `cargo test -p tower-supervisor --test isolation -- a_look_port_held_by_another_program_pauses_for_the_environment` | 1 passed（修前修后各一次） |
+| 上面“复核方法”的红跑 | boundary 1 failed / 7 passed（预期） |
+| `cargo fmt --all --check` | 通过 |
+| `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | 无告警 |
+| `tools/line-limit.sh` | 通过（`browser.rs` 185 行） |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| 同脚本对加了下面一行的 SECURITY.md 副本（草稿目录里的 `git ls-files` 副本，未改仓库文件） | all 120 tests SECURITY.md names exist and CI runs them |
+
+没有界面字符串、没有导出类型变化，`src/gen` 不需要重新生成。
+
+### SECURITY.md 要加的行（给集成者）
+
+```
+| The browser that screenshots a `look` criterion (the agent's page, with Chromium's own sandbox off) reads no terminal; of `/dev` it reads only the nodes a sandboxed command may, and a browser still starts and screenshots under it | `sandbox::tests::boundary::the_screenshot_browser_cannot_read_a_foreign_tty`, `sandbox::tests::boundary::the_screenshot_browser_still_reads_the_dev_nodes_it_needs` |
+```
+
+开头属性列表里讲截图浏览器的那一条（若有）可补 “it reads no terminal, and of `/dev` only the null, zero, random and standard-stream nodes”。
+
+### CHANGELOG `[Unreleased]` → `### Security`（本轮新增）
+
+- The browser that takes a `look` screenshot runs the agent's page with Chromium's own sandbox off, and its profile let it read all of `/dev`, so a compromised page could read what you type in another terminal window. It now reads no terminal, and of `/dev` only the same nodes as the agent's commands.
+
+### docs/17 与 README（本轮新增）
+
+- docs/17 截图浏览器（`look`）一节：浏览器配置的 `/dev` 读权限与 Agent 配置共用 `DEV_READ`（字面量），没有任何 tty / pty 规则。
+- README 不需要改（README 没有细到浏览器配置的 `/dev`）。
+
+### 本轮已知局限
+
+- 浏览器配置对全盘放行 `file-read-metadata`（原设计：Chromium 启动时要 stat 很多路径）。所以浏览器里仍可 `ls -l /dev/ttys*`：看得到你有哪些终端、属主和时间戳（可推断最近活动），读不到内容，也改不了设置。新红测因此没有照搬 Agent 测试里 “`ls -l /dev/ttys*` 看不到 `crw`” 那条断言。收紧要逐项找出 Chromium 需要 stat 的路径，本轮不做。
+- 浏览器所需 `/dev` 节点是按行为确认的（本机看不到沙箱拒绝日志），只在本机 Chrome 158.0.8127.89 上验证。代码注释提到，有些拒绝只在受管理的 Mac（CI runner）上让 Chromium 崩溃；CI 上的 `look` 流程测试是剩下的检查。若 CI 上它们因 `/dev` 失败，应按拒绝的具体节点补 `literal`，不要恢复整个 `/dev`。

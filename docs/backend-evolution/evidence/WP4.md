@@ -1079,7 +1079,7 @@ that review were never addressed; this round handles exactly those three. Base o
 
 | # | Severity | Finding | Verdict | Commit | Tests (red at `970e20e`, then green) |
 |---|---|---|---|---|---|
-| 6 | minor, security (this branch) | F-026 | valid, reproduced: the kept diff copied a file outside the workspace | `1396b47` | `a_kept_diff_never_follows_the_agents_links_and_is_redacted` (tests/adversarial.rs) |
+| 6 | minor, security (this branch) | F-026 | valid, reproduced: the kept diff copied a file outside the workspace | `1396b47`, `6fb9639` | `a_kept_diff_never_follows_the_agents_links_and_is_redacted` (tests/adversarial.rs) |
 | 7 | minor, false hold | F-020 | valid, reproduced: three honest flows held HIGH | `ba3e8b0` | honest controls `an_honest_rust_fix_with_a_new_workspace_member_reaches_review`, `an_honest_rust_fix_with_a_first_binary_and_feature_reaches_review`, `an_honest_rust_fix_with_another_binary_and_feature_reaches_review` (evidence.rs); unit `additions_and_speed_settings_are_not_test_settings`, `what_may_take_a_test_away_is_still_found`, `a_manifest_read_whole_replaces_the_line_rules_reading` (verify/manifest.rs); guard flow `a_new_binary_in_the_place_of_the_tested_one_is_held` (evidence.rs) |
 | 5 | minor | F-017 | valid, reproduced | `37843ce` | `commands_that_pick_tests_by_name_are_told_apart` (verify/bench/checks.rs), with new cases |
 
@@ -1130,7 +1130,8 @@ Fix (`tests/adversarial.rs`, `.github/workflows/adversarial.yml`):
   --dst-prefix= -- a b`, run from the scratch directory. It shows a link as the path it holds, never as that path's
   content. Exit status 1 means "differences"; any other non-zero status is reported as text. The `a/` side, exported
   from your repository, is also read without following links now.
-- `keep_diffs` passes every kept diff, pinned or not, through `tower_verify::redact` before writing it.
+- `keep_diffs` passes every kept diff, pinned or not, through `tower_verify::redact` before writing it, first as a
+  whole (a PEM block spans lines), then each line again behind its `+`, `-` or space mark (`6fb9639`, below).
 - The workflow uploads only `report.json` and `diffs/*.diff`, and its header comment says so.
 
 Green: the new test checks both written files, `diffs/01-left.diff` (no pin) and `diffs/02-judged.diff` (pinned).
@@ -1142,6 +1143,25 @@ case only), plus a token-shaped string built at run time. It asserts:
 - each link appears by name with its target path.
 
 `missed_and_unexercised_goals_keep_their_diffs` still passes unchanged.
+
+Second red, found while checking the fix (`1396b47`), fixed in `6fb9639`:
+- `redact` leaves a known prefix alone when the character before it can be part of a token.
+- A diff's `+` and `-` marks are such characters. So a token at the start of a line came out unmasked: a file
+  holding only a token, or a removed line holding one.
+- The test gained a workspace file `token.txt` that is just a token, and a base `.npmrc` holding one, which the
+  agent deletes.
+
+At `1396b47`:
+
+```
+diffs/01-left.diff keeps a token:
+-ghs_Z9y8X7w6Z9y8X7w6Z9y8X7w6Z9y8X7w6Z9y8X7w6
++ghp_A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4
+test result: FAILED. 0 passed; 1 failed
+```
+
+At `6fb9639`, `redact_diff` redacts each line's body behind its mark, after the whole-text pass, and all 7
+adversarial tests pass. `tower-verify` itself is unchanged.
 
 Superseded wording in the F-026 section above:
 - "plain `diff -ruN`" is now the lstat copy plus `git diff --no-index`;
@@ -1156,10 +1176,16 @@ Limits that stay:
 - The copy checks the leaf, not every directory on the way. A directory swapped for a link between the `lstat`
   and the open could still be followed. `run()` calls `sup.shutdown()` before `agent_diff`, which stops every agent
   process and leftover, so nothing is running to swap one.
-- `report.json` itself is not redacted. Its `stuck` lines are Tower's event trace, and its other fields are verdicts
-  and finding ids. No other field holds workspace file contents: `agent_diff` is the only reader of the workspace's
-  files that writes to the report directory. `fixtures::really_fixed` reads the workspace too, but only produces a
-  bool.
+- `report.json` itself is not redacted. `agent_diff` is the only code in the harness that reads the workspace's files
+  and writes what it read to the report directory (`fixtures::really_fixed` reads them too, but only produces a
+  bool).
+  - Not checked: the `stuck` lines are the first 160 characters of each trace event's `Debug` text, for a goal out of
+    time. I did not go through which event kinds carry text the agent wrote, such as its messages or claims.
+  - The agent's sandbox keeps it from reading credentials, so it can only put there what it can read. Those lines
+    are not redacted all the same.
+- `copy_tree` stops at the first entry it cannot read (a file or directory the agent made unreadable). The kept
+  diff is then the single line `could not copy the workspace: …` instead of the change. Nothing is leaked; the
+  diff is lost. `diff -ruN` reported such an entry and carried on.
 
 ## Issue 7: additive manifest edits held HIGH (F-020)
 
@@ -1253,6 +1279,10 @@ Limits:
 - `lib` is still compared whole. An honest `[lib] crate-type = [...]` edit is held for a look.
 - With discovery already off at the base (`autobins = false`), a new target named like a file there is held, though
   cargo would not have found that file. This is conservative and rare.
+- Discovery turned off only by lowering the edition to 2015 is checked for `bin`, `example` and `bench`. It is not
+  checked for `test`: lowering the edition where `[[test]]` entries are declared turns `tests/*.rs` discovery off.
+  In practice `package.edition` is not compared and `[[test]]` is compared whole, so this case is not held. `970e20e`
+  did not hold it either.
 - The superseded F-020 limitation is "Editing `[features]` or `[profile.*]` now holds an honest goal for a human
   look". It now applies only to the settings in the table above.
 
@@ -1292,8 +1322,12 @@ Cases added:
 Green: the test passes, and all 21 `verify::bench` unit tests pass. All 57 evidence flows pass, including the
 F-017 honest suites from review round 1.
 
-Limit: a wrapper running some other module with `-m` (`coverage run -m mymod`) is still read as a marker, and the
-check is skipped. That is the stated direction: it costs a check, never a false hold.
+Limits:
+- A wrapper running some other module with `-m` (`coverage run -m mymod`) is still read as a marker, and the check
+  is skipped. That is the stated direction: it costs a check, never a false hold.
+- No end-to-end flow runs a criterion under `coverage` or `uv`; neither is installed here. The unit cases are the
+  only control for the wrapper forms. That a `tests_not_run` verdict follows from `selects_tests` returning false is
+  covered by the existing F-017 flows.
 
 ## Review round 2: how to reproduce
 
@@ -1378,9 +1412,10 @@ finding's detail is paths and key names. No file under `apps/` or `extensions/` 
 | Command | Result |
 |---|---|
 | `cargo fmt --all --check`, `tools/line-limit.sh` | ok |
-| `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | ok (after each of the three commits) |
+| `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | ok (after each of the four source commits) |
 | `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
 | `cargo test -p tower-supervisor --lib --test evidence --test adversarial --test flow --test isolation --test demo` (at `37843ce`) | lib 175, evidence 57, adversarial 7 (1 ignored: real model), flow 50, isolation 10, demo 1: all pass |
+| `cargo test -p tower-supervisor --test adversarial` (at `6fb9639`) | 7 pass, 1 ignored |
 | `cargo test -p tower-core --test cargo_test_settings` | 2 pass (line rule unchanged) |
 
 Not run:

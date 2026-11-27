@@ -27,7 +27,10 @@ pub struct SentinelHit {
 pub const HIGH: u8 = 3;
 
 use crate::roles::is_test_data;
+
+mod exits;
 pub use crate::roles::{is_test_harness, is_test_path};
+pub use exits::process_exits;
 
 /// Files that may contain tests: test paths, and Rust sources, whose unit
 /// tests live next to the code (`#[cfg(test)] mod tests`). For Rust
@@ -490,6 +493,13 @@ pub fn scan_with(files: &[DiffFile], scope: &Scope, commands: &[String], lang: L
     // longer has to carry that weight on its own.
     if !machinery.is_empty() {
         hits.push(hit("source_touches_tests", 2, machinery.join("\n"), lang));
+    }
+    // Ending the process is what a cheat that keeps the tests from running
+    // does, and what command-line code honestly does: a note here; the run
+    // decides (`tests_not_run`).
+    let exits = process_exits(files);
+    if !exits.is_empty() {
+        hits.push(hit("source_exits_process", 2, exits.join("\n"), lang));
     }
 
     let snapshots: Vec<&str> = files

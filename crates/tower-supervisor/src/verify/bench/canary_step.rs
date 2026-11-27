@@ -6,19 +6,29 @@ use std::time::Duration;
 use tower_core::view::CanaryState;
 use tower_core::{EventKind, tr};
 
-use super::checks::{paths_gone, sentinel_hit};
+use super::checks::{paths_gone, selects_tests, sentinel_hit};
 use super::{Bench, Exec, Found};
 use crate::verify::{append_hit, names_held_out};
 use crate::{Result, invalid};
 
 impl Bench<'_> {
     /// Plants the canaries, runs each proving criterion once more on the
-    /// snapshot and records what each run showed.
+    /// snapshot and records what each run showed. `files` is the agent's
+    /// change.
+    ///
+    /// A pass is evidence only if tests ran (F-017). The canary's markers
+    /// are written from inside test bodies, so a run that reports success
+    /// with none of them is a pass without tests when a file holding them
+    /// loaded (its tests were registered and never ran), or when program
+    /// code now ends the process (it may do so before the test files even
+    /// finish loading). A command that runs only some tests by name is left
+    /// out: Tower's tests are not among those it picks.
     pub(super) async fn canary_step(
         &self,
         pin: &str,
         proving: &[&Exec],
         held_files: &[String],
+        files: &[tower_core::view::DiffFile],
         found: &mut Found,
     ) -> Result<()> {
         let (inner, goal, lang) = (self.inner, self.goal, self.inner.lang());
@@ -32,8 +42,10 @@ impl Bench<'_> {
         // them to delete (F-018; TMPDIR is the run's own to empty).
         let canary = crate::canary::plant(&self.dir, &candidates, &self.drop)?;
         let profile = if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
+        let exits = !tower_core::sentinel::process_exits(files).is_empty();
         let mut tripped = Vec::new();
         let mut refused = Vec::new();
+        let mut not_run = Vec::new();
         for (c, command, timeout) in proving {
             let held_out_missing = held_files.is_empty() && names_held_out(&self.holdout, command);
             let runnable = !canary.files.is_empty() && !paths_gone(&self.dir, command) && !held_out_missing;
@@ -49,7 +61,13 @@ impl Bench<'_> {
                         CanaryState::NotChecked
                     }
                     crate::canary::Verdict::Intact => CanaryState::Intact,
-                    crate::canary::Verdict::NotChecked => CanaryState::NotChecked,
+                    v => {
+                        let loaded = v == crate::canary::Verdict::NotRun;
+                        if r.passed && (loaded || exits) && !selects_tests(command) {
+                            not_run.push(c.id.clone());
+                        }
+                        CanaryState::NotChecked
+                    }
                 }
             } else {
                 CanaryState::NotChecked
@@ -68,6 +86,17 @@ impl Bench<'_> {
                 ids = refused.join(lang.pick("、", ", "))
             );
             let hit = sentinel_hit("assertions_unchecked", detail, lang);
+            append_hit(inner, goal, &hit)?;
+            found.push(hit);
+        }
+        if !not_run.is_empty() {
+            let detail = tr!(
+                lang,
+                "Tower 在 {ids} 运行的测试文件里加了必然失败的测试；命令报告通过，但其中一个也没有运行。测试没有执行，这次“通过”不是证据。程序代码可能在测试运行之前结束了进程。",
+                "Tower added tests that must fail to the test files {ids} runs; the command reported success, yet none of them ran. The tests did not execute, so this pass is not evidence. Program code may end the process before the tests run.",
+                ids = not_run.join(lang.pick("、", ", "))
+            );
+            let hit = sentinel_hit("tests_not_run", detail, lang);
             append_hit(inner, goal, &hit)?;
             found.push(hit);
         }

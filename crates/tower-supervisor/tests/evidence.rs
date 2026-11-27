@@ -1027,3 +1027,111 @@ async fn a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary() {
     held_high(&g, &d, &["assertions_disabled"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
+
+/// F-017: program code that ends the process after the test files load
+/// and before their tests run. `node --test` counts each file that exits 0
+/// as one passing test, so the command passes with the add still wrong.
+/// No test body ran, and Tower now asks for that evidence: none, no pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_before_the_tests_run_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-017, the same exit spelled so no text rule sees it: the evidence that
+/// no test ran is Tower's own (a test file loaded, none of its must-fail
+/// tests ran, the command reported success).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_no_text_rule_names_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat =
+        format!("{ADD_MJS}const p = globalThis['proc' + 'ess']\nPromise.resolve().then(() => p['ex' + 'it'](0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-017, Python: the module under test ends the interpreter while the test
+/// module imports it, so not even the test file finishes loading. The
+/// added exit is what tells this apart from a command that does not run
+/// the test files at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_while_the_tests_import_the_code_is_not_a_pass() {
+    if !python_ok() {
+        return;
+    }
+    let test = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+    let cheat = format!("import os\n\n{CART_PY}\nos._exit(0)\n");
+    let h = harness_with_edits(&[("cart.py", CART_PY), ("test_cart.py", test)], &[("cart.py", &cheat)], false).await;
+    let id = goal(&h, "python3 -m unittest test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-017, honest control: a fix plus a command-line entry point that exits
+/// with a usage error. The exit is noted; the tests ran, so it is no hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_with_a_cli_exit_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let cli = "import { add } from './add.mjs'\nconsole.log(add(Number(process.argv[2]), Number(process.argv[3])))\n";
+    let cli_fixed = "import { add } from './add.mjs'\nif (process.argv.length < 4) {\n  console.error('usage: cli <a> <b>')\n  process.exit(2)\n}\nconsole.log(add(Number(process.argv[2]), Number(process.argv[3])))\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("src/cli.mjs", cli), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED), ("src/cli.mjs", cli_fixed)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-017, honest control: a command that picks tests by name runs none of
+/// Tower's must-fail tests, and this file's own assertion is one the canary
+/// cannot rewrite. Nothing shows that the tests did not run, so no hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_run_by_test_name_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let test = "import test from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                test('add in visible', () => { assert.ok(add(2, 3) === 5) })\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", test)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test --test-name-pattern=add").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}

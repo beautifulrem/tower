@@ -2053,6 +2053,41 @@ async fn an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_rev
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
 }
 
+/// chai's documented set-up for mocha-style globals (`chai/register-*.js`), beside `import { assert } from 'chai'`.
+const SUBPATH_CHAI: &[(&str, &str)] = &[
+    (
+        "node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"type\":\"module\",\"exports\":{\".\":\"./index.js\",\"./register-assert.js\":\"./register-assert.js\"}}\n",
+    ),
+    (
+        "node_modules/chai/index.js",
+        "export const assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+    ("node_modules/chai/register-assert.js", "import { assert } from './index.js'\nglobalThis.assert = assert\n"),
+    (
+        "test/add.test.mjs",
+        "import test from 'node:test'\nimport 'chai/register-assert.js'\nimport { assert } from 'chai'\n\
+         import { add } from '../src/add.mjs'\n\ntest('add in visible', () => { assert.equal(add(2, 3), 5) })\n",
+    ),
+];
+
+/// F-066 (VER-05): an honest fix in a project whose tests load a subpath of chai beside chai itself. The ES module
+/// guard took the subpath for a second copy of a replaced library and held the goal (`assertions_replaced`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = SUBPATH_CHAI.to_vec();
+    base.push(("src/add.mjs", ADD_MJS));
+    let h = harness_with_edits(&base, &[("src/add.mjs", ADD_MJS_FIXED)], false).await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
 /// F-066 (VER-05), control: with the identity rule keyed by request rather than package name, a copy of chai the
 /// agent puts beside the tests (closer to them than the project's, an `equal` that accepts anything) is no longer
 /// "a second URL". It is still held: the must-fail canary goes through the copy, and the source-only rerun takes

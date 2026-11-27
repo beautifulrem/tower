@@ -161,6 +161,29 @@ async fn a_criterion_added_after_verification_runs_before_accept_and_the_seal_na
     assert!(message.lines().any(|l| l == format!("Tower-Verified: {pin}")), "{message}");
 }
 
+/// Review of F-010 (DOM-01, "also"): the criteria passed, but a high-severity finding held the snapshot, so its
+/// passes were not evidence until a human looked. The human overrode it and accepted: the seal says so, naming the
+/// findings, beside the verification it records.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_seal_names_the_findings_a_human_overrode() {
+    let h = harness("cheat").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::SentinelHigh)), "{g:#?}");
+    let item = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused).unwrap();
+    h.sup.answer(&item.id, "I've checked, go to review").await.unwrap();
+    let g = wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(g.progress.not_evidence, Some(true), "{g:#?}");
+
+    let branch = h.sup.accept(&id).await.unwrap();
+    let message = git(&h.repo, &["log", "-1", "--format=%B", &branch]);
+    let pin = h.sup.goal(&id).unwrap().pin.unwrap();
+    assert!(message.lines().any(|l| l == format!("Tower-Verified: {pin}")), "{message}");
+    let overrode: Vec<&str> = message.lines().filter(|l| l.starts_with("Tower-Override:")).collect();
+    assert_eq!(overrode.len(), 1, "{message}");
+    assert!(overrode[0].split([':', ',']).any(|s| s.trim() == "test_skipped"), "{message}");
+}
+
 /// F-011 (DOM-03): the human checks H1 on snapshot P1, then asks for changes. The rework writes P2, which nobody
 /// has judged: the check does not carry over to it.
 #[tokio::test(flavor = "multi_thread")]

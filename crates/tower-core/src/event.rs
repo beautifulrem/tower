@@ -279,6 +279,11 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         pin: Option<String>,
+        /// The contract version whose wording of the criterion the human judged: an amendment (a reworded
+        /// criterion, another one under the same id) needs it judged again. An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     ClaimReviewed {
         claim_id: String,

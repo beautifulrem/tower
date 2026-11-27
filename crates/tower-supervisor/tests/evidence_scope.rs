@@ -146,6 +146,8 @@ async fn a_criterion_added_after_verification_runs_before_accept_and_the_seal_na
     let mut amended = h.sup.goal(&id).unwrap().contract;
     amended.criteria.push(exec("C2", "test -f done.txt"));
     h.sup.amend_contract(&id, amended).unwrap();
+    // H1 judged again, as the amended contract has it (a check is bound to the version too).
+    h.sup.human_check(&id, "H1", true).unwrap();
     let err = h.sup.accept(&id).await.expect_err("C2 never ran");
     assert!(err.to_string().contains("verify again"), "{err}");
     assert_eq!(branches(&h), 0);
@@ -181,6 +183,45 @@ async fn a_human_check_does_not_carry_over_to_a_new_snapshot() {
     assert_eq!(branches(&h), 0);
 
     // Checked on this snapshot, it counts.
+    h.sup.human_check(&id, "H1", true).unwrap();
+    h.sup.accept(&id).await.unwrap();
+}
+
+/// Review of F-011: the human checks H1, then rewords it. Verified again, the snapshot is the same, but nobody has
+/// judged H1 as it now reads: accepting needs checking it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewording_a_human_criterion_needs_checking_it_again() {
+    let h = harness("pass").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt"), human("H1")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.human_check(&id, "H1", true).unwrap();
+    let pin = h.sup.goal(&id).unwrap().pin;
+
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    amended.criteria[1].title = "the page loads in under a second".into();
+    h.sup.amend_contract(&id, amended).unwrap();
+    h.sup.retry_verify(&id).await.unwrap();
+    let finished = || {
+        h.sup
+            .trace(&id, None, 500)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.event, EventKind::VerifyFinished { .. }))
+            .count()
+    };
+    for _ in 0..2400 {
+        if finished() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!((g.state, g.progress.verified, h.sup.goal(&id).unwrap().pin), (LifecycleState::InReview, 1, pin));
+    assert_eq!(g.progress.human_done, 0, "H1 as reworded was never judged");
+    let err = h.sup.accept(&id).await.expect_err("H1 is not judged as it now reads");
+    assert!(err.to_string().contains("Human criterion H1 is not checked yet"), "{err}");
+    assert_eq!(branches(&h), 0);
+
     h.sup.human_check(&id, "H1", true).unwrap();
     h.sup.accept(&id).await.unwrap();
 }

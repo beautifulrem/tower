@@ -204,10 +204,14 @@ impl Store {
         Ok(())
     }
 
-    /// A human's check of a criterion, on the goal's snapshot now: it counts only while that is the snapshot.
+    /// A human's check of a criterion, on the goal's snapshot and contract now: it counts only while they are.
     pub fn set_human_check(&mut self, goal_id: &str, criterion: &str, checked: bool) -> Result<()> {
-        let pin = self.goal(goal_id)?.pin;
-        self.append(goal_id, EventKind::HumanCheck { criterion: criterion.into(), checked, pin })?;
+        let rec = self.goal(goal_id)?;
+        let contract_version = Some(rec.contract.version);
+        self.append(
+            goal_id,
+            EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin, contract_version },
+        )?;
         Ok(())
     }
 
@@ -221,18 +225,25 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// The criteria a human has checked on the goal's current snapshot (ADR-242): a check of another snapshot, or
-    /// of none (made before checks kept theirs), is not a judgement of this one.
+    /// The criteria a human has checked on the goal's current snapshot, as the current contract words them
+    /// (ADR-242): a check of another snapshot or version, or of none (made before checks kept theirs), is not a
+    /// judgement of this one.
     pub(crate) fn human_checks(&self, rec: &GoalRecord) -> Result<std::collections::HashSet<String>> {
-        let mut stmt =
-            self.conn.prepare_cached("SELECT criterion, checked, pin FROM human_checks WHERE goal_id = ?1")?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT criterion, checked, pin, contract_version FROM human_checks WHERE goal_id = ?1")?;
         let rows = stmt.query_map([&rec.id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<u32>>(3)?,
+            ))
         })?;
         let mut out = std::collections::HashSet::new();
         for row in rows {
-            let (c, checked, pin) = row?;
-            if checked && pin.is_some() && pin == rec.pin {
+            let (c, checked, pin, version) = row?;
+            if checked && pin.is_some() && pin == rec.pin && version == Some(rec.contract.version) {
                 out.insert(c);
             }
         }

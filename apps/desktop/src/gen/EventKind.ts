@@ -75,7 +75,12 @@ auto?: boolean, } | { "kind": "steered", text: string, } | { "kind": "human_chec
  * The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
  * older event has none, and counts on none.
  */
-pin?: string, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
+pin?: string, 
+/**
+ * The contract version whose wording of the criterion the human judged: an amendment (a reworded
+ * criterion, another one under the same id) needs it judged again. An older event has none.
+ */
+contract_version?: number, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
 /**
  * Tower wrote it, its own record of what happened (`EventKind::tower_note`); the trace marks it as Tower's, as it
  * marks Tower's closing of a card (review 24, record only 1). A `notify` from the engine (Pi, or an extension it

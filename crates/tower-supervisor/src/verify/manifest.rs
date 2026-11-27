@@ -469,6 +469,11 @@ mod tests {
                 with.replace("default-members = [\".\"]\n", ""),
             ),
             (BASE.into(), format!("{BASE}\n[project]\nname = \"calc\"\nautotests = false\n")),
+            // Review of round 2b: a binary of a new file under `[project]`.
+            (
+                BASE.replace("[package]", "[project]"),
+                BASE.replace("[package]", "[project]") + "\n[[bin]]\nname = \"calc-tui\"\npath = \"src/tui.rs\"\n",
+            ),
         ] {
             assert_eq!(changed_from(&base, &pin), Vec::<String>::new(), "{pin}");
         }
@@ -483,6 +488,8 @@ mod tests {
              [workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n"
         );
         let unversioned = BASE.replace("edition = \"2021\"\n", "");
+        let project_cli =
+            BASE.replace("[package]", "[project]") + "\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n";
         for (base, pin, want) in [
             // A new target in the place of one cargo found by itself, or
             // over a file of the base with its tests turned off.
@@ -509,12 +516,11 @@ mod tests {
                 "bin",
             ),
             (BASE.into(), format!("{BASE}\n[[bench]]\nname = \"speed\"\npath = \"benches/empty.rs\"\n"), "bench"),
-            // The same under `[project]`, cargo's old name for `[package]`.
-            (
-                BASE.replace("[package]", "[project]"),
-                BASE.replace("[package]", "[project]") + "\n[[bin]]\nname = \"calc\"\npath = \"src/stub.rs\"\n",
-                "bin",
-            ),
+            // The same under `[project]`, cargo's old name for `[package]`. The
+            // base declares a binary already, so turning discovery off is not
+            // what is found: only the package's name, read from `[project]`,
+            // says that `calc` takes the place of `src/main.rs`.
+            (project_cli.clone(), format!("{project_cli}\n[[bin]]\nname = \"calc\"\npath = \"src/stub.rs\"\n"), "bin"),
             // Edition 2015: the first declared binary turns discovery off.
             (
                 unversioned.clone(),

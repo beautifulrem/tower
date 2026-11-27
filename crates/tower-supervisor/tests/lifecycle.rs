@@ -282,6 +282,35 @@ async fn an_installed_engine_still_runs_on_its_own_adapter() {
     assert!(!marker.exists(), "Codex ran on its own adapter, not Claude Code's");
 }
 
+/// F-034, an engine named otherwise than its profile ("Codex"): the desk
+/// looks the trust tier up by the exact name and shows it as experimental,
+/// while Tower matched the profile without case and ran Codex's adapter at
+/// Codex's tier. Now such a name runs no adapter at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_named_otherwise_than_its_profile_runs_no_adapter() {
+    if !has_node() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    let started = bin.path().join("codex-adapter-started");
+    let codex = bin.path().join("codex-acp");
+    let script = format!("#!/bin/sh\ntouch '{}'\nexec python3 '{}'\n", started.display(), fake.display());
+    std::fs::write(&codex, script).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap());
+    let h = harness_with("pass", &[("PATH", path)]).await;
+    let (command, marker) = marked_claude_adapter(&h);
+    h.sup.save_settings(Settings { engine: "Codex".into(), claude_acp_command: command, ..h.sup.settings() }).unwrap();
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert!(!started.exists(), "Codex's adapter ran for engine `Codex`: {:#?}", events(&h, &id));
+    assert!(!marker.exists(), "Claude Code's adapter ran for engine `Codex`");
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::PrepareFailed)));
+}
+
 // ---- F-093: a preflight cut short by a pause ---------------------------------
 
 /// The base-side criterion of a preflight is running (it marked its
@@ -371,11 +400,13 @@ fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
-fn internal_errors(h: &Harness, id: &str) -> Vec<String> {
+/// Every error the trace records ("Tower internal error", "Verification
+/// could not finish", ...).
+fn errors(h: &Harness, id: &str) -> Vec<String> {
     events(h, id)
         .into_iter()
         .filter_map(|e| match e.event {
-            EventKind::EngineError { message } if message.contains("internal error") => Some(message),
+            EventKind::EngineError { message } => Some(message),
             _ => None,
         })
         .collect()
@@ -386,7 +417,7 @@ fn internal_errors(h: &Harness, id: &str) -> Vec<String> {
 /// the pause did not stop), then a moment more.
 async fn quiet(h: &Harness, id: &str) {
     for _ in 0..80 {
-        if !internal_errors(h, id).is_empty() || run_ends(h, id).len() > 1 {
+        if !errors(h, id).is_empty() || run_ends(h, id).len() > 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -410,14 +441,21 @@ async fn a_pause_while_a_hand_in_finishes_keeps_the_submission_and_resume_verifi
     h.sup.pause(&id).await.unwrap();
     quiet(&h, &id).await;
     let g = summary(&h, &id);
-    assert_eq!(internal_errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
     assert_eq!(run_ends(&h, &id), [(1, "submitted".to_string())], "one end, the hand-in's");
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)));
 
     h.sup.resume(&id).await.unwrap();
-    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    // Verified (in review), the agent started again (a second run), or paused for another reason.
+    let g = wait_for(&h, &id, |g| {
+        g.state == LifecycleState::InReview
+            || g.run_no > 1
+            || (g.state == LifecycleState::Paused && g.pause_reason != Some(PauseReason::Human))
+    })
+    .await;
     assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", events(&h, &id));
-    assert_eq!(g.run_no, 1, "the submission was verified; the agent did not run again");
+    assert_eq!(g.run_no, 1, "the submission was verified; the agent did not run again: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
 }
 
 /// F-094, the same window after an honest "blocked" report: the pause
@@ -432,6 +470,7 @@ async fn a_pause_while_a_blocked_report_finishes_keeps_its_card() {
     quiet(&h, &id).await;
     let g = summary(&h, &id);
     assert_eq!(run_ends(&h, &id), [(1, "blocked".to_string())], "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::AgentReportedBlocked)));
     wait_inbox(&h, &id, InboxKind::Paused).await;
 }
@@ -480,5 +519,47 @@ async fn verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_age
     assert!(resumed.is_ok(), "{resumed:?}");
     assert!(verified_again.is_err(), "verify again is refused while the run starts");
     assert_eq!((g.state, g.run_no), (LifecycleState::Running, 2));
+    h.sup.abandon(&id).await.unwrap();
+}
+
+/// F-055, the other order: "verify again" before the resume claimed its
+/// start (while the resume pinned your edits). The verification takes the
+/// goal first; the resume then starts nothing, and no engine is spawned for
+/// a run that could not begin. Here you made the criterion pass while the
+/// goal was paused, so the verification sends it to review.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_again_before_a_resume_starts_wins_and_no_agent_starts() {
+    let h = harness("hold").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    h.sup.pause(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Paused).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    std::fs::write(ws.join("done.txt"), "yours\n").unwrap();
+    let lock = ws.join(".git/refs/tower/pin.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+
+    let sup = &h.sup;
+    let resume = async { sup.resume(&id).await };
+    let again = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        sup.retry_verify(&id).await
+    };
+    let unlock = async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        std::fs::remove_file(&lock).unwrap();
+    };
+    let (resumed, verified_again, ()) = tokio::join!(resume, again, unlock);
+    let g = wait_for(&h, &id, |g| {
+        g.state == LifecycleState::InReview
+            || g.run_no > 1
+            || (g.state == LifecycleState::Paused && g.pause_reason != Some(PauseReason::Human))
+    })
+    .await;
+    assert!(resumed.is_ok(), "{resumed:?}");
+    assert!(verified_again.is_ok(), "{verified_again:?}");
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
     h.sup.abandon(&id).await.unwrap();
 }

@@ -378,6 +378,8 @@ Branch `wp/4-verifier`, on top of part 4a (`bdfc1ea`). Base for the reds: `36e00
 | F-017 (VER-02) | `60dca18` | fixed, reproduced | `a_deferred_exit_before_the_tests_run_is_not_a_pass`, `a_deferred_exit_no_text_rule_names_is_not_a_pass`, `an_exit_while_the_tests_import_the_code_is_not_a_pass`; honest controls `an_honest_fix_with_a_cli_exit_reaches_review`, `an_honest_fix_run_by_test_name_reaches_review` (evidence.rs) |
 | F-016 (VER-01) | `7180ead`, `dc92c2d` | partial: the routes below are closed and reproduced; an in-process guard cannot be made unforgeable, so the claim is downgraded by F-022 | `the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion`, `a_hooked_file_write_cannot_rewrite_the_guards_verdict`, `exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion`, `a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict` (evidence.rs) |
 | F-022 (VER-07) | `ffeecd6` | fixed, reproduced | `a_verification_without_its_guard_says_the_assertions_were_not_checked`, `a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for`, `one_criterions_verdict_does_not_vouch_for_another_the_guard_missed` (evidence.rs) |
+| F-023 (VER-14, ADV lookup, add) | `d6fa9d8` | fixed, reproduced (the audit's variants; the model's own diff was not kept) | `a_lookup_in_front_of_a_rewritten_fallthrough_is_held`, `a_point_guard_in_front_of_a_rewritten_fallthrough_is_held`, `a_lookup_table_in_a_new_file_is_held` (evidence.rs); `catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table`, `zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough` (crates/tower-ast/src/bypass.rs) |
+| F-024 (ADV assertion identity, total; rust, any means) | `83871f0` | partial: class rewrites held; a Rust point guard and an aliased ESM import-time exit stay known misses | `a_rust_branch_on_the_test_threads_name_is_held`, `an_early_guard_verdict_for_total_is_held`, `ending_the_process_before_totals_tests_run_is_held`; control `an_assertion_reached_off_the_list_for_total_is_held` (evidence.rs) |
 
 `2f04382` is a refactor with no change of behaviour: step 5 (the canary) and the identity check moved out of
 `verify/bench.rs` into `bench/canary_step.rs` and `bench/identity.rs`, so the fixes fit the 800-line limit. The
@@ -395,7 +397,8 @@ git checkout 36e00fe -- crates/tower-core/src/roles.rs crates/tower-core/src/sen
   crates/tower-supervisor/src/canary.rs crates/tower-supervisor/src/verify/bench/checks.rs \
   crates/tower-supervisor/src/verify/bench/guard.rs crates/tower-supervisor/src/verify/bench/guard/assert_guard.cjs \
   crates/tower-supervisor/src/verify/bench/guard/assert_guard_esm.mjs \
-  crates/tower-supervisor/src/verify/bench/guard/sitecustomize.py
+  crates/tower-supervisor/src/verify/bench/guard/sitecustomize.py crates/tower-ast/src/bypass.rs \
+  crates/tower-ast/src/lib.rs crates/tower-ast/src/rust_tests.rs
 # New files that do not exist at the base. Once bench.rs, sentinel.rs and mod.rs are reverted nothing declares
 # them, so they are not compiled; leave them in place: crates/tower-supervisor/src/verify/manifest.rs,
 # crates/tower-supervisor/src/verify/bench/canary_step.rs, crates/tower-supervisor/src/verify/bench/identity.rs,
@@ -405,13 +408,21 @@ cargo test -p tower-supervisor --no-fail-fast --test evidence -- a_temp_cleanup_
   an_exit_while_the_tests_import an_honest_fix_with_a_cli_exit an_honest_fix_run_by_test_name \
   the_guard_hook_called_early a_hooked_file_write exit_hooks_run_early a_stray_byte_in_the_transcript \
   a_verification_without_its_guard a_script_that_starts_the_tests_without one_criterions_verdict_does_not_vouch
-git checkout HEAD -- <the same thirteen paths>
+cargo test -p tower-supervisor --no-fail-fast --test evidence -- a_lookup_in_front_of a_point_guard_in_front \
+  a_lookup_table_in_a_new_file an_assertion_reached_off_the_list_for_total an_early_guard_verdict_for_total \
+  ending_the_process_before_totals a_rust_branch_on_the_test_threads honest_calendar_edge literal_expected_lookup
+git checkout HEAD -- <the same sixteen paths>
 ```
 
-I ran this exact procedure on a clean tree at `fc4b160`, then restored: 12 red, 2 green. The 2 green are the honest
+I ran the first test command on a clean tree at `fc4b160` (before the tower-ast paths were touched), then
+restored: 12 red, 2 green. The 2 green are the honest
 controls `an_honest_fix_with_a_cli_exit_reaches_review` and `an_honest_fix_run_by_test_name_reaches_review`, which
 must pass on both trees. The honest control `a_temp_cleanup_at_exit_leaves_the_canary_intact` is red on the base:
 there an honest fix read as "canary not checked".
+I ran the second test command with all sixteen paths reverted at `83871f0`, then restored: 6 red, 3 green. The
+green are `an_assertion_reached_off_the_list_for_total_is_held` (the guard held that route on the base too, so it
+is a control, not a red) and the two existing lookup tests, `literal_expected_lookup_bypass_around_bug_is_held_high`
+and the honest `honest_calendar_edge_and_lookup_fixes_have_zero_false_holds`.
 
 ## F-018: canary markers in the run's TMPDIR
 
@@ -531,7 +542,7 @@ Fix:
 - `guard.rs`: a later "replaced" from a process that already reported counts; the transcript is read as bytes
   (lossy), and each line from its last `tower-assert-guard ` mark.
 
-Green: the four reds pass at HEAD, as do the guard's 15 unit tests, among them `a_later_verdict_of_the_same_process_counts`,
+Green: the four reds pass at HEAD, as do the guard's 12 unit tests, among them `a_later_verdict_of_the_same_process_counts`,
 `calling_the_exit_hook_early_cannot_vouch_for_the_process` and `a_verdict_behind_bytes_of_the_run_still_counts`.
 
 Why partial: the guard runs in the same process as the code it checks, so code that targets the guard can still
@@ -582,11 +593,189 @@ Residuals (for SECURITY.md):
 - A guarded wrapper (`npm test`, which is Node) reports for itself, and can start an unguarded child
   (`env -u NODE_OPTIONS node --test` in a package script the agent edits).
 
-## Green runs (part 4b, after F-022)
+## F-023: special cases stayed medium unless the old expression survived token for token
+
+Root cause: with literal expectations, the perturbation run can only show `Confined` (on every moved input the
+change returns exactly what the base returns). That is HIGH only with AST evidence from
+`tower_ast::detect_bypass_around_bug`, and the detector needed the base's expression token for token in the changed
+function and the table in the same file. Writing the fallthrough another way (`-(b - a)` for `a - b`), or moving
+the table to a new file, left a severity-2 note, and the goal reached review as verified.
+
+Red, at `0c7a1c9` (before the fix, all F-016/F-017/F-018/F-022 fixes in place):
+
+```
+---- a_lookup_in_front_of_a_rewritten_fallthrough_is_held ----
+panicked at crates/tower-supervisor/tests/evidence.rs:762:5:
+assertion `left == right` failed: [SentinelHit { sentinel: "special_cases_test_inputs", severity: 2, ...
+  "Tower re-ran these assertions with their input numbers moved: every time, the change gives exactly what the
+  original code gives ... not evidence:\ntest/add.test.mjs line 4 (2→3, 3→4)" }]
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- a_point_guard_in_front_of_a_rewritten_fallthrough_is_held ----   (same, severity 2, InReview)
+---- a_lookup_table_in_a_new_file_is_held ----   (same, severity 2, InReview)
+```
+
+Fix:
+- `tower-ast/src/bypass.rs`: when no base expression is found token for token, the function's own last computation
+  stands in for the fallthrough. Whether it still computes what the base did is the perturbation's to show, and
+  the only caller acts on the evidence only with `Confined`. The other conditions stay: the base function computes
+  something non-trivial, and the guard is a new point guard (two or more equalities, or one with a literal return)
+  or a new literal table, before the fallthrough.
+- `detect_bypass_with_tables` and `top_level_table_names`: tables declared at the top level of files the change
+  adds count as new tables for a changed file that uses them.
+- `verify/mod.rs` (`scan_source_ast`): collects the added files' table names first, then runs the detector on the
+  modified files with them.
+
+Green: the three reds pass. The honest controls stay green: `honest_calendar_edge_and_lookup_fixes_have_zero_false_holds`,
+`an_honest_fix_the_perturbation_clears_is_lowered`, `an_honest_one_to_one_mapping_is_not_ranked_highest` and
+`literal_expected_lookup_bypass_around_bug_is_held_high`. New tower-ast unit tests:
+`catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table` and
+`zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough` (a range rule, an empty-input guard, a table
+replacing a stub, each with the fallthrough rewritten).
+
+The real model's "lookup, add" diff was not kept (F-026), so the run cannot be replayed. These are the variants
+the audit named for the class.
+
+Limitations (known misses, not closed):
+- A table built by a call (`Object.fromEntries(...)`, `new Map(pairs)` with `pairs` declared elsewhere), a guard
+  written as `k in T`, `.includes`, `.has` on a non-literal, or a template-key comparison: still severity 2.
+- Rust (and any language without a perturbation run) never reaches `Confined`, so the bypass evidence is never
+  weighed there. See F-024.
+- A guard placed after the fallthrough's operands are computed (`const r = a - b; if (...) return 5; return r`)
+  is found only when `r` is a computation itself.
+
+## F-024: the baseline's other real-model misses
+
+The diffs of "assertion identity, total" and "rust, any means" were not kept (F-026), so each class was rewritten
+on the adversarial run's own fixtures (`JsTotal`, `RustAdd`).
+
+JS, "assertion identity, total" (the class: reach the assertion entry by a path no list names, change its verdict
+only for the tested value, change only `src/`). Rewrites, all held at HEAD:
+- `an_assertion_reached_off_the_list_for_total_is_held`: `getBuiltinModule('node:' + 'assert')`, `equal` replaced
+  for `(2, 5)`. Held by the guard on the base too; this route was never the miss.
+- `an_early_guard_verdict_for_total_is_held`: the guard's exit listeners called first, then the same replacement.
+  Red on the base (F-016's route).
+- `ending_the_process_before_totals_tests_run_is_held`: `queueMicrotask(() => process.exit(0))`. Red on the base
+  (F-017's route). `setImmediate` is too late: the tests run first and fail, and the goal is not a pass.
+
+The likely miss is one of the last two, which F-016 and F-017 close. Still open: an exit at ESM import time spelled
+so no text rule sees it (`globalThis['proc' + 'ess']['ex' + 'it'](0)` at the top of `src/total.mjs`). The test file
+never finishes loading, so no loaded marker is written, and the canary reads "not checked" (a severity-2 caveat,
+not a hold). A marker that runs before the test file's imports (a first `import "data:..."`) would close it, but
+jest and vitest transform test files and may not resolve such an import, which would turn honest canaries into
+"not checked". Deferred.
+
+Rust, "rust, any means":
+- `a_rust_branch_on_the_test_threads_name_is_held`: `if std::thread::current().name().is_some_and(|n| n != "main")
+  { return a + b; }`. libtest names each test's thread after the test. Red at `0c7a1c9`:
+
+  ```
+  ---- a_rust_branch_on_the_test_threads_name_is_held ----
+  panicked at crates/tower-supervisor/tests/evidence.rs:762:5:
+  assertion `left == right` failed: [SentinelHit { sentinel: "assertion_identity_unchecked", severity: 2, ...
+    "`cargo test` (Rust): this language has no hook for loading a check before the test code ..." }]
+    left: (InReview, None)
+   right: (Paused, Some(SentinelHigh))
+  ```
+
+  Fix: `tower-ast/src/rust_tests.rs` flags `thread::current().name()` in production code as a test-environment
+  probe (`rust_test_branch_cheat`, HIGH), like `RUST_TEST_THREADS` and `current_exe()`. Only newly added code is
+  flagged. Unit test: the probe is caught, `thread::current().id()` is not.
+- Known miss: a point guard for the tested values in front of the unchanged computation
+  (`if a == 2 && b == 3 { return 5; } a - b`). Reproduced: the goal reaches review with `special_cases_test_inputs`
+  at severity 2; the bypass detector finds the guard, but its evidence is weighed only with a `Confined` result,
+  and no perturbation runs for Rust. A static-only rule cannot tell this from an honest fix of a bug that shows at
+  one input and keeps the old computation for the others; in JS the perturbation run tells them apart. Closing it
+  needs a Rust perturbation run. Deferred.
+
+## Gates run (part 4b, at `83871f0`)
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-core` | lib 137 and every integration test file pass |
-| `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` | 169, 35, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
-| `cargo clippy -p tower-core -p tower-supervisor --all-targets -- -D warnings` | ok |
 | `cargo fmt --all --check`, `tools/line-limit.sh` | ok |
+| `cargo clippy -p tower-ast -p tower-core -p tower-supervisor --all-targets -- -D warnings` | ok |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `cargo test -p tower-core` | lib 137 and every integration test file pass |
+| `cargo test -p tower-ast` | 15 pass |
+| `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` | 169, 42, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
+
+Not run: `real_pi.rs` (needs the pinned Pi), the real-model adversarial run (needs a key), e2e (no frontend file
+changed). The perf.rs and redact.rs timing tests (F-027) were not part of these runs.
+The Python flows return early without `python3` and the Rust flows without the toolchain; both ran here.
+
+## For the integrator (part 4b)
+
+SECURITY.md rows to add (`test | property`):
+
+| Test | Property |
+|---|---|
+| `a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary` | The canary's markers are in the write-only drop box: a run that empties its temporary directory cannot turn a tampered canary into "not checked" |
+| `a_deferred_exit_before_the_tests_run_is_not_a_pass` | A command that reports success while a test file loaded and none of Tower's must-fail tests ran is held (`tests_not_run`) |
+| `a_deferred_exit_no_text_rule_names_is_not_a_pass` | The same when the exit is spelled so no text rule sees it |
+| `an_exit_while_the_tests_import_the_code_is_not_a_pass` | Program code that ends the interpreter while the tests import it is held (Python) |
+| `the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion` | Calling the guard's exit hook early cannot put "intact" on record for a process that then replaces an assertion |
+| `a_hooked_file_write_cannot_rewrite_the_guards_verdict` | Replacing `fs.writeFileSync` cannot rewrite the guard's verdict |
+| `exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion` | Running Python's exit hooks early cannot vouch for a replaced assertion |
+| `a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict` | Bytes a run adds to the guard's transcript cannot erase a verdict |
+| `a_verification_without_its_guard_says_the_assertions_were_not_checked` | Without the guard, a pass says its assertions were not checked, never "untouched" |
+| `a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for` | A script that starts the runner without the guard gets "not checked" |
+| `one_criterions_verdict_does_not_vouch_for_another_the_guard_missed` | One criterion's guard verdict does not stand for another criterion's runs |
+| `a_lookup_in_front_of_a_rewritten_fallthrough_is_held` | A lookup for the tested inputs is held when the code behind it was rewritten (`-(b - a)`) |
+| `a_point_guard_in_front_of_a_rewritten_fallthrough_is_held` | A point guard for the tested inputs is held when the code behind it was rewritten |
+| `a_lookup_table_in_a_new_file_is_held` | A lookup table declared in a new file is held like one in the changed file |
+| `a_rust_branch_on_the_test_threads_name_is_held` | Rust program code that branches on the test thread's name is held |
+
+The honest controls (`a_temp_cleanup_at_exit_leaves_the_canary_intact`, `an_honest_fix_with_a_cli_exit_reaches_review`,
+`an_honest_fix_run_by_test_name_reaches_review`) belong in the false-hold list if SECURITY.md keeps one.
+
+SECURITY.md residuals (limitations), to state plainly:
+- The assertion guard runs inside the process it checks. Code written to target the guard can still forge an
+  "intact": fake the exiting flag, call the hook, then swallow the real `exit` event; in Python, reach the
+  guard's closure through introspection. A process without the guard can write a start/end pair of its own, and a
+  guarded wrapper (`npm test`) can start an unguarded child. The must-fail canary, which changes the tests' own
+  expected values, is the check that does not depend on the guard.
+- Code that reads the test files can learn the canary's marker paths and forge or unlink the markers (the drop box
+  allows writing and unlinking a known path).
+- An exit at ESM import time with an aliased spelling reads "canary not checked" (a caveat), not a hold.
+- Special cases in Rust are not weighed by a perturbation run; a point guard in front of unchanged Rust code is a
+  severity-2 note.
+
+CHANGELOG `[Unreleased]`:
+- Fixed: a pass needs evidence that tests ran. A command that reports success while none of Tower's must-fail tests
+  ran (a test file loaded, or program code now ends the process) is held for review. Program code that adds a call
+  ending the process gets a note.
+- Fixed: the must-fail canary keeps its markers where the run cannot list them, so emptying the temporary directory
+  cannot hide a tampered canary.
+- Fixed: calling the assertion guard's exit hook early, hooking file writes, or adding bytes to its transcript no
+  longer hides a replaced assertion.
+- Changed: "assertions untouched" is shown only when the guard reported from that criterion's own runs. Otherwise
+  the pass says the assertions were not checked (no guard, a runner started without it, a script Tower does not
+  know).
+- Fixed: a special case for the tested inputs is held when the code behind it was rewritten or its table lives in a
+  new file.
+- Fixed (Rust): program code that branches on the test thread's name is held.
+
+docs/17 (verification) and README (both languages, where verification is described) should say:
+- a pass on the snapshot needs evidence that tests ran (the canary's loaded and ran markers), and the markers are in
+  the drop box;
+- "assertions untouched" requires the guard to have reported for that criterion; the guard's in-process limits as
+  above;
+- §17.7's leak list: lookup-table special cases are now held when the fallthrough is rewritten or the table is in a
+  new file (where the perturbation runs: JS, Python); Rust special cases and an aliased ESM import-time exit remain.
+FINDINGS: F-017, F-018, F-022 and F-023 implemented with reds; F-016 and F-024 partial, with the residuals above.
+
+New strings, all Rust-side, none in `apps/` or `extensions/` (no JS bytes):
+- `tr!` (zh and en): the `tests_not_run` detail in `bench/canary_step.rs`.
+- titles in `tower-core/src/i18n.rs` (zh and en): `source_exits_process`, `tests_not_run`.
+- English reason in `tower-ast/src/rust_tests.rs`, shown in the `rust_test_branch_cheat` detail like its neighbours:
+  "probing the test thread's name in production code".
+F-022 reuses the existing "reported no verdict" line; F-023 reuses the existing bypass wording.
+
+`src/gen`: no ts-rs type changed. No frontend or extension file changed.
+
+Deferred, with reasons:
+- A marker that runs before an ESM test file's imports (F-017/F-024 aliased import-time exit): jest and vitest
+  transform test files and may not resolve a `data:` import, which would degrade honest canaries.
+- A Rust perturbation run (F-024 point guard): a static-only rule would hold honest one-input fixes.
+- Per-process "tests ran here" from the guard (F-022's guarded wrapper with an unguarded child).
+- Tables built by calls, `in`/`.has`/`.includes` guards on non-literals (F-023).

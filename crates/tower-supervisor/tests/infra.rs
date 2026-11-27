@@ -394,19 +394,24 @@ async fn a_queued_goal_that_fails_again_is_paused_with_the_reason() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pause_drops_the_verification_queued_behind_the_one_it_cancels() {
     let h = harness("pass").await;
-    // Slow on the base too, so the preflight outlasts the agent's quick submit.
-    let id = create_with(&h, contract_with("sleep 6; test -f done.txt")).await;
+    // Long, so the preflight is still running when the agent has submitted and when you pause (asserted below).
+    let id = create_with(&h, contract_with("sleep 20; test -f done.txt")).await;
     wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
     h.sup.retry_verify(&id).await.unwrap();
     h.sup.pause(&id).await.unwrap();
     let paused_at = events(&h, &id).len();
 
-    // Long enough for the preflight (6 s and its checkout) to wind down and anything queued behind it to start.
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    // Long enough for the cancelled preflight to wind down and anything queued behind it to start.
+    tokio::time::sleep(Duration::from_secs(10)).await;
 
     let g = summary(&h, &id);
-    let later: Vec<EventKind> = events(&h, &id).into_iter().skip(paused_at).collect();
+    let all = events(&h, &id);
+    let (before, later) = all.split_at(paused_at);
     h.sup.shutdown().await;
+    // The case this is about: the preflight was still running at the pause (its result came after it), and no
+    // verification had begun (the agent's and yours waited behind it).
+    assert!(later.iter().any(|e| e.name() == "baseline_result"), "the preflight ran until the pause: {all:#?}");
+    assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)), "{later:#?}");
     assert!(!later.iter().any(|e| e.name() == "verify_started"), "nothing verified it after the pause: {later:#?}");
 }
@@ -428,11 +433,13 @@ async fn a_verification_asked_for_while_another_runs_runs_after_it() {
 }
 
 /// A quit can cut a re-verification off before it began, leaving its entry retesting with nothing running: the next
-/// start checks it again, so it is never stuck there (F-031).
+/// start runs the re-verification you asked for, which settles the entry as any would, so it is never stuck there and
+/// never called ready on git's word alone (F-031).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
     let h = harness("pass").await;
     let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let started = count(&h, &id, "verify_started");
     h.sup.shutdown().await;
     let Harness { _tmp, root, repo, sup } = h;
     drop(sup);
@@ -443,10 +450,15 @@ async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
 
     let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
     let h = Harness { _tmp, root, repo, sup };
+    wait_reverified(&h, &id).await;
 
-    assert_eq!(queue_entry(&h, &id).map(|e| e.status), Some(MergeQueueStatus::Ready));
-    assert_eq!(summary(&h, &id).state, LifecycleState::Accepted);
+    let ran = count(&h, &id, "verify_started");
+    let status = queue_entry(&h, &id).map(|e| e.status);
+    let state = summary(&h, &id).state;
     h.sup.shutdown().await;
+    assert_eq!(ran, started + 1, "the re-verification you asked for ran: {:#?}", events(&h, &id));
+    assert_eq!(status, Some(MergeQueueStatus::Ready));
+    assert_eq!(state, LifecycleState::Accepted);
 }
 
 /// A quit in the middle of "verify again": the next start verifies the goal again, still as accepted work. Its work
@@ -494,4 +506,216 @@ async fn a_goal_sent_back_leaves_the_queue_at_the_next_check() {
     h.sup.shutdown().await;
     assert!(queue.iter().all(|e| e.goal_id != id), "{queue:?}");
     assert!(queue_entry(&h, &id).is_none());
+}
+
+// ---- Review round 1 ---------------------------------------------------------------------------------------------
+
+/// Waits until a verification begun after `finished` verifications has recorded its result and moved the goal on.
+async fn wait_verified_after(h: &Harness, id: &str, finished: usize) {
+    for _ in 0..1200 {
+        if count(h, id, "verify_finished") > finished && summary(h, id).state != LifecycleState::Verifying {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("never verified again: {:#?}", h.sup.trace(id, None, 40).unwrap());
+}
+
+/// Accepted work stays accepted work until you hand it back (ADR-245): a re-verification that could not run (the
+/// project's setup failed) pauses the goal, and verifying it again from that card still judges accepted work. Its
+/// criterion fails, so it is paused with the reason; Tower never hands it to the agent on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_work_verified_again_from_a_pause_is_never_reworked_on_towers_own() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let runs = summary(&h, &id).run_no;
+    let project = summary(&h, &id).project_id;
+    h.sup.update_project(&project, &patch("main", "exit 3")).unwrap();
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_reverified(&h, &id).await;
+    let g = summary(&h, &id);
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::VerifyEnvError)));
+    let card = wait_inbox(&h, &id, InboxKind::Paused).await;
+    // The setup works again; the work no longer passes.
+    h.sup.update_project(&project, &patch("main", "")).unwrap();
+    std::fs::remove_file(workspace(&h, &id).join("done.txt")).unwrap();
+    let finished = count(&h, &id, "verify_finished");
+
+    // "Verify again", the card's first way out.
+    h.sup.answer(&card.id, card.options.first().unwrap()).await.unwrap();
+    wait_verified_after(&h, &id, finished).await;
+
+    let g = summary(&h, &id);
+    h.sup.shutdown().await;
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::VerifyFailedLimit)),
+        "{:#?}",
+        events(&h, &id)
+    );
+    assert_eq!(g.run_no, runs, "no automatic rework of accepted work");
+}
+
+/// Honest use: work you hand back to the agent after accepting it is the agent's again; a verification of it that
+/// fails is reworked automatically, as for any goal.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_sent_back_after_acceptance_is_reworked_as_before() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt && test ! -f later.txt")).await;
+    let runs = summary(&h, &id).run_no;
+    // What the agent's next snapshot will hold, so its verification fails.
+    std::fs::write(workspace(&h, &id).join("later.txt"), "not wanted\n").unwrap();
+
+    h.sup.request_changes(&id, "One more thing", Vec::new()).await.unwrap();
+    // The run you asked for, then the rework Tower started on its own once its verification failed.
+    let g = wait_for(&h, &id, |g| g.run_no >= runs + 2).await;
+
+    h.sup.shutdown().await;
+    assert!(g.run_no >= runs + 2, "{g:#?}");
+}
+
+/// The contract was amended while accepted work was being verified again: the pass verified the contract as it was,
+/// not the one that now stands, so the acceptance does not carry over and the goal goes to review (ADR-242/245).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_amendment_while_accepted_work_is_verified_again_sends_it_to_review() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("sleep 5; test -f done.txt")).await;
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    amended.criteria[0].title = "done.txt exists (amended)".into();
+    h.sup.amend_contract(&id, amended).unwrap();
+
+    wait_reverified(&h, &id).await;
+
+    let g = summary(&h, &id);
+    let queued = queue_entry(&h, &id);
+    h.sup.shutdown().await;
+    assert_eq!(g.state, LifecycleState::InReview, "{:#?}", events(&h, &id));
+    assert!(queued.is_none(), "{queued:?}");
+}
+
+/// Tower stopped between recording that changed work passed and moving the goal on (a crash in that moment): at the
+/// next start the work is still not what you accepted, so it goes to review. What you accepted is read from your
+/// acceptance, never from the last verification's record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_cut_off_after_its_record_does_not_carry_changed_work() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("sleep 5; test -f done.txt")).await;
+    std::fs::write(workspace(&h, &id).join("later.txt"), "changed after acceptance\n").unwrap();
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    let detail = h.sup.goal(&id).unwrap();
+    let (pin, version) = (detail.pin.clone().unwrap(), detail.contract.version);
+    h.sup.shutdown().await;
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+    // What the quit cut off winds down (a real quit ends the process).
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // What it had recorded before the crash: the changed work passed.
+    tower_store::Store::open(&root.join("tower/tower.db"))
+        .unwrap()
+        .append(&id, EventKind::VerifyFinished { pin, passed: true, env_error: false, contract_version: Some(version) })
+        .unwrap();
+
+    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let h = Harness { _tmp, root, repo, sup };
+    wait_reverified(&h, &id).await;
+
+    let g = summary(&h, &id);
+    let queued = queue_entry(&h, &id);
+    h.sup.shutdown().await;
+    assert_eq!(g.state, LifecycleState::InReview, "{:#?}", events(&h, &id));
+    assert!(queued.is_none(), "{queued:?}");
+}
+
+/// Tower quits while the agent's first-run preflight runs and the verification of its submitted work waits behind it:
+/// nothing starts that verification in the Tower that quit (the next start verifies the goal).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_queued_behind_a_preflight_does_not_start_after_quit() {
+    let h = harness("pass").await;
+    let id = create_with(&h, contract_with("sleep 20; test -f done.txt")).await;
+    // Submitted, and its run is over (a quit pauses a run still going, which drops what waits behind the preflight).
+    wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
+    assert!(count(&h, &id, "run_ended") >= 1, "{:#?}", events(&h, &id));
+    let quit_at = events(&h, &id).len();
+    h.sup.shutdown().await;
+
+    // Long enough for the cut-off preflight to wind down and anything queued behind it to start.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    let all = events(&h, &id);
+    let (before, later) = all.split_at(quit_at);
+    // Stops whatever a failure of this test started.
+    h.sup.shutdown().await;
+    assert!(later.iter().any(|e| e.name() == "baseline_result"), "the preflight ran until the quit: {all:#?}");
+    assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");
+    assert!(
+        !later.iter().any(|e| e.name() == "pinned" || e.name() == "verify_started"),
+        "nothing verified it after the quit: {later:#?}"
+    );
+}
+
+/// A queue check while a goal is being verified again (another goal added, a reorder, another retest ending) leaves
+/// its entry retesting: it is called ready only once that verification has ended (F-031).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let project = summary(&h, &id).project_id;
+
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    let queue = h.sup.check_merge_queue(&project).await.unwrap();
+    let during = queue.iter().find(|e| e.goal_id == id).map(|e| e.status);
+    wait_reverified(&h, &id).await;
+
+    let after = queue_entry(&h, &id).map(|e| e.status);
+    h.sup.shutdown().await;
+    assert_eq!(during, Some(MergeQueueStatus::Retesting), "{queue:?}");
+    assert_eq!(after, Some(MergeQueueStatus::Ready));
+}
+
+/// Whether another process can take `lock` now.
+fn free_to_another_process(lock: &Path) -> bool {
+    let probe = "import fcntl, sys\nf = open(sys.argv[1], 'a')\ntry:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    \
+                 print('free')\nexcept OSError:\n    print('taken')\n";
+    let out = Command::new("python3").args(["-c", probe]).arg(lock).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(said == "free" || said == "taken", "{said} {}", String::from_utf8_lossy(&out.stderr));
+    said == "free"
+}
+
+/// A Tower that has quit keeps its data folder until its process ends: what it is still winding down (a cut-off
+/// verification, a phone action carried out) may write there, and an update's restart starts the next Tower a moment
+/// before this process exits (F-036).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tower_that_has_quit_keeps_its_folder_until_its_process_ends() {
+    let h = harness("pass").await;
+    h.sup.shutdown().await;
+    assert!(!free_to_another_process(&h.root.join("tower/tower.lock")), "taken while this process lives");
+}
+
+/// Honest use: a Tower started while the last one's process is still ending (an update's restart) waits a moment for
+/// it instead of refusing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tower_started_while_the_last_one_ends_waits_for_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::fs::create_dir_all(root.join("tower")).unwrap();
+    let lock = root.join("tower/tower.lock");
+    let script = "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n\
+                  print('locked', flush=True)\ntime.sleep(1.5)\n";
+    let mut child = Child(
+        Command::new("python3").args(["-c", script]).arg(&lock).stdout(std::process::Stdio::piped()).spawn().unwrap(),
+    );
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.0.stdout.take().unwrap()), &mut line).unwrap();
+    assert_eq!(line.trim(), "locked");
+
+    let started = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await;
+    if let Ok(s) = &started {
+        s.shutdown().await;
+    }
+    assert!(started.is_ok(), "{:?}", started.err());
 }

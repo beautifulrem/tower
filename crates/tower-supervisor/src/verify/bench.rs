@@ -260,7 +260,11 @@ impl<'a> Bench<'a> {
             g.merge_env(&mut env, phase);
         }
         let spec = RunSpec::new(run_line(command, profile, phase.is_some()), &self.dir, env, timeout);
+        let on_pin = self.guard.as_ref().filter(|_| phase == Some(Phase::Pin)).map(|g| (g, g.mark()));
         let r = tower_verify::run(&spec, self.cancel).await;
+        if let Some((g, from)) = on_pin {
+            g.ran(command, from);
+        }
         // A refusal counts only when Tower sees it itself: a path the
         // output names that Tower can read and the same sandbox cannot.
         let denied = !r.passed()

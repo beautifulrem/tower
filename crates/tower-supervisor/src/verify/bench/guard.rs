@@ -59,6 +59,9 @@ pub(in crate::verify) struct Guard {
     base_log: PathBuf,
     pin_log: PathBuf,
     env: Vec<(String, String)>,
+    /// Each command run on the snapshot and where its lines lie in the
+    /// transcript, so a verdict is counted for the criterion it came from.
+    runs: std::sync::Mutex<Vec<(String, usize, usize)>>,
 }
 
 const NODE: &str = include_str!("guard/assert_guard.cjs");
@@ -118,7 +121,7 @@ impl Guard {
             node_flag("--require", &node)
         };
         let env = vec![("NODE_OPTIONS".to_string(), node_opts), ("PYTHONPATH".to_string(), text.to_string())];
-        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env }))
+        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env, runs: Default::default() }))
     }
 
     /// The directory the sandbox must be able to read (the preloads).
@@ -160,6 +163,33 @@ impl Guard {
     /// erase the lines around it (F-016).
     pub(in crate::verify) fn read(&self, phase: Phase) -> Report {
         Report::parse(&String::from_utf8_lossy(&std::fs::read(self.log(phase)).unwrap_or_default()))
+    }
+
+    /// Where the next line of the snapshot's transcript goes.
+    pub(in crate::verify) fn mark(&self) -> usize {
+        std::fs::metadata(&self.pin_log).map_or(0, |m| m.len() as usize)
+    }
+
+    /// Notes that `command` ran on the snapshot, its lines from `from` on.
+    pub(in crate::verify) fn ran(&self, command: &str, from: usize) {
+        let to = self.mark();
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.push((command.to_string(), from, to));
+        }
+    }
+
+    /// The processes that armed the guard during the runs of `command` on
+    /// the snapshot, and those of them that reported. Counted from those
+    /// runs' own lines (a verdict that comes later belongs to no run, and
+    /// `read` still sees it).
+    pub(in crate::verify) fn reported(&self, command: &str) -> (usize, usize) {
+        let text = std::fs::read(&self.pin_log).unwrap_or_default();
+        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        runs.iter().filter(|(c, ..)| c == command).fold((0, 0), |(s, f), (_, from, to)| {
+            let lines = text.get(*from..(*to).min(text.len())).unwrap_or_default();
+            let r = Report::parse(&String::from_utf8_lossy(lines));
+            (s + r.started, f + r.finished)
+        })
     }
 
     /// Lets the transcripts be deleted again.

@@ -387,6 +387,13 @@ const MIGRATIONS: &[&str] = &[
     "#,
 ];
 
+/// The schema an existing database is at, when a migration will run on it (`None`: a new database, one that is up
+/// to date, or one a newer Tower wrote, which `migrate` refuses).
+pub fn pending(conn: &Connection) -> crate::Result<Option<usize>> {
+    let current: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    Ok((current > 0 && current < MIGRATIONS.len()).then_some(current))
+}
+
 /// Brings the schema up to date. A database a newer Tower wrote (a schema
 /// version this Tower does not know) is refused and left untouched: read
 /// with an older schema in mind, it would be misread and then written over.
@@ -693,5 +700,24 @@ mod tests {
         assert!(matches!(err, StoreError::NewerDatabase { .. }), "{err:?}");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, newer, "left as the newer Tower wrote it");
+        assert!(!dir.path().join("db-backups").exists(), "a database that is not migrated is not copied");
+    }
+
+    /// F-037: a database of every schema this Tower has had opens, with a copy of it as it was taken first.
+    #[test]
+    fn every_older_schema_opens_after_a_copy_is_taken() {
+        for n in 1..MIGRATIONS.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            migrate_to(&mut Connection::open(&path).unwrap(), n);
+
+            let s = Store::open(&path).unwrap_or_else(|e| panic!("schema {n}: {e}"));
+
+            assert_eq!(s.summaries().unwrap().len(), 1, "schema {n}");
+            let copy = Connection::open(dir.path().join(format!("db-backups/pre-migrate-v{n}.db"))).unwrap();
+            let version: usize = copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            assert_eq!(version, n);
+        }
     }
 }

@@ -55,6 +55,8 @@ pub(crate) struct Inner {
     pub(crate) push_status: Arc<Mutex<Option<tower_core::view::PushStatus>>>,
     /// The port and token the phone page was last started with.
     pub(crate) remote_applied: Mutex<Option<(u16, String)>>,
+    /// The data folder, held until this process ends (`Paths::lock`, F-036).
+    pub(crate) data_lock: crate::paths::DataLock,
 }
 
 impl Inner {

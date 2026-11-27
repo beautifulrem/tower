@@ -79,6 +79,11 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    /// Another process holds the data folder's lock (F-036).
+    #[error(
+        "Another Tower is already using the data folder {0}: quit it first, or start this one with TOWER_HOME set to another folder"
+    )]
+    InUse(PathBuf),
 }
 
 impl Serialize for Error {
@@ -128,11 +133,33 @@ impl std::fmt::Debug for Supervisor {
     }
 }
 
+/// How long a Tower starting waits for its data folder: an update's restart starts the new Tower a moment before the
+/// old one's process has ended, and the folder is free only then (F-036).
+const FOLDER_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the data folder, waiting up to [`FOLDER_WAIT`] for a Tower that is ending; `Error::InUse` if another one
+/// keeps it.
+async fn take_folder(paths: &Paths) -> Result<paths::DataLock> {
+    let until = std::time::Instant::now() + FOLDER_WAIT;
+    loop {
+        if let Some(lock) = paths.lock()? {
+            return Ok(lock);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(Error::InUse(paths.root.clone()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 impl Supervisor {
     /// Opens the store, installs the extension, recovers goals interrupted
     /// by the last exit and starts the background loops.
     pub async fn start(config: Config, sink: Arc<dyn UiSink>) -> Result<Self> {
         config.paths.ensure()?;
+        // One Tower per data folder, before anything in it is touched: a second one would stop the first one's
+        // agents, remove its checkouts and recover the goals it is running (F-036).
+        let data_lock = take_folder(&config.paths).await?;
         install_extension(&config.extension_source, &config.paths.extension_dir())?;
         if let Some(src) = config.demo_engine.as_deref().filter(|p| p.is_file()) {
             install_demo_engine(src, &config.paths.demo_engine())?;
@@ -168,6 +195,7 @@ impl Supervisor {
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
+            data_lock,
         });
         let sup = Self { inner };
         sup.spawn_loops();
@@ -252,12 +280,20 @@ impl Supervisor {
         for id in runs {
             let _ = run::pause(&self.inner, &id, PauseReason::AppQuit, &note).await;
         }
-        for (_, c) in self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).drain() {
-            c.cancel();
+        {
+            // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
+            // here does not start once they have wound down (the next start verifies what needs it).
+            let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            for (_, c) in verifications.drain() {
+                c.cancel();
+            }
         }
         // Nothing an agent or a verification started outlives Tower.
         let paths = self.inner.paths.clone();
         let _ = tokio::task::spawn_blocking(move || procs::stop_all_leftovers(&paths)).await;
+        // Not free for another process before this one ends: what is winding down may still write (F-036).
+        self.inner.data_lock.quit();
     }
 
     // ---- reads --------------------------------------------------------------
@@ -494,6 +530,8 @@ impl Supervisor {
         if let Some(c) = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).get(id) {
             c.cancel();
         }
+        // Nothing queued behind it starts once it has wound down (RT-13).
+        self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         for _ in 0..200 {
             let running = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
                 || self.inner.live_verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id);

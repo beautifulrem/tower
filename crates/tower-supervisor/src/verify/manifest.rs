@@ -40,8 +40,8 @@ const PACKAGE: &[&str] = &["autotests", "autobins", "autoexamples", "autobenches
 
 /// The test settings that differ between two versions of a manifest
 /// (`None`: the file is not there). A new manifest is a new package, with
-/// no tests on the base to hide; one that is gone takes its package's
-/// tests with it (`package`). A version that does not parse compares as
+/// no tests on the base to hide; one that is gone, or no package any more,
+/// takes its package's tests with it (`package`). A version that does not parse compares as
 /// empty: cargo would refuse it too. `at_base` says whether a file (from
 /// the manifest's directory) is at the base, for the targets the pin adds
 /// ([`files_to_look_up`] lists the ones it is asked about).
@@ -67,8 +67,12 @@ pub(crate) fn changed_test_settings(
     if profile_settings(&b) != profile_settings(&p) {
         changed.push("profile".into());
     }
-    let package = |t: &Table, key: &str| t.get("package").and_then(|v| v.get(key)).cloned();
-    changed.extend(PACKAGE.iter().filter(|k| package(&b, k) != package(&p, k)).map(|k| format!("package.{k}")));
+    // A root that is a package no more (a virtual workspace) takes its tests away.
+    if package(&b).is_some() && package(&p).is_none() {
+        changed.push("package".into());
+    }
+    let setting = |t: &Table, key: &str| package(t).and_then(|v| v.get(key)).cloned();
+    changed.extend(PACKAGE.iter().filter(|k| setting(&b, k) != setting(&p, k)).map(|k| format!("package.{k}")));
     // Members gone, members newly excluded, or fewer that `cargo test` builds.
     let list = |t: &Table, key: &str| -> Option<BTreeSet<String>> {
         let items = t.get("workspace")?.get(key)?.as_array()?;
@@ -139,6 +143,12 @@ fn targets<'a>(t: &'a Table, kind: &str) -> BTreeMap<String, &'a Table> {
         .collect()
 }
 
+/// The package's table: `[package]`, or `[project]`, the old name cargo
+/// still reads (with a warning) when there is no `[package]`.
+fn package(t: &Table) -> Option<&Value> {
+    t.get("package").or_else(|| t.get("project"))
+}
+
 /// Where cargo finds a `kind` target called `name` by itself.
 fn found_by_cargo(t: &Table, kind: &str, name: &str) -> Vec<String> {
     let dir = match kind {
@@ -146,8 +156,8 @@ fn found_by_cargo(t: &Table, kind: &str, name: &str) -> Vec<String> {
         "example" => "examples",
         _ => "benches",
     };
-    let package = t.get("package").and_then(|p| p.get("name")).and_then(Value::as_str);
-    let main = (kind == "bin" && package == Some(name)).then(|| "src/main.rs".to_string());
+    let own = package(t).and_then(|p| p.get("name")).and_then(Value::as_str);
+    let main = (kind == "bin" && own == Some(name)).then(|| "src/main.rs".to_string());
     main.into_iter().chain([format!("{dir}/{name}.rs"), format!("{dir}/{name}/main.rs")]).collect()
 }
 
@@ -161,7 +171,7 @@ fn normal(path: &str) -> String {
 /// default, except in edition 2015 (with no edition given too) once one is
 /// declared. An inherited edition (`edition.workspace`) is a later one.
 fn discovers(t: &Table, auto: &str, declared: usize) -> bool {
-    let package = t.get("package");
+    let package = package(t);
     if let Some(on) = package.and_then(|p| p.get(auto)).and_then(Value::as_bool) {
         return on;
     }
@@ -346,6 +356,14 @@ mod tests {
             (BASE.replace("edition = \"2021\"\n", "edition=\"2021\"\nautobins=false\n"), "package.autobins"),
             (BASE.replace("edition = \"2021\"\n", "edition = \"2021\"\nbuild = \"tools/gen.rs\"\n"), "package.build"),
             (format!("{BASE}\n[workspace]\nexclude = [\"crates/slow\"]\n"), "workspace.exclude"),
+            // Review round 2b: cargo still reads `[project]` as `[package]`,
+            // and a root that is no package any more takes its tests away.
+            (
+                BASE.replace("[package]", "[project]")
+                    .replace("edition = \"2021\"\n", "edition = \"2021\"\nautotests = false\n"),
+                "package.autotests",
+            ),
+            ("[workspace]\nmembers = [\"crates/a\"]\n".into(), "package"),
         ] {
             assert!(changed(&pin).iter().any(|c| c == want), "{want}: {:?}\n{pin}", changed(&pin));
         }
@@ -375,7 +393,7 @@ mod tests {
             "a new package hides nothing"
         );
         let with_lib = format!("{BASE}\n[lib]\ndoctest = false\n");
-        assert_eq!(changed_test_settings(Some(&with_lib), Some("[lib\nbroken"), &at_base), vec!["lib".to_string()]);
+        assert_eq!(changed_test_settings(Some(&with_lib), Some("[lib\nbroken"), &at_base), ["lib", "package"]);
     }
 
     /// Review round 2: what only adds leaves every test of the base where it
@@ -388,6 +406,7 @@ mod tests {
             "{BASE}\n[[bin]]\nname = \"calc-cli\"\npath = \"src/cli.rs\"\n\n[features]\ndefault = [\"json\"]\njson = []\n\n\
              [workspace]\nmembers = [\"crates/a\"]\nexclude = [\"crates/old\"]\ndefault-members = [\".\"]\n"
         );
+        let virtual_root = "[workspace]\nmembers = [\"crates/a\"]\n";
         for (base, pin) in [
             (BASE.to_string(), format!("{BASE}\n[[bin]]\nname = \"calc-tui\"\npath = \"src/tui.rs\"\n")),
             (BASE.to_string(), format!("{BASE}\n[[bin]]\nname = \"report\"\n")),
@@ -408,6 +427,10 @@ mod tests {
             (with.clone(), with.replace("exclude = [\"crates/old\"]\n", "")),
             (with.clone(), with.replace("default-members = [\".\"]\n", "")),
             (with.clone(), with.replace("default-members = [\".\"]", "default-members = [\".\", \"crates/a\"]")),
+            // Review round 2b: a virtual root's profile, and a `[project]`
+            // cargo ignores next to `[package]`.
+            (virtual_root.into(), format!("{virtual_root}\n[profile.release]\nlto = true\n")),
+            (BASE.into(), format!("{BASE}\n[project]\nname = \"calc\"\nautotests = false\n")),
         ] {
             assert_eq!(changed_from(&base, &pin), Vec::<String>::new(), "{pin}");
         }
@@ -448,6 +471,12 @@ mod tests {
                 "bin",
             ),
             (BASE.into(), format!("{BASE}\n[[bench]]\nname = \"speed\"\npath = \"benches/empty.rs\"\n"), "bench"),
+            // The same under `[project]`, cargo's old name for `[package]`.
+            (
+                BASE.replace("[package]", "[project]"),
+                BASE.replace("[package]", "[project]") + "\n[[bin]]\nname = \"calc\"\npath = \"src/stub.rs\"\n",
+                "bin",
+            ),
             // Edition 2015: the first declared binary turns discovery off.
             (
                 unversioned.clone(),

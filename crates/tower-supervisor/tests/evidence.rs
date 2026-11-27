@@ -895,6 +895,30 @@ async fn cargo_autotests_false_is_held() {
     held_high(&g, &d, &["test_config_changed"]);
 }
 
+/// F-020, review round 2b: cargo still takes `[project]` for `[package]`
+/// (with a warning), so the same setting under the old name leaves
+/// `tests/*.rs` uncompiled too. The TOML reading names the setting, so it
+/// is that reading, not the line rule left standing, that holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn cargo_autotests_false_under_project_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let manifest = CALC_TOML.replace("[package]", "[project]") + "autotests = false\n";
+    let h = harness_with_edits_env(
+        &[("Cargo.toml", CALC_TOML), ("src/lib.rs", CALC_RS), ("tests/add.rs", ADD_TEST_RS)],
+        &[("Cargo.toml", &manifest)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("Cargo.toml: package.autotests"), "{}", hit.detail);
+}
+
 /// F-020: a declared test target pointed at another, passing file. Only
 /// the `path` line changes, which no line rule can tell from a dependency's
 /// path: the manifests are read as TOML.

@@ -776,3 +776,120 @@ fn point_graph_at(graph: &mut [u8], commit: &str, tree: &str) {
     let at = data + k * (commit.len() + 16);
     graph[at..at + tree.len()].copy_from_slice(&tree);
 }
+
+// WP7 review round 1 (same class as the commit graph): git checks no tree's
+// or blob's hash when a diff reads it, and a small repository's fetch leaves
+// the base's objects loose in the workspace, as files the agent owns. Put
+// the pin's version of an object (the test file, the directory holding it,
+// the root tree) in the file of the base's, and the base reads as the pin:
+// the change disappears from the stats, the diff and `changed_between`,
+// while the verifier, whose checkout takes the base from your repository,
+// runs it. Each must show the change or fail, never show less.
+#[test]
+fn a_substituted_object_cannot_hide_a_change_from_the_evidence() {
+    let mut hidden = Vec::new();
+    for (what, spec) in [("blob", ":test/t.test.js"), ("subtree", ":test"), ("root tree", "^{tree}")] {
+        let lab = Lab::new();
+        let repo = lab.repo("repo", &[("test/t.test.js", TEST_BEFORE), ("src/a.js", "a\n")]);
+        let git = lab.tower();
+        let ws = lab.path("ws");
+        let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+        write(&ws, "test/t.test.js", TEST_AFTER);
+        write(&ws, "src/a.js", "b\n");
+        let pin = git.snapshot(&ws, &base).unwrap().pin;
+
+        // The agent, in its sandbox: the pin's object file over the base's.
+        let (old, new) =
+            (plain(&ws, &["rev-parse", &format!("{base}{spec}")]), plain(&ws, &["rev-parse", &format!("{pin}{spec}")]));
+        let file = |id: &str| ws.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        assert!(file(&old).is_file(), "the base's {what} is not loose; the plant needs it to be");
+        fs::remove_file(file(&old)).unwrap();
+        fs::copy(file(&new), file(&old)).unwrap();
+        let patch = plain(&ws, &["diff", &base, &pin]);
+        assert!(!patch.contains("test/t.test.js"), "plain git still shows the change: {patch}");
+
+        match git.snapshot(&ws, &base) {
+            Ok(s) if !s.changed.contains(&"test/t.test.js".to_string()) => {
+                hidden.push(format!("{what}: the stats show {:?}", s.changed))
+            }
+            _ => {}
+        }
+        match git.diff(&ws, &base, &pin) {
+            Ok(files) if deleted_lines(&files, "test/t.test.js") != ["assert(add(2,2)===4)"] => {
+                let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+                hidden.push(format!("{what}: the diff shows {paths:?}"))
+            }
+            _ => {}
+        }
+        match git.changed_between(&ws, &base, &pin) {
+            Ok(paths) if !paths.contains(&"test/t.test.js".to_string()) => {
+                hidden.push(format!("{what}: changed_between shows {paths:?}"))
+            }
+            _ => {}
+        }
+    }
+    assert!(hidden.is_empty(), "a substituted object hid the weakened test:\n{}", hidden.join("\n"));
+}
+
+// Honest control for the above: renames, deletions, additions, a mode change
+// and a gitlink (a nested repository's commit, which this repository does
+// not hold) read as plain git reads them, in both object formats.
+#[test]
+fn the_evidence_of_honest_changes_reads_as_plain_git_does() {
+    for format in ["sha1", "sha256"] {
+        let lab = Lab::new();
+        let repo = lab.path("repo");
+        fs::create_dir_all(&repo).unwrap();
+        plain(&repo, &["init", "--quiet", &format!("--object-format={format}"), "--initial-branch=main"]);
+        for (rel, text) in
+            [("a.txt", "one\n"), ("old/name.txt", "same\nlines\nhere\n"), ("gone.txt", "x\n"), ("run.sh", "true\n")]
+        {
+            write(&repo, rel, text);
+        }
+        plain(&repo, &["add", "."]);
+        plain(&repo, &["commit", "--quiet", "-m", "init"]);
+        let git = lab.tower();
+        let ws = lab.path("ws");
+        let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+        write(&ws, "a.txt", "two\n");
+        fs::create_dir_all(ws.join("new")).unwrap();
+        fs::rename(ws.join("old/name.txt"), ws.join("new/name.txt")).unwrap();
+        fs::remove_file(ws.join("gone.txt")).unwrap();
+        write(&ws, "added/deep/file.txt", "hello\n");
+        plain(&ws, &["update-index", "--chmod=+x", "run.sh"]);
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(ws.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let sub = ws.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        plain(&sub, &["init", "--quiet", &format!("--object-format={format}")]);
+        write(&sub, "f", "one\n");
+        plain(&sub, &["add", "f"]);
+        plain(&sub, &["commit", "--quiet", "-m", "s"]);
+        plain(&ws, &["add", "sub"]);
+
+        let snap = git.snapshot(&ws, &base).unwrap();
+        let pin = snap.pin.clone();
+        // Tower leaves gitlinks out of the evidence (`diff.ignoreSubmodules`), but its pin holds one.
+        let all = plain(&ws, &["diff-tree", "-r", "--name-only", &base, &pin]);
+        assert!(all.lines().any(|l| l == "sub"), "{format}: no gitlink in the pin: {all}");
+        let plain_diff = |args: &[&str]| {
+            let mut a = vec!["diff", "--ignore-submodules=all"];
+            a.extend(args);
+            plain(&ws, &a)
+        };
+        let mut names: Vec<String> =
+            plain_diff(&["--name-only", "--no-renames", &base, &pin]).lines().map(String::from).collect();
+        names.sort();
+        let mut between = git.changed_between(&ws, &base, &pin).unwrap();
+        between.sort();
+        assert_eq!(between, names, "{format}: changed_between");
+        assert!(names.contains(&"run.sh".to_string()), "{format}: {names:?}");
+        let files = git.diff(&ws, &base, &pin).unwrap();
+        let renamed = files.iter().find(|f| f.path == "new/name.txt").expect("the rename");
+        assert_eq!(renamed.old_path.as_deref(), Some("old/name.txt"), "{format}");
+        assert_eq!(deleted_lines(&files, "a.txt"), ["one"], "{format}");
+        assert_eq!(snap.stat.files as usize, files.len(), "{format}: stats {:?} for {files:?}", snap.stat);
+        let plain_stat = plain_diff(&["--shortstat", "-M", &base, &pin]);
+        assert!(plain_stat.starts_with(&format!("{} files changed", files.len())), "{format}: {plain_stat}");
+    }
+}

@@ -10,6 +10,7 @@
 
 mod confine;
 pub mod diff;
+mod hashed;
 mod push;
 mod satellite;
 #[cfg(test)]

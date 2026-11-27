@@ -347,9 +347,14 @@ async fn start_run_inner(
         let git = inner.git.clone();
         let (root, branch, ws2, id) =
             (PathBuf::from(&goal.project_root), goal.base_branch.clone(), ws.clone(), goal.id.clone());
-        let prepared = tokio::task::spawn_blocking(move || git.prepare_workspace(&root, &branch, &ws2, &id))
-            .await
-            .map_err(|e| invalid(e.to_string()))?;
+        // No workspace is recorded, so no agent has run here: what is at its
+        // path is a preparation that did not get recorded (F-032).
+        let prepared = tokio::task::spawn_blocking(move || {
+            tower_git::Git::clear_unrecorded_workspace(&ws2)?;
+            git.prepare_workspace(&root, &branch, &ws2, &id)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))?;
         match prepared {
             Ok(base) => {
                 inner.append(

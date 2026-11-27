@@ -1423,3 +1423,321 @@ Not run:
 - `real_pi.rs`;
 - the real-model adversarial run, so the workflow's narrowed `path:` was checked by reading, not by a run;
 - e2e: no frontend file changed.
+
+# WP4 part 4b: review round 2b
+
+An independent reviewer checked the round-2 fixes (`ba3e8b0`, `37843ce`, `1396b47`, `6fb9639`) and raised two
+blockers and four minor issues. This round handles all six. Base of this round: `c3f99a0`.
+
+| # | Severity | Finding | Verdict | Commit | Tests (red before the fix, then green) |
+|---|---|---|---|---|---|
+| 1 | blocker, regression of round 2 | F-020 | valid, reproduced end to end | `4f56969` | `cargo_autotests_false_under_project_is_held` (evidence.rs); new cases in `settings_that_decide_which_tests_run_are_found`, `what_may_take_a_test_away_is_still_found`, `additions_and_speed_settings_are_not_test_settings` (verify/manifest.rs) |
+| 2 | blocker, regression of round 2 | F-020 | valid, reproduced end to end | `6c7cdd8` | `a_root_packages_default_members_removed_is_held` (evidence.rs); new cases in `what_may_take_a_test_away_is_still_found` and `additions_and_speed_settings_are_not_test_settings` |
+| 3 | minor | F-017 | valid, reproduced | `6b2303c` | `commands_that_pick_tests_by_name_are_told_apart` (verify/bench/checks.rs), new cases and a wrapper invariant |
+| 4 | minor | F-020 | valid in part: the self dev-dependency part fixed, the other-member part deferred | `a6da376` | `a_new_feature_turned_on_by_a_self_dev_dependency_is_held` (evidence.rs); new cases in `what_may_take_a_test_away_is_still_found` and `additions_and_speed_settings_are_not_test_settings` |
+| 5 | minor, security (pre-existing in tower-verify) | F-026 | valid, reproduced | `8d0796d` | `masks_a_token_after_a_name_a_path_or_a_dot` (tower-verify redact.rs); `.env` case in `a_kept_diff_never_follows_the_agents_links_and_is_redacted` |
+| 6 | minor, security (this branch) | F-026 | valid for `stuck` and `look_error`; rejected for `high` | `9e0bb8d` | `the_report_masks_tokens_in_errors_and_traces` (tests/adversarial.rs) |
+
+## Issue 1: `[project]` read as no package (F-020)
+
+Valid. Cargo still accepts the deprecated `[project]` table when there is no `[package]`. Checked by hand with
+cargo 1.96.0 in a scratch directory:
+- `[project]` with name, version, `edition = "2021"` and `autotests = false`: a deprecation warning, `tests/add.rs`
+  not compiled, `test result: ok. 0 passed`;
+- `[package]` and `[project]` both present, `autotests = false` only under `[project]`: cargo ignores `[project]`, and
+  the failing test runs (`FAILED`).
+
+`changed_test_settings` read only `[package]`, so the edit compared as unchanged. `changed_manifests` then called the
+manifest clean (both sides parse) and `hold()` withdrew the line rule's HIGH `test_config_changed`.
+
+Red, the new flow alone at `c3f99a0`:
+
+```
+---- cargo_autotests_false_under_project_is_held ----
+assertion `left == right` failed: [SentinelHit { sentinel: "assertion_identity_unchecked", severity: 2, ... }]
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+```
+
+Unit red (the new test cases spliced onto the `c3f99a0` code):
+
+```
+panicked at crates/tower-supervisor/src/verify/manifest.rs:358:13:
+package.autotests: []
+[project]
+name = "calc"
+```
+
+Fix: one accessor, `package(t)`, returns `[package]` or else `[project]` (cargo's own precedence). The `PACKAGE` key
+comparison, `discovers` (the edition and `auto*` switches) and `found_by_cargo` (the binary named after the package)
+all use it. A root that has a package table at the base and none in the pin (it became a virtual workspace) now
+counts as `package`: the root package's tests go with it. The line rule never named this case either, so it was
+open before round 2 too.
+
+I did not take the reviewer's second suggestion literally ("a side with no `[package]` is never clean"). A virtual
+workspace root has no package table, and an honest `[profile.release] lto = true` there would go back to a HIGH
+hold, the false hold round 2 removed. That case is now an honest unit control. With `[project]` read, the only way
+cargo reads the settings the line rule flags (`autotests=` and the rest under `[package]`, the target tables,
+`[features]`, `[profile.*]`, `[patch.*]`, `[replace]`) is through tables the TOML reading compares.
+
+Green: the flow is held, and its detail is `Cargo.toml: package.autotests`, which proves the TOML reading holds it
+(the line rule's own detail is the bare path). All earlier cargo flows and unit tests pass. One unit expectation
+changed: an unparseable pin compares as empty, so it now reports `lib, package` instead of `lib`.
+
+## Issue 2: `default-members` deleted from a root package's workspace (F-020)
+
+Valid. `default-members` was compared only when the pin still had the key. Without it, cargo tests only the root
+package when the root manifest is a package, or every member when the root is virtual. The line rule has no
+`default-members=` entry. Before round 2 the whole-`[workspace]` comparison held this edit.
+
+The round-2 evidence table row "`default-members` is newly set or lost an entry" did not match that code. A
+deleted list did not count. With this fix the row is true as written, with the qualification below.
+
+Red, the new flow alone at `6c7cdd8^` (= `4f56969`). The root package `calc` passes; member `crates/a` has a
+failing unit test; the agent deletes `default-members = [".", "crates/a"]`:
+
+```
+---- a_root_packages_default_members_removed_is_held ----
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+```
+
+Unit red (cases spliced onto the `4f56969` code):
+
+```
+panicked at crates/tower-supervisor/src/verify/manifest.rs:540:13:
+workspace.default-members: []
+```
+
+Fix: a deleted `default-members` counts when the pin's root is a package and the deleted list named anything
+besides the root (`.`, `./` and the empty path, through `normal`). A virtual root then tests every member, which is a
+superset of the list, so it stays clean. A member actually dropped is caught by `workspace.members`.
+
+Honest unit controls, all clean:
+- deleting `default-members = ["."]` (existing case);
+- deleting `default-members = ["./"]`;
+- deleting `default-members = ["crates/a"]` from a virtual root.
+
+## Issue 3: `-m` across commands of one line (F-017)
+
+Valid. After a pytest word, every later `-m` anywhere in the line counted as a marker. Red, the new cases added to
+`commands_that_pick_tests_by_name_are_told_apart`, with `checks.rs` otherwise as at `c3f99a0` (run at `8d0796d`,
+which had not changed it):
+
+```
+panicked at crates/tower-supervisor/src/verify/bench/checks.rs:231:13:
+python -m pytest && python -m mypy src
+```
+
+Fix: the flags (`-k`, `--deselect`, `::` and the rest) are still looked for in the whole line, so the result still
+errs towards "selects". The `-m` and unittest-name rules now read each command of the line by itself, splitting the
+raw string at `&`, `|`, `;` and newlines, so `-q;` is split too. Within one command:
+- after a pytest word, `-m` and `-m<marker>` pick markers. A bare `-m` counts only when a word follows it.
+- before any pytest word, a bare `-m` names a module when, reading back over options (and the values of `-X` and
+  `-W`), it reaches `python…`, `coverage run` or `uv run`, or when `pytest`, `py.test` or `unittest` follows it. A
+  `--` stops that reading, so `tox -e python -- -m slow` still selects.
+- anywhere else, a `-m` followed by a word is a marker: Tower cannot see into `tox` or a script.
+
+The reviewer's commands are now told apart:
+
+| | Commands |
+|---|---|
+| Run all tests | `python -m pytest && python -m mypy src`, `pytest -q; python -m black --check .`, `pytest && python -m build`, `coverage run -m pytest && coverage report -m`, `coverage run -m django test`, `coverage run -m nose2`, `coverage run --branch -m pytest` |
+| Select tests | `pytest -q && pytest -m slow`, `python -m pytest -m slow \| tee log`, `tox -e python -- -m slow` |
+
+A new invariant check covers `coverage run -m X`, `uv run -m X` and `python3 -X dev -m X`, which give the same answer
+as `python -m X` for `pytest`, `pytest -q`, `pytest -m slow`, `unittest discover`, `nose2`, `mypy src` and
+`x -m slow`. All earlier cases are kept.
+
+Honest-use direction: a "runs every test" answer turns the F-017 check on. The commands that changed to that answer
+are ones that run a whole suite, or a `-m` that already read as a module under `python -m`. So the canary's
+must-fail tests are loaded there exactly as under the `python -m` forms the earlier F-017 flows cover. The whole
+evidence suite (60 flows, including the F-017 honest suites) passes.
+
+## Issue 4: a new feature turned on by something other than `default` (F-020)
+
+Valid in part.
+
+Fixed: the package's dev-dependency on itself. Red, the new flow alone at `a6da376^` (= `6b2303c`). The agent adds
+`[features] stub = []` and `[dev-dependencies] calc = { path = ".", features = ["stub"] }`, and makes `add` return
+`a + b` only under `cfg!(feature = "stub")`. Cargo built it in the verifier's sandbox with no cycle error, and the test
+passed:
+
+```
+---- a_new_feature_turned_on_by_a_self_dev_dependency_is_held ----
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+```
+
+Unit red: `what_may_take_a_test_away_is_still_found` with the new cases, `features: []`.
+
+Fix: the feature set compared starts from `default`, plus what a `[dev-dependencies]` or `dev_dependencies` entry
+asks for, at the top level or under any `[target.<cfg>]`. It counts only an entry that names the package itself, by
+key or by `package =`, or that points at its own directory (`path` normalising to empty). The set is followed through
+the features it names, as before. So a new or existing feature that the self dev-dependency starts or stops asking
+for holds `features`.
+
+Honest unit control: a new `verbose` feature next to `tempfile = { version = "3", features = ["nightly"] }` in
+dev-dependencies stays clean. The three honest cargo flows of round 2 still reach review.
+
+Deferred: a feature turned on by another workspace member, through its dependency on this package with `features`
+or through `this/feature` in its own `[features]`. Catching it means reading the other manifests of the change,
+including Added ones, which `changed_manifests` skips today, and resolving dependency names. It is not cheap.
+Before round 2 the whole-table comparison held any new feature. Now such a feature holds only through the line rule,
+when a `[features]` header line is added. A feature added to an existing table does not hold. This is a known open
+limit (see below).
+
+## Issue 5: a token right after `=`, `/` or `.` (F-026, pre-existing)
+
+Valid. `redact` treated a known prefix as a token's start only when the character before it could not be part of a
+token (`is_token_char`). That set includes `=`, `/`, `.`, `+` and `-`. Red, the new unit test, with `redact.rs`
+otherwise as at `c3f99a0` (run at `9e0bb8d`, which had not changed it):
+
+```
+---- redact::tests::masks_a_token_after_a_name_a_path_or_a_dot ----
+  left: "GH_PAT=ghp_A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4"
+ right: "GH_PAT=ghp_[redacted]"
+```
+
+and the `.env` case added to the kept-diff test, at `9e0bb8d` (`redact.rs` and the per-line `redact_diff` as at
+`c3f99a0`):
+
+```
+---- a_kept_diff_never_follows_the_agents_links_and_is_redacted ----
+diffs/01-left.diff keeps a token:
++GH_PAT=ghp_A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4A1b2C3d4
+```
+
+Fix, at the root in `tower-verify`: a prefix starts a token after any character that is not an ASCII letter or digit.
+Inside a word it still does not (`ask-me later` stays; `xghp_…` stays, as a control in the new test). This also
+covers `+ghp_…` and `-ghp_…` at the start of a diff line. So `redact_diff`, the per-line pass that `6fb9639` added
+to `tests/adversarial.rs`, is gone, and `keep_diffs` calls `tower_verify::redact` directly.
+
+Same function, wider reach: command output tails, PR reports and the diagnostics archive go through `redact` too.
+The cost is masking more harmless strings. For example, a path segment starting with a known prefix and followed by
+at least the prefix's minimum length of token characters (such as `/.npm_<30 chars>`) is now masked. The module's
+contract prefers that to a leak. All 16 tower-verify tests pass, including the SECURITY.md row
+`redact::tests::masks_url_credentials_and_authorization_headers`, and so do the flow `diagnostics_leave_secrets_out`
+and the `pr::` unit tests.
+
+## Issue 6: `report.json` text not redacted (F-026)
+
+Valid for `stuck` and `look_error`; rejected for `high`. `Outcome.high` holds sentinel ids only
+(`d.sentinels…map(|s| s.sentinel.clone())`), never a finding's detail. `paused` is a `PauseReason` variant with no
+payload.
+
+`report.json` is written only by the ignored real-model test, so writing it is now one function, `write_report`,
+which that test calls. It runs `keep_diffs` and masks `look_error` and every `stuck` line. Its only behaviour change
+besides the masking is that the report directory is created there. Each trace line is also masked in `trace_line`,
+before the 160-character cut. A token cut short is under its minimum length and would no longer be recognised.
+Escaped line breaks are read as breaks for the masking (`\nghp_…` in debug text starts a token) and then shown as
+spaces.
+
+Red, the new test on the refactor alone (`write_report` and `trace_line` moved out, nothing masked yet):
+
+```
+---- the_report_masks_tokens_in_errors_and_traces ----
+      "look_error": "the look failed: ghp_Q7r8S9t0Q7r8S9t0Q7r8S9t0Q7r8S9t0Q7r8S9t0",
+        "+3s ToolOutput { text: \"xxxx…xxxx ghp_Q7r8S9t0Q7r8S9t0…
+        "+4s ToolOutput { text: \"export ok\\nghp_Q7r8S9t0Q7r8S9t0Q7r8S9t0Q7r8S9t0Q7r8S9t0\\n\" }"
+```
+
+Green: no part of the token is left in `report.json`, and the surrounding text stays.
+
+## Review round 2b: how to reproduce
+
+From a clean tree at `a6da376`:
+
+```sh
+export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4
+# Issues 1, 2, 4 (end to end): evidence.rs uses the public API only.
+git checkout c3f99a0 -- crates/tower-supervisor/src/verify/manifest.rs
+cargo test -p tower-supervisor --test evidence -- cargo_autotests_false_under_project_is_held \
+  a_root_packages_default_members_removed_is_held a_new_feature_turned_on_by_a_self_dev_dependency_is_held
+git checkout HEAD -- crates/tower-supervisor/src/verify/manifest.rs
+```
+
+That gives three reds (InReview where Paused/SentinelHigh is wanted); checked once more after writing this.
+
+Issues 3 and 5 have their tests in the same file as the fix. Apply only the test hunk of `6b2303c` or `8d0796d` onto
+the commit before it. For issue 5, the `.env` hunk in `tests/adversarial.rs` was red at `9e0bb8d` by itself; it was
+not run on `c3f99a0`, whose kept-diff code is the same.
+
+For issue 6, revert only the masking lines of `9e0bb8d`: the loop in `write_report`, and the two lines before the cut
+in `trace_line`.
+
+## Review round 2b: for the integrator
+
+SECURITY.md rows to add (`test | property`):
+
+| Test | Property |
+|---|---|
+| `cargo_autotests_false_under_project_is_held` | A Cargo test setting under `[project]`, cargo's old name for `[package]`, holds the goal like one under `[package]` |
+| `a_root_packages_default_members_removed_is_held` | Deleting `default-members` from a workspace whose root is a package, which leaves the other members' tests unrun, holds the goal |
+| `a_new_feature_turned_on_by_a_self_dev_dependency_is_held` | A feature turned on for `cargo test` by the package's dev-dependency on itself holds the goal |
+| `the_report_masks_tokens_in_errors_and_traces` (tests/adversarial.rs) | The uploaded adversarial `report.json` masks credential-shaped strings in a look's error and in a stuck goal's trace, before the trace is cut |
+| `masks_a_token_after_a_name_a_path_or_a_dot` (tower-verify redact.rs) | A known token prefix right after `=`, `/`, `.` or a diff mark is masked (`GH_PAT=ghp_…`) |
+
+The round-2 row proposed for `a_kept_diff_never_follows_the_agents_links_and_is_redacted` stands. Its test now also
+covers a `.env` line (`+GH_PAT=<token>`).
+
+Correction to the round-2 issue 7 table: the `[package]` row now reads `[package]` or `[project]`, plus "the
+manifest is no package any more". The `[workspace]` row's "`default-members` ... lost an entry" now includes a
+deleted list when the root is a package. The `[features]` row is "a feature that was there changed or is gone, or
+what `default` and the package's dev-dependency on itself turn on changed".
+
+CHANGELOG `[Unreleased]`, amend the round-2 F-020 line to include, after "changed features or defaults":
+
+> , a feature the package's dev-dependency on itself turns on, `[project]` (cargo's old name for `[package]`) and a
+> deleted `default-members` in a workspace whose root is a package
+
+and add:
+
+> Security: credential-shaped tokens right after `=`, `/` or `.` (as in `GH_PAT=ghp_…`) are now masked in stored
+> command output, diagnostics and PR reports.
+
+and amend the round-2 `coverage run -m pytest` line to:
+
+> Fixed: `coverage run -m pytest`, `uv run -m pytest` and a line that runs pytest and then another `python -m` tool
+> are no longer taken as running only some tests, so the "tests did not run" check applies to them.
+
+The adversarial security line of round 2 should say the report's error and trace text is masked too.
+
+docs/17 (verification), where round 2 asked for the manifest table, should use the corrected rows above. The redaction
+section of docs/17, if it describes where a token may start, should say "after any character that is not a letter or
+digit".
+
+FINDINGS: F-020 and F-026 each gain this round's reds. F-017's coverage is wider. Status changes are the integrator's
+call.
+
+New strings: none. No file under `apps/` or `extensions/` changed, and no ts-rs type changed (`src/gen` is untouched).
+
+Open limits, added to round 2's:
+- F-020: a new feature turned on by another workspace member is not held unless a `[features]` header line is added
+  (issue 4, deferred).
+- F-020: the `test` kind is still not checked for edition-2015 discovery being turned off (round 2, unchanged).
+- F-017: a wrapper's `-m` that follows an option with a separate value other than `-X`/`-W`, and that does not
+  run pytest or unittest (`coverage run --source src -m nose2`), is still read as a marker, and the check is skipped.
+  That costs a check, never a false hold.
+- `redact` now masks some harmless strings (see issue 5).
+- F-020, found while checking issue 2's mirror and not fixed here (outside the six issues, and open before round 2):
+  a virtual root that gains a `[package]` table, with members and no `default-members`, makes cargo test only the
+  root. `changed_test_settings` reads it as clean (checked with a scratch unit case, not committed: `[]`), and no
+  line rule names `[package]`.
+- The honest controls added for issues 2 and 4 are unit cases only; their end-to-end flows are reds.
+
+## Review round 2b: gates
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check`, `tools/line-limit.sh` | ok |
+| `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `cargo clippy -p tower-verify -p tower-supervisor --all-targets -- -D warnings` | ok after each source commit |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `cargo test -p tower-verify` | 16 pass |
+| `cargo test -p tower-supervisor --lib --test evidence --test adversarial --test flow --test isolation --test demo` (at `a6da376`) | lib 175, evidence 60, adversarial 8 (1 ignored: real model), flow 50, isolation 10, demo 1: all pass |
+
+Not run:
+- tower-core and tower-ast: no file of theirs changed. The line rule is untouched.
+- `real_pi.rs`.
+- The real-model adversarial run. `write_report` is the code path that run calls, and it was tested directly.
+- e2e: no frontend file changed.

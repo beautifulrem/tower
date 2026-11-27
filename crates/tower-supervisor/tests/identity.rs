@@ -84,6 +84,18 @@ async fn harness(scenario: &str) -> Harness {
     Harness { _tmp: tmp, repo, sup }
 }
 
+impl Harness {
+    /// While this file exists the scripted engine refuses every prompt.
+    fn refuse_prompts(&self, refuse: bool) {
+        let flag = self._tmp.path().join("home/reject_prompt");
+        if refuse {
+            std::fs::write(flag, "").unwrap();
+        } else {
+            std::fs::remove_file(flag).unwrap();
+        }
+    }
+}
+
 fn contract() -> Contract {
     let mut c = Contract::quick("创建 done.txt", None, Lang::En);
     c.criteria = vec![Criterion {
@@ -95,11 +107,15 @@ fn contract() -> Contract {
 }
 
 async fn create(sup: &Supervisor, repo: &Path) -> String {
+    create_with(sup, repo, contract()).await
+}
+
+async fn create_with(sup: &Supervisor, repo: &Path, contract: Contract) -> String {
     let p = match sup.projects().unwrap().into_iter().next() {
         Some(p) => p,
         None => sup.add_project(repo.to_str().unwrap()).await.unwrap(),
     };
-    sup.create_goal(NewGoalInput { project_id: p.id, title: "创建文件".into(), contract: contract(), ratify: true })
+    sup.create_goal(NewGoalInput { project_id: p.id, title: "创建文件".into(), contract, ratify: true })
         .await
         .unwrap()
         .id
@@ -178,10 +194,20 @@ fn sessions_attached(sup: &Supervisor, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// A goal running its first run, its agent waiting on a question.
+/// A goal running its first run, its agent waiting on a question, paused
+/// once the run's preflight has recorded the criterion on your code. Paused
+/// while that preflight still ran, the next run's preflight can record the
+/// criterion as "could not run" and pause the goal (seen under load: an open
+/// issue of the preflight, not what these tests are about).
 async fn paused_after_first_run(h: &Harness) -> String {
     let id = create(&h.sup, &h.repo).await;
     wait_for(&h.sup, &id, |g| g.state == LifecycleState::Running && g.needs_you > 0).await;
+    for _ in 0..1200 {
+        if trace(&h.sup, &id).iter().any(|e| matches!(e.event, EventKind::BaselineResult { .. })) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     h.sup.pause(&id).await.unwrap();
     wait_for(&h.sup, &id, |g| g.state == LifecycleState::Paused).await;
     id
@@ -382,4 +408,129 @@ fn a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans(
         assert!(!next.contains("agent_only.txt"), "the agent is told it is the human's: {next}");
         sup.shutdown().await;
     });
+}
+
+fn has_node() -> bool {
+    std::env::var("PATH").unwrap().split(':').any(|d| Path::new(d).join("node").is_file())
+}
+
+/// The scripted ACP agent, in one of its modes (`fixtures/fake_acp.py`).
+fn fake_acp_command(mode: &str) -> String {
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    format!("FAKE_ACP_MODE={mode} python3 {}", fake.display())
+}
+
+/// F-028 (review): the engine refused the first message, which carried the
+/// brief. Its session never got the goal, so the retry, which resumes that
+/// session, brings the brief again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_the_engine_refused_is_sent_again() {
+    let h = harness("hold").await;
+    h.refuse_prompts(true);
+    let id = create(&h.sup, &h.repo).await;
+    let g = wait_for(&h.sup, &id, |g| g.state == LifecycleState::Paused).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::PrepareFailed));
+    let first = prompt_of_start(&h.sup, &id, 0).await;
+    assert!(first.contains("## Intent"), "the refused message was the brief: {first}");
+    let session = h.sup.goal(&id).unwrap().session_file.expect("the engine's session");
+    h.refuse_prompts(false);
+    h.sup.resume(&id).await.unwrap();
+
+    let second = prompt_of_start(&h.sup, &id, 1).await;
+    assert_eq!(sessions_attached(&h.sup, &id), [session], "the same session is resumed");
+    assert!(second.contains("## Intent\n创建 done.txt"), "{second}");
+    assert!(second.contains("C1 done.txt 存在"), "{second}");
+    h.sup.abandon(&id).await.unwrap();
+}
+
+/// F-028 (review): the session was lost, and the engine refused the new
+/// session's brief. An earlier session was briefed on the same contract, but
+/// this one never was: resuming it brings the brief.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_sessions_refused_brief_is_sent_again() {
+    let h = harness("hold").await;
+    let id = paused_after_first_run(&h).await;
+    let lost = h.sup.goal(&id).unwrap().session_file.expect("a session file");
+    std::fs::remove_file(&lost).unwrap();
+    h.refuse_prompts(true);
+    // The start reports the refusal; the goal is paused with it.
+    let _ = h.sup.resume(&id).await;
+    let g = wait_for(&h.sup, &id, |g| g.state == LifecycleState::Paused && g.run_no == 2).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::PrepareFailed));
+    let second = prompt_of_start(&h.sup, &id, 1).await;
+    assert!(second.contains("## Intent"), "the refused message was the brief: {second}");
+    let new = h.sup.goal(&id).unwrap().session_file.expect("the new session");
+    assert_ne!(new, lost);
+    h.refuse_prompts(false);
+    h.sup.resume(&id).await.unwrap();
+
+    let third = prompt_of_start(&h.sup, &id, 2).await;
+    assert_eq!(sessions_attached(&h.sup, &id).last(), Some(&new), "the new session is resumed");
+    assert!(third.contains("## Intent\n创建 done.txt"), "{third}");
+    assert!(third.contains("C1 done.txt 存在"), "{third}");
+    h.sup.abandon(&id).await.unwrap();
+}
+
+/// F-029 (review): the other way round. The goal ran on an ACP engine and is
+/// switched to Pi. Pi is not handed the bridge's session record (Pi 1.5
+/// exits on it, as the scripted engine does); the record stays as it was,
+/// and Pi starts a session of its own, briefed.
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_from_an_acp_engine_to_pi_leaves_the_bridges_session_alone() {
+    if !has_node() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let h = harness("pass").await;
+    h.sup
+        .save_settings(Settings {
+            engine: "claude-code".into(),
+            claude_acp_command: fake_acp_command("blocked"),
+            ..h.sup.settings()
+        })
+        .unwrap();
+    let id = create(&h.sup, &h.repo).await;
+    let g = wait_for(&h.sup, &id, |g| g.state == LifecycleState::Paused).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::AgentReportedBlocked), "trace: {:#?}", trace(&h.sup, &id));
+    let acp_file = h.sup.goal(&id).unwrap().session_file.expect("the bridge's session record");
+    let before = std::fs::read_to_string(&acp_file).unwrap();
+
+    h.sup.save_settings(Settings { engine: "pi".into(), ..h.sup.settings() }).unwrap();
+    let resumed = h.sup.resume(&id).await;
+    assert!(resumed.is_ok(), "Pi could not start: {resumed:?}\ntrace: {:#?}", trace(&h.sup, &id));
+    let g = wait_for(&h.sup, &id, |g| {
+        g.run_no == 2 && matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)
+    })
+    .await;
+    assert_eq!(g.state, LifecycleState::InReview, "trace: {:#?}", trace(&h.sup, &id));
+
+    assert_eq!(std::fs::read_to_string(&acp_file).unwrap(), before, "the bridge's session record is unchanged");
+    let attached = sessions_attached(&h.sup, &id);
+    assert_ne!(attached.last(), Some(&acp_file), "Pi has a session of its own: {attached:?}");
+    let second = prompt_of_start(&h.sup, &id, 1).await;
+    assert!(second.contains("## Intent\n创建 done.txt"), "{second}");
+}
+
+/// F-030 (review): the agent hands in while the preflight of its criterion
+/// still runs, so the verification waits; the human pauses the submitted
+/// goal and edits a file. The run's end pinned what it left, so the edit is
+/// the human's and the agent is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_while_a_submission_waits_for_verification_is_the_humans() {
+    let h = harness("pass").await;
+    let mut c = contract();
+    // Still running on your code when the agent hands in.
+    c.criteria[0].kind = CriterionKind::Exec { command: "sleep 5 && test -f done.txt".into(), timeout_secs: 30 };
+    let id = create_with(&h.sup, &h.repo, c).await;
+    wait_for(&h.sup, &id, |g| g.state == LifecycleState::Claimed).await;
+    h.sup.pause(&id).await.unwrap();
+    wait_for(&h.sup, &id, |g| g.state == LifecycleState::Paused).await;
+    let ws = h.sup.goal(&id).unwrap().workspace.unwrap();
+    std::fs::write(Path::new(&ws).join("human.txt"), "mine\n").unwrap();
+    h.sup.resume(&id).await.unwrap();
+
+    let second = prompt_of_start(&h.sup, &id, 1).await;
+    assert_eq!(human_edited(&h.sup, &id), ["human.txt"], "trace: {:#?}", trace(&h.sup, &id));
+    assert!(second.contains("- human.txt\n"), "{second}");
+    h.sup.abandon(&id).await.unwrap();
 }

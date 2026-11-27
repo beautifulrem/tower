@@ -413,8 +413,8 @@ async fn a_pause_drops_the_verification_queued_behind_the_one_it_cancels() {
     let id = create_with(&h, contract_with("sleep 20; test -f done.txt")).await;
     wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
     h.sup.retry_verify(&id).await.unwrap();
-    h.sup.pause(&id).await.unwrap();
     let before = events(&h, &id);
+    h.sup.pause(&id).await.unwrap();
     // The case this is about: the preflight was still running at the pause (no result yet), and no verification had
     // begun (the agent's and yours waited behind it).
     assert!(!before.iter().any(|e| e.name() == "baseline_result"), "the preflight was still running: {before:#?}");
@@ -649,8 +649,8 @@ async fn a_verification_queued_behind_a_preflight_does_not_start_after_quit() {
     // Submitted, and its run is over (a quit pauses a run still going, which drops what waits behind the preflight).
     wait_for(&h, &id, |g| g.state == LifecycleState::Claimed).await;
     assert!(count(&h, &id, "run_ended") >= 1, "{:#?}", events(&h, &id));
-    h.sup.shutdown().await;
     let before = events(&h, &id);
+    h.sup.shutdown().await;
     // The preflight was still running at the quit, and the agent's verification waited behind it.
     assert!(!before.iter().any(|e| e.name() == "baseline_result"), "the preflight was still running: {before:#?}");
     assert!(!before.iter().any(|e| e.name() == "pinned"), "nothing had begun verifying it: {before:#?}");

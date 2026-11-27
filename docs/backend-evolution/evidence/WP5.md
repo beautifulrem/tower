@@ -90,6 +90,8 @@ The goal was paused (You paused it) and the human resumed it. Continue from wher
   the contract's images again.
 - Delivery is recorded as a fact: `EventKind::Injected` gains an optional `brief: Option<u32>`, the contract version
   it briefed. `Store::last_brief` reads the newest one, so no projection column or migration is needed.
+  (Changed in the review round: a brief now counts only once the engine accepted it, recorded as
+  `RunEnded.brief`, and only for the session that took it. See "Review round".)
 - `resume()` with `run_no == 0` (a goal that never ran) sends `prompts::first_run(notes)` instead of "continue
   where you stopped". The scheduler's first-run message is no longer the only carrier of the contract.
 
@@ -182,7 +184,8 @@ the agent's file recorded as the human's: ["agent_only.txt"]
   - `on_exit` ("crashed");
   - recovery of a goal left Running ("interrupted").
 
-  `finish_submitted` keeps `end_pin: None`, because verification pins the submission first.
+  `finish_submitted` keeps `end_pin: None`, because verification pins the submission first. (Changed in the
+  review round: a submitted run's end carries its end pin too. See "Review round".)
 - `human_edits` compares only against a pin taken when Tower knew the run had stopped. `pinned_since_the_run_stopped`
   is true when there is no `RunEnded`, when the last `RunEnded` carries `end_pin`, or when a `Pinned` came after it.
   Otherwise no HumanEdited is recorded. The check fails closed: the agent's edits are never the human's.
@@ -235,13 +238,15 @@ No other frontend file changed. No user-visible strings were added; the JS bundl
 ## SECURITY.md rows to add
 
 Checked by running a copy of `tools/security-tests.mjs` against a temporary copy of SECURITY.md with exactly the three
-rows below appended (extracted from this file). The check printed "security tests: all 132 tests SECURITY.md names exist and CI runs them" (118 existing plus 14 new names).
+rows below appended (extracted from this file). Review round, final rows: the check printed "security tests: all
+136 tests SECURITY.md names exist and CI runs them" (118 existing plus 18 new entries: 15 test names and the three
+`tests/identity.rs` file references).
 
 | Property | Test |
 |---|---|
-| A run's edits are never recorded as yours: a run that blocks, crashes, is stopped or is found interrupted at the next start is pinned at its end, a submitted run is pinned by its verification, and HumanEdited counts only changes since a pin taken once Tower knew the run had stopped | flow (`tests/identity.rs`) `an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits`, `a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans`, `an_edit_made_while_paused_is_the_humans` |
-| One engine's session is never handed to another, and the ACP bridge never writes over a session file it could not load | flow (`tests/identity.rs`) `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one`; extension `ACP bridge never writes over a session file that is not its own (Pi's transcript)`, `ACP bridge never writes over a saved session the agent could not load` |
-| The agent works from the current contract: the brief, built from the contract and what Tower recorded (never the agent's claims), is sent at every first start, whenever the session is lost or belongs to another engine, and after an amendment | flow (`tests/identity.rs`) `a_retried_first_start_brings_the_goal_brief`, `an_amended_contract_reaches_the_resumed_session`, `a_lost_session_is_briefed_again`, `a_resumed_session_is_not_briefed_again`; `prompts::tests::a_later_brief_names_the_amendment_and_the_recorded_facts` |
+| A run's edits are never recorded as yours: every run's end (submitted, blocked, crashed, stopped, or found interrupted at the next start) records the snapshot of what it left, and HumanEdited counts only changes since a pin taken once Tower knew the run had stopped | flow (`tests/identity.rs`) `an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits`, `a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans`, `an_edit_made_while_paused_is_the_humans`, `an_edit_while_a_submission_waits_for_verification_is_the_humans` |
+| One engine's session is never handed to another, and the ACP bridge never writes over a session file it could not load | flow (`tests/identity.rs`) `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one`, `switching_from_an_acp_engine_to_pi_leaves_the_bridges_session_alone`; extension `ACP bridge never writes over a session file that is not its own (Pi's transcript)`, `ACP bridge never writes over a saved session the agent could not load` |
+| The agent works from the current contract: the brief, built from the contract and what Tower recorded (never the agent's claims), is sent at every first start, whenever the session is lost, belongs to another engine or never took a brief, and after an amendment | flow (`tests/identity.rs`) `a_retried_first_start_brings_the_goal_brief`, `an_amended_contract_reaches_the_resumed_session`, `a_lost_session_is_briefed_again`, `a_resumed_session_is_not_briefed_again`, `a_brief_the_engine_refused_is_sent_again`, `a_new_sessions_refused_brief_is_sent_again`; `prompts::tests::a_later_brief_names_the_amendment_and_the_recorded_facts` |
 
 The third row is a human-control property more than a security one; the integrator may keep it in docs/17 only.
 
@@ -249,8 +254,8 @@ The third row is a human-control property more than a security one; the integrat
 
 Under `### Fixed`:
 
-- After an engine crash or a forced quit, continuing a goal no longer tells the agent that its own edits were yours: every run's end pins what the run left.
-- The agent always gets the goal: a retried first start, a lost session, a new engine, and an amended contract each start with the current contract (an amendment says which version it is), built from the contract and what Tower verified, never from what the agent said.
+- After an engine crash or a forced quit, continuing a goal no longer tells the agent that its own edits were yours: every run's end pins what the run left. Edits you make while a submitted goal waits for its verification, then pause and continue it, are still named as yours.
+- The agent always gets the goal: a retried first start, a lost session, a new engine, a session whose engine refused the brief, and an amended contract each start with the current contract (an amendment says which version it is), built from the contract and what Tower verified, never from what the agent said.
 - Switching a goal to another engine no longer overwrites the previous engine's session file; the ACP bridge never writes over a session file it could not load, and starts a new one instead.
 
 Possible extra line (user-visible once, after the upgrade; the integrator decides):
@@ -265,11 +270,14 @@ Possible extra line (user-visible once, after the upgrade; the integrator decide
   - the brief is generated from the contract and Tower's recorded facts (verification on the current snapshot, the
     pause being left) and contains none of the agent's claims;
   - after an amendment it says "amended to v<n>";
-  - each delivery is recorded in the trace with the contract version (`Injected.brief`).
-- **docs/17, the paragraph on quitting** ("应用被强制结束时，未结束的运行在下次启动时记为“被中断”"): add that a run
-  that blocks, crashes, is stopped or is found interrupted pins the workspace at its end, and that a submitted run is
-  pinned by its verification. Also add that "you changed these files" is computed only against a pin taken once
-  Tower knew the run had stopped.
+  - the message that carries it is marked with the contract version (`Injected.brief`); the brief counts as
+    delivered only when the engine accepted that message (`RunEnded.brief`), and only for the session that took it.
+    A run found interrupted at start-up records no brief, so the continuing run is briefed again.
+- **docs/17, the paragraph on quitting** ("应用被强制结束时，未结束的运行在下次启动时记为“被中断”"): add that every
+  run's end records the snapshot of what it left (`RunEnded.end_pin`): a run that blocks, crashes, is stopped or is
+  found interrupted also records it as the goal's pin; a submitted run's pin is recorded by its verification, as
+  before. Also add that "you changed these files" is computed only against a pin taken once Tower knew the run had
+  stopped (a pin after the run's end, else its end pin).
 - **docs/17, the engine row in the table at line 95**: a session handle belongs to the engine that wrote it, and a
   goal switched to another engine starts a new, briefed session. The ACP bridge resumes only its own session record
   for the same engine, and only when the agent can load it.
@@ -307,9 +315,14 @@ Possible extra line (user-visible once, after the upgrade; the integrator decide
   `sessionFile` is the exact path string Tower passed with `--session`. This is proven against `fake_pi.py` and the
   ACP bridge, not against real Pi (`real_pi` was not run). If real Pi reported a different spelling of the same
   path, every resume would be briefed again: extra prompt text, not a loss of the goal.
-- **Brief recorded at injection**: `Injected.brief` is appended before the prompt is sent, not when the engine
-  acknowledges it. If the prompt never reaches the engine, the brief is still counted as delivered for that
-  version, and that run ends anyway (the engine failed).
+- **Brief taken = prompt accepted**: a brief counts once the engine answered the prompt RPC with success
+  (`RunEnded.brief`). An engine that accepts the prompt and dies before it writes the message to its session file
+  leaves a session that does not hold the brief while Tower counts it. The window is the engine's own (Pi writes the
+  user message as its turn starts). The reverse case (accepted, but Tower could not tell) re-sends the brief:
+  extra prompt text only.
+- **After a forced quit the brief may be sent again**: a run Tower finds interrupted at start-up records no brief.
+  When that run was the one whose first message briefed its session, the run that continues it is briefed again
+  (extra prompt text). An earlier run's brief in the same session still counts.
 - **Engine-switch test without node**: `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` returns
   early when `node` is not on PATH. CI installs node.
 
@@ -324,3 +337,221 @@ Possible extra line (user-visible once, after the upgrade; the integrator decide
   here was the contract plus verification results. Not done.
 - No UI shows that a brief was delivered, beyond the existing "Tower injected" trace entry. A visible marker would
   add user-visible strings, and the JS budget had 175 bytes left.
+
+## Review round
+
+The independent review passed WP5 with four minor issues and a list of tests that would not fail without their fix.
+Each was checked against the code and, where it could be, a run.
+
+### Commits
+
+| Commit | Subject |
+|---|---|
+| `c5de050` | test: review round for WP5: refused briefs, ACP to Pi, edits while a submission waits |
+| `f5ba1e1` | fix: a submitted run's end pins what it left, for a pause before its verification |
+| `6eacfd0` | fix: a brief counts once the engine took it, and only for the session that took it |
+| `e59781d` | test: a retried first start does not tell the agent to continue |
+
+### Fixtures
+
+`fake_pi.py` gains two behaviours:
+
+- While `$HOME/reject_prompt` exists it answers every `prompt` with an RPC error.
+- It exits 1 at start when `--session` names a file that is not a Pi session, as Pi 1.5 does ("Session file is not
+  a valid pi session"; audit record DOM-04, verdict "challenge").
+
+Neither changes any existing scenario: the scripted Pi was only ever given its own session files.
+
+### Issue 1 (F-028): a brief counted as delivered before it was sent. Valid, fixed.
+
+The issue was real, and it was wider than reported. `Injected{brief}` was appended before `prompt_with_images`, and
+`last_brief` was goal-wide.
+
+- A refused first message left the session "briefed", so the retry, which resumes that session, got only "continue".
+- A new session whose brief was refused counted an earlier session's brief of the same contract version.
+
+**Red tests** (`crates/tower-supervisor/tests/identity.rs`):
+
+- `a_brief_the_engine_refused_is_sent_again`: the engine refuses the first prompt (the brief), and the goal pauses
+  PrepareFailed. The prompts are let through and the goal resumed. The same session must be resumed, and its first
+  message must carry the brief.
+- `a_new_sessions_refused_brief_is_sent_again`: run 1 is briefed and paused. The session file is deleted, and
+  run 2's new session has its brief refused. Run 3 resumes that new session, and its first message must carry the
+  brief.
+
+Red output, with the non-test sources of pre-review HEAD `105720d`:
+
+```
+thread 'a_brief_the_engine_refused_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:441:5:
+The goal was paused (Could not prepare the workspace or start the engine) and the human resumed it. Continue from where you stopped.
+thread 'a_new_sessions_refused_brief_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:469:5:
+The goal was paused (Could not prepare the workspace or start the engine) and the human resumed it. Continue from where you stopped.
+```
+
+(Line numbers are those of the test file before `e59781d` added two lines above them.)
+
+With a goal-wide "taken" check only (the session check removed), `a_brief_the_engine_refused_is_sent_again` passes
+and `a_new_sessions_refused_brief_is_sent_again` still fails at `:469`. The second test is what proves the session
+scoping.
+
+**Fix (`6eacfd0`):**
+
+- `RunEnded` gains an optional `brief: Option<u32>`: the contract version of the brief the run's engine took.
+  - `launch` sets it in the run's flags only when `prompt_with_images` returns success for a message that carried
+    the brief.
+  - Every run end records it (`end_run(..., brief)`).
+  - Recovery of an interrupted run records none.
+- `Store::last_brief` returns the newest `RunEnded.brief` with its seq.
+- `opening` skips the brief for a resumed session only when that brief was taken after the session's handle was
+  recorded (the latest `SessionAttached`) and is for the current contract version. A brief that was sent and
+  refused, or one another session took, is not this session's.
+- The "amended to v<n> (it was v<m>)" line still uses the last brief any session took.
+- `Injected.brief` stays and is documented as "this message carried the brief".
+- No new event kind and no migration. The field is optional both ways (`a_runs_end_pin_is_optional_both_ways`).
+
+**Green:** both tests pass. So do the guards `a_resumed_session_is_not_briefed_again` and
+`an_amended_contract_reaches_the_resumed_session`, and `tower-store` `the_last_brief_is_the_newest_one_a_run_took`
+(rewritten for `RunEnded.brief`).
+
+### Issue 2 (F-029): the supervisor's engine guard was untested, and so was the reverse switch. Valid, fixed with a test.
+
+The reviewer's trace is confirmed by a run. With `resumable` ignoring the engine (the guard removed, everything else
+HEAD), `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` passes, because the HEAD bridge alone
+protects Pi's file.
+
+New test: `switching_from_an_acp_engine_to_pi_leaves_the_bridges_session_alone`.
+
+1. Run 1 runs on the ACP fake (`FAKE_ACP_MODE=blocked`, so it pauses AgentReportedBlocked) and records
+   `acp-claude-code-<ms>.json`.
+2. The engine is switched to Pi and the goal resumed.
+3. The test asserts: the resume succeeds, the goal reaches InReview, the bridge's record is byte-identical, Pi's
+   session is another file, and Pi's first message carries the brief.
+
+Red with the guard removed (HEAD otherwise):
+
+```
+thread 'switching_from_an_acp_engine_to_pi_leaves_the_bridges_session_alone' panicked at crates/tower-supervisor/tests/identity.rs:502:5:
+Pi could not start: Err(Engine(Closed))
+  ... "Pi exited unexpectedly (exit code 1)\nSession file is not a valid pi session: <tmp>/tower/sessions/G-0001/acp-claude-code-1795770959984.json"
+```
+
+It is red on base too (`:500`, same message). The fix was already in HEAD (`b05d34f`). The test is green with it,
+and no source changed for this issue.
+
+### Issue 3 (F-030): a submitted run had no end pin. Valid, fixed.
+
+The window is wider than "between finish_submitted and the verify task's snapshot". `verify::spawn` defers the
+verification while the goal's preflight still runs (`inner.verifications` holds it), which can take as long as the
+criteria take on your code. A goal paused there had no pin from after its run stopped. The human's edits were then
+dropped from HumanEdited and from the resume prompt.
+
+**Red test:** `an_edit_while_a_submission_waits_for_verification_is_the_humans`.
+
+1. The criterion is `sleep 5 && test -f done.txt`, so the preflight is still running when the agent hands in.
+2. The test waits for Claimed, pauses, writes `human.txt` and resumes.
+3. HumanEdited must be `["human.txt"]`, and the resume prompt must name it.
+
+Red output (pre-review HEAD sources, and base, both at `:533`):
+
+```
+thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicked at crates/tower-supervisor/tests/identity.rs:533:5:
+  left: []
+ right: ["human.txt"]
+```
+
+**Fix (`f5ba1e1`):**
+
+- `finish_submitted` now ends the run through `end_run` like every other end, so `RunEnded.end_pin` is set.
+- The submitted run's snapshot is not recorded as a `Pinned`. Verification still appends its own `Pinned`, as
+  before, so the trace and the review page are unchanged.
+- The reviewer's suggested fix was "verification's own Pinned adds no event". That is not so: `verify` appends
+  `Pinned` unconditionally. Dropping that append would also stop the review page from reloading its snapshot list
+  when the same pin is verified again (`Review.tsx` RELOAD_VIEW, `e2e/review-scope.spec.ts` "verified again"), so
+  that append was left alone.
+- `human_edits` counts from `pin_since_the_run_stopped`: the newest `Pinned` after the last `RunEnded`, else that
+  run's `end_pin`, else nothing (fail closed, as before).
+
+**Green:** the test passes. All 12 identity tests and 50 flow tests pass.
+
+### Issue 4: handles are not kept per engine; the engine is not pinned at ratify. Rejected (resume per engine) and deferred (pin at ratify).
+
+**Resume the newest handle of the same engine (Pi, then ACP, then Pi resumes Pi's first transcript): rejected.**
+
+- That transcript predates the other engine's work. It describes a workspace and a plan the ACP engine has since
+  changed.
+- Tower records nothing that would tell the old session what happened in between. The other engine's edits are not
+  the human's, so no HumanEdited names them.
+- A new, briefed session reads the workspace as it is. That is what the charter's "会话短暂；Agent 可丢弃" asks for.
+- Nothing is lost: Pi's file stays intact on disk (tested both ways).
+- ROADMAP WP5's acceptance ("只有记录的引擎与本次引擎相同时才续用会话文件") is met.
+
+**Pin the resolved engine at ratify (DOM-04's other suggestion): deferred.**
+
+- It changes what an empty contract engine means. Today it means "follow Settings" (`contract.rs`, the contract
+  editor, `view.rs` `Settings::engine`).
+- After that change, a Settings switch would no longer move live goals. That is a product and docs decision outside
+  ADR-243, and it touches what the editor shows.
+- With WP5, such a switch is safe: the goal gets a new, briefed session, and the other engine's session is left
+  untouched.
+
+### Tests the reviewer said would not fail without their fix
+
+- `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` passes without the supervisor guard
+  (confirmed by a run). Now covered by the new reverse test.
+- No test failed if `resume()`'s `run_no == 0` branch was reverted. `a_retried_first_start_brings_the_goal_brief`
+  now also asserts that the first message does not say "Continue from where you stopped" (`e59781d`). With the
+  branch disabled, the test fails at `:232` with "The goal was paused (Could not prepare the workspace or start the
+  engine) and the human resumed it. Continue from where you stopped."; with it, the test passes.
+- The guards (`a_resumed_session_is_not_briefed_again`, `an_edit_made_while_paused_is_the_humans`, the bridge's
+  resume test) pass on base by design.
+- The new unit tests do not build on base, because their fields are new. Nothing to change for either.
+
+### A flake found while running, and an open issue
+
+Under this machine's load, `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` failed three times
+in a row on unchanged HEAD sources. Run 2 was paused by its preflight with "they cannot run there … C1: could not run
+on the base (did not start)". The trace shows two `BaselineResult` for C1 after run 2 started:
+
+- one with `could_not_run`, no exit code and an empty tail;
+- one red, with no error.
+
+Run 1's preflight had been cut short by the pause.
+
+**Test mitigation (`c5de050`):** `paused_after_first_run` waits for the first run's `BaselineResult` before pausing.
+With both fixes in, all 12 identity tests passed in 5 full runs out of 5.
+
+**Open issue (not fixed, outside WP5):** pausing a goal while its first run's preflight is still running, then
+resuming it, can make the next run's preflight record the criterion as "could not run" and pause the goal. The
+cause was not pinned down. Likely candidates: the cut-short preflight still winding down while the next one starts
+on the same goal, or its stopped command being recorded. This belongs with the verification races (F-055 family).
+
+`an_edit_while_a_submission_waits_for_verification_is_the_humans` pauses during a preflight on purpose. It asserts
+only facts recorded before the resumed run's preflight can finish (the sleep is 5 s), and it then abandons the goal.
+
+### Green runs (HEAD `e59781d`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
+
+| Command | Result |
+|---|---|
+| `cargo test -p tower-supervisor --test identity` | ok, 12 passed (5 full runs out of 5) |
+| `cargo test -p tower-supervisor --test flow` | ok, 50 passed |
+| `cargo test -p tower-supervisor --lib` | ok, 162 passed |
+| `cargo test -p tower-supervisor --test evidence` / `--test demo` / `--test isolation` | ok, 12 / 1 / 10 passed |
+| `cargo test -p tower-store` | ok, 36 + 2 + 2 passed |
+| `cargo test -p tower-core` | ok, 139 + 4 passed (regenerates `src/gen`) |
+| `node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts` | 37 pass, 0 fail |
+| `cargo fmt --all --check` | ok |
+| `cargo clippy -p tower-core -p tower-store -p tower-supervisor --all-targets -- -D warnings` | clean |
+| `cargo check --workspace --all-targets` | ok |
+| `tools/line-limit.sh` | ok |
+| `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
+| `pnpm --dir apps/desktop check` | ok |
+| `pnpm --dir apps/desktop build && tools/bundle-budget.sh && tools/doc-numbers.sh` | ok; all interface JS 163665 bytes (unchanged) |
+
+Red against base, with the checker's procedure from "How red was checked": the four new tests all fail. The first
+two fail at `:441` and `:461`; the ACP-to-Pi test fails at `:500` with "Pi could not start"; the waiting-submission
+test fails at `:533`. All of these are pre-`e59781d` line numbers.
+
+### Generated bindings
+
+`apps/desktop/src/gen/EventKind.ts` was regenerated. The change is type-only: `RunEnded` gains `brief?: number`, and
+the `Injected.brief` doc comment changed. No other frontend file changed. No user-visible strings were added.

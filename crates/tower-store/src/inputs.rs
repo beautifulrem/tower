@@ -5,8 +5,8 @@
 //!
 //! What is left out, and why: a setup command Tower detects reads only the base checkout, a function of the base
 //! commit, which the snapshot's commit names as its parent; the contract's own setup, network and scope are in the
-//! contract version. Local files, the toolchain and Tower itself are not judged (see the ADR text in
-//! `docs/backend-evolution/evidence/WP8.md`).
+//! contract version. Local files, the toolchain and Tower itself are not judged (see ADR-242's amendment in
+//! `docs/15-decision-log.md`).
 
 use sha2::{Digest, Sha256};
 

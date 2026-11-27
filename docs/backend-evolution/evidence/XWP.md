@@ -901,7 +901,7 @@ the queue; accept asks for another verification. A read that fails returns the e
 pauses the goal with `VerifyEnvError` and takes it out of the queue: the same path as a bench that cannot open. (When
 first written this sentence was read in the code only; review round 1 runs it:
 `a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem`. Review round 1 also makes a verification
-cut short during this read give no outcome: see "Review round 1", issue 1.)
+cut short during this read give no outcome: see "Review round 1" at the end of this file, issue 1.)
 
 **Green.** `cargo test -p tower-supervisor --test cross_wp_2 -- verified_again carries`: 4 passed. The honest control
 still carries.
@@ -985,7 +985,7 @@ the clearing read a file outside the workspace through a link: [
 The goal's workspace was cleared, prepared (`workspace_prepared`), and the goal ran to review.
 
 **Fix** (`3936f89`; completed in review round 1 by `8ae200a`, which also refuses a hard link at `packed-refs`: see
-"Review round 1", issue 3). Each step under `.git` is looked at with `symlink_metadata`; only a real directory is listed.
+"Review round 1" at the end of this file, issue 3). Each step under `.git` is looked at with `symlink_metadata`; only a real directory is listed.
 `packed-refs` is opened with `O_NOFOLLOW | O_NONBLOCK` and read, line by line, only if the opened file is a regular
 file. A link, or anything that is not what git keeps there, counts as holding Tower's refs, as a `.git` that is not
 a plain directory already did: the workspace is not cleared and the goal is paused with its card. No size cap was
@@ -1059,7 +1059,9 @@ Whole suites, once, on HEAD `3936f89`:
 
 Updated in review round 1: the new tests are added, and each row says which of its tests are red on `c8040e9`
 (they prove the fix) and which pass there (they guard a property the base already had, and are named so a later change
-cannot drop it unseen). The tower-git tests live in `crates/tower-git/tests/prepare_recovery.rs`.
+cannot drop it unseen). The tower-git tests live in `crates/tower-git/tests/prepare_recovery.rs`; `tools/security-tests.mjs`
+walks every crate and CI runs `cargo test --workspace`, so they count. In SECURITY.md itself, list the bare test names
+(drop the "red on base:" and "guard:" labels, which are for the integrator).
 
 | Property | Test |
 |---|---|
@@ -1135,7 +1137,7 @@ half-prepared workspace is recovered.
 ### For the integrator
 
 - Three code commits plus this file, then review round 1's four (`3613067`, `8ae200a`, `b9a3c6d`, `6361494`; see
-  "Review round 1"). `e52bb25` is tests and the fixture knob only; `aa092c6` and `3936f89` are the two fixes, each
+  "Review round 1" at the end of this file). `e52bb25` is tests and the fixture knob only; `aa092c6` and `3936f89` are the two fixes, each
   with its red test. They apply in order on `c8040e9`.
 - F-IDs: XWP2-1 and XWP2-2 are this file's names; assign the next free F-IDs (F-104 and F-105 if no other package
   took them) in FINDINGS.md.
@@ -1147,7 +1149,7 @@ half-prepared workspace is recovered.
 - The independent checker's revert: `git checkout c8040e9 -- crates/tower-supervisor/src/verify/mod.rs crates/tower-git/src/satellite.rs`,
   then `cargo test -p tower-supervisor --test cross_wp_2`: on round 2's HEAD exactly the two red tests failed; after
   review round 1, four fail (16 passed, 4 failed), and `cargo test -p tower-git --test prepare_recovery` fails three
-  (6 passed, 3 failed). See "Review round 1", "How red was checked".
+  (6 passed, 3 failed). See "Review round 1" (end of this file), "How red was checked".
 - The upgrade test needs the `sqlite3` CLI with `ALTER TABLE … DROP COLUMN` (3.35+) and JSON functions. It passed
   with macOS's `/usr/bin/sqlite3` (3.54.0 here); a CI runner's macOS image ships one too.
 - `cross_wp_2.rs` takes about 90–110 s with `RUST_TEST_THREADS=3`; interaction 2's tests each wait 10 s after the
@@ -1265,8 +1267,12 @@ before the transition, all synchronous, as for every other outcome after its las
 is refused by the lifecycle (`Paused` takes neither outcome), and the task drops that error because it was cancelled.
 A "verify again" cannot land there.
 
-**Green.** The test alone passes in 7.6 s. With the interaction 1 tests (`-- a_pause_while_the_carry a_carry_whose
-held_out_test_edited setup_changed same_inputs`), 5 passed. Five full runs are below.
+**Green.** The test alone passes in 7.6 s. The first version of the test read the queue entry right after the goal
+left `Verifying`, before `merge_queue::after_verification` had run, and failed on the fixed code at `:761` (entry
+still `Retesting`; with the interaction 1 tests, 4 passed and 1 failed). It now waits for the entry to leave
+`retesting` and asserts only that it does. On HEAD `6361494`, `cargo test -p tower-supervisor --test cross_wp_2 --
+a_pause_while_the_carry a_carry_whose held_out_test_edited setup_changed same_inputs` gave 5 passed, 0 failed (33.0 s).
+Five full runs are below.
 
 **Observation (no change).** After this sequence the queue entry settles `Ready`. The test prints
 `Some(Ready)` in a debug run; it asserts only that the entry is not left retesting. The cut-off verification ended
@@ -1295,8 +1301,10 @@ held entries, base would refuse too and the test would not be red.
 **Red**:
 - On `c8040e9`'s `satellite.rs`: `prepare_recovery.rs:184` "cleared after listing a folder outside through a link".
 - With only the closure reverted on `5c3185c` (the reviewer's exact claim): `:184`, the same failure.
-- With the first variant removed as well (the `.git/logs` step alone): `:189` "cleared after looking into a folder
-  outside through a link".
+- With the first variant removed as well (the `.git/logs` step alone): "cleared after looking into a folder outside
+  through a link", reported at `:189` of that temporarily cut, unformatted copy. In the committed file this is the
+  `.git/logs` assertion at `:192`–`:195` (formatted over four lines); the commit message of `3613067` quotes the cut
+  copy's line.
 
 The mutated file was restored and `git status` was clean after each run.
 
@@ -1398,7 +1406,8 @@ The goal was carried to `Accepted`. On `c8040e9`'s sources the test fails at `:6
   guards, and this test has its own row as a guard of WP8's property. M1 shows the test is live.
 - *The three XWP2-2 guard tests pass on base.* Agreed. The same correction applies: the row now marks them as guards,
   and the tests that are red on base are listed separately, including the three new tower-git tests.
-- *No test failed when only the `any` closure was reverted.* This is issue 2, now red (`:184`, `:189`).
+- *No test failed when only the `any` closure was reverted.* This is issue 2, now red (`:184`, and the `.git/logs`
+  assertion on its own).
 - *The reviewer confirmed both red tests by reading the code.* Confirmed by running them as well; see the next
   section.
 
@@ -1432,7 +1441,7 @@ changes.
 | # | Mutation | Tests run | Result |
 |---|---|---|---|
 | M12 | `passed`: the carry read's error ignored (`let _ = read_held_out_digest(…).await;`) | `a_carry_whose_held_out_read_fails…` | red (`:809`: carried to `Accepted`) |
-| M13 | `holds_tower_refs`: only the `any` closure back to `read_dir` through links, with the new `packed-refs` code kept | `a_link_on_the_way…` | red (`:184`); with the first variant removed, `:189` |
+| M13 | `holds_tower_refs`: only the `any` closure back to `read_dir` through links, with the new `packed-refs` code kept | `a_link_on_the_way…` | red (`:184`); with the first variant removed, the `.git/logs` assertion (`:189` of the cut copy; see issue 2) |
 | M14 | issue 1's fix removed (`5c3185c`'s `verify/mod.rs`) | `a_pause_while_the_carry…`, `a_carry_whose…` | the first red (`:748`), the second green (it does not depend on the cancel check) |
 | M15 | issue 3's fix removed (`5c3185c`'s `satellite.rs`) | `prepare_recovery` | 2 red (`:214`, `:257`) |
 

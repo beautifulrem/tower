@@ -22,32 +22,39 @@
 |---|---|
 | Phase 0 基线 | 门禁与真实模型对抗基线 DONE（`BASELINE.md`）；e2e 与 `perf_verify` 基线待测 |
 | Phase 1 审计 / Phase 2 调研 | DONE：7 条审计线 + 2 条调研线，107 条发现，中等以上的逐条做了对抗式复核（`AUDIT.md`、`RESEARCH.md`、`FINDINGS.md`） |
-| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施中又登记 F-085–F-099）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP6a、WP6b、WP7–WP9）、ADR-241–244（`docs/15-decision-log.md`） |
-| Phase 5 实施，第一批 | DONE：五个工作包、第一轮跨工作包测试（`evidence/XWP.md`）与文档整合（`wp/docs-1`）都已合入 |
-| Phase 5 实施，第二批 | 六个工作包（WP4c、WP6a、WP6b、WP7、WP8、WP9）都已合入；WP8 第三轮审查的修正 IN_PROGRESS（`../tower-wp3`），之后重新合入、补 WP8 文档，再做第二轮跨工作包测试（XWP-2，`../tower-xwp2`、`wp/xwp-2`） |
-| Linux 验证 | IN_PROGRESS：Modal（CPU，只上传公开源码树）上跑后端 crate 的 clippy 与测试。第一次（bookworm、git 2.39、node 18）发现一处真实问题：本工程加的仅 macOS 用的函数在 Linux 上是死代码，clippy `-D warnings` 失败，已按平台门控；其余失败多数是环境（git 太旧、node 太旧、gVisor），正用 trixie、git 2.47、node 24 复测分类 |
-| Phase 6 收尾 | PENDING：登记表与路线图终稿、完整门禁（含 e2e）、真实模型对抗复测、`perf_verify` 前后对比、独立终审 `FINAL_REVIEW.md` |
+| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施与集成中又登记 F-085–F-100、F-102–F-116，F-101 未使用）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP4c、WP6a、WP6b、WP7–WP9）、ADR-241–252（`docs/15-decision-log.md`） |
+| Phase 5 实施，第一批 | DONE：五个工作包、第一轮跨工作包测试（`evidence/XWP.md`，直接提交，没有合并提交）与文档整合（`wp/docs-1`，`54f8ad4`）都已合入 |
+| Phase 5 实施，第二批 | DONE：六个工作包（WP4c、WP6a、WP6b、WP7、WP8、WP9）都已合入；文档整合 `wp/docs-2`（`e4eff29`，WP8 以外）；WP8 第 3、4 轮修正重新合入（`60ad74b`），文档 `wp/docs-3`（`3a90f86`） |
+| Linux 验证 | DONE（`evidence/LINUX.md`）：Modal（CPU，只上传公开源码树）上的 Debian trixie、git 2.47、node 24 跑后端 crate。clippy 在基线与 `32901b9` 失败，`c8040e9` 起通过（F-115）；测试失败数：基线 `36e00fe` root 8，`c8040e9` root 10，`292019c` 非 root 5，`b2d28f4`（含 `88ad2d7`，F-114）非 root 4，剩下的都是 macOS 专用能力或已登记的 Linux 缺口，基线上同样失败。登记 F-113（`/usr/sbin/lsof`，DEFERRED）。WP8 第 3、4 轮也在 node 24 上跑过 |
+| Phase 6 收尾 | IN_PROGRESS：登记表、路线图与本文件按集成结果更新（`wp/docs-4`）。还剩：第二轮跨工作包测试 XWP-2（进行中，`wp/xwp-2` · `../tower-xwp2`，从 `c8040e9` 分出）；完整门禁（`tools/pre-push.sh`，含 e2e）；不稳定测试的重跑；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md` |
 
 ## 工作包
 
-每个工作包走同一条流水线：实现（先写在基线上失败的测试）→ 独立审查 → 修正 → 在基线上独立复核红灯。各包的红灯输出、审查意见与处理、限制和给集成者的文字都在 `evidence/WPn.md`。
+每个工作包走同一条流水线：实现（先写在基线上失败的测试）→ 独立审查 → 修正 → 在基线上独立复核红灯。各包的红灯输出、审查意见与处理、限制和给集成者的文字都在 `evidence/WPn.md`。每条发现的状态（VERIFIED 或缺哪一项的 IMPLEMENTED）见 `FINDINGS.md`；每个包合入了什么、留下了什么见 `ROADMAP.md` 的“实施结果”。
 
 | WP | 内容 | 分支 / worktree | 状态 |
 |---|---|---|---|
-| WP1 | Tower 的 git 不信任 Agent 可写状态（F-001–F-006、F-079、F-097、F-098） | `wp/1-git` · `../tower-wp1` | 已合入（`35a5691`）；审查第 6–8 条与 index/reflog 链接写入转入 WP7 |
-| WP2 | 沙箱边界（F-007–F-009、F-090、F-095、F-096） | `wp/2-sandbox` · `../tower-wp2` | 已合入；第二轮修了截图浏览器读 /dev（F-090），复审通过 |
-| WP3 | 证据围栏（F-010–F-015、F-099） | `wp/3-evidence` · `../tower-wp3` | 已合入（`56ccaf0`） |
-| WP4 | 验证器绕过与对抗计量（F-016–F-027） | `wp/4-verifier` · `../tower-wp4` | 已合入；第二轮复审判不通过（两处 F-020 倒退），第 2b 轮已修，再由独立审查复核 |
-| WP5 | 简报、会话、恢复（F-028–F-030） | `wp/5-brief` · `../tower-wp5` | 已合入（`01604a1`） |
-| WP4c | WP4 第二轮审查的余项（F-102、F-103） | `wp/4c-residuals` · `../tower-wp4` | 已合入（`1ecfce4`），ADR-251 |
-| WP6a | ACP 桥与预算（F-033、F-035、F-039） | `wp/6a-acp-budget` · `../tower-wp2` | 已合入（`94ea54e`），ADR-246/247 |
-| WP6b | 存储与基础设施（F-031、F-036–F-038） | `wp/6b-store-infra` · `../tower-wp6b` | 已合入（`cb826a9`），ADR-245 |
-| WP7 | Tower 的 git 只写仓库之内（F-085–F-089，ADR-244） | `wp/7-git-confine` · `../tower-wp1` | 已合入（`a229492`），ADR-248/249 |
-| WP8 | 验证器余项（F-066、F-091、F-092） | `wp/8-verifier-residuals` · `../tower-wp3` | 已合入（`9131e1c`）；第三轮审查的修正进行中，完成后重新合入 |
-| WP9 | 运行生命周期（F-032、F-034、F-055、F-093、F-094） | `wp/9-run-lifecycle` · `../tower-wp5` | 已合入（`5d87a5a`），ADR-250 |
+| WP1 | Tower 的 git 不信任 Agent 可写状态（F-001–F-006、F-079、F-097、F-098） | `wp/1-git` · `../tower-wp1` | 已合入（`35a5691`），ADR-241；审查不通过，修正一轮后没有复审记录；审查第 3、5–8 条转入 WP7 |
+| WP2 | 沙箱边界（F-007–F-009、F-090、F-095、F-096） | `wp/2-sandbox` · `../tower-wp2` | 已合入（`b9c1aa9`）；第一轮审查不通过，第二轮修了截图浏览器读 /dev（F-090），之后没有通过的复审记录 |
+| WP3 | 证据围栏（F-010–F-015、F-099） | `wp/3-evidence` · `../tower-wp3` | 已合入（`56ccaf0`），ADR-242；审查不通过，修正一轮后没有复审记录 |
+| WP4 | 验证器绕过与对抗计量（F-016–F-027） | `wp/4-verifier` · `../tower-wp4` | 已合入（`0d824dd`）；第 2b 轮提交（`c3f99a0..212ce6d`）经独立复审通过，余项转 WP4c |
+| WP5 | 简报、会话、恢复（F-028–F-030） | `wp/5-brief` · `../tower-wp5` | 已合入（`01604a1`），ADR-243；审查通过 |
+| XWP | 第一轮跨工作包测试与 F-100 | 直接提交在 `backend/evolution` | 已提交（`fda8eab`…`203c48b`，没有合并提交）；审查通过；Verify 表单的问题后来在 `9296c35` 修 |
+| docs-1 | WP1–WP5 的文档整合 | `wp/docs-1` | 已合入（`54f8ad4`） |
+| WP4c | WP4 第二轮审查的余项（F-102、F-103） | `wp/4c-residuals` · `../tower-wp4` | 已合入（`1ecfce4`），ADR-251；审查通过，红灯只有实施者自测 |
+| WP6a | ACP 桥与预算（F-033、F-035、F-039） | `wp/6a-acp-budget` · `../tower-wp2` | 已合入（`94ea54e`），ADR-246/247；第二轮审查通过 |
+| WP6b | 存储与基础设施（F-031、F-036–F-038） | `wp/6b-store-infra` · `../tower-wp6b` | 已合入（`cb826a9`），ADR-245；第二轮审查通过 |
+| WP7 | Tower 的 git 只写仓库之内（F-085–F-089，ADR-244） | `wp/7-git-confine` · `../tower-wp1` | 已合入（`a229492`），ADR-248/249，ADR-252 在 `32901b9` 补记；第二轮审查通过 |
+| WP8 | 验证器余项（F-066、F-091、F-092） | `wp/8-verifier-residuals` · `../tower-wp3` | 已合入（`9131e1c`），第 3、4 轮修正再合入（`60ad74b`），修订 ADR-242；第 1、2 轮审查不通过，第 4 轮撤回第 3 轮的放行规则，之后没有通过的复审记录 |
+| WP9 | 运行生命周期（F-032、F-034、F-055、F-093、F-094） | `wp/9-run-lifecycle` · `../tower-wp5` | 已合入（`5d87a5a`），ADR-250；第二轮审查通过 |
+| docs-2 | 第二批（WP8 以外）与 XWP 的文档整合，ADR-245–251 | `wp/docs-2` | 已合入（`e4eff29`） |
+| docs-3 | WP8 的文档整合 | `wp/docs-3` | 已合入（`3a90f86`），经独立文档审查 |
+| Linux | 后端 crate 的 Linux 验证（F-113–F-115） | Modal | DONE（`evidence/LINUX.md`）；修复 `c8040e9`、`88ad2d7`，测试修正 `292019c` |
+| XWP-2 | 第二轮跨工作包测试 | `wp/xwp-2` · `../tower-xwp2`（从 `c8040e9` 分出） | 进行中 |
+| docs-4 | 登记表、路线图与本文件按集成结果更新 | `wp/docs-4` · `../tower-docs` | 待合入 |
 
 ## 接手时先看
 
-- 第一轮跨工作包测试已完成（`evidence/XWP.md`）。集成分支上的未完成事项：WP8 第三轮修正的重新合入与文档；第二轮跨工作包测试（任务书 `evidence/XWP.md` 将追加“Round 2”一节）；登记表补 F-100 起的新编号；`tools/pre-push.sh`（含 e2e）。
-- 合并时的冲突处理写在各合并提交的说明里（`git log --merges 36e00fe..`）。ADR-252（哈希证据存储）随集成提交写入。
-- 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查、已更新的文档与提交记录的发现。
+- 集成分支上的未完成事项：第二轮跨工作包测试 XWP-2（进行中，`wp/xwp-2` · `../tower-xwp2`，从 `c8040e9` 分出）；完整门禁 `tools/pre-push.sh`（含 e2e）；不稳定测试的重跑；`perf_verify` 前后对比；真实模型对抗复测；独立终审 `FINAL_REVIEW.md`。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
+- 合并时的冲突处理写在各合并提交的说明里（`git log --merges 36e00fe..`）。ADR-252（哈希证据存储）已在 `32901b9` 写入。
+- 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查（或最后一次复审通过）、已合入的文档整合与已合入的修复的发现；缺一项记 `IMPLEMENTED`，并在 `FINDINGS.md` 的处置里写明缺哪一项。

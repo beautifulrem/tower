@@ -58,7 +58,6 @@ const SYSTEM_READ: &[&str] = &[
     "/usr/standalone",
     "/bin",
     "/sbin",
-    "/dev",
     "/private/etc",
     "/private/var/db/timezone",
     "/private/var/select",
@@ -76,6 +75,26 @@ const SYSTEM_READ: &[&str] = &[
     "/Library/Preferences/.GlobalPreferences.plist",
     "/Library/Preferences/SystemConfiguration",
     "/nix",
+];
+
+/// What of `/dev` every tool may read: the data devices, the process's own
+/// descriptors (`/dev/fd/N` and the `/dev/std*` links to them), and the
+/// list of names (`ttyname`, on a terminal the sandbox opened itself). Not
+/// `/dev` as a whole: your terminals are devices there too, yours to the
+/// sandbox's user, so with it the agent could read what you type in another
+/// window (F-007). Terminals are in the base profile: `/dev/ptmx`, and a
+/// `/dev/ttys*` only once the sandbox opened it itself.
+const DEV_READ: &[&str] = &[
+    "/dev",
+    "/dev/null",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/dtracehelper",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd",
 ];
 
 /// Package-manager prefixes (Homebrew, MacPorts, /usr/local): only their
@@ -333,6 +352,10 @@ pub fn profile(spec: &Spec) -> String {
     for p in SYSTEM_READ {
         s.push_str(&format!("  (subpath \"{p}\")\n"));
     }
+    for p in DEV_READ {
+        s.push_str(&format!("  (literal \"{p}\")\n"));
+    }
+    s.push_str("  (regex #\"^/dev/fd/\")\n");
     for prefix in PREFIXES {
         for part in PREFIX_PARTS {
             s.push_str(&format!("  (subpath \"{prefix}/{part}\")\n"));

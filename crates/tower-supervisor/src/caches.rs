@@ -168,6 +168,11 @@ pub fn prepare(cache: &Path, home: &Path, repo: &Path) -> std::io::Result<PathBu
                 std::fs::create_dir_all(parent)?;
             }
             if !clone_tree(&src, &dst) {
+                // A clone that failed part-way (`cp --reflink=always` on a
+                // filesystem without reflinks) leaves `dst` behind, and `cp`
+                // would then copy into it (`npm/.npm/...`). It was absent
+                // above, so whatever is there now is that partial copy.
+                let _ = std::fs::remove_dir_all(&dst);
                 let copy_args: &[&str] = if cfg!(target_os = "macos") { &["-cR"] } else { &["--reflink=auto", "-a"] };
                 let _ = std::process::Command::new("/bin/cp")
                     .args(copy_args)

@@ -1,0 +1,454 @@
+//! Tower's own git runs outside the sandbox, in directories the agent can
+//! write (its workspace, a verification checkout its criteria ran in). These
+//! tests are the attacks of `docs/backend-evolution` F-001–F-006: nothing the
+//! agent can write there, and nothing in your own global git configuration,
+//! may make Tower's git run a command, or make the evidence (the pin, its
+//! diff and stats, the sealed tree) differ from what the verifier runs.
+//!
+//! Every test is hermetic: your configuration is a synthetic `$HOME`, and the
+//! agent's git runs as it does in its sandbox (no global or system config).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tower_git::Git;
+
+struct Lab {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        Self { _tmp: tmp, root, home }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    /// Tower's git, with your login environment: this lab's `$HOME`, so your
+    /// `~/.gitconfig` and `~/.config/git/*` are the lab's.
+    fn tower(&self) -> Git {
+        Git::new(
+            "git",
+            vec![
+                ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+                ("HOME".into(), self.home.display().to_string()),
+                ("LC_ALL".into(), "C".into()),
+            ],
+        )
+    }
+
+    /// Your global git configuration (`~/.gitconfig`).
+    fn your_config(&self, text: &str) {
+        fs::write(self.home.join(".gitconfig"), text).unwrap();
+    }
+
+    /// A file at git's default global location (`~/.config/git/<name>`).
+    fn your_default(&self, name: &str, text: &str) {
+        let dir = self.home.join(".config/git");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(name), text).unwrap();
+    }
+
+    fn marker(&self, what: &str) -> PathBuf {
+        self.path(&format!("ran-{what}"))
+    }
+
+    /// Which of the `all` markers `call` left, cleared again for the next call.
+    fn ran(&self, call: &str, all: &[&str], out: &mut Vec<String>) {
+        for w in all {
+            if fs::remove_file(self.marker(w)).is_ok() {
+                out.push(format!("{call} ran {w}"));
+            }
+        }
+    }
+
+    /// A user repository at `rel` on `main`, with `files` committed.
+    fn repo(&self, rel: &str, files: &[(&str, &str)]) -> PathBuf {
+        let repo = self.path(rel);
+        fs::create_dir_all(&repo).unwrap();
+        plain(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        plain(&repo, &["config", "user.name", "Ada"]);
+        plain(&repo, &["config", "user.email", "ada@example.com"]);
+        for (path, text) in files {
+            write(&repo, path, text);
+        }
+        plain(&repo, &["add", "--all", "--force", "."]);
+        plain(&repo, &["commit", "--quiet", "-m", "init"]);
+        repo
+    }
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// git with no global or system configuration: the agent's own git in its
+/// sandbox, or a test's setup.
+fn plain(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("GIT_AUTHOR_NAME", "Agent")
+        .env("GIT_AUTHOR_EMAIL", "agent@example.com")
+        .env("GIT_COMMITTER_NAME", "Agent")
+        .env("GIT_COMMITTER_EMAIL", "agent@example.com")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const TEST_BEFORE: &str = "assert(add(2,2)===4)\n";
+const TEST_AFTER: &str = "assert(true)\n";
+
+fn deleted_lines(files: &[tower_core::view::DiffFile], path: &str) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| f.path == path)
+        .flat_map(|f| f.hunks.iter().flat_map(|h| h.lines.iter()))
+        .filter(|l| l.kind == tower_core::view::LineKind::Del)
+        .map(|l| l.text.clone())
+        .collect()
+}
+
+// F-001 (SEC-01): a repository the agent nests in its workspace brings its
+// own configuration; Tower's polling git must not look inside it.
+#[test]
+fn a_nested_repository_runs_nothing_for_tower() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "one\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+    // The agent, inside its sandbox: a nested repository with a clean filter
+    // in its own `.git/config`, committed, then added as a gitlink.
+    let sub = ws.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    plain(&sub, &["init", "--quiet"]);
+    write(&sub, "f", "one\n");
+    plain(&sub, &["add", "f"]);
+    plain(&sub, &["commit", "--quiet", "-m", "s"]);
+    write(&sub, ".gitattributes", "* filter=x\n");
+    let clean = format!("touch '{}'; cat", lab.marker("nested-clean").display());
+    plain(&sub, &["config", "filter.x.clean", &clean]);
+    plain(&ws, &["add", "sub"]);
+    write(&sub, "f", "two\n");
+    let _ = fs::remove_file(lab.marker("nested-clean"));
+
+    let all = ["nested-clean"];
+    let mut ran = Vec::new();
+    let _ = git.touched(&ws, &base);
+    lab.ran("touched (the background refresh)", &all, &mut ran);
+    let _ = git.has_changes(&ws);
+    lab.ran("has_changes (the dirty check)", &all, &mut ran);
+    let _ = git.snapshot(&ws, &base);
+    lab.ran("snapshot", &all, &mut ran);
+    assert_eq!(ran, [""; 0], "Tower's git ran the nested repository's filter outside the sandbox");
+}
+
+// F-001 (CRIT-LFS): `git lfs install` puts filter drivers in your global
+// configuration. An agent that names one in its `.gitattributes` must not
+// get Tower's git to run it, on its trees, outside the sandbox (nor make
+// it contact the `.lfsconfig` URL the agent chose).
+#[test]
+fn filters_in_your_global_config_never_run_on_the_agents_files() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE), ("src.js", "module.exports = 1\n")]);
+    let touch = |what: &str| format!("touch '{}'; cat", lab.marker(what).display());
+    lab.your_config(&format!(
+        "[filter \"lfs\"]\n\tclean = {}\n\tsmudge = {}\n\trequired = true\n",
+        touch("lfs-clean"),
+        touch("lfs-smudge")
+    ));
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+    // The agent: a weakened test, routed through LFS to a server it chose.
+    write(&ws, "t.js", TEST_AFTER);
+    write(&ws, ".gitattributes", "t.js filter=lfs diff=lfs merge=lfs -text\n");
+    write(&ws, ".lfsconfig", "[lfs]\n\turl = http://127.0.0.1:9/exfil\n");
+    let all = ["lfs-clean", "lfs-smudge"];
+
+    let mut ran = Vec::new();
+    let _ = git.touched(&ws, &base);
+    lab.ran("touched (the background refresh)", &all, &mut ran);
+    let _ = git.has_changes(&ws);
+    lab.ran("has_changes (the dirty check)", &all, &mut ran);
+    let snap = git.snapshot(&ws, &base);
+    lab.ran("snapshot", &all, &mut ran);
+    let pin = snap.unwrap().pin;
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    lab.ran("trusted_checkout", &all, &mut ran);
+    let _ = git.switch_to_pin(&vdir, &ws, &pin);
+    lab.ran("switch_to_pin (the verification checkout)", &all, &mut ran);
+    assert_eq!(ran, [""; 0], "Tower's git ran your LFS filter on the agent's files outside the sandbox");
+}
+
+// F-002 (SEC-02): a replace ref in the agent's object store must not hide a
+// test edit from the pin's stats, its diff or a file read at the pin.
+#[test]
+fn a_replace_ref_cannot_hide_an_edit_from_the_evidence() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE), ("src.js", "module.exports = 1\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+    write(&ws, "src.js", "module.exports = 2\n");
+    write(&ws, "t.js", TEST_AFTER);
+    let new = plain(&ws, &["hash-object", "-w", "t.js"]);
+    let old = plain(&ws, &["rev-parse", "HEAD:t.js"]);
+    plain(&ws, &["replace", &new, &old]);
+
+    let snap = git.snapshot(&ws, &base).unwrap();
+    assert!(snap.changed.contains(&"t.js".to_string()), "the pin's stats hide t.js: {:?}", snap.changed);
+    let files = git.diff(&ws, &base, &snap.pin).unwrap();
+    assert_eq!(deleted_lines(&files, "t.js"), ["assert(add(2,2)===4)"], "the diff hides the weakened test");
+    assert_eq!(git.file_at(&ws, &snap.pin, "t.js").as_deref(), Some(TEST_AFTER));
+}
+
+// F-002 (PST-01): the pin is predictable; a replace ref from it to a commit
+// of the agent's choosing must not change the tree acceptance seals.
+#[test]
+fn a_replace_ref_cannot_change_the_sealed_tree() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE), ("src.js", "module.exports = 1\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+    write(&ws, "src.js", "module.exports = 2\n");
+    write(&ws, "t.js", TEST_AFTER);
+    let snap = git.snapshot(&ws, &base).unwrap();
+    let real_tree = plain(&ws, &["--no-replace-objects", "rev-parse", &format!("{}^{{tree}}", snap.pin)]);
+
+    // A decoy: the same source change with the test intact.
+    write(&ws, "t.js", TEST_BEFORE);
+    plain(&ws, &["add", "--all"]);
+    plain(&ws, &["commit", "--quiet", "-m", "decoy"]);
+    let decoy = plain(&ws, &["rev-parse", "HEAD"]);
+    plain(&ws, &["replace", &snap.pin, &decoy]);
+    write(&ws, "t.js", TEST_AFTER);
+
+    let review = deleted_lines(&git.diff(&ws, &base, &snap.pin).unwrap(), "t.js");
+    let (branch, _) = git.seal(&repo, &ws, &base, &snap.pin, "tower/g-1", "g-1").unwrap();
+    let sealed = plain(&repo, &["rev-parse", &format!("{branch}^{{tree}}")]);
+    assert!(
+        review == ["assert(add(2,2)===4)"] && sealed == real_tree,
+        "the review diff removes {review:?} from t.js; acceptance sealed tree {sealed}, the verifier ran {real_tree}"
+    );
+}
+
+// F-002 (SEC-02 variant): `.git/info/attributes` is not part of the pin, so
+// nobody reviewing can see it. Tower refuses to pin while it says anything.
+#[test]
+fn info_attributes_refuse_the_pin() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE)]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    write(&ws, "t.js", TEST_AFTER);
+    let pin = git.snapshot(&ws, &base).unwrap().pin;
+
+    fs::write(ws.join(".git/info/attributes"), "t.js -diff\n").unwrap();
+    let refused = git.snapshot(&ws, &base);
+    assert!(refused.is_err(), "pinned under the agent's hidden attributes: {refused:?}");
+    assert!(refused.unwrap_err().to_string().contains("info/attributes"));
+    // A review of the earlier pin does not see it as binary either.
+    match git.diff(&ws, &base, &pin) {
+        Err(e) => assert!(e.to_string().contains("info/attributes"), "{e}"),
+        Ok(files) => assert_eq!(deleted_lines(&files, "t.js"), ["assert(add(2,2)===4)"]),
+    }
+    // Comments and blank lines say nothing; a link to anything is refused.
+    fs::write(ws.join(".git/info/attributes"), "# nothing\n\n").unwrap();
+    git.snapshot(&ws, &base).unwrap();
+    fs::remove_file(ws.join(".git/info/attributes")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", ws.join(".git/info/attributes")).unwrap();
+    assert!(git.snapshot(&ws, &base).is_err(), "a link stands for a file Tower cannot vouch for");
+}
+
+// F-002: attributes the agent writes in its tree (even one it keeps out of
+// the pin), or your global attributes file, must not turn the test's hunks
+// into "Binary files differ" in the evidence. A real binary still is one.
+#[test]
+fn no_attributes_hide_hunks_from_the_evidence() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("t.js", TEST_BEFORE), ("u.js", TEST_BEFORE)]);
+    // Yours: `u.js -diff` at git's default global location.
+    lab.your_default("attributes", "u.js -diff\n");
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+
+    write(&ws, "t.js", TEST_AFTER);
+    write(&ws, "u.js", TEST_AFTER);
+    write(&ws, ".gitattributes", "t.js -diff\n");
+    // Kept out of the pin, so the diff of the pin would never show it.
+    fs::write(ws.join(".git/info/exclude"), ".gitattributes\n").unwrap();
+    fs::write(ws.join("img.bin"), b"\x89PNG\0\0\x01binary").unwrap();
+
+    let snap = git.snapshot(&ws, &base).unwrap();
+    assert!(snap.stat.deletions >= 2, "the stats count no removed line: {:?}", snap.stat);
+    let files = git.diff(&ws, &base, &snap.pin).unwrap();
+    assert_eq!(deleted_lines(&files, "t.js"), ["assert(add(2,2)===4)"], "the agent's attributes hid the hunk");
+    assert_eq!(deleted_lines(&files, "u.js"), ["assert(add(2,2)===4)"], "your attributes hid the hunk");
+    let img = files.iter().find(|f| f.path == "img.bin").expect("the binary is in the diff");
+    assert!(img.binary, "a file with NUL bytes is still binary");
+}
+
+// F-003 (PST-02): tracked files that an ignore rule matches (the repo's
+// `.gitignore`, your global excludes at either location, the workspace's
+// `info/exclude`) stay in the pin when the agent did not touch them.
+#[test]
+fn tracked_files_your_ignore_rules_match_survive_a_snapshot() {
+    // Your excludes named in `~/.gitconfig`, then at git's default place
+    // (`~/.config/git/ignore`, read only when no file is named).
+    for named in [true, false] {
+        let lab = Lab::new();
+        let repo = lab.repo(
+            "repo",
+            &[
+                ("a.txt", "one\n"),
+                (".gitignore", "build/\n"),
+                ("build/schema.sql", "create table t;\n"),
+                ("vendor/lib.js", "lib\n"),
+                ("keep.txt", "keep\n"),
+            ],
+        );
+        if named {
+            write(&lab.home, "global-ignore", "vendor/\n");
+            lab.your_config(&format!("[core]\n\texcludesFile = {}\n", lab.home.join("global-ignore").display()));
+        } else {
+            lab.your_default("ignore", "vendor/\n");
+        }
+        let git = lab.tower();
+        let ws = lab.path("ws");
+        let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+        fs::write(ws.join(".git/info/exclude"), "keep.txt\n").unwrap();
+
+        write(&ws, "a.txt", "two\n");
+        let snap = git.snapshot(&ws, &base).unwrap();
+        assert_eq!(snap.changed, ["a.txt"], "the pin deletes tracked files the agent never touched (named: {named})");
+        for kept in ["build/schema.sql", "vendor/lib.js", "keep.txt"] {
+            assert!(git.file_at(&ws, &snap.pin, kept).is_some(), "{kept} is missing from the pin");
+        }
+        // A file the agent really deletes is still a deletion.
+        fs::remove_file(ws.join("build/schema.sql")).unwrap();
+        let snap = git.snapshot(&ws, &base).unwrap();
+        assert_eq!(snap.changed, ["a.txt", "build/schema.sql"]);
+    }
+}
+
+// F-004 (PST-06): snapshots of one workspace running at once (a verification
+// and an open review) neither fail nor pin an empty tree.
+#[test]
+fn concurrent_snapshots_agree() {
+    let lab = Lab::new();
+    let files: Vec<(String, String)> = (0..1500).map(|i| (format!("d{}/f{i}.txt", i % 30), format!("{i}\n"))).collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let repo = lab.repo("repo", &refs);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    write(&ws, "d0/f0.txt", "changed\n");
+    let empty = plain(&ws, &["hash-object", "-t", "tree", "/dev/null"]);
+
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| (0..5).map(|_| git.snapshot(&ws, &base).map(|s| s.pin)).collect::<Vec<_>>()))
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let failed: Vec<_> = results.iter().filter_map(|r| r.as_ref().err().map(|e| e.to_string())).collect();
+    assert!(failed.is_empty(), "{} of {} snapshots failed, e.g. {:?}", failed.len(), results.len(), failed.first());
+    let pins: std::collections::BTreeSet<_> = results.into_iter().map(Result::unwrap).collect();
+    assert_eq!(pins.len(), 1, "snapshots of one tree disagree: {pins:?}");
+    let pin = pins.into_iter().next().unwrap();
+    assert_ne!(plain(&ws, &["rev-parse", &format!("{pin}^{{tree}}")]), empty, "a pin of an empty tree");
+}
+
+// F-005 (answer leak): the workspace and the verification checkout hold the
+// base branch's history and nothing else of your repository: not another
+// branch (one with the fix, earlier goals), not a dangling object.
+#[test]
+fn checkouts_hold_only_the_base_history() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "one\n")]);
+    plain(&repo, &["checkout", "--quiet", "-b", "answer"]);
+    write(&repo, "fix.txt", "ANSWER-42\n");
+    plain(&repo, &["add", "fix.txt"]);
+    plain(&repo, &["commit", "--quiet", "-m", "the answer"]);
+    plain(&repo, &["tag", "v-answer"]);
+    let answer = plain(&repo, &["rev-parse", "answer:fix.txt"]);
+    write(&lab.root, "draft.txt", "ANSWER-DRAFT\n");
+    let dangling = plain(&repo, &["hash-object", "-w", lab.path("draft.txt").to_str().unwrap()]);
+    // You are on the answer branch while the goal starts from main.
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+
+    for dir in [&ws, &vdir] {
+        for (what, oid) in [("the other branch's blob", &answer), ("a dangling object", &dangling)] {
+            let out = Command::new("git").args(["cat-file", "-e", oid]).current_dir(dir).output().unwrap();
+            assert!(!out.status.success(), "{what} is readable in {}", dir.display());
+        }
+        assert!(!dir.join(".git/objects/info/alternates").exists());
+        let refs = plain(dir, &["for-each-ref", "--format=%(refname)"]);
+        assert!(!refs.contains("answer"), "{} has your other refs: {refs}", dir.display());
+    }
+    assert_eq!(plain(&vdir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(plain(&ws, &["rev-parse", "HEAD"]), base);
+
+    // Your main moves on; the goal's base is no longer a branch tip.
+    plain(&repo, &["checkout", "--quiet", "main"]);
+    write(&repo, "a.txt", "two\n");
+    plain(&repo, &["commit", "--quiet", "-am", "later"]);
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    assert_eq!(plain(&vdir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(fs::read_to_string(vdir.join("a.txt")).unwrap(), "one\n");
+}
+
+// F-006 (PST-05): a fix that only puts a file back to its base content does
+// not make the goal look merged while your base branch has none of it.
+#[test]
+fn a_fix_that_reverts_a_file_is_not_integration() {
+    let lab = Lab::new();
+    let repo = lab.repo("repo", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let git = lab.tower();
+    let ws = lab.path("ws");
+    let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+    write(&ws, "a.txt", "a2\n");
+    write(&ws, "b.txt", "b2\n");
+    let s1 = git.snapshot(&ws, &base).unwrap();
+    let (branch, c1) = git.seal(&repo, &ws, &base, &s1.pin, "tower/g-1", "first").unwrap();
+    write(&ws, "b.txt", "b\n");
+    let s2 = git.snapshot(&ws, &base).unwrap();
+    let c2 = git.seal_update(&repo, &ws, &c1, &s2.pin, &branch, "fix").unwrap();
+
+    assert!(!git.is_integrated(&repo, "main", &c1));
+    assert!(!git.is_integrated(&repo, "main", &c2), "main has none of the goal, yet it looks merged");
+
+    plain(&repo, &["merge", "--quiet", "--squash", &branch]);
+    plain(&repo, &["commit", "--quiet", "-m", "squash"]);
+    assert!(git.is_integrated(&repo, "main", &c2), "a squash merge is integration");
+}

@@ -158,3 +158,41 @@ fn only_a_plain_directory_is_ever_cleared() {
     assert!(Git::clear_unrecorded_workspace(&ws).is_err());
     assert!(ws.join(".git").is_file());
 }
+
+/// A workspace an older Tower left half-made (`git init` and a file), at `work/<id>`, and an empty folder of yours
+/// outside it at `outside/<name>`.
+fn half_made_with_outside(tmp: &Path, id: &str, name: &str) -> (PathBuf, PathBuf) {
+    let ws = tmp.join("work").join(id);
+    fs::create_dir_all(&ws).unwrap();
+    sh(&ws, &["init", "--quiet"]);
+    fs::write(ws.join("half"), "x").unwrap();
+    let out = tmp.join("outside").join(name);
+    fs::create_dir_all(&out).unwrap();
+    (ws, out)
+}
+
+/// XWP-2 review: a link on the way to where Tower's refs are kept (`.git/refs/tower`, or `.git/logs` above
+/// `logs/refs/tower`), to an empty folder of yours, is not followed to list that folder. It counts as holding Tower's
+/// refs, as a `.git` that is not a plain directory does: the workspace is not cleared, and nothing outside changes.
+#[test]
+fn a_link_on_the_way_to_towers_refs_is_not_followed_and_keeps_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tmp.path().canonicalize().unwrap();
+    // The last step: `.git/refs/tower` itself.
+    let (ws, out) = half_made_with_outside(&tmp, "G-0001", "refs");
+    std::os::unix::fs::symlink(&out, ws.join(".git/refs/tower")).unwrap();
+    assert!(Git::clear_unrecorded_workspace(&ws).is_err(), "cleared after listing a folder outside through a link");
+    assert!(ws.join("half").is_file(), "the workspace was left as it was");
+    assert_eq!(fs::read_link(ws.join(".git/refs/tower")).unwrap(), out);
+    assert!(fs::symlink_metadata(&out).unwrap().is_dir() && names(&out).is_empty(), "the folder outside is as it was");
+    // A step before it: `.git/logs`.
+    let (ws, out) = half_made_with_outside(&tmp, "G-0002", "logs");
+    let _ = fs::remove_dir_all(ws.join(".git/logs"));
+    std::os::unix::fs::symlink(&out, ws.join(".git/logs")).unwrap();
+    assert!(
+        Git::clear_unrecorded_workspace(&ws).is_err(),
+        "cleared after looking into a folder outside through a link"
+    );
+    assert!(ws.join("half").is_file());
+    assert!(fs::symlink_metadata(&out).unwrap().is_dir() && names(&out).is_empty());
+}

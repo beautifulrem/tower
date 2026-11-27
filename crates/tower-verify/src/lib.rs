@@ -104,8 +104,11 @@ impl Default for Cancel {
 }
 
 impl Cancel {
+    /// Kept for good, whether or not a command is running to hear it: a
+    /// pause, an abandon or a quit between two commands still stops the
+    /// verification (`send` would drop the value when nothing listens).
     pub fn cancel(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -196,7 +199,8 @@ pub async fn run(spec: &RunSpec, cancel: &Cancel) -> RunResult {
             Err(e) => Termination::SpawnFailed(e.to_string()),
         },
         _ = tokio::time::sleep(spec.timeout) => Termination::TimedOut,
-        _ = async { while cancel_rx.changed().await.is_ok() { if *cancel_rx.borrow() { break; } } } => Termination::Cancelled,
+        // A cancel from before this command started counts too.
+        _ = async { while !*cancel_rx.borrow_and_update() { if cancel_rx.changed().await.is_err() { break; } } } => Termination::Cancelled,
     };
     // Whatever happened, nothing the command started may survive it.
     kill_group(pid);

@@ -256,7 +256,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | 界面设计的完整说明 |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | 已经做了什么、接下来做什么 |
 
-完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 240 条决策记录。上手不需要先读它。
+完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 244 条决策记录。上手不需要先读它。
 
 ## 🤝 参与贡献
 

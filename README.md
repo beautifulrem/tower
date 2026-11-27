@@ -265,7 +265,7 @@ Tower sets every other `TOWER_*` name itself. If your models come from a Pi exte
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | The interface design in long form |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | What shipped and what's next |
 
-The full design specification lives in [`docs/`](docs/), written in Chinese, with 240 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
+The full design specification lives in [`docs/`](docs/), written in Chinese, with 244 decision records in [`docs/15-decision-log.md`](docs/15-decision-log.md). You don't need it to start.
 
 ## 🤝 Contributing
 

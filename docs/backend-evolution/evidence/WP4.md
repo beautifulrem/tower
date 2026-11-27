@@ -197,14 +197,22 @@ On the base, the check printed "add is wrong", exited 1, and the result was stor
 
 Fix:
 - `verify::criterion_command_for(raw, profile)` prepends `(set -o pipefail) 2>/dev/null && set -o pipefail` on its own line, then wraps the command as before. The prelude runs in the inner, sandboxed shell, where the pipe actually runs.
-- `Bench::exec_in` uses it for every criterion run, that is, every call with a `Phase`: base, snapshot, canary, source-only, held-out, perturbation and the loopback re-run. `project_check` uses it for the project's test check, so that check judges the same way.
+- `Bench::exec_in` uses it, through `verify::run_line(raw, profile, criterion)`, for every criterion run, that is, every call with a `Phase`: base, snapshot, canary, source-only, held-out, perturbation and the loopback re-run. `project_check` uses it for the project's test check, so that check judges the same way.
 - Setup commands, the look `start` command and workspace setup keep `command_for`. They are not verdicts, and something like `yes | installer` would always fail under pipefail.
 - `Contract::validate` warns about an unquoted `|` in a criterion (`||` does not count; quotes and escapes are respected). The warning says that every command of the pipe decides, that an early-closing reader such as `head` or `grep -q` can fail the criterion, and that without pipefail only the last command decides.
   The Rust-side string is in `tr!`, so no JS bytes are added. `text_only_check` still returns `None` for `npm test 2>&1 | tail -5`, because an existing test asserts that.
 
 Green: both tower-core and flow reds pass. The inline unit test `verify::tests::criteria_are_decided_by_every_command_of_a_pipe` runs the prelude under `/bin/sh` and `/bin/dash`. The honest control `a_passing_check_piped_to_tail_reaches_review` reaches review.
 
-No existing test criterion uses a pipe (grep over `crates/tower-supervisor/tests`). The full flow, evidence, isolation and demo suites pass.
+No existing criterion uses a pipe. I grepped `crates/`, `apps/desktop/src-tauri`, `apps/desktop/e2e`, `tools/` and `extensions/`.
+- The demo that `tools/e2e.sh` dumps its fixtures from (`examples/seed_demo.rs`) uses the criteria `npm test` and `node --test test/cart.test.js`.
+- The pipes in `tools/demo-engine/demo_pi.py` are the fake agent's own bash calls, not criteria.
+- The e2e `URL_COMMAND` is an approval's command, which is display-only.
+
+So neither the e2e fixtures nor the contract warnings they show change. Its demo test file `test/cart.test.js` was already a test, by its directory.
+The full flow, evidence, isolation and demo suites pass.
+
+`verify/bench.rs` stays at its base size (704 lines): its diff is the `use` line and the `RunSpec::new` line (`refactor:` commit). The brief asked for that file to be split before it grows, and WP3 also edits it.
 
 Limitations:
 - `| head` and `| grep -q` can now fail a criterion whose tests pass. The status is 141, a criterion failure, not an environment error. That is fail-closed, and the warning says so.
@@ -315,7 +323,7 @@ They did not fail in the audit or here. The same growth pattern applies to them 
 | `cargo test -p tower-verify --lib` | 15 pass |
 
 `src/gen`: no ts-rs type changed, and `git status apps/desktop/src/gen` is clean after `cargo test -p tower-core`. No frontend file changed, so nothing needed to be byte-neutral, and no extension file changed.
-Not run: `real_pi.rs` (needs the pinned Pi), the real-model adversarial test (needs a key), and the e2e suite.
+Not run: `real_pi.rs` (needs the pinned Pi), the real-model adversarial test (needs a key), and the e2e suite. The e2e criteria have no pipes and their file names are unaffected (see F-021).
 
 ## For the integrator
 
@@ -346,6 +354,12 @@ docs/17 (verification section) and README (both languages, where verification is
 docs/17 §17.6 currently mentions pipes only for observations. The adversarial section should define "exercised" and mention the `diffs/` directory.
 FINDINGS: F-019, F-020, F-021, F-025 and F-027 are implemented with reds; F-026 is implemented with a path-proven red.
 None is `VERIFIED` until independent review, and F-025 and F-026 only count once a real-model re-run happens.
+
+Check before adding the rows: the Python flows return early when `python3` is missing, and the Rust flows when `rustup`'s toolchain is missing. Without the toolchain they pass vacuously.
+On this machine both ran: each red run above is a real failure, and the Rust flows ran `cargo test` inside the sandbox. Confirm that CI's macOS runner has both, so the SECURITY.md rows for these tests prove something there.
+
+New strings: the only one is the contract warning (F-021), in `tr!` on the Rust side (zh and en). The brief asked for it. It adds no JS bytes, and no file under `apps/` or `extensions/` changed.
+The manifest finding reuses the existing `test_config_changed` title, and its detail is paths and key names only.
 
 Deferred, with reasons:
 - Contract-declared test globs (F-019's "better" fix): needs a contract field and UI.

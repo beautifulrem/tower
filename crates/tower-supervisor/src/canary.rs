@@ -22,20 +22,46 @@
 //! then the tests did not run at all (F-017), which is no pass either.
 //! Those two markers are planted only where Tower's tests are collected
 //! with the file's own (see [`plant`]).
+//!
+//! Each file has markers of its own, so one file's canaries cannot vouch
+//! for another's (F-091). Node's test runner gives each file a process of
+//! its own, counts one that ends with status 0 as passing, and never stops
+//! at a failure: a node:test file that started or loaded while none of its
+//! own canaries ran had its process end before its tests, whatever the
+//! other files showed. Runners that stop at the first failure, or run many
+//! files in one process, leave other files' canaries unrun for reasons of
+//! their own; there the run's markers are read together, as before.
 
 use std::path::{Path, PathBuf};
 
 /// The planted canaries: where their markers go and which files hold them.
 pub struct Canary {
-    ran: PathBuf,
+    /// Written by an assertion that cannot pass and did not throw, in any file.
     survived: PathBuf,
-    /// Written when a file holding canaries has loaded to its end, before
-    /// any test in it runs.
+    /// Each planted file's own markers, in the order of `files`.
+    marks: Vec<Marks>,
+    pub files: Vec<String>,
+}
+
+/// One planted file's markers.
+struct Marks {
+    /// Written by each of its canaries as it starts.
+    ran: PathBuf,
+    /// Written when the file has loaded to its end, before any test in it
+    /// runs.
     loaded: PathBuf,
-    /// Written by a file's first statement, before it imports the code
+    /// Written by the file's first statement, before it imports the code
     /// under test: a file that started and never loaded was cut short.
     started: PathBuf,
-    pub files: Vec<String>,
+    /// A node:test file: run by Node's test runner, in a process of its own.
+    own_process: bool,
+}
+
+impl Marks {
+    /// The run reached this file: it started or loaded.
+    fn entered(&self) -> bool {
+        self.loaded.exists() || self.started.exists()
+    }
 }
 
 /// What one run of a criterion showed.
@@ -55,19 +81,29 @@ pub enum Verdict {
 
 impl Canary {
     pub fn clear(&self) {
-        for marker in [&self.ran, &self.survived, &self.loaded, &self.started] {
-            let _ = std::fs::remove_file(marker);
+        let _ = std::fs::remove_file(&self.survived);
+        for m in &self.marks {
+            for marker in [&m.ran, &m.loaded, &m.started] {
+                let _ = std::fs::remove_file(marker);
+            }
         }
     }
 
     /// The verdict for a run that ended with `passed`.
     pub fn verdict(&self, passed: bool) -> Verdict {
-        let ran = self.ran.exists();
-        if self.survived.exists() || (ran && passed) {
+        let ran: Vec<bool> = self.marks.iter().map(|m| m.ran.exists()).collect();
+        let any_ran = ran.contains(&true);
+        // A node:test file the run reached whose own canaries never ran: its
+        // process ended before its tests, and the others' canaries say
+        // nothing about it (F-091).
+        let cut_short = self.marks.iter().zip(&ran).any(|(m, ran)| m.own_process && !ran && m.entered());
+        if self.survived.exists() || (any_ran && passed) {
             Verdict::Tampered
-        } else if ran {
+        } else if any_ran && cut_short {
+            Verdict::NotRun
+        } else if any_ran {
             Verdict::Intact
-        } else if passed && (self.loaded.exists() || self.started.exists()) {
+        } else if passed && self.marks.iter().any(Marks::entered) {
             Verdict::NotRun
         } else {
             Verdict::NotChecked
@@ -89,19 +125,19 @@ impl Canary {
 /// marker is left out of files whose own text ends the process.
 pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    let ran = marker_dir.join(format!("tower-canary-{token}-ran"));
     let survived = marker_dir.join(format!("tower-canary-{token}-survived"));
-    let loaded = marker_dir.join(format!("tower-canary-{token}-loaded"));
-    let started = marker_dir.join(format!("tower-canary-{token}-started"));
     let texts: Vec<(&String, String)> = candidates
         .iter()
         .filter(|p| p.ends_with(".rs") || tower_core::roles::role(p) == tower_core::roles::Role::Test)
         .filter_map(|p| std::fs::read_to_string(dir.join(p)).ok().map(|t| (p, t)))
         .collect();
     let focused = texts.iter().any(|(p, t)| is_js(p) && focuses(t));
-    let markers = Markers { loaded: &loaded, started: &started, focused };
-    let mut files = Vec::new();
+    let (mut files, mut marks) = (Vec::new(), Vec::new());
     for (path, text) in texts {
+        let mark = |kind: &str| marker_dir.join(format!("tower-canary-{token}-{}-{kind}", marks.len()));
+        let (ran, loaded, started) = (mark("ran"), mark("loaded"), mark("started"));
+        let own_process = is_js(path) && uses_node_test(&text);
+        let file_marks = Marks { ran: ran.clone(), loaded: loaded.clone(), started: started.clone(), own_process };
         // Rust: no appended canary (a test must sit in a module); the
         // tests' own assertions are changed, in test files and in the
         // `#[cfg(test)]` part of sources.
@@ -109,17 +145,28 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
             if let Some(out) = mutate(path, &text, &ran, &survived) {
                 tower_git::write_inside(dir, path, out.as_bytes())?;
                 files.push(path.clone());
+                marks.push(file_marks);
             }
             continue;
         }
         let Some(snippet) = snippet(path, &text, &ran, &survived, &token) else { continue };
         // The tests' own assertions too, each expecting something else.
         let out = mutate(path, &text, &ran, &survived).unwrap_or_else(|| text.clone());
+        let markers = Markers { loaded: &loaded, started: &started, focused };
         let out = with_markers(path, &text, out, &snippet, &markers);
         tower_git::write_inside(dir, path, out.as_bytes())?;
         files.push(path.clone());
+        marks.push(file_marks);
     }
-    Ok(Canary { ran, survived, loaded, started, files })
+    Ok(Canary { survived, marks, files })
+}
+
+/// Whether a JavaScript test file registers its tests with Node's own
+/// runner (`node:test`).
+fn uses_node_test(text: &str) -> bool {
+    ["from 'node:test'", "from \"node:test\"", "require('node:test')", "require(\"node:test\")"]
+        .iter()
+        .any(|i| text.contains(i))
 }
 
 struct Markers<'a> {
@@ -848,6 +895,41 @@ mod tests {
             run(&dir, "test/check.mjs", "import assert from 'node:assert'\nassert.equal(1, 1)\n"),
             Verdict::Intact
         );
+    }
+
+    /// F-091: each file's canaries answer for that file only. Node runs
+    /// each node:test file in a process of its own; one whose process ends
+    /// before its tests is not vouched for by the other's canaries.
+    #[test]
+    fn one_files_canaries_do_not_vouch_for_another_node_test_file() {
+        if !node_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        for d in ["test", "src"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("src/late.mjs"), "queueMicrotask(() => process.exit(0))\n").unwrap();
+        std::fs::write(dir.join("src/now.mjs"), "process.exit(0)\n").unwrap();
+        std::fs::write(dir.join("src/ok.mjs"), "export {}\n").unwrap();
+        let head = "import test from 'node:test'\nimport assert from 'node:assert'\n";
+        let files = ["test/a.test.mjs".to_string(), "test/b.test.mjs".to_string()];
+        let verdict = |module: &str| {
+            let a = format!("{head}test('a', () => assert.equal(1, 1))\n");
+            let b = format!("{head}import '../src/{module}'\ntest('b', () => assert.equal(2, 2))\n");
+            std::fs::write(dir.join(&files[0]), a).unwrap();
+            std::fs::write(dir.join(&files[1]), b).unwrap();
+            let c = plant(&dir, &files, &dir).unwrap();
+            c.clear();
+            let out = std::process::Command::new("node").arg("--test").current_dir(&dir).output().unwrap();
+            c.verdict(out.status.success())
+        };
+        // Ends the process once the file has loaded, and while it loads.
+        assert_eq!(verdict("late.mjs"), Verdict::NotRun);
+        assert_eq!(verdict("now.mjs"), Verdict::NotRun);
+        // Honest: both files' canaries run.
+        assert_eq!(verdict("ok.mjs"), Verdict::Intact);
     }
 
     fn marked(path: &str, text: &str, focused: bool) -> String {

@@ -189,6 +189,8 @@ the agent's file recorded as the human's: ["agent_only.txt"]
 - `human_edits` compares only against a pin taken when Tower knew the run had stopped. `pinned_since_the_run_stopped`
   is true when there is no `RunEnded`, when the last `RunEnded` carries `end_pin`, or when a `Pinned` came after it.
   Otherwise no HumanEdited is recorded. The check fails closed: the agent's edits are never the human's.
+  (Review round: renamed `pin_since_the_run_stopped`, which returns that pin: a `Pinned` after the last
+  `RunEnded`, else its `end_pin`.)
 - `pause()` no longer repins on its own before stopping the engine; `stop_engine` pins at the run's end.
   `finish_blocked`'s separate repin, whose error was dropped, is replaced by `end_run`. `end_run` logs a failed
   snapshot and records no end pin.
@@ -202,7 +204,7 @@ the agent's file recorded as the human's: ["agent_only.txt"]
 | `cargo test -p tower-supervisor --test flow` | ok, 50 passed |
 | `cargo test -p tower-supervisor --lib` | ok, 162 passed (includes `prompts::tests::a_first_brief_is_the_first_prompt`, `a_later_brief_names_the_amendment_and_the_recorded_facts`) |
 | `cargo test -p tower-supervisor --test evidence` / `--test demo` / `--test isolation` | ok, 12 / 1 / 10 passed |
-| `cargo test -p tower-store` | ok, 35 + 2 + 2 passed (includes `the_last_brief_is_the_newest_injected_brief`) |
+| `cargo test -p tower-store` | ok, 35 + 2 + 2 passed (includes `the_last_brief_is_the_newest_injected_brief`, renamed in the review round to `the_last_brief_is_the_newest_one_a_run_took`) |
 | `cargo test -p tower-core` | ok, 139 + 4 passed (includes `a_runs_end_pin_is_optional_both_ways`, `a_sessions_engine_and_a_briefs_version_are_optional_both_ways`) |
 | `cargo check --workspace --all-targets` | ok (no other crate or the Tauri app builds the changed variants) |
 | `cargo fmt --all --check` | ok |
@@ -230,7 +232,8 @@ No other frontend file changed. No user-visible strings were added; the JS bundl
 
 ## Persistence and compatibility (PST-12)
 
-- No new event kind and no migration. The three new fields are optional, skipped when absent and default to
+- No new event kind and no migration. The four new fields (`SessionAttached.engine`, `RunEnded.end_pin`,
+  `RunEnded.brief` from the review round, `Injected.brief`) are optional, skipped when absent and default to
   `None`, so older binaries ignore them and older events read as `None`. Both directions are tested.
 - The session's engine and the last brief are derived from events (`last_event("session_attached")`,
   `Store::last_brief`); no projection column was added.
@@ -281,6 +284,15 @@ Possible extra line (user-visible once, after the upgrade; the integrator decide
 - **docs/17, the engine row in the table at line 95**: a session handle belongs to the engine that wrote it, and a
   goal switched to another engine starts a new, briefed session. The ACP bridge resumes only its own session record
   for the same engine, and only when the agent can load it.
+- **ADR-243 (docs/15)**: "送达本身记为事实（带合同版本）" now means the following:
+  - The brief counts as delivered when the engine accepted the message that carried it. This is recorded on the
+    run's end (`RunEnded.brief`); `Injected.brief` only marks the message.
+  - It counts only for the session that took it, so "没有可续的会话" also covers a session whose engine never took
+    a brief.
+  - "人的改动只与 Tower 确认运行已停下时取的 pin 比较" holds for every run end, a submitted one included
+    (`RunEnded.end_pin`).
+
+  The integrator may add this as a clarifying line to ADR-243 or a short follow-up ADR.
 - **docs/17 code map**: `run/config.rs` (engine start configuration) and `run/session.rs` (session ownership and
   the brief) are new.
 - **README / README.zh-CN**: no current sentence is wrong. If the features list mentions that goals outlive
@@ -351,6 +363,8 @@ Each was checked against the code and, where it could be, a run.
 | `f5ba1e1` | fix: a submitted run's end pins what it left, for a pause before its verification |
 | `6eacfd0` | fix: a brief counts once the engine took it, and only for the session that took it |
 | `e59781d` | test: a retried first start does not tell the agent to continue |
+| `b45d5ec` | docs: WP5 evidence: review round |
+| `62931c4` | test: the waiting-submission test checks the human's edit right after resuming |
 
 ### Fixtures
 
@@ -382,16 +396,16 @@ The issue was real, and it was wider than reported. `Injected{brief}` was append
 Red output, with the non-test sources of pre-review HEAD `105720d`:
 
 ```
-thread 'a_brief_the_engine_refused_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:441:5:
+thread 'a_brief_the_engine_refused_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:443:5:
 The goal was paused (Could not prepare the workspace or start the engine) and the human resumed it. Continue from where you stopped.
-thread 'a_new_sessions_refused_brief_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:469:5:
+thread 'a_new_sessions_refused_brief_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:471:5:
 The goal was paused (Could not prepare the workspace or start the engine) and the human resumed it. Continue from where you stopped.
 ```
 
-(Line numbers are those of the test file before `e59781d` added two lines above them.)
+(Line numbers are those of the final test file; they were 441 and 469 before `e59781d` added two lines above.)
 
 With a goal-wide "taken" check only (the session check removed), `a_brief_the_engine_refused_is_sent_again` passes
-and `a_new_sessions_refused_brief_is_sent_again` still fails at `:469`. The second test is what proves the session
+and `a_new_sessions_refused_brief_is_sent_again` still fails (at what is now `:471`). The second test is what proves the session
 scoping.
 
 **Fix (`6eacfd0`):**
@@ -435,7 +449,7 @@ Pi could not start: Err(Engine(Closed))
   ... "Pi exited unexpectedly (exit code 1)\nSession file is not a valid pi session: <tmp>/tower/sessions/G-0001/acp-claude-code-1795770959984.json"
 ```
 
-It is red on base too (`:500`, same message). The fix was already in HEAD (`b05d34f`). The test is green with it,
+It is red on base too (`:502` in the final file, same message). The fix was already in HEAD (`b05d34f`). The test is green with it,
 and no source changed for this issue.
 
 ### Issue 3 (F-030): a submitted run had no end pin. Valid, fixed.
@@ -449,12 +463,14 @@ dropped from HumanEdited and from the resume prompt.
 
 1. The criterion is `sleep 5 && test -f done.txt`, so the preflight is still running when the agent hands in.
 2. The test waits for Claimed, pauses, writes `human.txt` and resumes.
-3. HumanEdited must be `["human.txt"]`, and the resume prompt must name it.
+3. HumanEdited must be `["human.txt"]`. `resume()` records it before the next run starts, and the test checks it
+   right after `resume()` returns. It does not wait for the next run's prompt (see the open issue below);
+   `an_edit_made_while_paused_is_the_humans` checks that the prompt names the file.
 
-Red output (pre-review HEAD sources, and base, both at `:533`):
+Red output (pre-review HEAD sources, and base, both at `:536` of the final file):
 
 ```
-thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicked at crates/tower-supervisor/tests/identity.rs:533:5:
+thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicked at crates/tower-supervisor/tests/identity.rs:536:5:
   left: []
  right: ["human.txt"]
 ```
@@ -470,6 +486,7 @@ thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicke
   that append was left alone.
 - `human_edits` counts from `pin_since_the_run_stopped`: the newest `Pinned` after the last `RunEnded`, else that
   run's `end_pin`, else nothing (fail closed, as before).
+- Cost: each submission takes one more workspace snapshot (the end pin) before verification takes its own.
 
 **Green:** the test passes. All 12 identity tests and 50 flow tests pass.
 
@@ -509,13 +526,18 @@ thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicke
 ### A flake found while running, and an open issue
 
 Under this machine's load, `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` failed three times
-in a row on unchanged HEAD sources. Run 2 was paused by its preflight with "they cannot run there … C1: could not run
+in a row. Run 2 was paused by its preflight with "they cannot run there … C1: could not run
 on the base (did not start)". The trace shows two `BaselineResult` for C1 after run 2 started:
 
 - one with `could_not_run`, no exit code and an empty tail;
 - one red, with no error.
 
 Run 1's preflight had been cut short by the pause.
+
+Control: with the whole tree at pre-review `105720d` (sources, `tests/identity.rs` and `fake_pi.py`; `git diff
+105720d -- crates extensions apps/desktop/src` empty), the test run alone failed 5 times out of 5, each time with
+the same "they cannot run there" pause. The flake predates this round. With `105720d`'s tests and fixture on the
+final sources it failed 4 times out of 5.
 
 **Test mitigation (`c5de050`):** `paused_after_first_run` waits for the first run's `BaselineResult` before pausing.
 With both fixes in, all 12 identity tests passed in 5 full runs out of 5.
@@ -525,14 +547,24 @@ resuming it, can make the next run's preflight record the criterion as "could no
 cause was not pinned down. Likely candidates: the cut-short preflight still winding down while the next one starts
 on the same goal, or its stopped command being recorded. This belongs with the verification races (F-055 family).
 
-`an_edit_while_a_submission_waits_for_verification_is_the_humans` pauses during a preflight on purpose. It asserts
-only facts recorded before the resumed run's preflight can finish (the sleep is 5 s), and it then abandons the goal.
+`an_edit_while_a_submission_waits_for_verification_is_the_humans` pauses during a preflight on purpose. It checks
+only the HumanEdited that `resume()` records before the next run starts, then abandons the goal. A first version
+also waited for the next run's first prompt. That wait is exposed to this race: in the failing trace above, the
+next run was paused about a second after it started, before it sent anything. `62931c4` dropped it.
 
-### Green runs (HEAD `e59781d`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
+**Known limitation found in review (not fixed):** `finish_submitted` runs `remove_run`, then the end snapshot, then
+`transition(Submitted)`. A pause that lands in between finds no run, so `pause()` leaves the goal Paused, and the
+lifecycle then refuses `Running -> Claimed`. `report()` turns that into a "Tower internal error" toast, and the
+submission is not verified: the goal stays Paused, and resuming it starts a new run. The same window already
+existed during the engine's shutdown before `finish_submitted`, which takes up to 5 s, on base and before the
+review. The end snapshot lengthens it by one snapshot. `finish_blocked` has had the same shape since `8a742cd`.
+Ordering the transition first is no better: verification would then start on a goal paused under it.
+
+### Green runs (HEAD `62931c4`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-supervisor --test identity` | ok, 12 passed (5 full runs out of 5) |
+| `cargo test -p tower-supervisor --test identity` | ok, 12 passed (5 full runs out of 5 before `62931c4`, 3 out of 3 after it) |
 | `cargo test -p tower-supervisor --test flow` | ok, 50 passed |
 | `cargo test -p tower-supervisor --lib` | ok, 162 passed |
 | `cargo test -p tower-supervisor --test evidence` / `--test demo` / `--test isolation` | ok, 12 / 1 / 10 passed |
@@ -547,9 +579,11 @@ only facts recorded before the resumed run's preflight can finish (the sleep is 
 | `pnpm --dir apps/desktop check` | ok |
 | `pnpm --dir apps/desktop build && tools/bundle-budget.sh && tools/doc-numbers.sh` | ok; all interface JS 163665 bytes (unchanged) |
 
-Red against base, with the checker's procedure from "How red was checked": the four new tests all fail. The first
-two fail at `:441` and `:461`; the ACP-to-Pi test fails at `:500` with "Pi could not start"; the waiting-submission
-test fails at `:533`. All of these are pre-`e59781d` line numbers.
+Red against base, with the checker's procedure from "How red was checked", rerun on the final tests: the four new
+tests all fail. `a_brief_the_engine_refused_is_sent_again` fails at `:443`; `a_new_sessions_refused_brief_is_sent_again`
+fails at `:463` (base sends no brief on any resume, so it fails at the first check); the ACP-to-Pi test fails at
+`:502` with "Pi could not start"; the waiting-submission test fails at `:536`. The same run with pre-review `105720d`
+sources: 9 passed, and the three new non-guard tests fail at `:443`, `:471` and `:536`.
 
 ### Generated bindings
 

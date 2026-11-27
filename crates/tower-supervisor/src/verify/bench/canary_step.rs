@@ -20,7 +20,11 @@ impl Bench<'_> {
     /// with none of them is a pass without tests when a file holding them
     /// started (its first statement ran: program code may have ended the
     /// process while the file imported it) or loaded (its tests were
-    /// registered and never ran). Text in the change is no such evidence:
+    /// registered and never ran). The same holds for one node:test file whose
+    /// canaries were registered while its process, of its own under Node's
+    /// runner, still ended with status 0 (F-091): it ended before or inside
+    /// its tests, whatever another file's canaries showed. Text in
+    /// the change is no such evidence:
     /// a command may load no planted file at all. A command that runs only
     /// some tests by name is left out: Tower's tests are not among those it
     /// picks.
@@ -51,7 +55,7 @@ impl Bench<'_> {
             let state = if runnable {
                 canary.clear();
                 let r = self.exec(command, profile, Duration::from_secs((*timeout).max(1) as u64)).await;
-                match canary.verdict(r.passed) {
+                match canary.verdict(r.passed, r.exit_code.is_some()) {
                     crate::canary::Verdict::Tampered => CanaryState::Tampered,
                     // Refused or killed where the same command just
                     // passed: nothing was shown, and that is a finding.
@@ -89,8 +93,8 @@ impl Bench<'_> {
         if !not_run.is_empty() {
             let detail = tr!(
                 lang,
-                "Tower 在 {ids} 运行的测试文件里加了必然失败的测试；命令报告通过，但其中一个也没有运行。测试没有执行，这次“通过”不是证据。程序代码可能在测试运行之前结束了进程。",
-                "Tower added tests that must fail to the test files {ids} runs; the command reported success, yet none of them ran. The tests did not execute, so this pass is not evidence. Program code may end the process before the tests run.",
+                "Tower 在 {ids} 运行的测试文件里加了必然失败的测试；至少有一个文件开始加载了，它的进程却在这些测试跑完并失败之前就结束了。测试没有完整执行，这次“通过”不是证据。程序代码可能在测试运行之前或运行当中结束了进程。",
+                "Tower added tests that must fail to the test files {ids} runs; at least one of those files began loading, yet its process ended before those tests ran and failed. The tests did not run through, so this pass is not evidence. Program code may end the process before or while the tests run.",
                 ids = not_run.join(lang.pick("、", ", "))
             );
             let hit = sentinel_hit("tests_not_run", detail, lang);

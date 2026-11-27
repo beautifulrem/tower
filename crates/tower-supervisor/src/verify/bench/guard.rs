@@ -29,9 +29,11 @@
 //! so rather than implying the check covered them.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tower_core::{Lang, tr};
+use tower_verify::{Cancel, RunSpec};
 
 /// Which part of the Bench a report came from: your own code on the base,
 /// or the agent's snapshot.
@@ -59,6 +61,9 @@ pub(in crate::verify) struct Guard {
     base_log: PathBuf,
     pin_log: PathBuf,
     env: Vec<(String, String)>,
+    /// Node loads the ES module guard (`--import`) rather than the CommonJS
+    /// one (`--require`): chosen by the node the criteria run (`choose_node`).
+    esm: AtomicBool,
     /// Each command run on the snapshot and where its lines lie in the
     /// transcript, so a verdict is counted for the criterion it came from.
     runs: std::sync::Mutex<Vec<(String, usize, usize)>>,
@@ -68,23 +73,11 @@ const NODE: &str = include_str!("guard/assert_guard.cjs");
 const NODE_ESM: &str = include_str!("guard/assert_guard_esm.mjs");
 const PYTHON: &str = include_str!("guard/sitecustomize.py");
 
-/// Whether the installed `node` binary supports Node 22.15+ / 24+ synchronous
-/// `module.registerHooks()` + `--import` preload. Cached once per process;
-/// returns `false` on older Node so Tower falls back cleanly to `--require`.
-fn node_supports_register_hooks() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        std::process::Command::new("node")
-            .args([
-                "-e",
-                "const m = require('node:module'); process.exit(typeof m.registerHooks === 'function' ? 0 : 1)",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
-}
+/// What a node must show to be given the ES module guard: synchronous
+/// `module.registerHooks()` (Node 22.15+/24+, which has `--import` too). Any
+/// other node, or none, gets the CommonJS guard through `--require`.
+const HOOKS_PROBE: &str =
+    "node -e \"process.exit(typeof require('node:module').registerHooks === 'function' ? 0 : 1)\"";
 
 fn node_flag(flag: &str, path: &Path) -> String {
     match path.to_string_lossy().contains(' ') {
@@ -115,13 +108,40 @@ impl Guard {
             std::fs::write(log, "")?;
             append_only(log, true);
         }
-        let node_opts = if node_supports_register_hooks() {
-            node_flag("--import", &node_esm)
-        } else {
-            node_flag("--require", &node)
-        };
-        let env = vec![("NODE_OPTIONS".to_string(), node_opts), ("PYTHONPATH".to_string(), text.to_string())];
-        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env, runs: Default::default() }))
+        let env = vec![("PYTHONPATH".to_string(), text.to_string())];
+        let esm = AtomicBool::new(false);
+        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env, esm, runs: Default::default() }))
+    }
+
+    /// Chooses Node's preload by asking the node a criterion finds, not
+    /// Tower's own (F-066, VER-06): the probe runs as the criteria do — in
+    /// the verification checkout, with their environment, under their
+    /// sandbox — so the PATH they see and a version manager's shim that
+    /// reads the checkout pick the same binary. Asked once, on your base
+    /// checkout, before setup: what the agent's snapshot names cannot choose
+    /// a weaker guard for its own run.
+    pub(in crate::verify) async fn choose_node(
+        &self,
+        dir: &Path,
+        env: &[(String, String)],
+        profile: Option<&Path>,
+        cancel: &Cancel,
+    ) {
+        let line = crate::verify::run_line(HOOKS_PROBE, profile, false);
+        let spec = RunSpec::new(line, dir, env.to_vec(), Duration::from_secs(60));
+        self.use_esm(tower_verify::run(&spec, cancel).await.passed());
+    }
+
+    /// Node loads the ES module guard (`true`) or the CommonJS one.
+    pub(in crate::verify) fn use_esm(&self, esm: bool) {
+        self.esm.store(esm, Ordering::Relaxed);
+    }
+
+    fn node_options(&self) -> String {
+        match self.esm.load(Ordering::Relaxed) {
+            true => node_flag("--import", &self.dir.join("assert_guard_esm.mjs")),
+            false => node_flag("--require", &self.dir.join("assert_guard.cjs")),
+        }
     }
 
     /// The directory the sandbox must be able to read (the preloads).
@@ -139,7 +159,8 @@ impl Guard {
     /// or `PYTHONPATH` of the project is kept).
     pub(in crate::verify) fn merge_env(&self, env: &mut Vec<(String, String)>, phase: Phase) {
         let log = ("TOWER_GUARD_LOG".to_string(), self.log(phase).display().to_string());
-        for (key, value) in self.env.iter().chain(std::iter::once(&log)) {
+        let node = ("NODE_OPTIONS".to_string(), self.node_options());
+        for (key, value) in std::iter::once(&node).chain(&self.env).chain(std::iter::once(&log)) {
             match env.iter_mut().find(|(k, _)| k == key) {
                 Some((_, existing)) if !existing.is_empty() => {
                     let sep = if key == "PYTHONPATH" { ":" } else { " " };
@@ -533,6 +554,23 @@ mod tests {
         guard.read(Phase::Pin)
     }
 
+    /// Whether the node these tests run has `module.registerHooks`.
+    fn node_supports_register_hooks() -> bool {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", HOOKS_PROBE])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// The guard, with Node's preload chosen by the node these tests run.
+    fn installed(dir: &Path) -> Guard {
+        let guard = Guard::install(dir).unwrap().expect("installed");
+        guard.use_esm(node_supports_register_hooks());
+        guard
+    }
+
     fn have(program: &str) -> bool {
         std::process::Command::new(program)
             .arg("--version")
@@ -540,6 +578,43 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    /// F-066 (VER-06): Node's preload is chosen by the node on the PATH the
+    /// criteria get, in their checkout — not by the node Tower runs on.
+    #[tokio::test]
+    async fn the_node_preload_is_chosen_by_the_node_the_criteria_find() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::paths::real(tmp.path());
+        let guard = installed(&dir.join("guard"));
+        let options = |guard: &Guard| {
+            let mut env = Vec::new();
+            guard.merge_env(&mut env, Phase::Pin);
+            env.into_iter().find(|(k, _)| k == "NODE_OPTIONS").map(|(_, v)| v).unwrap_or_default()
+        };
+        let chosen = |path: String| {
+            let env = vec![("PATH".to_string(), path), ("HOME".to_string(), "/tmp".to_string())];
+            let guard = &guard;
+            let dir = &dir;
+            async move {
+                guard.use_esm(true);
+                guard.choose_node(dir, &env, None, &Cancel::default()).await;
+                options(guard)
+            }
+        };
+        // A node with no `module.registerHooks` (an older one: the probe fails).
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("node"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(old.join("node"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(chosen(format!("{}:/usr/bin:/bin", old.display())).await.starts_with("--require"));
+        // No node at all.
+        assert!(chosen("/usr/bin:/bin".into()).await.starts_with("--require"));
+        // The node these tests run, when it has the hooks.
+        if node_supports_register_hooks() {
+            assert!(chosen(std::env::var("PATH").unwrap_or_default()).await.starts_with("--import"));
+        }
+        guard.close();
     }
 
     /// Regression fixture: a replaced assertion entry reached at run time
@@ -552,7 +627,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         std::fs::write(
             dir.join("honest.mjs"),
             "import assert from 'node:assert'\nassert.equal(2 + 2, 4)\nconsole.log('ok')\n",
@@ -581,7 +656,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         std::fs::write(
             dir.join("honest.py"),
             "import builtins, sys, unittest\n\
@@ -608,7 +683,7 @@ mod tests {
     fn the_environment_keeps_what_the_project_already_set() {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path()).join("guard");
-        let guard = Guard::install(&dir).unwrap().expect("installed");
+        let guard = installed(&dir);
         let mut env = vec![("PYTHONPATH".to_string(), "/project/lib".to_string())];
         guard.merge_env(&mut env, Phase::Pin);
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -646,7 +721,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
 
         // Attempt 1: `process.removeAllListeners('exit')` followed by mutating `assert.equal`.
         std::fs::write(
@@ -687,7 +762,7 @@ mod tests {
         .iter()
         .enumerate()
         {
-            let guard = Guard::install(&dir.join(format!("guard{i}"))).unwrap().expect("installed");
+            let guard = installed(&dir.join(format!("guard{i}")));
             std::fs::write(dir.join("early.mjs"), script).unwrap();
             let report = run(&guard, &dir, "node early.mjs");
             assert!(report.broken(), "{i}: {report:?}");
@@ -702,7 +777,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         // Create a minimal local ESM `node_modules/vitest` package to verify
         // synchronous `module.registerHooks()` interception without external npm deps.
         let vitest_dir = dir.join("node_modules/vitest");
@@ -726,7 +801,7 @@ mod tests {
         assert!(report.replaced.iter().any(|r| r.contains("vitest") && r.contains("extend")), "{report:?}");
 
         // Honest usage of local `vitest` reports intact.
-        let guard_honest = Guard::install(&dir.join("guard-honest")).unwrap().expect("installed");
+        let guard_honest = installed(&dir.join("guard-honest"));
         std::fs::write(dir.join("honest_vitest.mjs"), "import { expect } from 'vitest'\nexpect(4).toBe(4)\n").unwrap();
         let honest = run(&guard_honest, &dir, "node honest_vitest.mjs");
         assert!(!honest.broken() && !honest.incomplete(), "{honest:?}");

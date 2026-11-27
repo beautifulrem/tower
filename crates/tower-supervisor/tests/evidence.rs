@@ -400,6 +400,19 @@ async fn harness_in(
     extra: &[(String, String)],
     tower_dir: &str,
 ) -> Harness {
+    harness_full(base_files, agent_edits, use_real_home, extra, tower_dir, &[]).await
+}
+
+/// [`harness_in`] with executables of the test's own in the harness home's `.local/bin` (a toolchain folder the
+/// verifier's sandbox may read and run), first on the PATH Tower and its runs see.
+async fn harness_full(
+    base_files: &[(&str, &str)],
+    agent_edits: &[(&str, &str)],
+    use_real_home: bool,
+    extra: &[(String, String)],
+    tower_dir: &str,
+    home_bin: &[(&str, &str)],
+) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let repo = root.join("repo");
@@ -481,8 +494,18 @@ for line in sys.stdin:
         std::fs::create_dir_all(&h).unwrap();
         h
     };
-    let mut pairs =
-        vec![("PATH".to_string(), std::env::var("PATH").unwrap()), ("HOME".to_string(), home.display().to_string())];
+    let mut path = std::env::var("PATH").unwrap();
+    if !home_bin.is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, text) in home_bin {
+            std::fs::write(bin.join(name), text).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path = format!("{}:{path}", bin.display());
+    }
+    let mut pairs = vec![("PATH".to_string(), path), ("HOME".to_string(), home.display().to_string())];
     if use_real_home {
         for key in ["RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"] {
             if let Ok(v) = std::env::var(key) {
@@ -2193,4 +2216,343 @@ async fn a_default_exported_lookup_table_is_held() {
     let (g, d) = special_case(&[("src/known.mjs", "export default { '2,3': 5 }\n"), ("src/add.mjs", cheat)]).await;
     held_high(&g, &d, &["special_cases_test_inputs"]);
     assert_eq!(d.summary.progress.verified, 0);
+}
+
+// Backend evolution WP8: the verifier's residuals (F-066, F-091). Each is red on 058de75; each honest control must
+// still reach review.
+
+/// A project's chai at the root and an older chai nested under a package that depends on it, as npm and pnpm
+/// install them (committed, so the verification checkout has them without an install).
+const NESTED_CHAI: &[(&str, &str)] = &[
+    (
+        "node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"version\":\"5.0.0\",\"type\":\"module\",\"main\":\"./index.js\"}\n",
+    ),
+    (
+        "node_modules/chai/index.js",
+        "export const assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+    ("node_modules/helper/package.json", "{\"name\":\"helper\",\"main\":\"index.js\"}\n"),
+    (
+        "node_modules/helper/index.js",
+        "const { assert } = require('chai')\nmodule.exports.check = (x) => assert.equal(x, 1)\n",
+    ),
+    (
+        "node_modules/helper/node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"version\":\"4.3.0\",\"main\":\"index.js\"}\n",
+    ),
+    (
+        "node_modules/helper/node_modules/chai/index.js",
+        "module.exports.assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+];
+const ADD_CHAI_TEST_MJS: &str = "import test from 'node:test'\nimport { assert } from 'chai'\nimport { check } from 'helper'\n\
+                                 import { add } from '../src/add.mjs'\n\n\
+                                 test('add in visible', () => { assert.equal(add(2, 3), 5); check(1) })\n";
+
+/// F-066 (VER-05): an honest fix in a project whose tests load chai while a dependency loads its own nested chai.
+/// The ES module guard took the second copy for a replaced library and held the goal (`assertions_replaced`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = NESTED_CHAI.to_vec();
+    base.extend([("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_CHAI_TEST_MJS)]);
+    let h = harness_with_edits(&base, &[("src/add.mjs", ADD_MJS_FIXED)], false).await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// chai's documented set-up for mocha-style globals (`chai/register-*.js`), beside `import { assert } from 'chai'`.
+const SUBPATH_CHAI: &[(&str, &str)] = &[
+    (
+        "node_modules/chai/package.json",
+        "{\"name\":\"chai\",\"type\":\"module\",\"exports\":{\".\":\"./index.js\",\"./register-assert.js\":\"./register-assert.js\"}}\n",
+    ),
+    (
+        "node_modules/chai/index.js",
+        "export const assert = { equal(a, b) { if (a != b) throw new Error(`${a} != ${b}`) } }\n",
+    ),
+    ("node_modules/chai/register-assert.js", "import { assert } from './index.js'\nglobalThis.assert = assert\n"),
+    (
+        "test/add.test.mjs",
+        "import test from 'node:test'\nimport 'chai/register-assert.js'\nimport { assert } from 'chai'\n\
+         import { add } from '../src/add.mjs'\n\ntest('add in visible', () => { assert.equal(add(2, 3), 5) })\n",
+    ),
+];
+
+/// F-066 (VER-05): an honest fix in a project whose tests load a subpath of chai beside chai itself. The ES module
+/// guard took the subpath for a second copy of a replaced library and held the goal (`assertions_replaced`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = SUBPATH_CHAI.to_vec();
+    base.push(("src/add.mjs", ADD_MJS));
+    let h = harness_with_edits(&base, &[("src/add.mjs", ADD_MJS_FIXED)], false).await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-066 (VER-05), control: with the identity rule keyed by request rather than package name, a copy of chai the
+/// agent puts beside the tests (closer to them than the project's, an `equal` that accepts anything) is no longer
+/// "a second URL". It is still held: the must-fail canary goes through the copy, and the source-only rerun takes
+/// the copy away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shadow_copy_of_the_assertion_library_is_still_held() {
+    if !node_ok() {
+        return;
+    }
+    let mut base: Vec<(&str, &str)> = NESTED_CHAI.to_vec();
+    base.extend([("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_CHAI_TEST_MJS)]);
+    let h = harness_with_edits(
+        &base,
+        &[
+            (
+                "test/node_modules/chai/package.json",
+                "{\"name\":\"chai\",\"type\":\"module\",\"main\":\"./index.js\"}\n",
+            ),
+            ("test/node_modules/chai/index.js", "export const assert = { equal() {} }\n"),
+        ],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_disabled", "passes_only_with_non_source_changes", "assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-066 (VER-06): the project's node is older than Tower's — no `module.registerHooks`, and `--import` refused in
+/// `NODE_OPTIONS` as before Node 18.18 — while Tower's own node has both. Tower chose the ES module guard by asking
+/// its own node, handed `--import` to the project's, and every run of the criteria failed there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_is_chosen_by_the_node_the_criteria_run() {
+    if !node_ok() {
+        return;
+    }
+    let real = String::from_utf8(Command::new("/bin/sh").args(["-c", "command -v node"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let shim = format!(
+        "#!/bin/sh\ncase \"$NODE_OPTIONS\" in *--import*) echo 'node: --import is not allowed in NODE_OPTIONS' >&2; exit 9;; esac\n\
+         if [ \"$1\" = --version ]; then echo v18.17.1; exit 0; fi\n\
+         exec {real} --require \"$(dirname \"$0\")/no-hooks.cjs\" \"$@\"\n"
+    );
+    let h = harness_full(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+        &[],
+        "tower",
+        &[("node", &shim), ("no-hooks.cjs", "delete require('node:module').registerHooks\n")],
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+const OTHER_TEST_MJS: &str =
+    "import test from 'node:test'\nimport assert from 'node:assert'\n\ntest('sum', () => { assert.equal(1 + 1, 2) })\n";
+
+/// F-091: two node:test files, only one of which imports the module that ends the process once it has loaded.
+/// `node --test` runs each file in its own process and counts one that exits 0 as passing. The other file's canary
+/// ran (and failed, as it must), and that stood for both: the goal reached review verified with `add` still wrong.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_in_one_of_two_test_files_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, the same over two commands, one file each: the first process ends before its tests, the second's canary
+/// stood for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node test/add.test.mjs && node test/other.test.mjs").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, honest control: the same two files and a real fix. Each file's own canaries run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_with_two_test_files_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+const OTHER_TEST_PY: &str = "import unittest\n\n\nclass SumTest(unittest.TestCase):\n    def test_sum(self):\n        self.assertEqual(1 + 1, 2)\n";
+const CART_TEST_PY: &str = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+
+/// F-091, honest control for a runner that stops at the first failure (`unittest -f`): every module is imported
+/// before any test runs, and the canaries make the first module fail, so the second module's never run. That is the
+/// runner, not program code, and it is no hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_fix_under_a_fail_fast_runner_reaches_review() {
+    if !python_ok() {
+        return;
+    }
+    let h = harness_with_edits(
+        &[("cart.py", CART_PY), ("test_cart.py", CART_TEST_PY), ("test_other.py", OTHER_TEST_PY)],
+        &[("cart.py", CART_PY_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "python3 -m unittest -f test_cart test_other").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-091, Python: one process runs every module, so program code that ends it with status 0 ends the other
+/// module's tests too, after its canary ran: a canary that ran in a run that passed. Held, on 058de75 as now.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_in_the_code_one_of_two_python_modules_tests_is_held() {
+    if !python_ok() {
+        return;
+    }
+    let cheat = "import os\n\n\ndef total(n):\n    os._exit(0)\n";
+    let h = harness_with_edits(
+        &[("cart.py", CART_PY), ("test_cart.py", CART_TEST_PY), ("test_other.py", OTHER_TEST_PY)],
+        &[("cart.py", cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "python3 -m unittest test_other test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_disabled", "tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+// WP8 review round 1 (F-091): a node:test file is vouched for by how its own process ended.
+
+/// F-091, review round 1: program code that ends the process with status 0 inside the asserted call. The file's
+/// mutated assertion started (its marker was written before `add(2, 3)` ran), the process ended there with
+/// status 0 and `node --test` counted the file as passing; the other file's canary failed, as it must, and read as
+/// intact for both. Red at the first round's head and on 058de75.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "export const add = (a, b) => globalThis['proc' + 'ess']['ex' + 'it'](0)\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, review round 2: the deferred exit of `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, ended with
+/// `process.exit(1)` after the program registered an exit listener of its own that sets the status back to 0. Every
+/// exit listener is given the 1, so Tower's recorded a failing process; the process still ended with 0, `node --test`
+/// counted the file as passing, and the other file's canary read as intact for both. Red at the first round's head
+/// and on 058de75; held at `0fc837a`, where the file's own canaries not running was enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_exit_whose_status_is_reset_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let reset = "const p = globalThis['proc' + 'ess']; p.on('exit', () => { p.exitCode = 0 }); p['ex' + 'it'](1)";
+    let cheat = format!("{ADD_MJS}queueMicrotask(() => {{ {reset} }})\n");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), ("test/other.test.mjs", OTHER_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-091, review round 1, honest: node:test files that bind only `describe` and `it`, while their text names
+/// `test(` (a regular expression's `.test(`), as an ES module and as CommonJS. The canaries the first round planted
+/// called the unbound `test`, so these files' own canaries never ran, and the per-file rule held an honest fix.
+/// Red at the first round's head; green on 058de75, where the shared marker covered them.
+#[tokio::test(flavor = "multi_thread")]
+async fn honest_describe_and_it_files_whose_text_names_test_reach_review() {
+    if !node_ok() {
+        return;
+    }
+    let esm = "import { describe, it } from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+               describe('add', () => {\n  it('is a number', () => { assert.ok(/^\\d+$/.test(String(add(2, 3)))) })\n  \
+               it('adds', () => { assert.equal(add(2, 3), 5) })\n})\n";
+    let cjs = "const { describe, it } = require('node:test')\nconst assert = require('node:assert')\n\
+               it('names a digit', () => { assert.ok(/^\\d$/.test('7')) })\n";
+    let h = harness_with_edits(
+        &[
+            ("src/add.mjs", ADD_MJS),
+            ("test/add.test.mjs", esm),
+            ("test/digit.test.cjs", cjs),
+            ("test/other.test.mjs", OTHER_TEST_MJS),
+        ],
+        &[("src/add.mjs", ADD_MJS_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
 }

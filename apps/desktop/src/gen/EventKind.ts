@@ -89,7 +89,13 @@ command?: string,
  * It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
  * a pass on a rerun counts only for a criterion that passed on the base (F-013).
  */
-flaky?: boolean, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
+flaky?: boolean, 
+/**
+ * The key of what the verification ran with besides the snapshot and the contract: the setup command in
+ * effect, the project's held-out patterns and the held-out tests' content (F-092, ADR-242). The result
+ * counts only while the project's are the same. An older event has none.
+ */
+inputs?: string, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
 /**
  * The contract version it verified. The snapshot is verified only if that is still the goal's version
  * when it finishes (an amendment while it ran is not verified).
@@ -100,7 +106,12 @@ contract_version?: number,
  * as it arrived). Acceptance seals exactly this tree (F-088). None when no checkout ran (no machine criteria,
  * or it stopped before the snapshot) and in events an older Tower wrote.
  */
-tree?: string, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
+tree?: string, 
+/**
+ * The key of its verification inputs, as on `CriterionResult`: the snapshot stays verified only while the
+ * project's are the same.
+ */
+inputs?: string, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
 /**
  * Why the criterion could not run on the base at all (then `passed`
  * means nothing).

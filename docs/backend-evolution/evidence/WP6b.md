@@ -1,0 +1,477 @@
+# WP6b — Merge-queue re-verify, one Tower per data folder, a copy before migrating, phone actions that finish
+
+Branch `wp/6b-store-infra`, base `058de75`. Findings F-031 (DOM-07, RT-12, PST-04, DOC-04, RT-13), F-036 (PST-08),
+F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text below; the integrator assigns the
+final number).
+
+## Commits
+
+| Commit | Subject |
+|---|---|
+| `fd3e648` | fix: copy the database before migrating it and refuse a damaged one (F-037, with its red tests) |
+| `88d8d5b` | test: red tests for the data-folder lock, phone actions and merge-queue re-verify |
+| `807985d` | fix: one Tower per data folder, held by an OS lock for the life of the process (F-036) |
+| `7bc213a` | test: expect_err in the data-folder test, as clippy asks |
+| `5c6ee6e` | fix: a phone action runs to its end; the 15 s limit only bounds the reply (F-038) |
+| `44b4dc1` | fix: a pause or an abandon drops the verification queued behind the one it cancels (RT-13) |
+| `beac5ae` | fix: the merge queue verifies accepted work again and settles every entry it retests (F-031) |
+
+The evidence file itself is committed last (`docs:`). No migration was added. No ts-exported event or view type
+changed (`apps/desktop/src/gen` is unchanged). No frontend file changed. `Transition` (not ts-exported) gains
+`AcceptanceCarried`. The phone endpoints `/api/answer` and `/api/pause` can now answer 202 (see F-038).
+
+## How red was checked
+
+All new tests use public APIs only (`Store::open`, `Supervisor::start`, `Paths`, the remote server over HTTP, the
+merge-queue and lifecycle methods) and the existing fake engine scenarios (`hold`, `pass`). They compile against the
+base sources. Checker procedure (run at the end, with the final tests; results below):
+
+```sh
+cd /Volumes/Remi/Tower/tower-wp6b
+git checkout 058de75 -- crates/tower-core/src/lifecycle.rs crates/tower-store/src/lib.rs \
+  crates/tower-store/src/schema.rs crates/tower-supervisor/src/control.rs crates/tower-supervisor/src/inner.rs \
+  crates/tower-supervisor/src/lib.rs crates/tower-supervisor/src/merge_queue.rs crates/tower-supervisor/src/paths.rs \
+  crates/tower-supervisor/src/recovery.rs crates/tower-supervisor/src/remote.rs crates/tower-supervisor/src/verify/mod.rs
+# crates/tower-store/src/backup.rs is new; with the base lib.rs it is not declared, so it is not compiled.
+export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
+cargo test -p tower-store --test backup
+cargo test -p tower-supervisor --test infra
+git checkout HEAD -- <same files>
+```
+
+Result with base sources (run at the end, after all commits):
+
+```
+cargo test -p tower-store --test backup
+test a_migration_without_a_backup_does_not_run ... FAILED
+test a_backup_is_taken_before_migrating ... FAILED
+test an_up_to_date_database_opens_without_a_copy ... ok          (control)
+test a_damaged_database_is_refused_and_left_unwritten ... FAILED
+test only_the_newest_copies_are_kept ... FAILED
+test result: FAILED. 1 passed; 4 failed
+
+cargo test -p tower-supervisor --test infra
+test a_goal_sent_back_leaves_the_queue_at_the_next_check ... FAILED
+test a_queue_entry_a_quit_left_retesting_is_checked_again_at_start ... FAILED
+    left: Some(Retesting)  right: Some(Ready)
+test a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... FAILED
+    left: (Verifying, None)  right: (Paused, Some(Human))
+test a_queued_goal_that_fails_again_is_paused_with_the_reason ... FAILED
+test a_phone_answer_that_outlasts_its_reply_is_carried_out ... FAILED
+test a_queued_goal_verified_again_is_ready_to_merge ... FAILED
+test a_tower_that_died_leaves_the_data_folder_free ... FAILED
+test a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing ... FAILED
+test the_data_folder_is_free_again_once_tower_has_quit ... ok     (control)
+test a_verification_asked_for_while_another_runs_runs_after_it ... ok   (control)
+test a_queued_goal_whose_work_changed_goes_back_to_review ... FAILED
+test result: FAILED. 2 passed; 9 failed; finished in 141.82s
+```
+
+The unit tests added inside non-test source files (`lifecycle::tests::accepted_work_verified_again_comes_back_accepted_or_goes_to_review`,
+`schema::tests::every_older_schema_opens_after_a_copy_is_taken`, `backup::tests::only_towers_own_copies_are_pruned`) are
+reverted with their files, so they are not part of the red check; they guard the new code.
+
+## F-037 — no copy before migrating, no integrity check (PST-09, CRIT-db-corruption)
+
+**Red tests** (`crates/tower-store/tests/backup.rs`, fixture `tests/fixtures/schema_v1.sql` = `MIGRATIONS[0]`
+frozen, so the test keeps describing a schema-1 database after later migrations change):
+
+- `a_backup_is_taken_before_migrating`: a schema-1 database with one goal and three events; after `Store::open`,
+  `db-backups/pre-migrate-v1.db` exists, is schema 1, has all 3 events, mode `0600` in a `0700` folder.
+- `a_migration_without_a_backup_does_not_run`: `db-backups` is a file, so no copy can be made; `Store::open` must fail
+  with a "backup" error and the database must stay at schema 1 with its 3 events.
+- `only_the_newest_copies_are_kept`: four older copies (v20..v23) plus `notes.txt`; after the migration exactly the new
+  copy and the two newest older ones remain, and `notes.txt` is untouched.
+- `a_damaged_database_is_refused_and_left_unwritten`: 400 events of ~900 bytes, closed (WAL folded in); 64 bytes at the
+  start of three late pages are overwritten with `0x55`; `Store::open` must fail with "damaged", the file bytes must be
+  unchanged and no copy is made.
+- Control: `an_up_to_date_database_opens_without_a_copy` (passes on base and after).
+- Unit tests in `schema.rs`: the existing newer-database test now also asserts that no `db-backups` folder is made;
+  new `every_older_schema_opens_after_a_copy_is_taken` opens a database at every schema 1..N-1 and checks the copy's
+  `user_version`. `backup::tests::only_towers_own_copies_are_pruned` checks the name filter.
+
+**Red output on base** (`cargo test -p tower-store --test backup`):
+
+```
+test a_migration_without_a_backup_does_not_run ... FAILED
+test a_backup_is_taken_before_migrating ... FAILED
+test an_up_to_date_database_opens_without_a_copy ... ok
+test a_damaged_database_is_refused_and_left_unwritten ... FAILED
+test only_the_newest_copies_are_kept ... FAILED
+---- a_migration_without_a_backup_does_not_run ----
+panicked at crates/tower-store/tests/backup.rs:107:32: no copy, no migration: Store { .. }
+---- a_backup_is_taken_before_migrating ----
+panicked at crates/tower-store/tests/backup.rs:88:5: a copy of the database as it was: []
+---- a_damaged_database_is_refused_and_left_unwritten ----
+panicked at crates/tower-store/tests/backup.rs:212:32: a damaged database is refused: Store { .. }
+---- only_the_newest_copies_are_kept ----
+  left: ["notes.txt", "pre-migrate-v20.db", "pre-migrate-v21.db", "pre-migrate-v22.db", "pre-migrate-v23.db"]
+ right: ["notes.txt", "pre-migrate-v1.db", "pre-migrate-v22.db", "pre-migrate-v23.db"]
+test result: FAILED. 1 passed; 4 failed
+```
+
+On base the damaged database opened and was written to (the next append goes into a log SQLite cannot read whole).
+
+**Fix** (`crates/tower-store/src/backup.rs`, new; `lib.rs` `Store::open`; `schema.rs` `pending`):
+
+- `Store::open` sets a 5 s busy timeout, then runs `PRAGMA quick_check(5)` before anything is written. Any result other
+  than a single `ok`, or a `SQLITE_CORRUPT`/`SQLITE_NOTADB` failure while checking, is `StoreError::Damaged { path,
+  detail }`: "the database … is damaged (…): Tower does not write to it. Quit Tower and restore a copy (db-backups next
+  to it holds the copies taken before updates)". Nothing is written, no copy is taken.
+- `schema::pending` says whether a migration will run (0 < `user_version` < number of migrations; a new database and
+  one from a newer Tower are excluded). Only then `backup::before_migrating` runs: `db-backups/` (mode 0700) next to
+  the database, `VACUUM INTO 'pre-migrate-v<N>.db.partial'`, chmod 0600, fsync, rename to `pre-migrate-v<N>.db`, fsync
+  the folder. A leftover `.partial` from a crash is removed first. Any failure is `StoreError::Backup { dir, detail }`
+  and the migration does not run (fail closed).
+- Bounded: the newest 3 copies by modification time are kept (the one just written always among them); only files
+  named `pre-migrate-v<digits>.db` are ever removed.
+- `quick_check` rather than `integrity_check`: it reads every page of every table and index and checks the b-tree
+  structure, without the index-to-table cross-check that makes `integrity_check` several times slower. It does not
+  check `UNIQUE` constraints or that index entries match their rows.
+
+**Green**: `cargo test -p tower-store --test backup` 5 passed; `cargo test -p tower-store` (whole crate, including
+`schema::tests` and `backup::tests`) passed; see "Green runs".
+
+**Measurement** (synthetic, 200 000 events of ~1 KB, 210 MB file, SQLite 3.51.2 via Python on this machine under the
+load of six other compiling agents): `PRAGMA quick_check(5)` 0.61 s; `VACUUM INTO` 3.98 s. The check runs at every
+start; the copy only when a migration is pending (once per schema upgrade).
+
+## F-036 — no data-folder lock (PST-08)
+
+**Red tests** (`crates/tower-supervisor/tests/infra.rs`):
+
+- `a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing`: the first supervisor runs a goal (fake
+  engine `hold`) and has a directory under `verify/<id>/` that a verification would be using; a second
+  `Supervisor::start` on the same data folder must fail with "Another Tower", and afterwards the first goal is still
+  Running with the same `run_no`, no "interrupted" note was recorded, and the checkout directory still exists.
+- `a_tower_that_died_leaves_the_data_folder_free`: a child process (python3) takes `flock` on `tower.lock` and
+  prints `locked`; `Supervisor::start` must be refused while it lives, and succeed once it was killed (OS releases the
+  lock on death). The child is killed by a drop guard however the test ends.
+- Control: `the_data_folder_is_free_again_once_tower_has_quit` (start, run, shutdown, start again, run again).
+
+**Red output on base**:
+
+```
+---- a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing ----
+panicked at crates/tower-supervisor/tests/infra.rs:160:28:
+the second Tower must not start on a data folder in use
+---- a_tower_that_died_leaves_the_data_folder_free ----
+panicked at crates/tower-supervisor/tests/infra.rs:226:5:
+refused while another process holds the folder
+test the_data_folder_is_free_again_once_tower_has_quit ... ok
+```
+
+**Fix** (`paths.rs` `Paths::lock_file`/`Paths::lock`; `lib.rs` `Supervisor::start`/`shutdown`, `Error::InUse`;
+`inner.rs` `data_lock`):
+
+- `Supervisor::start` takes an exclusive `flock` (Rust std `File::try_lock`) on `<data folder>/tower.lock` (created
+  0600) right after `paths.ensure()`, before the extension install, the leftover-process sweep, recovery or anything
+  else that touches the folder. If another process holds it: `Error::InUse(root)`, "Another Tower is already using the
+  data folder …: quit it first, or start this one with TOWER_HOME set to another folder".
+- The lock file handle lives in `Inner` for the life of the supervisor; `shutdown` drops it last (after the sweep), so
+  a Tower that quit cleanly frees the folder at once. A crash or a forced quit frees it because the kernel releases
+  `flock` when the process ends. The descriptor is close-on-exec (std default), so agents, verifications and helpers
+  Tower starts do not inherit it and cannot keep the folder locked after Tower dies.
+- What the second process shows: the desktop app calls `Supervisor::start` inside Tauri's `setup`, whose error ends
+  the existing start-up failure path (`.expect("failed to build Tower")`, the process exits with the message on
+  stderr). No new UI string and no dialog were added.
+
+**Green**: the three tests above pass (see "Green runs").
+
+## F-038 — phone actions dropped by the 15 s timeout (RT-01, DOC-03)
+
+**Red test** (`crates/tower-supervisor/tests/infra.rs`): `a_phone_answer_that_outlasts_its_reply_is_carried_out`.
+The project's base branch is first set to a branch that does not exist, so the goal's start pauses with a
+`PrepareFailed` card. Then the base branch is fixed and the setup command set to `sleep 20`; the card is answered
+"retry" through the phone server (`POST /api/answer` on 127.0.0.1 with the token, `remote_local_network` on). The
+reply must be 2xx and the retried start must reach a run (`run_no >= 1`).
+
+**Red output on base** (the goal stays paused with its card closed, mode `Starting`, nothing under way):
+
+```
+---- a_phone_answer_that_outlasts_its_reply_is_carried_out ----
+panicked at crates/tower-supervisor/tests/infra.rs:112:5:
+goal never reached the expected state: GoalSummary {
+    id: "G-0001", state: Paused, pause_reason: Some(PrepareFailed), mode: Starting, ..., run_no: 0, ...
+```
+
+**Fix** (`remote.rs` `carry_out`, `acted`): `/api/answer` and `/api/pause` spawn the action as its own task and wait
+up to 15 s on the `JoinHandle` (a timeout on `&mut task` does not cancel it). Done in time: 200 `{"ok":true}` or the
+action's error as before. Still running: 202 `{"ok":true,"pending":true}`; the page's `api()` treats any 2xx as
+accepted, so the page is unchanged. When the late action ends, the phone pages are told again (SSE), and an error it
+ends with is logged and reaches the desk as an error toast on the goal (the message is the action's own error text).
+The two old 504 strings ("处理请求超时", "暂停请求超时") are no longer used and were removed.
+
+**Green**: the test passes; the existing remote tests (`cargo test -p tower-supervisor --lib remote::`, 4) and the
+flow phone tests pass (see "Green runs").
+
+## F-031 — the merge queue's "verify again" never runs (DOM-07, RT-12, PST-04, DOC-04, RT-13)
+
+**Red tests** (`crates/tower-supervisor/tests/infra.rs`; helper `accepted_and_queued` runs a goal to review with the
+fake engine, accepts it and enqueues it, then `reverify_merge_queue_entry`):
+
+- `a_queued_goal_verified_again_is_ready_to_merge`: the goal comes back Accepted, the entry is `ready`, the criteria
+  ran again (one more `verify_started`, last `VerifyFinished { passed: true }`), no `engine_error`, the verified count
+  is unchanged and nothing is in the inbox.
+- `a_queued_goal_whose_work_changed_goes_back_to_review`: a file is added to the workspace before "verify again"; the
+  goal must go to InReview (for a human to look at the change) and leave the queue, without an `engine_error`.
+- `a_queued_goal_that_fails_again_is_paused_with_the_reason`: the file the criterion tests is removed; the goal must
+  pause (`VerifyFailedLimit`), not be reworked by the agent (`run_no` unchanged), leave the queue, and its card must
+  name the failing criterion (`C1`); no `engine_error`.
+- `a_queue_entry_a_quit_left_retesting_is_checked_again_at_start`: an entry left `retesting` in the database by a quit
+  is settled at the next start (`ready`, goal still Accepted). Added with the fix; shown red by putting the base
+  `recovery.rs` back alone: `left: Some(Retesting)`, `right: Some(Ready)`.
+- `a_goal_sent_back_leaves_the_queue_at_the_next_check`: a queued goal sent back (`request_changes`) that reaches
+  review again is dropped from the queue by the next `check_merge_queue`.
+- RT-13: `a_pause_drops_the_verification_queued_behind_the_one_it_cancels`: criterion `sleep 6; test -f done.txt`;
+  while the first verification runs, "verify again" queues a second; a pause must leave the goal Paused (Human) and no
+  `verify_started` may follow. Control: `a_verification_asked_for_while_another_runs_runs_after_it` (without a pause,
+  the queued one still runs and the goal is verified).
+
+**Red output on base** (`cargo test -p tower-supervisor --test infra`, 8 tests at commit `88d8d5b`):
+
+```
+---- a_queued_goal_verified_again_is_ready_to_merge ----
+panicked at crates/tower-supervisor/tests/infra.rs:319:5:
+still retesting: Some(MergeQueueEntry { goal_id: "G-0001", ..., status: Retesting, ... })
+  trace: EngineError { message: "Verification could not finish: transition VerifyStarted is not allowed from Accepted" }
+         EngineError { message: "Tower internal error: transition Pause { reason: VerifyEnvError } is not allowed from Accepted" }
+---- a_queued_goal_whose_work_changed_goes_back_to_review ----   (same: still retesting, same two engine errors)
+---- a_queued_goal_that_fails_again_is_paused_with_the_reason ---- (same: still retesting, same two engine errors)
+---- a_pause_drops_the_verification_queued_behind_the_one_it_cancels ----
+panicked at crates/tower-supervisor/tests/infra.rs:408:5:
+  [... BaselineResult { criterion: "C1", ... }, ModeChanged { mode: Verifying }, Pinned { ... },
+   StateChanged { from: Paused, to: Verifying }, VerifyStarted { ... }]
+  left: (Verifying, None)
+ right: (Paused, Some(Human))
+test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tests above)
+```
+
+**Fix** (design in ADR-245 below):
+
+- `tower_core::lifecycle`: new edges `Accepted --VerifyStarted--> Verifying` and
+  `Verifying --AcceptanceCarried--> Accepted` (new `Transition::AcceptanceCarried`). Unit test
+  `accepted_work_verified_again_comes_back_accepted_or_goes_to_review` also asserts that `AcceptanceCarried` is refused
+  from every other state and that `Accept` is still refused from Verifying.
+- `verify/mod.rs`: `of_accepted_work` says whether this verification judges accepted work (state Accepted, or
+  Verifying entered from Accepted according to the last `state_changed` event, so it survives a restart). The accepted
+  snapshot is `verified_pin` when `verified_version` equals the current contract version (ADR-242). Outcomes:
+  - passed on the very accepted snapshot (same pin, same contract version) → `AcceptanceCarried` → Accepted, no review
+    card;
+  - passed on anything else (the work changed) → `VerifyPassed` → InReview with the usual review card;
+  - failed → never handed back to the agent automatically (`can_rework` is false for accepted work); pauses with
+    `VerifyFailedLimit` and the existing verify-failed card that lists the failing criteria;
+  - environment error, sentinel hit, cancel: as for any goal (pause with its reason);
+  - could not begin at all (the error happens before `VerifyStarted`): the goal stays Accepted (it has no pause), and
+    the error is recorded (`EngineError`) and shown as an error toast with the existing "Verification could not
+    finish: …" text, instead of a second refused transition.
+- `merge_queue.rs`:
+  - `after_verification` runs at the end of every verification task (passed, failed, cancelled or unable to start).
+    For an entry in `retesting`: goal Accepted (or Integrated/Archived) → a fresh `git merge-tree` check sets
+    `ready`/`conflict`/`merged`, and if that check fails the entry goes back to `queued` (never left `retesting`); goal
+    in review or paused → removed from the queue; still Verifying (another verification began) → left to that one.
+  - `check` (behind `check_merge_queue`): an entry whose goal is no longer Accepted (and not Integrated/Archived or
+    being verified) is removed; one being verified keeps `retesting`.
+  - `reverify_merge_queue_entry` refuses a goal that is not Accepted, with the existing message "现在不能重新验证" /
+    "This goal cannot be verified again right now" (already used by `goal_contract.rs`).
+- `recovery.rs`: at start-up, after verifications are respawned, entries still `retesting` are settled by
+  `after_verification` (an entry whose goal is Verifying is settled by its respawned verification).
+- RT-13 (`verify::cancel`, `control.rs`, `lib.rs::stop_verification`): pause, abandon and stopping a verification now
+  remove the `verify_again` request queued behind the cancelled one, so a paused goal is not verified (and moved to
+  review) after the pause.
+
+**Green**: all infra tests pass; `cargo test -p tower-core` (lifecycle), `cargo test -p tower-supervisor --lib verify::`
+(44) and the flow tests pass (see "Green runs").
+
+## ADR-245 合并队列的“重新验证”对已验收的工作重新运行验收标准：通过且快照与合同版本未变则验收延续，否则交回评审或暂停并移出队列 — Accepted（后端演进 WP6b；实现 `docs/03` I2 的验收延续）
+
+背景：合并队列里的 Goal 都处于 `accepted`。“重新验证”把条目标为 `retesting` 后启动验证，但生命周期没有
+`accepted → verifying` 这条边：验证在第一次状态转换时失败，错误路径又试图把已验收的 Goal 暂停（同样被拒），记录里
+多出两条引擎错误和一个“内部错误”提示，条目永远停在 `retesting`（F-031，审计 DOM-07/RT-12/PST-04/DOC-04）。
+`docs/03` 的状态表和 I2 已经写了这条路（`accepted → verifying`，通过且其余不变时“验收延续”回到 `accepted`，否则停在
+`in_review`），但实现从未有过。另外，暂停只取消正在运行的验证，排在它后面的“再验证一次”请求仍会在暂停之后启动，
+把暂停中的 Goal 送进评审（RT-13）。
+
+决定：
+- 生命周期增加两条边：`accepted --VerifyStarted--> verifying`，`verifying --AcceptanceCarried--> accepted`。
+  `AcceptanceCarried` 只由“对已验收工作的验证”使用；`accept` 仍然只能由人从 `in_review` 做出。
+- 一次验证是否在判断已验收的工作：Goal 处于 `accepted`，或处于 `verifying` 且最后一次状态变化是
+  `accepted → verifying`（重启后从事件日志得出，不新增字段）。
+- 验收延续的判据：本次验证通过，且快照 pin 等于验收时已验证的 pin（`verified_pin`），合同版本等于验收时已验证的版本
+  （`verified_version`，ADR-242），且没有任何让普通验证暂停的条件（哨兵、环境问题）。这比 I2 的“已批准单元
+  contentHash 不变且无新增 hunk”更严：整个快照不变才延续；任何变化都交给人看。快照与验收时相同，所以封存分支已经
+  指向同一快照，不需要重写分支。
+- 其余去向：通过但工作变了 → `in_review`（普通评审卡片）；失败 → 暂停（`verify_failed_limit`，卡片列出失败的标准），
+  **不**自动返工：已验收的工作由人决定是否交回 Agent；环境问题、哨兵 → 与任何 Goal 相同的暂停；验证根本没能开始 →
+  Goal 留在 `accepted`，记录引擎错误并给出错误提示，不再尝试一次被拒绝的转换。
+- 队列只放已验收的工作：每次验证结束时，`retesting` 的条目按 Goal 的去向结算：回到 `accepted` → 立即用
+  `git merge-tree` 重新判断（`ready`/`conflict`），判断失败则回到 `queued`；进入评审或暂停 → 移出队列，再次验收时
+  重新入队。队列检查移除已离开 `accepted` 的条目；对非 `accepted` 的 Goal 拒绝“重新验证”；启动时结算上次退出留下的
+  `retesting` 条目。`ready` 仍然只是 git 对能否干净合并的判断，不是验证结论。
+- 暂停、放弃、停止验证同时丢弃排在后面的“再验证一次”请求（RT-13）。
+
+备选：
+- 不改变 Goal 状态的“旁路验证”（Goal 一直是 `accepted`，结论只写在队列条目上）。落选：结论要能阻止合并并说明原因，
+  就必须有新的条目状态和界面文案（UI 预算不允许），而且会出现“已验收、但最近一次验证失败”的 Goal，验收不再表示
+  “人看过并且验证在这个快照上通过”；`docs/03` 也已经把这条路定义为状态变化。
+- 重新验证后一律回到 `in_review`，由人再验收一次。落选：快照和合同都没变时，再要人点一次验收只是重复劳动，
+  也与 I2 的验收延续相悖；同一快照上的通过没有新信息需要人看。
+- 失败时按普通规则自动返工。落选：人已经验收的工作被 Agent 自动改动，等于绕过了人的决定；改为暂停并列出失败的
+  标准，由人选择交回、修订或放弃。
+
+后果：
+- 重新验证失败的已验收 Goal 不会被合并，它离开队列并以暂停卡片说明哪些标准失败。卡片沿用 `verify_failed_limit` 的
+  文案（“没有剩余的返工次数”一类措辞对这种情况不完全贴切；新增原因需要界面文案，留待以后）。
+- 快照有任何变化（包括与已批准单元无关的文件）都回到评审；比 I2 的按单元判据更保守，人可能多看一次。
+- 重新验证只针对 Goal 自己的快照，不验证“base 最新提交 + 队列前序条目 + 本条目”的合并结果；base 前进时也不会自动
+  重新验证。这两点留待合并队列的后续工作。
+- 在重新验证期间暂停再继续，按现有“继续”语义会启动 Agent（不是回到 `accepted`）；这是暂停的既有行为，未改。
+
+## Green runs
+
+HEAD `beac5ae` (sources as committed), `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, with six other agents compiling
+on the machine:
+
+`cargo test -p tower-core -p tower-store -p tower-supervisor` — every binary passed:
+
+| Crate | Binary | Result |
+|---|---|---|
+| tower-core | unit | 141 passed |
+| tower-core | cargo_test_settings, piped_criteria, sentinel_corpus, test_files_by_convention | 2, 1, 4, 2 passed |
+| tower-store | unit | 41 passed |
+| tower-store | backup (new) | 5 passed |
+| tower-store | evidence_scope, perf, wal_and_ops | 7, 2, 2 passed |
+| tower-supervisor | unit | 191 passed |
+| tower-supervisor | adversarial | 8 passed, 1 ignored (pre-existing `#[ignore]`) |
+| tower-supervisor | demo, evidence, evidence_scope, flow, identity | 1, 62, 10, 50, 12 passed |
+| tower-supervisor | infra (new) | 11 passed |
+| tower-supervisor | isolation, loopback_protocols, real_pi | 21, 1, 2 passed |
+| tower-supervisor | perf_verify | 0 passed, 1 ignored (pre-existing) |
+
+`perf.rs` passed in the full run (no rerun needed). `apps/desktop/src/gen` is unchanged after it (`git status` clean).
+
+Also run: the e2e fixture dump (`make_demo_repo.sh`, then `seed_demo` and `dump_views` as two processes on one
+`TOWER_HOME`, as `tools/e2e.sh` does): "4 goals → … (premises hold)", so the lock does not get in the way of the
+sequential seed-then-dump.
+
+## Gates
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p tower-core -p tower-store -p tower-supervisor --all-targets -- -D warnings`: no issues.
+- `tools/line-limit.sh`: passes (largest touched file `verify/mod.rs`; `merge_queue.rs` 156 lines; `backup.rs` 105).
+- `node tools/security-tests.mjs`: "all 118 tests SECURITY.md names exist and CI runs them" (current table); with the
+  three rows below appended to a temporary copy: "all 129 tests SECURITY.md names exist and CI runs them".
+- No ts-rs type changed, so `pnpm --dir apps/desktop check` was not needed; no frontend file changed.
+
+## SECURITY.md rows to add
+
+| Property | Test |
+|---|---|
+| One Tower per data folder: a second process on a folder in use is refused before it touches anything (it does not stop the first one's agents, remove its checkouts or recover its goals), and a Tower that died leaves the folder free | infra (`tests/infra.rs`) `a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing`, `a_tower_that_died_leaves_the_data_folder_free` |
+| The event log is never migrated without a copy and never written when damaged: a copy is taken before any pending migration (no copy, no migration), and a database `quick_check` finds damaged is refused and left as it was | store (`crates/tower-store/tests/backup.rs`) `a_backup_is_taken_before_migrating`, `a_migration_without_a_backup_does_not_run`, `a_damaged_database_is_refused_and_left_unwritten` |
+| Accepted work verified again is merged only if it passes again: a failure pauses it with the failing criteria and takes it out of the merge queue, changed work goes back to review, and it is never handed back to the agent on Tower's own | infra (`tests/infra.rs`) `a_queued_goal_that_fails_again_is_paused_with_the_reason`, `a_queued_goal_whose_work_changed_goes_back_to_review`, `a_queued_goal_verified_again_is_ready_to_merge` |
+
+The third row is a human-control property; the integrator may keep it in docs/17 only. Checked with a temporary copy
+of SECURITY.md with exactly these rows appended (see "Gates"): 129 names, all found.
+
+## CHANGELOG `[Unreleased]` lines
+
+Under `### Fixed`:
+
+- "Verify again" in the merge queue now works: the criteria run again on the accepted work; if they pass on the very
+  snapshot you accepted the goal stays accepted and the queue says whether it merges cleanly; if the work changed it
+  goes back to review, and if a criterion fails it is paused with the failing criteria and leaves the queue. It no
+  longer sticks at "retesting" with an internal error.
+- Pausing or abandoning a goal while a second verification was waiting behind the running one no longer lets that
+  second verification start after the pause.
+- A pause or an answer sent from the phone that takes longer than 15 seconds now finishes: the phone hears that it is
+  under way instead of a timeout, and the goal is no longer left half-paused or half-started.
+
+Under `### Added` (or `### Changed`):
+
+- Only one Tower can use a data folder at a time; a second one (for example a development build beside the installed
+  app) stops at start-up with a message instead of interfering with the first one's goals.
+- Before an update migrates the database, Tower keeps a copy in `db-backups` next to it (the last three are kept), and
+  it refuses to open a damaged database instead of writing to it.
+
+## What docs/17 and README must say differently
+
+- **docs/17 code map** (`crates/tower-store` line): add "打开时 `quick_check`、迁移前 `VACUUM INTO` 备份到
+  `db-backups/`（`backup.rs`）". `crates/tower-supervisor`: the merge queue's "重新验证" and `paths.rs` 的数据目录锁.
+- **docs/17, after the paragraph on quitting (line 67)**: "同一个数据目录同一时间只能由一个 Tower 使用：启动时对
+  `tower.lock` 取操作系统的排他锁（`flock`），进程结束（包括崩溃、强制结束）时由系统释放；第二个 Tower 在碰任何东西
+  之前就以错误退出。数据库每次打开先做 `PRAGMA quick_check`，发现损坏就拒绝打开、不写入；有待执行的迁移时先把数据库
+  复制到 `db-backups/pre-migrate-v<N>.db`（只保留最新三份），复制失败就不迁移。"
+- **docs/17, the merge-queue mention (line 100 note) or a new line in §17.3**: "合并队列的“重新验证”对已验收的工作重新
+  运行验收标准：在验收时的同一快照、同一合同版本上通过，验收延续、条目按 git 判断为可合并或冲突；工作有变化则回到评审；
+  失败则暂停并列出失败的标准，不自动返工；后两种情况都移出队列（ADR-245）。"
+- **docs/17, the phone page line (line 35)**: "手机上的操作作为独立任务执行到底；回复最多等 15 秒，超时则回答“已受理、
+  进行中”（202），操作结束后页面会收到更新，失败会在桌面上提示。"
+- **README / README.zh-CN**: if the features list mentions the merge queue or the phone page, the sentences above in
+  short form; otherwise add to the data/privacy section: "Tower keeps a copy of its database before each update that
+  migrates it (`db-backups/`, last three) and refuses to open a damaged one; only one Tower can use a data folder at a
+  time (`TOWER_HOME` picks another)." / "数据库升级迁移前 Tower 会先复制一份（`db-backups/`，保留最新三份），损坏的数据库
+  不会被打开；同一数据目录同一时间只能运行一个 Tower（用 `TOWER_HOME` 指定另一个目录）。"
+- **docs/03 I2 / §3.2 `accepted` row**: the implemented carry-over criterion is "same snapshot pin and contract version"
+  (stricter than the per-unit contentHash criterion written there), and failure on accepted work never reworks
+  automatically. The integrator may note this under ADR-245 rather than edit docs/03.
+
+## Known limitations
+
+- The second Tower's refusal and the damaged/backup errors use the existing start-up failure path: the process exits
+  with the error text on stderr (Tauri `setup` error), with no dialog. The texts are English only (Rust `thiserror`
+  messages, not `tr!`), because a dialog or localized text would add UI strings.
+- `quick_check` adds start-up time proportional to the database size (0.61 s for a 210 MB synthetic database here; a
+  typical database is far smaller). It does not check `UNIQUE` constraints or index-to-row agreement
+  (`integrity_check` does, at several times the cost).
+- Copies are taken only before migrations; the daily or periodic backup (`docs/06` §6.6.3) is not implemented. A copy
+  of a database that is already logically wrong (but structurally sound) is still taken.
+- The lock covers Tower processes using the same data folder. Tools that open `tower.db` directly (sqlite3 CLI) are
+  not stopped by it; `flock` is advisory.
+- "Verify again" verifies the goal's own snapshot, not the merge result on the current base with the queue entries
+  before it, and moving the base does not re-verify automatically (deferred, see below).
+- A failure on accepted work pauses with `VerifyFailedLimit`, so the card reads "Verification failed, no reworks
+  left" with the note "C1 failed after 0 reworks": the failing criteria are right, the wording about reworks is not
+  exact for accepted work (a new pause reason would need UI strings).
+- A pause during a re-verification followed by "continue" starts the agent (existing resume semantics), it does not
+  return the goal to Accepted.
+- The Operations panel fetches the queue when it opens and after its own actions, so after "verify again" it shows
+  `retesting` until it is reopened (unchanged frontend; the goal's own view is refreshed through `emit_goal_now`).
+- A phone action still running after its reply is not limited in number by `MAX_CONCURRENT_REQUESTS` (the request task
+  ends; the action task goes on). Each is a real pause or answer the human sent, so this is bounded by what the phone
+  page can send.
+
+## Deferred
+
+- Verifying the combined tree (base tip + queue prefix + entry) and re-verifying on base moves: needs the merge-queue
+  replay of `docs/03` I2 (M2) and is a feature, not this fix.
+- A dedicated pause reason (and card text) for "accepted work failed re-verification": needs UI strings; the UI JS
+  budget has 175 bytes left.
+- A dialog for "another Tower is using this folder" / "the database is damaged": needs UI strings or a native dialog
+  path in the desktop crate.
+- Periodic backups (`docs/06` §6.6.3).
+
+## For the integrator
+
+- **ADR number**: the text above uses ADR-245. If another WP of this batch takes 245, renumber here and in three code
+  comments: `crates/tower-core/src/lifecycle.rs` (`AcceptanceCarried` doc), `crates/tower-supervisor/src/verify/mod.rs`
+  (`passed` doc), `crates/tower-supervisor/src/merge_queue.rs` (module doc).
+- **No migration** added. If another WP appends a migration, nothing here changes: `schema::pending` uses
+  `MIGRATIONS.len()`, and `every_older_schema_opens_after_a_copy_is_taken` covers the new one automatically.
+- **Public API additions** (all additive): `tower_supervisor::Error::InUse(PathBuf)`; `Paths::lock_file`,
+  `Paths::lock`; `tower_store::StoreError::{Damaged, Backup}`; `tower_core::lifecycle::Transition::AcceptanceCarried`
+  (not ts-exported). Crate-internal: `schema::pending`, the `backup` module. No ts-rs type
+  changed; `apps/desktop/src/gen` is unchanged after `cargo test`; no frontend file changed; UI JS budget untouched.
+- **Strings**: no `tr!` string added. Reused: "现在不能重新验证" / "This goal cannot be verified again right now"
+  (`goal_contract.rs`), "验证没能完成：{e}" / "Verification could not finish: {e}" (now also as a toast). Removed: the two
+  504 timeout strings in `remote.rs`. New English-only error texts: `Error::InUse`, `StoreError::Damaged`,
+  `StoreError::Backup`.
+- **Phone protocol**: `/api/answer` and `/api/pause` can now answer 202 `{"ok":true,"pending":true}`; they no longer
+  answer 504. `remote.html` already treats 2xx as success; nothing else calls these endpoints.
+- **Merge with other WPs**: `verify/mod.rs` (start's error arm, `verify` outcome arms), `control.rs` (pause/abandon),
+  `merge_queue.rs` and `recovery.rs` were touched. If another WP changes how verification failures pause or rework,
+  keep `!reverify` in `can_rework` and the `passed()` helper for both pass paths.
+- **SECURITY.md**: three rows above; `node tools/security-tests.mjs` passes on this branch with the current table (no
+  test it names was renamed, moved or removed).
+- **Test time**: `tests/infra.rs` takes about 1–2 minutes (real git, fake engine, a 20 s setup in the phone test and a
+  6 s criterion in the RT-13 tests).

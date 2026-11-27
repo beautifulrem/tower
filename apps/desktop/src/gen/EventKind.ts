@@ -15,7 +15,13 @@ export type EventKind = { "kind": "goal_created", title: string, } | { "kind": "
  * The workspace snapshot when the run began, kept so the human can
  * roll back to it.
  */
-start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
+start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, 
+/**
+ * The workspace snapshot Tower took once it knew the run had stopped
+ * (its engine gone, nothing it started left running): what the run
+ * left. Only a change after it can be the human's (ADR-243).
+ */
+end_pin?: string, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
 /**
  * What the call was about (its start summary), so the trace can
  * show it without pairing start and end.

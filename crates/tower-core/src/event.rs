@@ -96,6 +96,12 @@ pub enum EventKind {
     RunEnded {
         run_no: u32,
         outcome: String,
+        /// The workspace snapshot Tower took once it knew the run had stopped
+        /// (its engine gone, nothing it started left running): what the run
+        /// left. Only a change after it can be the human's (ADR-243).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        end_pin: Option<String>,
     },
     ModeChanged {
         mode: Mode,
@@ -508,6 +514,22 @@ mod tests {
         let older: EventKind =
             serde_json::from_value(serde_json::json!({"kind": "note", "text": "Run 2 ended"})).unwrap();
         assert_eq!(older, EventKind::Note { text: "Run 2 ended".into(), tower: false });
+    }
+
+    /// ADR-243: a run's end pin is optional both ways: a run end an older Tower wrote reads as before (no end pin:
+    /// no edit after it is said to be the human's), and one without it reads the same in an older Tower.
+    #[test]
+    fn a_runs_end_pin_is_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})).unwrap();
+        assert_eq!(older, EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None });
+        let ended = EventKind::RunEnded { run_no: 2, outcome: "crashed".into(), end_pin: Some("abc".into()) };
+        assert_eq!(serde_json::to_value(&ended).unwrap()["end_pin"], "abc");
+        let plain = EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None };
+        assert_eq!(
+            serde_json::to_value(plain).unwrap(),
+            serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})
+        );
     }
 
     #[test]

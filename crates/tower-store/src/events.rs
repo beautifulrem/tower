@@ -83,7 +83,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, run_no, at, purpose],
             )?;
         }
-        EventKind::RunEnded { run_no, outcome } => {
+        EventKind::RunEnded { run_no, outcome, .. } => {
             tx.execute(
                 "UPDATE runs SET ended_at = ?3, outcome = ?4 WHERE goal_id = ?1 AND run_no = ?2",
                 params![goal_id, run_no, at, outcome],

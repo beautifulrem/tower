@@ -1,0 +1,150 @@
+//! Evidence counts only within the scope it was verified in (ADR-242, backend evolution WP3): a contract
+//! amendment, a new snapshot, a second verification of the same snapshot and the agent's own words on outbound
+//! surfaces, end to end against a scripted engine and real git.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tower_core::contract::{Contract, Criterion, CriterionKind};
+use tower_core::view::{GoalSummary, Settings};
+use tower_core::{Lang, LifecycleState};
+use tower_supervisor::shell_env::ShellEnv;
+use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+struct Harness {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    sup: Supervisor,
+}
+
+/// A repository with one commit and a supervisor whose fake engine plays `scenario`. `bin` comes first on the
+/// PATH Tower and its engines see (a stand-in `gh`).
+async fn harness(scenario: &str) -> Harness {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git(&repo, &["config", "user.name", "Ada"]);
+    git(&repo, &["config", "user.email", "ada@example.com"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let home = root.join("home");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let env = ShellEnv::from_pairs([
+        ("PATH".to_string(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())),
+        ("HOME".to_string(), home.display().to_string()),
+        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
+    ]);
+    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
+    let sup = Supervisor::start(
+        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
+        Arc::new(NullSink),
+    )
+    .await
+    .unwrap();
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
+    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
+        .unwrap();
+    Harness { _tmp: tmp, root, repo, sup }
+}
+
+fn exec(id: &str, command: &str) -> Criterion {
+    Criterion {
+        id: id.into(),
+        title: format!("{id} passes"),
+        kind: CriterionKind::Exec { command: command.into(), timeout_secs: 30 },
+    }
+}
+
+fn contract(criteria: Vec<Criterion>) -> Contract {
+    let mut c = Contract::quick("create done.txt", None, Lang::En);
+    c.criteria = criteria;
+    c
+}
+
+async fn create(h: &Harness, contract: Contract) -> String {
+    let p = match h.sup.projects().unwrap().into_iter().next() {
+        Some(p) => p,
+        None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap(),
+    };
+    h.sup
+        .create_goal(NewGoalInput { project_id: p.id, title: "create a file".into(), contract, ratify: true })
+        .await
+        .unwrap()
+        .id
+}
+
+async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
+    // Generous: a busy machine (parallel builds) slows every flow down.
+    for _ in 0..2400 {
+        let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
+        if pred(&g) {
+            return g;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
+    let trace = h.sup.trace(id, None, 80).unwrap();
+    panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+}
+
+/// F-015 (critic: agent claims on outbound surfaces): the agent's summary goes into the commit sealed into your
+/// repository and into the pull request body. A newline (or a lone carriage return, or raw HTML) must not let it
+/// write lines that read as Tower's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_summary_stays_quoted_in_the_seal_and_the_pull_request() {
+    let h = harness("forge").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    let branch = h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+
+    let message = git(&h.repo, &["log", "-1", "--format=%B", &branch]);
+    let pin = h.sup.goal(&id).unwrap().pin.unwrap();
+    let verified: Vec<&str> = message.lines().filter(|l| l.starts_with("Tower-Verified:")).collect();
+    assert_eq!(verified, [format!("Tower-Verified: {pin}")], "{message:?}");
+    for forged in ["C9", "C8", "</blockquote>"] {
+        let line = message.lines().find(|l| l.contains(forged)).unwrap_or_else(|| panic!("{forged}: {message:?}"));
+        assert!(line.starts_with('>'), "{line:?} in {message:?}");
+    }
+    assert!(!message.contains('\r'), "{message:?}");
+
+    // The pull request: a bare origin, and a stand-in `gh` that keeps the body it is given.
+    let bare = h.root.join("origin.git");
+    git(&h.root, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
+    git(&h.repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let body_file = h.root.join("pr-body.md");
+    let gh = h.root.join("bin/gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\n[ \"$1 $2\" = \"pr create\" ] || exit 1\nwhile [ $# -gt 0 ]; do\n  \
+             [ \"$1\" = --body ] && printf '%s' \"$2\" > '{}'\n  shift\ndone\necho https://example.com/o/r/pull/1\n",
+            body_file.display()
+        ),
+    )
+    .unwrap();
+    Command::new("chmod").args(["+x", gh.to_str().unwrap()]).status().unwrap();
+    h.sup.push(&id, true).await.unwrap();
+    let body = std::fs::read_to_string(&body_file).unwrap();
+    let marks: Vec<&str> = body.lines().filter(|l| l.contains("verified by Tower") && !l.starts_with('>')).collect();
+    assert_eq!(marks, ["- **C1** C1 passes — ✅ verified by Tower in a clean checkout"], "{body}");
+    for forged in ["C9", "C8", "blockquote"] {
+        let line = body.lines().find(|l| l.contains(forged)).unwrap_or_else(|| panic!("{forged}: {body}"));
+        assert!(line.starts_with('>'), "{line:?} in {body}");
+    }
+    assert!(!body.contains("</blockquote>") && !body.contains('\r'), "{body}");
+}

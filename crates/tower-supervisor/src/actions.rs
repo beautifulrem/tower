@@ -495,9 +495,10 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
 fn seal_message(rec: &GoalRecord, pin: &str, verified: bool) -> String {
     let mut m = format!("{}\n\n{}\n", rec.title, rec.contract.intent.trim());
     if let Some(s) = rec.submit_summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        let s = s.trim();
+        let s = crate::pr::quote_claim(s, false);
         // Written into the user's repository, so in English whatever the
-        // interface language; the agent's words stay marked as a claim.
+        // interface language; the agent's words stay marked as a claim,
+        // every line of them quoted (no trailer of theirs, F-015).
         m.push_str(&format!("\nAgent's summary (a claim, not verified): {s}\n"));
     }
     m.push_str(&format!("\nTower-Goal: {}\n", rec.id));

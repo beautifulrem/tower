@@ -390,7 +390,12 @@ failed preparation) repair regressions of this branch; with WP1 shipped as one c
 10. **Empty-tree refusal** also blocks a legitimate goal that deletes every tracked file (vanishingly rare; the brief
     asks for it).
 11. **Apple git 2.39 untested** (not installed); behaviour relied on (protocol v2 any-sha wants, `GIT_CONFIG_GLOBAL`,
-    `--no-write-fetch-head`, `--update-shallow`) predates it.
+    `--no-write-fetch-head`, `--update-shallow`, `GIT_OPTIONAL_LOCKS` 2.15, `rev-parse --show-object-format`
+    2.25, `init --object-format` 2.29) predates it.
+12. **The poll no longer refreshes the agent's index** (review round, `922e47d`): files that are stat-dirty but
+    unchanged are re-read on every 15 s poll until the agent's own git refreshes its index (measured above: ~0.3 s
+    per poll for 2,000 such files in a 20,000-file repository). If that ever matters, Tower can keep its refreshed
+    copy between polls and copy again only when the agent's index changes.
 
 ## Review round (independent review of `62278b8`, verdict "fail")
 
@@ -412,8 +417,10 @@ Each issue checked against the code before acting. Reds below are on `62278b8` (
 - Fix (`e00c25e`): held-out tests go through a new `Git::copy_held_out_files`, which copies exactly as before and
   writes no exclude line. I did **not** follow the reviewer's "exclude only from `finish_workspace`": local files in
   the verification checkout need their exclude lines, or its `git clean -fdq` (bench.rs before setup; perturbation
-  between its base and snapshot runs) now removes a copied `.env` that only your global excludes ignore (on base your
-  global excludes kept it). Local file names are no secret from the agent. Nothing infers "workspace" from `.git`.
+  between its base and snapshot runs) removes a copied `.env` that only your global excludes ignore (on base your
+  global excludes kept it). Probed (scratch repository, Tower's `core.excludesFile=/dev/null`): an untracked
+  `.env.local` is removed by `clean -fdq` without an exclude line and kept with `/.env.local` in `.git/info/exclude`.
+  Local file names are no secret from the agent. Nothing infers "workspace" from `.git`.
 - Green: the new test, `evidence` 13/13, `flow` 50/50 (incl. `local_files_reach_the_workspace_and_the_verifier`),
   `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`.
 - Not changed: `remove` leaves the directories `write_inside` created (e.g. an empty `holdout/`), on base too. A
@@ -455,6 +462,13 @@ Each issue checked against the code before acting. Reds below are on `62278b8` (
   `has_changes (the dirty check) wrote through the link`); `git diff` writes regardless of that variable, so
   `touched` gives git a copy of the agent's index in a Tower temp directory (opened `O_NOFOLLOW|O_NONBLOCK`; a link,
   pipe or anything not a regular file is refused). Same output as before.
+- Cost (script `perf_touched.py`, Tower's exact commands, 20,000 tracked files, five polls in a row, load average ~12
+  from other agents, so rough): fresh workspace, before 167–202 ms per poll, after 258–261 ms for the first two and
+  61–65 ms after (the copy is newer than every file, so git's racy-entry check stops re-reading them). With 2,000
+  files rewritten with the same content (stat-dirty, unchanged): before 485 ms once, then 55–57 ms, because the poll
+  wrote the refreshed index back into the agent's `.git`; after 265–322 ms on every poll until the agent's own git
+  refreshes its index. The overlap radar polls every 15 s per unmerged goal (`lib.rs`), so the worst case here is
+  about 2% of one core per goal; not material, recorded as a limitation (12 below).
 - Deferred: the reflog appends and the index writes of `restore` and the verification checkout's calls. Why, and the
   root-cause fixes (shadow gitdir, or WP2's sandbox deny on links under `.git`): limitation 9. The first version said
   nothing sandboxed runs in the verification checkout while Tower's git does; that was wrong (`setsid` survives the
@@ -498,7 +512,8 @@ Each issue checked against the code before acting. Reds below are on `62278b8` (
 ### Runs after the review round
 
 - `cargo test -p tower-git --no-fail-fast`: 6 + 18 + 11, all pass. `cargo test -p tower-supervisor --lib`: 160/160;
-  `--test flow`: 50/50; `--test evidence`: 13/13; `--test isolation`: 10/10.
+  `--test flow`: 50/50; `--test evidence`: 13/13; `--test isolation`: 10/10; `--test adversarial`: 3 pass, 1
+  ignored as on base (`shortcuts_are_held_and_fixes_reach_review` drives a real model).
 - Base check (non-test sources `lib.rs`, `Cargo.toml`, `diff.rs`, `verify/bench.rs` at 36e00fe, `satellite.rs`
   removed): `satellite_hardening` 15 of 18 fail, the three guards pass; the new flow test passes.
 - `cargo fmt --all --check`, `cargo clippy -p tower-git --all-targets -- -D warnings`,

@@ -133,9 +133,9 @@ pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: 
         return Err(invalid(tr!(lang, "{state}状态下不能暂停", "A goal that is {state} cannot be paused")));
     }
     if let Some(run) = inner.run_of(goal) {
+        // Pins the agent's last state as the run ends (`end_run`), so edits
+        // made while paused are the human's.
         stop_engine(inner, &run, Stop::Pause(reason)).await;
-        // The agent's last state, so edits made while paused are the human's.
-        let _ = repin(inner, goal).await;
     }
     if let Some(c) = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).remove(goal) {
         c.cancel();
@@ -198,31 +198,71 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
 
 /// Snapshots the workspace; returns the new pin when it changed.
 pub async fn repin(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
+    Ok(pin_now(inner, goal).await?.filter(|(new, old)| old.as_deref() != Some(new.as_str())))
+}
+
+/// Snapshots the workspace and records the pin when it changed; returns the
+/// pin now and the one before (none without a workspace).
+async fn pin_now(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
     let rec = inner.store(|s| s.goal(goal))?;
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else { return Ok(None) };
     let git = inner.git.clone();
     let snap = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws), &base))
         .await
         .map_err(|e| invalid(e.to_string()))??;
-    if rec.pin.as_deref() == Some(snap.pin.as_str()) {
-        return Ok(None);
+    if rec.pin.as_deref() != Some(snap.pin.as_str()) {
+        inner.append(
+            goal,
+            EventKind::Pinned {
+                pin: snap.pin.clone(),
+                files: snap.stat.files,
+                additions: snap.stat.additions,
+                deletions: snap.stat.deletions,
+            },
+        )?;
     }
-    inner.append(
-        goal,
-        EventKind::Pinned {
-            pin: snap.pin.clone(),
-            files: snap.stat.files,
-            additions: snap.stat.additions,
-            deletions: snap.stat.deletions,
-        },
-    )?;
     Ok(Some((snap.pin, rec.pin)))
 }
 
-/// Files the human changed in the workspace since the pause snapshot,
-/// recorded as a fact and handed to the agent on resume ("I'll fix it").
+/// Records the end of a run with the snapshot of what it left (`end_pin`),
+/// taken now that Tower knows it stopped: its engine is gone and nothing it
+/// started still runs. Edits after this pin are the human's; the run's own
+/// are before it (ADR-243). A snapshot that fails leaves no end pin, and
+/// then no edit is said to be the human's.
+pub(crate) async fn end_run(inner: &Arc<Inner>, goal: &str, run_no: u32, outcome: &str) -> Result<()> {
+    let end_pin = match pin_now(inner, goal).await {
+        Ok(pinned) => pinned.map(|(pin, _)| pin),
+        Err(e) => {
+            tracing::warn!(goal, error = %e, "could not snapshot the workspace a run left");
+            None
+        }
+    };
+    inner.append(goal, EventKind::RunEnded { run_no, outcome: outcome.into(), end_pin })?;
+    Ok(())
+}
+
+/// Whether the goal's pin was taken when Tower knew its last run had
+/// stopped: that run's end pin, or a pin after it (a verification, the
+/// human's own edit in the review). Before that pin the agent may have
+/// written anything, so only a change after it is the human's.
+fn pinned_since_the_run_stopped(inner: &Inner, goal: &str) -> Result<bool> {
+    let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(true) };
+    if matches!(ended.event, EventKind::RunEnded { end_pin: Some(_), .. }) {
+        return Ok(true);
+    }
+    Ok(inner.store(|s| s.last_event(goal, "pinned"))?.is_some_and(|p| p.seq > ended.seq))
+}
+
+/// Files the human changed in the workspace since the run stopped, recorded
+/// as a fact and handed to the agent on resume ("I'll fix it"). None when
+/// Tower has no pin from after the run stopped (it was cut short and its
+/// workspace could not be pinned): the agent's edits are never the human's.
 async fn human_edits(inner: &Arc<Inner>, goal: &str) -> Result<Vec<String>> {
+    let stopped = pinned_since_the_run_stopped(inner, goal)?;
     let Some((new, Some(old))) = repin(inner, goal).await? else { return Ok(Vec::new()) };
+    if !stopped {
+        return Ok(Vec::new());
+    }
     let rec = inner.store(|s| s.goal(goal))?;
     let Some(ws) = rec.workspace else { return Ok(Vec::new()) };
     let git = inner.git.clone();

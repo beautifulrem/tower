@@ -300,7 +300,8 @@ async fn switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one() 
 }
 
 /// F-030: the engine dies in a rework run after writing a file. Continuing
-/// does not tell anyone (the trace, the agent) that the human wrote it.
+/// does not tell anyone (the trace, the agent) that the human wrote it; what
+/// the human wrote while the goal was paused still is the human's.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits() {
     let h = harness("rework_then_crash").await;
@@ -309,6 +310,7 @@ async fn an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits() {
     assert_eq!((g.pause_reason, g.run_no), (Some(PauseReason::EngineCrash), 2));
     let ws = h.sup.goal(&id).unwrap().workspace.unwrap();
     assert!(Path::new(&ws).join("agent_only.txt").is_file(), "the agent wrote its file");
+    std::fs::write(Path::new(&ws).join("human.txt"), "mine\n").unwrap();
 
     h.sup.resume(&id).await.unwrap();
     let third = prompt_of_start(&h.sup, &id, 2).await;
@@ -317,6 +319,24 @@ async fn an_engine_crash_in_a_rework_run_is_not_recorded_as_human_edits() {
     let edited = human_edited(&h.sup, &id);
     assert!(!edited.iter().any(|f| f == "agent_only.txt"), "the agent's file recorded as the human's: {edited:?}");
     assert!(!third.contains("agent_only.txt"), "the agent is told it is the human's: {third}");
+    assert_eq!(edited, ["human.txt"], "the human's own edit while paused");
+    assert!(third.contains("- human.txt\n"), "{third}");
+}
+
+/// What the human edits while a goal is paused is recorded as the human's
+/// and handed to the agent, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_made_while_paused_is_the_humans() {
+    let h = harness("hold").await;
+    let id = paused_after_first_run(&h).await;
+    let ws = h.sup.goal(&id).unwrap().workspace.unwrap();
+    std::fs::write(Path::new(&ws).join("human.txt"), "mine\n").unwrap();
+    h.sup.resume(&id).await.unwrap();
+
+    let second = prompt_of_start(&h.sup, &id, 1).await;
+    assert_eq!(human_edited(&h.sup, &id), ["human.txt"]);
+    assert!(second.contains("the human edited these files") && second.contains("- human.txt\n"), "{second}");
+    h.sup.abandon(&id).await.unwrap();
 }
 
 /// F-030: Tower is killed (no shutdown) while a rework run goes on; the next

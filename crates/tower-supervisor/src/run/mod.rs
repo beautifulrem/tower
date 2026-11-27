@@ -18,7 +18,8 @@ use crate::paths::real;
 use crate::{Inner, Result, invalid, prompts};
 
 pub(crate) use crate::control::{
-    abandon, answer_dialog, pause, pause_after_stop, pause_failed_start, paused_item, repin, report, resume, steer,
+    abandon, answer_dialog, end_run, pause, pause_after_stop, pause_failed_start, paused_item, repin, report, resume,
+    steer,
 };
 pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, verifier_jail};
 

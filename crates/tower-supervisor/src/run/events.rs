@@ -534,7 +534,7 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     }
     if !nudged {
         run.flags().nudged = true;
-        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into() })?;
+        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into(), brief: None })?;
         run.engine.prompt(prompts::NUDGE).await?;
         return Ok(());
     }

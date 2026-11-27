@@ -179,8 +179,15 @@ pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         return Ok(());
     }
     let edits = human_edits(inner, goal).await.unwrap_or_default();
-    // The prompt is for the agent, so the reason is in English.
-    let message = prompts::resume(pause_label(reason, Lang::En), &human_notes_since_last_run(inner, goal), &edits);
+    let notes = human_notes_since_last_run(inner, goal);
+    // The prompt is for the agent, so the reason is in English. A goal whose
+    // agent never ran (its first start failed) starts as a first run: the
+    // goal brief goes before this either way (`run::launch`).
+    let message = if rec.run_no == 0 {
+        prompts::first_run(&notes)
+    } else {
+        prompts::resume(pause_label(reason, Lang::En), &notes, &edits)
+    };
     // The slot is claimed in the same step as the check, so a start the
     // scheduler makes meanwhile cannot take it too.
     let starting = match Starting::claim(inner, goal, Some(inner.settings().max_concurrent as usize)) {
@@ -323,11 +330,11 @@ pub async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue:
         return Ok("queued_for_next_run".into());
     };
     if queue {
-        inner.append(goal, EventKind::Injected { channel: "follow_up".into(), text: text.into() })?;
+        inner.append(goal, EventKind::Injected { channel: "follow_up".into(), text: text.into(), brief: None })?;
         let resp = run.engine.follow_up(text).await.map_err(Error::from)?;
         return Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued_for_next_turn").to_string());
     }
-    inner.append(goal, EventKind::Injected { channel: "steer".into(), text: text.into() })?;
+    inner.append(goal, EventKind::Injected { channel: "steer".into(), text: text.into(), brief: None })?;
     let resp = run.engine.steer(text).await.map_err(Error::from)?;
     Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued").to_string())
 }

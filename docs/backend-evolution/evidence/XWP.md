@@ -800,3 +800,702 @@ The reviewer's description is right for all of them. None was meant as a red tes
 - The checker's revert of `pr.rs` and `checks.rs` to `058de75`: both new tests red (issue 2).
 
 `tower-store` is not touched in round 1.
+
+---
+
+## Round 2: the second batch
+
+How WP6a, WP6b, WP7, WP8 and WP9 behave together (base `c8040e9`, the integration head with both batches and the first
+cross-package round merged; branch `wp/xwp-2`). All new tests are in `crates/tower-supervisor/tests/cross_wp_2.rs`
+(18 tests; 20 after review round 1, which also adds 3 to `crates/tower-git/tests/prepare_recovery.rs`). They drive goals through the supervisor's public API with real git, real Seatbelt, the real ACP bridge
+(Node) and the scripted engines `fixtures/fake_pi.py` and `fixtures/fake_acp.py`. No test appends events to fake a
+state. The upgrade test (interaction 5) rewrites a database file between two supervisors on purpose, to stand in for
+the older Tower; see there.
+
+Two integration bugs found, both fixed: XWP2-1 (WP6b × WP8) and XWP2-2 (WP9 × WP7). The integrator assigns their
+F-IDs (proposed: the next two free, F-104 and F-105).
+
+### Commits
+
+| SHA | Subject |
+|---|---|
+| `e52bb25` | test: the second batch's packages against each other (XWP-2) |
+| `aa092c6` | fix: carrying an acceptance reads the held-out tests again first (XWP2-1) |
+| `3936f89` | fix: the half-prepared workspace check never reads through a link (XWP2-2) |
+| (this file) | docs: XWP evidence, round 2 |
+
+Non-test sources changed:
+- `crates/tower-supervisor/src/verify/mod.rs`: `passed` becomes `async` and, when it would carry an acceptance of a
+  contract with machine criteria, reads the held-out digest first (7 lines plus the doc comment; two call sites gain
+  `.await`).
+- `crates/tower-git/src/satellite.rs`: `holds_tower_refs` (about 20 lines).
+
+Test fixture: `fake_acp.py` gains `FAKE_ACP_LINGER=<seconds>` (once ended by SIGTERM or by its input closing, it takes
+that long to exit), to hold WP9's hand-in window open on the ACP leg. Unset, nothing changes.
+
+No migration, no event or API type change, no `src/gen` change, no frontend change and no new user-visible string.
+
+### How red was checked
+
+- The checker's method, run on HEAD `3936f89`: `git checkout c8040e9 -- crates/tower-supervisor/src/verify/mod.rs
+  crates/tower-git/src/satellite.rs`, then `cargo test -p tower-supervisor --test cross_wp_2`, then
+  `git checkout HEAD -- <the two files>`. Result: 16 passed, 2 failed (86 s); the two failures are the two red tests
+  below, at `cross_wp_2.rs:374` and `:967`. `e52bb25`'s 16 tests were also run on base sources before it was
+  committed: 16 passed (81 s).
+- Every test that passed the first time was checked against a source mutation, in the worktree, reverted with
+  `git checkout -- <file>` and `git status --short` clean after each. None was committed. See "Mutation runs".
+
+### Interaction 1: accepted work verified again, against the verification inputs (WP8) and the verified tree (WP7)
+
+What the code keys: `tower_store::inputs::key(setup, project_setup, holdout patterns, held-out digest)`. The held-out
+digest is read when a verification opens its bench and at accept (`projects.held_out_digest`), never in between.
+
+| Test | What it proves | Base | HEAD |
+|---|---|---|---|
+| `accepted_work_verified_again_with_the_same_inputs_carries_and_merges_the_tree_it_ran` | Honest control. Nothing changed since accept. "Verify again" runs the criteria again (one more `verify_started`), records the same pin, `passed`, the same inputs key and the same tree, and carries: `Accepted`, entry `Ready`, `verified_pin` is the accepted pin (`verified_now()` holds), the criterion is passed and not stale. The recorded tree equals `git rev-parse <branch>^{tree}` of the sealed branch, which did not move (one `branch_written`); no run, no error. | pass | pass |
+| `held_out_tests_edited_after_acceptance_are_the_ones_verified_again` | Held-out tests edited after accept so the accepted snapshot fails them. The re-verification runs with the tests as they are now (a new inputs key) and does not carry: `Paused(HeldOutFailed)`, out of the queue, `run_no` unchanged (no automatic rework). | pass | pass |
+| `a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry` | A held-out test edited while "verify again" runs, after its bench read the inputs (the edit lands once criterion C1 has touched a marker in its checkout). The pass must not carry: `InReview`, out of the queue, accept refused with "verify again", no second seal. | **red** | pass |
+| `a_setup_changed_while_accepted_work_is_verified_again_does_not_carry` | The project's setup command changes (through `update_project`) while it runs. The pass ran with the old setup and does not carry: `InReview`, out of the queue. | pass | pass |
+
+The tree (WP7): the carried pass's `VerifyFinished.tree` is the sealed branch's tree, and the branch is not resealed.
+Tower does not perform the merge itself: the queue checks mergeability, and the goal becomes `Integrated` when Tower
+sees the sealed branch merged into the base branch or its pull request merged (`pr::check_integrations`). So the
+sealed branch is what gets merged, and that is where the test asserts the tree. WP7's own tests cover the seal
+refusing any other tree; this round has no flow in which the trees differ.
+
+#### XWP2-1: a held-out test edited while accepted work is verified again was carried (WP6b × WP8)
+
+**Failure.** `verify::passed` carries the acceptance (`Transition::AcceptanceCarried`) when the pass still stands:
+same contract version and `verified_now() == Some(pin)`. `verified_now()` compares the pass's inputs key with the
+project's current key, which uses `projects.held_out_digest`. That digest is read only by `Bench::open` and by
+accept. An edit of the held-out tests while the re-verification ran was in no key: the pass was keyed with the old
+digest, the project still held the old digest, `verified_now()` held, and the goal went back to `Accepted` on a
+verification of tests you no longer have. Once accepted, `of_these_inputs` is true by design ("accept required the
+inputs to be current"), so nothing caught it later; the queue would merge it.
+
+**Red** (`c8040e9` sources, final test file):
+
+```
+---- a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry stdout ----
+thread 'a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry' (43284268) panicked at crates/tower-supervisor/tests/cross_wp_2.rs:374:5:
+assertion `left == right` failed: carried on inputs that changed while it ran: [
+    "goal_created", "contract_ratified", ... "submitted", ... "run_ended", "state_changed",
+    "baseline_result", "baseline_result", "state_changed", "mode_changed", "pinned", "verify_started",
+    "criterion_result", "criterion_result", "canary_checked", "canary_checked", "mode_changed", "verify_finished",
+    "state_changed", "inbox_opened", "branch_written", "state_changed", "inbox_resolved",
+    "state_changed", "mode_changed", "pinned", "verify_started", "criterion_result", "criterion_result",
+    "canary_checked", "canary_checked", "mode_changed", "verify_finished", "state_changed",
+]
+  left: Accepted
+ right: InReview
+test result: FAILED. 16 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 86.32s
+```
+
+The second `verify_finished` (passed) is followed by one `state_changed`: Verifying → Accepted.
+
+**Fix** (`aa092c6`). Carrying an acceptance is Tower accepting again, so `passed` does what accept does first: when
+`carried` and the contract has machine criteria, it calls `read_held_out_digest` (which stores the digest as it is
+now) before it re-reads the goal and judges `verified_now()`. An edit while it ran changes the project's key, the pass
+no longer stands, and the goal goes to review (`VerifyPassed`, `review_ready`); `after_verification` takes it out of
+the queue; accept asks for another verification. A read that fails returns the error to the verification task, which
+pauses the goal with `VerifyEnvError` and takes it out of the queue: the same path as a bench that cannot open. (When
+first written this sentence was read in the code only; review round 1 runs it:
+`a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem`. Review round 1 also makes a verification
+cut short during this read give no outcome: see "Review round 1" at the end of this file, issue 1.)
+
+**Green.** `cargo test -p tower-supervisor --test cross_wp_2 -- verified_again carries`: 4 passed. The honest control
+still carries.
+
+Residual window: an edit after `read_held_out_digest` returns and before the `AcceptanceCarried` transition (two
+store reads, no I/O on your repository) is not seen by this carry. It is the same window accept has between its read
+and its seal. The next "verify again" or accept reads the tests again.
+
+### Interaction 2: a pause, an abandon or a quit during the queue's re-verification (WP9 × WP6b)
+
+Each test queues accepted work whose one criterion sleeps 5 s, asks "verify again", and stops it once it is
+`Verifying` with no new `verify_finished`. "Nothing verifies after the stop" is checked over the next 10 s (twice the
+criterion): no `verify_started`, `verify_finished`, `criterion_result` or `run_started`.
+
+| Test | What it proves | Base | HEAD |
+|---|---|---|---|
+| `a_pause_during_the_queues_re_verification_stops_it_and_verify_again_brings_it_back` | Pause: `Paused(Human)`, no verdict after it, the entry leaves `retesting` (out of the queue: the goal left acceptance), no run. Then "verify again" from the pause judges it as accepted work (ADR-245): it passes on the accepted pin and comes back `Accepted`, not queued (you add it again), still no run, no error. | pass | pass |
+| `a_resume_after_a_pause_during_re_verification_hands_the_work_back` | Pause, then continue: one run, purpose `resume` (you handing it back, never an automatic rework), out of the queue; what it hands in is verified and reaches `InReview` with `run_no + 1`. | pass | pass |
+| `abandoning_during_the_queues_re_verification_stops_it_and_leaves_the_queue` | Abandon: `Abandoned`, no verdict after it, out of the queue, no run. | pass | pass |
+| `a_quit_during_the_queues_re_verification_settles_it_at_the_next_start` | Quit while it verifies unchanged accepted work, restart: recovery verifies it again as accepted work and it comes back `Accepted`, entry `Ready`, no run, no error. | pass | pass |
+| `a_pause_during_re_verification_holds_across_a_restart` | Pause, quit, restart: still `Paused(Human)`, nothing verifies it and nothing runs after the restart, not back in the queue. | pass | pass |
+
+### Interaction 3: a pause in WP9's hand-in window (F-094) against the goal's budget (WP6a)
+
+The window is held open by an engine that takes 3 s to exit once its input closes: `fake_pi.py` scenarios
+`submit_linger` and `blocked_linger`, and `fake_acp.py` with `FAKE_ACP_LINGER=3` behind the real bridge (the bridge
+sends SIGTERM to the agent when its stdin ends). Each test waits for `mode == Settled` with no `run_ended` yet, then
+stops, and checks that the stop landed in the window: it returned no sooner than 1 s later, with the hand-in's
+`run_ended` recorded (F-094: the first stop owns the run's end). "Counted once": one `run_ended` per run; each
+`ran_ms` within 2 s of its `run_started`→`run_ended` span; `goals.wall_ms` (read from the store after shutdown) equals
+the sum of the runs' `ran_ms`; `cost_usd` equals the runs' spend, each once; `cost_unmeasured` is `None`.
+
+| Test | What it proves | Base | HEAD |
+|---|---|---|---|
+| `a_pause_while_a_pi_hand_in_finishes_counts_the_run_once_on_the_goals_budget` | Pi with a session-cumulative cost (`PI_FAKE_SESSION_COST=1`, $0.01 a run). Pause in the window: `Paused(Human)`, one end `(1, submitted)`, $0.01. Resume verifies the hand-in with no run (`InReview`, run 1, still $0.01). Request changes: run 2 hands in, $0.02, wall clock the two runs' sum. | pass | pass |
+| `a_pause_while_an_acp_hand_in_finishes_counts_the_run_once_on_the_goals_budget` | The same through ACP ($0.25 a run, each bridge counting from zero): $0.25, then $0.50. | pass | pass |
+| `a_pause_while_a_blocked_report_finishes_counts_the_run_once` | Pi, a blocked report in the window: the card stands (`Paused(AgentReportedBlocked)`), one end `(1, blocked)`, $0.01; the run you start from the card adds its own spend and time. | pass | pass |
+| `abandoning_while_a_hand_in_finishes_counts_the_run_once` | Pi, abandon in the window: `Abandoned`, one end `(1, submitted)`, $0.01, wall clock once, nothing verifies the abandoned goal. | pass | pass |
+
+Both legs ran on this machine: Node is installed (no "skipping the ACP leg" line with `--nocapture`). The blocked
+report and the abandon are Pi only.
+
+### Interaction 4: half-prepared workspace recovery (WP9) under the confinement of Tower's git (WP7)
+
+The plant (`plant_half_prepared`), at the workspace's path before the goal first starts: `git init`, a half-written
+file, a symbolic link to a file and one to a folder outside, a hard link to an outside file, a link inside `.git`
+(`.git/description-link`); beside it, another process's unfinished build `.<id>.preparing-1-1` holding a link and a
+hard link, and `.<id>.preparing-2-2` that is itself a link to an outside folder. "Outside" is `root/outside` in the
+test's temp dir; `survey` records each path's kind, content, inode, link count and mtime (ns).
+
+| Test | What it proves | Base | HEAD |
+|---|---|---|---|
+| `a_half_prepared_workspace_with_links_out_is_cleared_without_touching_what_they_point_at` | Honest control and the recovery's reach. The start clears what was left, prepares the workspace once, and the goal runs to `InReview`. Every planted entry is gone, both siblings are gone (the link one removed, not followed), and the outside survey equals the one taken before the plant (the hard-linked file back to one link). | pass | pass |
+| `towers_git_in_a_re_prepared_workspace_still_refuses_writes_through_links` | Same plant, then the agent (`plant_reflog`, in its own sandbox) links the reflog Tower's git appends to at a file of yours. Pinning fails rather than write there: `Paused(VerifyEnvError)`, a card naming `logs/refs/tower/pin`, the victim unchanged, no verified pin, the outside survey unchanged. Runs only where Seatbelt is available; it ran here (`/usr/bin/sandbox-exec` present). | pass | pass |
+| `a_link_in_place_of_the_workspace_is_never_followed` | A link where the workspace should be, to an outside folder: never cleared, never prepared into, never followed. `Paused`, no `workspace_prepared`, the link left as it was, the folder unchanged. | pass | pass |
+| `clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder` | The same plant plus `.git/packed-refs` as a link to a FIFO outside. While the goal settles, the test polls whether anything holds the FIFO's read end (a non-blocking write open succeeds only then). Nothing may; the workspace is not cleared (fail closed: `Paused`, the planted hard link still there) and the outside survey is unchanged. The survey is taken after the plant, because fail-closed leaves the planted hard links in place. | **red** | pass |
+
+#### XWP2-2: the half-prepared workspace check read through links (WP9 × WP7)
+
+**Failure.** `Git::clear_unrecorded_workspace` removes a workspace no goal recorded unless `holds_tower_refs` says it
+holds Tower's refs. That check read `.git/refs/tower`, `.git/logs/refs/tower` with `read_dir` and `.git/packed-refs`
+with `std::fs::read`, all of which follow links. Whatever left the directory there (a preparation cut short, an older
+Tower, anything that writes into Tower's workspaces folder) could make Tower open and read a file outside the
+workspace; a FIFO there blocks the goal's start until a writer comes. WP7's rule is that Tower's own file access in a
+workspace does not go through links. On base the read went through, read nothing (the test's probe let it go), and
+the workspace was then cleared and the goal ran to review.
+
+**Red** (`c8040e9` sources, final test file):
+
+```
+---- clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder stdout ----
+thread 'clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder' (43302570) panicked at crates/tower-supervisor/tests/cross_wp_2.rs:967:5:
+the clearing read a file outside the workspace through a link: [
+    "goal_created", "contract_ratified", "state_changed", "mode_changed", "workspace_prepared",
+    "port_block_allocated", "state_changed", "run_started", ... "submitted", ... "run_ended", "state_changed",
+    "baseline_result", "state_changed", "mode_changed", "pinned", "verify_started", "criterion_result",
+    "canary_checked", "mode_changed", "verify_finished", "state_changed", "inbox_opened",
+]
+```
+
+The goal's workspace was cleared, prepared (`workspace_prepared`), and the goal ran to review.
+
+**Fix** (`3936f89`; completed in review round 1 by `8ae200a`, which also refuses a hard link at `packed-refs`: see
+"Review round 1" at the end of this file, issue 3). Each step under `.git` is looked at with `symlink_metadata`; only a real directory is listed.
+`packed-refs` is opened with `O_NOFOLLOW | O_NONBLOCK` and read, line by line, only if the opened file is a regular
+file. A link, or anything that is not what git keeps there, counts as holding Tower's refs, as a `.git` that is not
+a plain directory already did: the workspace is not cleared and the goal is paused with its card. No size cap was
+added (a `read_regular`-style 64 KiB cap would refuse an honest large `packed-refs`); the read streams lines.
+`clear_unrecorded_workspace` itself already used `symlink_metadata` for the workspace and `remove_dir_all`, which
+does not follow links; `prepare_workspace`'s removal of other processes' `.preparing-` siblings uses `remove_dir_all`
+on the entry, which removes a link without following it (the `.preparing-2-2` plant shows it).
+
+**Green.** `cargo test -p tower-supervisor --test cross_wp_2 -- half_prepared re_prepared link_in_place`: 4 passed;
+`cargo test -p tower-git`: 58 passed.
+
+### Interaction 5: a database from before the second batch (WP6b × WP6a × WP8)
+
+| Test | What it proves | Base | HEAD |
+|---|---|---|---|
+| `a_database_from_before_the_second_batch_is_copied_then_migrated_and_its_goals_keep_their_meaning` | A database at schema 26 with one goal verified and in review and one accepted and queued. The next start takes `db-backups/pre-migrate-v26.db` first (it is at version 26 and holds the whole log: the same number of `verify_finished` events), then migrates to 28. The accepted goal keeps its record (`Accepted`, its verified pin, verified 1, entry `Ready`). The goal in review shows verified 0 and no verified pin (verified for no inputs, ADR-242's amendment), accept is refused with "verify again" and seals nothing; "verify again" then lets accept seal it. "Verify again" on the accepted goal carries its acceptance, now with an inputs key and a tree recorded. | pass | pass |
+
+How the schema-26 database is made: the store's `v1_database` and `migrate_to` are private to `schema.rs`'s test
+module, so the supervisor harness cannot build one through them. The test runs this Tower to make the two goals,
+quits, and cuts the file back with the `sqlite3` CLI (`back_to_schema_26`): it drops exactly the columns migrations 27
+and 28 add (`goals.wall_ms`, `goals.cost_unmeasured`, `goals.verified_inputs`, `criterion_results.inputs`,
+`projects.held_out_digest`), removes the event fields the second batch added (`inputs`, `tree`, `ran_ms`,
+`unmeasured` on `verify_finished`, `criterion_result`, `run_ended`, `cost_updated`) and sets `user_version = 26`. That
+needs SQLite 3.35+ with JSON functions. The suite runs above used a `sqlite3` 3.51.2 on `PATH`; the test was also run
+once with `/usr/bin` first on `PATH` (macOS's own `sqlite3` 3.54.0): passed.
+
+### Mutation runs
+
+Each on HEAD `3936f89`, targeted tests only, file restored with `git checkout -- <file>` after each.
+
+| # | Mutation | Tests run | Result |
+|---|---|---|---|
+| M1 | `verify/mod.rs` `passed`: `now.verified_now() == Some(pin)` → `now.verified_pin.as_deref() == Some(pin)` (the brief's example: no inputs check) | interaction 1 (4) | 2 red: `a_held_out_test_edited_while…` (`:374`) and `a_setup_changed_while…` (`:406`); the control and the after-acceptance test pass (the latter fails its held-out test before `passed`) |
+| M2 | Fix 1 removed (no held-out read in `passed`) | `a_held_out_test_edited_while…` | red: this is the base red above |
+| M3 | Fix 2 removed (`holds_tower_refs` as at base) | `clearing_a_half_prepared…` | red: the base red above |
+| M4 | `merge_queue::after_verification`: a goal no longer accepted is not removed from the queue | interaction 2 (5) | 4 red: pause (`:205`, timed out waiting for the entry to leave `retesting`), resume (`:510`), abandon (`:527`), pause across a restart (`:570`). The quit test passes: its goal comes back accepted, so that arm is not on its path (see M11) |
+| M5 | `run/events.rs` `stop_engine`: `let first = true;` (every stop ends the run, F-094 undone) | interaction 3 (4) | 4 red, each with a second run end: `[(1, "submitted"), (1, "paused")]` (Pi and ACP, `:668`), `[(1, "blocked"), (1, "paused")]` (`:729`), `[(1, "abandoned"), (1, "submitted")]` (`:761`) |
+| M6 | `clear_unrecorded_workspace`: `symlink_metadata(ws)` → `metadata(ws)` (follows the workspace link) | interaction 4 (3) | 1 red: `a_link_in_place_of_the_workspace_is_never_followed` (`InReview`, not `Paused`: the link was removed and the workspace prepared) |
+| M7 | `tower-store` `Store::open`: no backup before migrating | interaction 5 | red at the copy check (`sqlite3` finds no database at `pre-migrate-v26.db`) |
+| M8 | `GoalRecord::of_these_inputs`: evidence with no inputs key counts (`is_some_and` → `is_none_or`) | interaction 5 | red: the in-review goal shows `(InReview, 1, Some(<pin>))`, expected `(InReview, 0, None)` |
+| M10 | `control::pause`: no `cancel_held` before the pause | interaction 2 pauses (3) | 2 red: the pause and verify again (`:466`) and the resume (`:493`) see verdicts after the pause. The pause across a restart passes: the quit ends the verification anyway |
+| M11 | `recovery`: goals left `Verifying` by a quit are not verified again at the start (`[Claimed, Verifying]` → `[Claimed]`) | `a_quit_during_the_queues_re_verification…` | red (`:205`, timed out waiting: the entry stays `retesting`, the goal `Verifying`) |
+
+### Green runs
+
+`cargo test -p tower-supervisor --test cross_wp_2`, five times on HEAD `3936f89` after the mutations were restored,
+`CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=3`:
+
+| Run | Result | Wall time |
+|---|---|---|
+| 1 | 18 passed, 0 failed | 87.1 s (tests 81.0 s) |
+| 2 | 18 passed, 0 failed | 80.4 s (80.1 s) |
+| 3 | 18 passed, 0 failed | 88.0 s (87.5 s) |
+| 4 | 18 passed, 0 failed | 89.2 s (89.0 s) |
+| 5 | 18 passed, 0 failed | 95.4 s (94.9 s) |
+
+Whole suites, once, on HEAD `3936f89`:
+
+- `cargo test -p tower-supervisor`: exit 0, 983 s. lib 204; adversarial 8 (1 ignored, pre-existing); budget 17;
+  cross_wp 11; cross_wp_2 18; demo 1; esm_guard 4; evidence 81; evidence_scope 15; flow 50; git_confinement 8;
+  identity 12; infra 20; isolation 21; lifecycle 20; loopback_protocols 1; perf_verify 0 (1 ignored, pre-existing);
+  real_pi 2. No failure, so no rerun was needed.
+
+- `cargo test -p tower-git`: 58 passed (10, 5, 6, 21, 11, 5, 0 by binary).
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p tower-git -p tower-supervisor --all-targets -- -D warnings`: clean.
+- `tools/line-limit.sh`: exit 0 (`verify/mod.rs` is 802 lines with its inline test module, under 800 without).
+- `node tools/security-tests.mjs`: "all 340 tests SECURITY.md names exist and CI runs them".
+
+### SECURITY.md rows to add
+
+Updated in review round 1: the new tests are added, and each row says which of its tests are red on `c8040e9`
+(they prove the fix) and which pass there (they guard a property the base already had, and are named so a later change
+cannot drop it unseen). The tower-git tests live in `crates/tower-git/tests/prepare_recovery.rs`; `tools/security-tests.mjs`
+walks every crate and CI runs `cargo test --workspace`, so they count. In SECURITY.md itself, list the bare test names
+(drop the "red on base:" and "guard:" labels, which are for the integrator).
+
+| Property | Test |
+|---|---|
+| Accepted work verified again does not keep its acceptance when the held-out tests changed while it ran, and a verification cut short (a pause, then "verify again") during the carry's read of the held-out tests gives no outcome: the pass is not evidence for the inputs you have now, and only the verification you asked for decides | red on base: `a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry`, `a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification`; guard: `a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem` |
+| Accepted work verified again does not keep its acceptance when the setup in effect changed while it ran (WP8's inputs key; a guard, passes on base) | `a_setup_changed_while_accepted_work_is_verified_again_does_not_carry` |
+| Recovering a half-prepared workspace never reads or opens anything outside it through a link left there, symbolic or hard (a link on the way to Tower's refs, a FIFO behind `.git/packed-refs`, a `packed-refs` hard-linked to a file outside), and never writes, deletes or follows anything outside it (a link in the workspace's place is left as it is) | red on base: `clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder`, `a_link_on_the_way_to_towers_refs_is_not_followed_and_keeps_the_workspace`, `a_packed_refs_hard_linked_to_a_file_outside_is_not_read_and_keeps_the_workspace`, `a_fifo_hard_linked_at_packed_refs_is_never_opened`; guard: `a_half_prepared_workspace_with_links_out_is_cleared_without_touching_what_they_point_at`, `a_link_in_place_of_the_workspace_is_never_followed` |
+| Tower's git in a workspace prepared again after a cut-short preparation still refuses writes through links the agent made (a guard, passes on base) | `towers_git_in_a_re_prepared_workspace_still_refuses_writes_through_links` |
+
+All run in CI on macOS. `towers_git_in_a_re_prepared_workspace_still_refuses_writes_through_links` returns early
+without Seatbelt, as the other confinement tests do. After adding the rows, rerun `node tools/security-tests.mjs`.
+
+### CHANGELOG `[Unreleased]` lines
+
+- Fixed: "verify again" on accepted work no longer keeps the acceptance when the held-out tests were edited while
+  it ran; the goal goes back to review for another verification.
+- Security: the check that decides whether a half-finished workspace may be cleared no longer reads through links
+  in it, symbolic or hard; a link there now leaves the workspace as it is and pauses the goal.
+
+### What docs/17 and README must say differently
+
+docs/17 (Chinese):
+
+- 合并队列的再验证（ADR-245）：沿用验收之前，`verify::passed` 先像验收一样重新读取留出测试的摘要（F-092 的输入键）。
+  再验证运行期间你改动了留出测试，这次通过不再沿用验收：目标回到审查、移出队列，验收要求再次验证（XWP2-1）。
+  这次读取期间验证被取消（暂停、放弃），它就不给出任何结果：之后点“重新验证”的那次验证单独决定目标的去向（XWP2-1 复审）。
+- 半准备工作区的恢复（WP9，F-032）：判断工作区是否持有 Tower 引用时，`.git` 下每一级都用 lstat 查看；`packed-refs`
+  先用 lstat 查看，只有链接数为 1 的普通文件才以 `O_NOFOLLOW | O_NONBLOCK` 打开，打开后再查一次，然后逐行读取。符号链接、
+  硬链接、FIFO 或其他非预期类型一律视为持有引用（不清除，目标暂停并附卡片）（XWP2-2 及其复审）。
+- 测试一节：新增 `tests/cross_wp_2.rs`（第二批各包的组合测试，20 条；其中两条用 PATH 最前面的 git 包装脚本拖住留出测试的读取）；
+  `tower-git` 的 `tests/prepare_recovery.rs` 新增 3 条（`.git` 下的符号链接、`packed-refs` 的硬链接与 FIFO）。组合测试内容：验收后再验证与验证输入、验证树；合并队列再验证期间的
+  暂停、放弃、退出与重启；F-094 交付窗口内的暂停、阻塞报告、放弃与预算（Pi 与 ACP）；带链接的半准备工作区恢复与受限 git；
+  从 schema 26 升级（先备份，再迁移 27、28）。`fake_acp.py` 新增 `FAKE_ACP_LINGER`。
+
+README (both languages): no change needed. Neither describes when "verify again" keeps an acceptance or how a
+half-prepared workspace is recovered.
+
+### Observations (no change made)
+
+1. **A crash between a hand-in's run end and its claim** (WP9 × WP6a, read in the code, not run). `budget::end`
+   records `RunEnded(submitted)` before the `Running → Claimed` transition. A crash between the two leaves the goal
+   `Running` with its run ended; the next start pauses it (`AppQuit`) and `end_run` appends a second `RunEnded`
+   (`interrupted`) for the same run. That one has no `ran_ms`, so the wall clock is not counted twice, but the spend
+   is marked unmeasured and "continue" starts the agent again instead of verifying the hand-in (`kept_submission`
+   is not set by the recovery path). Showing it needs a crash injected between two statements; it is a narrow,
+   crash-only window, so it is left to the integrator.
+2. **The quit-and-restart re-verification relies on the recovery loop over `Verifying` goals**, not on the
+   retesting loop below it (M4 versus M11): a goal still `Verifying` at the start is verified again by the first loop
+   and settles its own entry when it ends.
+
+### Known limitations
+
+- XWP2-1's residual window (above): an edit after the carry's read and before its transition is not seen by that
+  carry.
+- The tree half of interaction 1 is checked on honest flows only (the recorded tree equals the sealed branch's).
+  WP7's own tests make the seal refuse a different tree; no cross-package flow here produces one.
+- The ACP leg relies on the bridge sending SIGTERM when its stdin ends (`extensions/tower-goal/acp.ts`), and
+  `FAKE_ACP_LINGER` handles that signal. An adapter that ignores SIGTERM would be killed by the engine's shutdown
+  timeout instead; that path is not exercised here.
+- The blocked report and the abandon in the hand-in window are run on Pi only.
+- `wall_ms` is read by opening the store after the supervisor quits (the summary does not carry it).
+- The upgrade test's schema-26 database is this Tower's database cut back, not one an older Tower wrote. It matches
+  migrations 27 and 28 column for column and removes the event fields the second batch added; other differences an
+  older Tower's log might have (from before the second batch) are not modelled.
+- `holds_tower_refs` still treats an unreadable `packed-refs` as holding refs (fail closed), so a workspace with a
+  damaged `packed-refs` is never cleared on its own; the goal is paused with a card, as before. Since review round 1
+  the same holds for a `packed-refs` with more than one link.
+
+### Deferred
+
+- Observation 1 (the crash window between a hand-in's run end and its claim): needs a design call on whether
+  recovery should treat a `Running` goal whose run already ended `submitted` as a kept submission.
+
+### For the integrator
+
+- Three code commits plus this file, then review round 1's four (`3613067`, `8ae200a`, `b9a3c6d`, `6361494`; see
+  "Review round 1" at the end of this file). `e52bb25` is tests and the fixture knob only; `aa092c6` and `3936f89` are the two fixes, each
+  with its red test. They apply in order on `c8040e9`.
+- F-IDs: XWP2-1 and XWP2-2 are this file's names; assign the next free F-IDs (F-104 and F-105 if no other package
+  took them) in FINDINGS.md.
+- Add the SECURITY.md rows above, then rerun `node tools/security-tests.mjs`.
+- CHANGELOG: the two lines above. docs/17: the notes above. README: no change.
+- No migration, no ts-rs type change, no `src/gen` change, no frontend change, no new UI string; the JS budget is
+  untouched.
+- The fixture knob: `fake_acp.py` `FAKE_ACP_LINGER`. Unset by every other test.
+- The independent checker's revert: `git checkout c8040e9 -- crates/tower-supervisor/src/verify/mod.rs crates/tower-git/src/satellite.rs`,
+  then `cargo test -p tower-supervisor --test cross_wp_2`: on round 2's HEAD exactly the two red tests failed; after
+  review round 1, four fail (16 passed, 4 failed), and `cargo test -p tower-git --test prepare_recovery` fails three
+  (6 passed, 3 failed). See "Review round 1" (end of this file), "How red was checked".
+- The upgrade test needs the `sqlite3` CLI with `ALTER TABLE … DROP COLUMN` (3.35+) and JSON functions. It passed
+  with macOS's `/usr/bin/sqlite3` (3.54.0 here); a CI runner's macOS image ships one too.
+- `cross_wp_2.rs` takes about 90–110 s with `RUST_TEST_THREADS=3`; interaction 2's tests each wait 10 s after the
+  stop on purpose.
+
+### Review round 1
+
+An independent reviewer reviewed round 2 (verdict: pass) and raised four minor issues. The review also listed
+findings it judged not actually fixed, and tests that would not fail without their fix. Each item was checked against
+the code. All four issues were valid, and all four were fixed in this round. The two list items that are not
+duplicates of the four issues (a residual window and an edit reverted during the run) were checked, are pre-existing,
+and are recorded below as open.
+
+| SHA | Subject |
+|---|---|
+| `3613067` | test: a link on the way to Tower's refs keeps a half-made workspace (XWP2-2 review) |
+| `8ae200a` | fix: a hard link at packed-refs keeps a half-made workspace, never opened (XWP2-2 review) |
+| `b9a3c6d` | fix: a verification cut short during the carry's held-out read gives no outcome (XWP2-1 review) |
+| `6361494` | test: a carry whose held-out read fails is paused with the environment problem (XWP2-1 review) |
+| (this file) | docs: XWP round 2, review round 1 |
+
+Non-test sources changed in this round:
+- `crates/tower-supervisor/src/verify/mod.rs`: `passed` takes the verification's `Cancel`. After the carry's held-out
+  read it returns with no outcome if the verification was cut short. Two call sites pass `cancel`.
+- `crates/tower-git/src/satellite.rs`: `holds_tower_refs` reads `packed-refs` only when `symlink_metadata` shows a
+  regular file with one link. It then opens the file (`O_NOFOLLOW | O_NONBLOCK`) and checks the opened file the same
+  way. Anything else counts as holding Tower's refs.
+
+New test fixture: `SlowListing` in `cross_wp_2.rs`, a `git` wrapper placed first on the `PATH` Tower runs with. The
+supervisor resolves git once, from that `PATH` (`env.which("git")`), and `ShellEnv::from_pairs` lets a later `PATH`
+pair win. The wrapper works like this:
+- While a `hold` file exists, each `ls-files … --ignored …` call waits until the test lets it go. This is how Tower
+  reads the held-out tests; `tower-git/src/lib.rs:406` is the only place that passes `--ignored`.
+- A listing let go with `fail` exits 128 with a git-style message.
+- Every other call `exec`s the real git unchanged.
+- A held call gives up by itself after 60 s, and at once when the fixture is dropped, so a failed test leaves no
+  process behind.
+
+The test finds the carry's read exactly. Each held listing blocks its verification, so a listing held while the trace
+already shows the new `verify_finished` can only be the one made in `passed`, after the pass was recorded. Earlier
+listings (the bench's digest read and the held-out copies) are let go one by one.
+
+No migration, no event or API type change, no `src/gen` change, no frontend change, no new user-visible string.
+
+#### Issue 1: a verification cut short during the carry's held-out read could still carry the acceptance
+
+**Valid.** Checked in the code:
+- `passed` awaits `read_held_out_digest`. That lists your repository's ignored files with git and reads the matches,
+  which takes seconds on a large ignored tree.
+- The await comes after `VerifyFinished` is appended and after the last `cancel.is_cancelled()` (`verify/mod.rs`, the
+  check before `set_mode`).
+- A pause in that window runs `cancel_held`, which removes the verification's map entry and cancels it, then moves the
+  goal `Verifying → Paused` (`control.rs:146-150`).
+- "Verify again" (`retry_verify` → `spawn_asked`) finds no entry, so it starts a new verification at once, not queued
+  behind the old one. That verification's `claim` takes `Paused → Verifying` (asked).
+- When the cut-off verification's read returns, its pass still stands. `VerifyStarted` does not clear
+  `verified_pin`, so it records `AcceptanceCarried` from `Verifying`.
+- The verification you asked for then ends on an `Accepted` goal. Its transition is refused, and the task logs an
+  `EngineError` and a toast.
+
+On base `passed` had no await, so the window was synchronous code: a "verify again" (a click after the pause) could not
+land in it.
+
+**Test** (`cross_wp_2.rs`):
+`a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification`. The project has held-out
+tests, so the carry reads them. The steps:
+1. The goal is accepted and queued.
+2. "Verify again" runs with `hold` on, and the test finds the carry's read and keeps it held.
+3. Pause, then "verify again". The test waits until the goal is `Verifying` again (the new claim).
+4. The test lets the cut-off verification's read return, waits for its git to end, then 2 s more. Meanwhile the new
+   verification is held in its own bench reads, so nothing of it can finish, and any change to the goal in that time
+   is the cut-off one's.
+
+Assertions:
+- The goal is still `Verifying`.
+- The only state changes after the pause are `Paused` then `Verifying`.
+- With `hold` off, the new verification ends: `Accepted`, carried once, after its own `verify_finished`.
+- No error, no run, and the entry does not stay retesting.
+
+**Red** on `5c3185c`'s `verify/mod.rs` (final test file):
+
+```
+---- a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification stdout ----
+thread '…' panicked at crates/tower-supervisor/tests/cross_wp_2.rs:748:5:
+assertion `left == right` failed: the verification the pause cut off changed the goal after the pause: [
+    "state_changed",
+    "state_changed",
+    "mode_changed",
+    "state_changed",
+    "pinned",
+    "verify_started",
+]
+  left: Accepted
+ right: Verifying
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 8.25s
+```
+
+The events after the pause, in order:
+1. `Verifying → Paused`: the pause.
+2. `Paused → Verifying`: the new claim.
+3. The new verification's `mode_changed`.
+4. `Verifying → Accepted`: the cut-off verification's carry.
+5. The new verification's `pinned` and `verify_started`.
+
+On `c8040e9`'s sources the test fails earlier, at `cross_wp_2.rs:684`: "the verification ended with no read of the
+held-out tests after its pass". Base has no carry read, so there is nothing to hold; the race did not exist there in
+this form.
+
+**Fix** (`b9a3c6d`). `passed(inner, goal, cancel, …)`: right after `read_held_out_digest` returns, `if
+cancel.is_cancelled() { return Ok(()) }`, as after the snapshot. A cut-off verification gives no outcome, and the one
+you asked for decides alone.
+
+Not done: holding the verifications' lock across the check and the transition. After the check, two store reads remain
+before the transition, all synchronous, as for every other outcome after its last cancel check. A pause landing there
+is refused by the lifecycle (`Paused` takes neither outcome), and the task drops that error because it was cancelled.
+A "verify again" cannot land there.
+
+**Green.** The test alone passes in 7.6 s. The first version of the test read the queue entry right after the goal
+left `Verifying`, before `merge_queue::after_verification` had run, and failed on the fixed code at `:761` (entry
+still `Retesting`; with the interaction 1 tests, 4 passed and 1 failed). It now waits for the entry to leave
+`retesting` and asserts only that it does. On HEAD `6361494`, `cargo test -p tower-supervisor --test cross_wp_2 --
+a_pause_while_the_carry a_carry_whose held_out_test_edited setup_changed same_inputs` gave 5 passed, 0 failed (33.0 s).
+Five full runs are below.
+
+**Observation (no change).** After this sequence the queue entry settles `Ready`. The test prints
+`Some(Ready)` in a debug run; it asserts only that the entry is not left retesting. The cut-off verification ended
+while the new one held the goal, so `merge_queue::after_verification` returned on `Verifying` and kept the entry. The
+new verification carried the acceptance, and its check set the entry `Ready`. In interaction 2's
+`a_pause_during_the_queues_re_verification_stops_it_and_verify_again_brings_it_back`, the cut-off verification winds
+down while the goal is `Paused`, so the entry is removed and "verify again" leaves the goal accepted but not queued.
+The same user steps can therefore leave the goal queued or not, depending on whether the cut-off verification had
+ended before "verify again" claimed the goal. Base behaves the same way when the cut-off verification is still in its
+snapshot (a `spawn_blocking` followed by a cancel check). The state reached is not wrong in either case: what is queued
+was verified just now and carried. Making both cases the same, for example by removing the entry at the pause, is
+left to the integrator.
+
+#### Issue 2: half of fix 2 had no test
+
+**Valid.** Reverting only the per-step `symlink_metadata` closure in `holds_tower_refs`, and keeping the new
+`packed-refs` code, turned no test red. The round-2 red test plants only `.git/packed-refs` as a link.
+
+**Test** (`3613067`, `crates/tower-git/tests/prepare_recovery.rs`):
+`a_link_on_the_way_to_towers_refs_is_not_followed_and_keeps_the_workspace`. It uses a half-made workspace (`git init`
+and a file), first with `.git/refs/tower` as a link to an empty folder outside, then a second one with `.git/logs` as a
+link to an empty folder outside. In each case `clear_unrecorded_workspace` must refuse, the workspace and the link must
+stay, and the outside folder must stay as it was (still a folder, still empty). The folder is empty on purpose: if it
+held entries, base would refuse too and the test would not be red.
+
+**Red**:
+- On `c8040e9`'s `satellite.rs`: `prepare_recovery.rs:184` "cleared after listing a folder outside through a link".
+- With only the closure reverted on `5c3185c` (the reviewer's exact claim): `:184`, the same failure.
+- With the first variant removed as well (the `.git/logs` step alone): "cleared after looking into a folder outside
+  through a link", reported at `:189` of that temporarily cut, unformatted copy. In the committed file this is the
+  `.git/logs` assertion at `:192`–`:195` (formatted over four lines); the commit message of `3613067` quotes the cut
+  copy's line.
+
+The mutated file was restored and `git status` was clean after each run.
+
+**Green** on `5c3185c` and on HEAD.
+
+#### Issue 3: a hard link at `.git/packed-refs` was opened and read
+
+**Valid. Fixed, not reworded.** `O_NOFOLLOW` stops only symbolic links.
+- A `packed-refs` hard-linked to a regular file outside the workspace (same volume) was opened and read.
+- One hard-linked to an outside FIFO was opened for reading (non-blocking) before the type check refused it.
+
+The open is observable outside the workspace. On this macOS, a non-blocking read-open of a FIFO, closed at once, lets
+through a writer that was blocked on that FIFO. Checked with a Python experiment: "writer woke: True".
+
+**Tests** (`8ae200a`, `prepare_recovery.rs`):
+- `a_packed_refs_hard_linked_to_a_file_outside_is_not_read_and_keeps_the_workspace`. A `packed-refs` hard-linked to
+  an outside file that holds no Tower refs must keep the workspace, and the file must be unchanged. The same test has
+  an honest control: the same content, as the workspace's own file with one link, is read and the workspace is
+  cleared.
+- `a_fifo_hard_linked_at_packed_refs_is_never_opened`. A thread stands in for your process and blocks opening the
+  outside FIFO for writing. The check must not let it through, and the workspace must stay. The test then lets the
+  writer go itself, so the thread always ends.
+
+**Red**, the same on `5c3185c` and on `c8040e9`:
+
+```
+thread 'a_packed_refs_hard_linked_to_a_file_outside_is_not_read_and_keeps_the_workspace' panicked at crates/tower-git/tests/prepare_recovery.rs:214:5:
+read a file outside the workspace through a hard link
+thread 'a_fifo_hard_linked_at_packed_refs_is_never_opened' panicked at crates/tower-git/tests/prepare_recovery.rs:257:5:
+the check opened a FIFO outside the workspace through a hard link
+test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+**Fix** (`8ae200a`). `packed-refs` is looked at with `symlink_metadata` before it is opened. It is read only if it is
+a regular file with `nlink == 1`, and the same check is repeated on the opened file. Anything else counts as holding
+Tower's refs (fail closed), as a link already did, so the workspace is not cleared and the goal is paused with its
+card.
+
+An honest `packed-refs` has one link: git writes it by renaming a lock file, and a clone writes its own. The existing
+honest controls stay green: `an_unrecorded_workspace_without_towers_refs_is_cleared`,
+`a_workspace_holding_towers_refs_is_never_cleared` (packed), and the supervisor's
+`a_half_prepared_workspace_with_links_out_is_cleared_without_touching_what_they_point_at`.
+
+**Green.** `cargo test -p tower-git`: 61 passed. `cargo test -p tower-supervisor --test cross_wp_2 -- half_prepared
+re_prepared link_in_place`: 4 passed.
+
+**Remaining.** Something could swap `packed-refs` for a FIFO hard link between the `symlink_metadata` and the `open`.
+The check on the opened file then refuses it, but the open has already happened. That needs something writing in the
+half-made workspace at that moment. No agent has run there (`run/mod.rs:385-386`), and the file is never read through
+a symbolic link. Recorded under known limitations below.
+
+#### Issue 4: the failed held-out read path had no test
+
+**Valid.** The round-2 evidence stated this behaviour as fact, but no test or run showed it.
+
+**Test** (`6361494`): `a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem`. The wrapper makes the
+carry's listing fail as git does. Assertions:
+- The goal is `Paused(VerifyEnvError)` and was never `Accepted` in between.
+- The pass stays in the log (`VerifyFinished(passed)`).
+- The entry is out of the queue, an `EngineError` carries the git message, and `run_no` is unchanged.
+- "Verify again" from that pause, with the repository readable again, brings the acceptance back with no run.
+
+The test guards behaviour that fix 1 introduced, so it passes on `5c3185c`.
+
+**Mutation M12** (the read's error ignored: `let _ = read_held_out_digest(…).await;`): red.
+
+```
+thread 'a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem' panicked at crates/tower-supervisor/tests/cross_wp_2.rs:809:5:
+assertion `left == right` failed: [ "state_changed", "mode_changed", "pinned", "verify_started", "criterion_result",
+    "criterion_result", "sentinel_hit", "canary_checked", "mode_changed", "verify_finished", "state_changed", … ]
+```
+
+The goal was carried to `Accepted`. On `c8040e9`'s sources the test fails at `:684` (no carry read there), like issue
+1's test.
+
+#### The reviewer's "findings not actually fixed"
+
+1. *The fix opens a new stale-carry race (pause plus "verify again" during the read).* This is issue 1, fixed above.
+2. *The residual window (an edit after the read, before the transition).* Correct, and unchanged. Two store reads
+   happen in between, with no I/O on your repository. Accept has the same window between its read and its seal. Closing
+   it would mean holding the store across a read of your repository. It stays under known limitations.
+3. *An edit reverted during the run.* Correct, pre-existing WP8 behaviour that accept shares; deferred. The inputs key
+   holds the digest read when the bench opens. The held-out step copies the held-out tests from your repository
+   again, and so do the base run and the source-only step when they run (`bench.rs:407`, `held_out.rs:260`,
+   `source_only.rs:159`). The canary and perturbation steps reuse the files already copied. An edit made and reverted
+   between bench open and the carry leaves the two digests equal while one copy ran other content. Closing it would mean keying what each copy actually
+   copied (the bench digests every copy, and a pass whose copies differ does not stand). That is a change to WP8's
+   design (ADR-242's amendment), so it is recorded under "Deferred" below.
+4. *Hard links at `.git/packed-refs`.* This is issue 3, fixed above.
+5. *The per-step half had no test.* This is issue 2, tested above.
+
+#### The reviewer's "tests that would not fail without the fix"
+
+- *The 16 non-red `cross_wp_2` tests pass on base.* Agreed. They are integration guards by design, and the tables
+  above already mark them as passing on base. No change.
+- *`a_setup_changed_while_accepted_work_is_verified_again_does_not_carry` passes on base.* Agreed: setup lives in the
+  projects table, so `inputs_now` changes at once (WP8). It was never claimed red. It was in the same SECURITY row as
+  the fix, though, and that was misleading. The rows above now separate the tests that are red on base from the
+  guards, and this test has its own row as a guard of WP8's property. M1 shows the test is live.
+- *The three XWP2-2 guard tests pass on base.* Agreed. The same correction applies: the row now marks them as guards,
+  and the tests that are red on base are listed separately, including the three new tower-git tests.
+- *No test failed when only the `any` closure was reverted.* This is issue 2, now red (`:184`, and the `.git/logs`
+  assertion on its own).
+- *The reviewer confirmed both red tests by reading the code.* Confirmed by running them as well; see the next
+  section.
+
+#### How red was checked (review round 1)
+
+The checker's method on HEAD `6361494`:
+1. `git checkout c8040e9 -- crates/tower-supervisor/src/verify/mod.rs crates/tower-git/src/satellite.rs`
+2. `cargo test -p tower-supervisor --test cross_wp_2`
+3. `cargo test -p tower-git --test prepare_recovery`
+4. `git checkout HEAD -- <the two files>`, after which `git status` was clean.
+
+Results:
+- `cross_wp_2`: 16 passed, 4 failed (115.9 s).
+  - `a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_carry`: `:374`, Accepted vs InReview, as in
+    round 2.
+  - `clearing_a_half_prepared_workspace_never_reads_through_a_link_in_its_git_folder`: `:1218`, the same failure as
+    round 2's `:967`; the line moved because tests were inserted above it.
+  - `a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification` and
+    `a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem`: both at `:684`, "the verification ended
+    with no read of the held-out tests after its pass".
+- `prepare_recovery`: 6 passed, 3 failed: `:184`, `:214` and `:257`, all three new tests.
+
+The tests from round 2 kept their line numbers above `:684`. Issue 1's test is red against `5c3185c`'s `verify/mod.rs`
+at `:748`, as shown above.
+
+#### Mutation runs (review round 1)
+
+Each run used targeted tests only. The file was restored afterwards and `git status --short` showed only the intended
+changes.
+
+| # | Mutation | Tests run | Result |
+|---|---|---|---|
+| M12 | `passed`: the carry read's error ignored (`let _ = read_held_out_digest(…).await;`) | `a_carry_whose_held_out_read_fails…` | red (`:809`: carried to `Accepted`) |
+| M13 | `holds_tower_refs`: only the `any` closure back to `read_dir` through links, with the new `packed-refs` code kept | `a_link_on_the_way…` | red (`:184`); with the first variant removed, the `.git/logs` assertion (`:189` of the cut copy; see issue 2) |
+| M14 | issue 1's fix removed (`5c3185c`'s `verify/mod.rs`) | `a_pause_while_the_carry…`, `a_carry_whose…` | the first red (`:748`), the second green (it does not depend on the cancel check) |
+| M15 | issue 3's fix removed (`5c3185c`'s `satellite.rs`) | `prepare_recovery` | 2 red (`:214`, `:257`) |
+
+#### Green runs (review round 1, HEAD `6361494`, `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=3`)
+
+`cargo test -p tower-supervisor --test cross_wp_2`, five times in a row:
+
+| Run | Result | Wall time |
+|---|---|---|
+| 1 | 20 passed, 0 failed | 118 s (tests 102.8 s; includes the build) |
+| 2 | 20 passed, 0 failed | 91 s (90.3 s) |
+| 3 | 20 passed, 0 failed | 93 s (93.1 s) |
+| 4 | 20 passed, 0 failed | 91 s (90.8 s) |
+| 5 | 20 passed, 0 failed | 93 s (92.9 s) |
+
+- `cargo test -p tower-git`: 61 passed (10, 5, 9, 21, 11, 5, 0 by binary; `prepare_recovery` 9, three of them new).
+- `cargo test -p tower-supervisor`: exit 0, 862 s. lib 204; adversarial 8 (1 ignored, pre-existing); budget 17;
+  cross_wp 11; cross_wp_2 20; demo 1; esm_guard 4; evidence 81; evidence_scope 15; flow 50; git_confinement 8;
+  identity 12; infra 20; isolation 21; lifecycle 20; loopback_protocols 1; perf_verify 0 (1 ignored, pre-existing);
+  real_pi 2. No failure, so no rerun was needed.
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p tower-git --all-targets -- -D warnings` and `cargo clippy -p tower-supervisor --all-targets -- -D
+  warnings`: clean.
+- `tools/line-limit.sh`: exit 0 (`verify/mod.rs` has 728 lines before its inline test module).
+- `node tools/security-tests.mjs`: "all 340 tests SECURITY.md names exist and CI runs them" (SECURITY.md itself is
+  not changed here; the integrator adds the rows above and reruns it).
+
+#### Known limitations added in review round 1
+
+- `holds_tower_refs` cannot rule out a swap of `packed-refs` between its `symlink_metadata` and its `open` (issue 3,
+  "Remaining").
+- The `SlowListing` fixture replaces the `git` that Tower resolves for the two tests that use it. Every call except
+  the held listing goes straight to the real git, and nothing else in those flows passes `--ignored`.
+- Issue 1's test lets the cut-off read return and then waits 2 s before it looks at the goal. On the unfixed code the
+  carry follows the read within milliseconds. A machine slow enough to take longer than 2 s could hide the red, but
+  never makes the fixed code fail: with the fix, the cut-off verification never changes the goal.
+
+#### Deferred in review round 1
+
+- An edit of the held-out tests that is reverted while a verification runs ("findings not actually fixed", item 3).
+  Pre-existing, shared with accept. Closing it needs WP8's key to cover what each copy actually copied, which is a
+  design change.
+- Making the queue entry settle the same way in both orderings of a cut-off verification's end and a new "verify
+  again" claiming the goal (issue 1, observation). Pre-existing, and not a wrong state.
+
+#### Updates to round 2's sections above
+
+Made in this round, so the integrator reads one consistent file:
+- The test count in the round's introduction.
+- Interaction 1: the failed-read sentence now names its test, and points to issue 1.
+- XWP2-2's fix: points to `8ae200a`.
+- "SECURITY.md rows to add": rewritten. It marks the tests that are red on base and the guards, adds the five new
+  tests, and words the link property for symbolic and hard links.
+- The CHANGELOG security line: says "symbolic or hard".
+- The docs/17 notes: the cut-off verification, the `packed-refs` rule, and the test counts.
+- "Known limitations": the more-than-one-link case.
+- "For the integrator": the commit list and the checker's expected reds.

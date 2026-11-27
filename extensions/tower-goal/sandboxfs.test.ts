@@ -189,3 +189,33 @@ test("a FIFO or a helper that never answers cannot hang file operations", { skip
 		stuck.close();
 	}
 });
+
+/**
+ * F-033 (review round 1): the parent writes each request as JSON, which leaves U+2028 and U+2029 unescaped. The inline
+ * helper read its requests with Node's readline, which ends a line there too: a request whose path held one was cut
+ * in two, never answered, and the call timed out. Every request must arrive whole.
+ */
+test("the inline helper takes a path holding U+2028 or U+2029 whole", { skip: !HAS_SANDBOX_EXEC }, async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-fs-u2028-")));
+	const ws = join(root, "ws");
+	mkdirSync(ws);
+	const file = join(ws, "a b c.txt");
+	writeFileSync(file, "inside");
+	const profile = join(root, "p.sb");
+	writeFileSync(profile, `(version 1)(allow default)\n(deny file-write* (subpath "${root}"))\n(allow file-write* (subpath "${ws}"))`);
+	const configured = process.env.TOWER_FS_HELPER;
+	delete process.env.TOWER_FS_HELPER;
+	const ops = sandboxedOperations(profile, { requestTimeoutMs: 3000 });
+	try {
+		assert.equal((await ops.read.readFile(file)).toString(), "inside");
+		assert.ok(ops.helperPid() !== null, "answered by the persistent helper, not the per-call fallback");
+		await ops.read.access(file);
+		const dir = join(ws, "d e");
+		await ops.write.mkdir(dir);
+		await ops.write.writeFile(join(dir, "x y.txt"), "written here");
+		assert.equal(readFileSync(join(dir, "x y.txt"), "utf8"), "written here");
+	} finally {
+		ops.close();
+		if (configured !== undefined) process.env.TOWER_FS_HELPER = configured;
+	}
+});

@@ -267,23 +267,16 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Whether a verification judges accepted work again (the merge queue's "verify again", F-031): it starts from
-/// accepted, or, resumed after Tower quit, the goal entered verifying from accepted.
-fn of_accepted_work(inner: &Inner, rec: &tower_store::GoalRecord) -> Result<bool> {
-    Ok(match rec.state {
-        LifecycleState::Accepted => true,
-        LifecycleState::Verifying => matches!(
-            inner.store(|s| s.last_event(&rec.id, "state_changed"))?.map(|e| e.event),
-            Some(EventKind::StateChanged { from: LifecycleState::Accepted, to: LifecycleState::Verifying, .. })
-        ),
-        _ => false,
-    })
-}
-
 /// Where a pass leads: back to accepted when it verified accepted work again and found the snapshot and contract
-/// version that were accepted (`carried`, ADR-245); to review, for a human to look at, otherwise.
-fn passed(inner: &Arc<Inner>, goal: &str, carried: bool, note: &str) -> Result<()> {
-    if carried {
+/// version that were accepted (`carried`, ADR-245) and that pass still stands (the contract was not amended while it
+/// ran, so the pin it passed is verified for the contract that now holds); to review, for a human to look at,
+/// otherwise.
+fn passed(inner: &Arc<Inner>, goal: &str, carried: bool, pin: &str, version: u32, note: &str) -> Result<()> {
+    let now = inner.store(|s| s.goal(goal))?;
+    let stands = now.contract.version == version
+        && now.verified_version == Some(version)
+        && now.verified_pin.as_deref() == Some(pin);
+    if carried && stands {
         return inner.transition(goal, Transition::AcceptanceCarried, None, note);
     }
     inner.transition(goal, Transition::VerifyPassed, None, note)?;
@@ -296,9 +289,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
         return Err(invalid(tr!(lang, "没有工作区，无法验证", "There is no workspace to verify")));
     };
-    // Accepted work verified again: what the human accepted (the verified snapshot, for this contract version).
-    let reverify = of_accepted_work(inner, &rec)?;
-    let accepted = rec.verified_pin.clone().filter(|_| reverify && rec.verified_version == Some(rec.contract.version));
+    // Accepted work verified again (ADR-245): what you accepted and have not handed back since, read from your
+    // acceptance in the log, so a pause or a restart in between does not make it the agent's again.
+    let accepted = inner.store(|s| s.accepted_work(goal))?;
+    let reverify = accepted.is_some();
     inner.set_mode(goal, Mode::Verifying)?;
 
     // 1. Pin the workspace.
@@ -319,7 +313,9 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if rec.state != LifecycleState::Verifying {
         inner.transition(goal, Transition::VerifyStarted, None, "")?;
     }
-    let carried = accepted.as_deref() == Some(snap.pin.as_str());
+    let carried = accepted.as_ref().is_some_and(|a| {
+        a.pin.as_deref() == Some(snap.pin.as_str()) && a.contract_version == Some(rec.contract.version)
+    });
     // What this verification judges is the contract as it is now (ADR-242): an amendment while it runs is not
     // verified by it.
     let version = Some(rec.contract.version);
@@ -422,7 +418,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             "未经机器验证：合同没有可执行的标准",
             "Not machine-verified: the contract has no executable criteria"
         );
-        return passed(inner, goal, carried, &note);
+        return passed(inner, goal, carried, &snap.pin, rec.contract.version, &note);
     }
 
     // A checkout plus a cache clone can take gigabytes; a full disk would
@@ -504,7 +500,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         }
         Outcome::Passed => {
             inner.append(goal, finished(true, false))?;
-            passed(inner, goal, carried, "")?;
+            passed(inner, goal, carried, &snap.pin, rec.contract.version, "")?;
         }
         Outcome::EnvError(detail) => {
             inner.append(goal, finished(false, true))?;

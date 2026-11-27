@@ -8,6 +8,14 @@ use tower_core::{EventKind, LifecycleState, Millis, Mode, PauseReason, Source};
 use crate::goals::{enum_str, parse_state};
 use crate::{Result, Store, StoreError};
 
+/// What a human accepted ([`Store::accepted_work`]): the snapshot and the contract version the verification their
+/// acceptance rested on passed (`None` for a log that does not say, e.g. one an older Tower wrote).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedWork {
+    pub pin: Option<String>,
+    pub contract_version: Option<u32>,
+}
+
 pub(crate) fn insert_event(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<i64> {
     tx.execute(
         "INSERT INTO events (goal_id, at, kind, source, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -495,6 +503,52 @@ impl Store {
             .optional()?)
     }
 
+    /// What you accepted and have not handed back to the agent since (F-031, ADR-245): the snapshot and contract
+    /// version that the verification your latest acceptance rested on passed. `None` when the goal was never
+    /// accepted, or the agent has had it again since (a run started, or it went back to running: sent back, one more
+    /// rework, continued). Read from the log, so a pause or a restart in between changes nothing: every verification
+    /// of the goal meanwhile (the merge queue's "verify again", "verify again" or "install with the network" on a
+    /// card, one a quit cut off) judges accepted work.
+    pub fn accepted_work(&self, goal_id: &str) -> Result<Option<AcceptedWork>> {
+        use rusqlite::OptionalExtension;
+        let accepted_at: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT MAX(seq) FROM events INDEXED BY events_goal_kind WHERE goal_id = ?1 AND kind = 'state_changed'
+                 AND json_extract(payload, '$.from') = 'in_review' AND json_extract(payload, '$.to') = 'accepted'",
+            )?
+            .query_row([goal_id], |r| r.get(0))?;
+        let Some(accepted_at) = accepted_at else { return Ok(None) };
+        let handed_back: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_goal_kind
+                                WHERE goal_id = ?1 AND kind = 'run_started' AND seq > ?2)
+                     OR EXISTS(SELECT 1 FROM events INDEXED BY events_goal_kind
+                                WHERE goal_id = ?1 AND kind = 'state_changed' AND seq > ?2
+                                  AND json_extract(payload, '$.to') = 'running')",
+            )?
+            .query_row(params![goal_id, accepted_at], |r| r.get(0))?;
+        if handed_back {
+            return Ok(None);
+        }
+        let rested_on = self
+            .conn
+            .query_row(
+                "SELECT * FROM events INDEXED BY events_goal_kind
+                 WHERE goal_id = ?1 AND kind = 'verify_finished' AND seq < ?2 ORDER BY seq DESC LIMIT 1",
+                params![goal_id, accepted_at],
+                row_to_trace,
+            )
+            .optional()?;
+        Ok(Some(match rested_on.map(|e| e.event) {
+            Some(EventKind::VerifyFinished { pin, passed: true, contract_version, .. }) => {
+                AcceptedWork { pin: Some(pin), contract_version }
+            }
+            _ => AcceptedWork { pin: None, contract_version: None },
+        }))
+    }
+
     /// The most recent event of a kind, used e.g. to find the last failure.
     pub fn last_event(&self, goal_id: &str, kind: &str) -> Result<Option<TraceEntry>> {
         use rusqlite::OptionalExtension;
@@ -684,6 +738,43 @@ mod tests {
         assert_eq!(g.pause_reason, Some(PauseReason::Human));
         s.transition(&id, Transition::RunStarted, None, "").unwrap();
         assert_eq!(s.goal(&id).unwrap().pause_reason, None);
+    }
+
+    /// F-031 review round 1: accepted work is what the verification your acceptance rested on passed; a later
+    /// verification's record or a pause does not change it; the agent having it again ends it.
+    #[test]
+    fn accepted_work_is_what_your_acceptance_rested_on_until_you_hand_it_back() {
+        let (mut s, _) = store();
+        let id = goal(&mut s);
+        let go = |s: &mut Store, t: Transition, reason: Option<PauseReason>| {
+            s.transition(&id, t, reason, "").unwrap();
+        };
+        let finished = |pin: &str, passed: bool| EventKind::VerifyFinished {
+            pin: pin.into(),
+            passed,
+            env_error: false,
+            contract_version: Some(1),
+        };
+        go(&mut s, Transition::Ratify, None);
+        go(&mut s, Transition::RunStarted, None);
+        go(&mut s, Transition::Submitted, None);
+        go(&mut s, Transition::VerifyStarted, None);
+        s.append(&id, finished("p1", true)).unwrap();
+        go(&mut s, Transition::VerifyPassed, None);
+        assert_eq!(s.accepted_work(&id).unwrap(), None, "not accepted yet");
+        go(&mut s, Transition::Accept, None);
+        let p1 = Some(AcceptedWork { pin: Some("p1".into()), contract_version: Some(1) });
+        assert_eq!(s.accepted_work(&id).unwrap(), p1);
+
+        // Verified again: changed work passed and was recorded, then it paused.
+        go(&mut s, Transition::VerifyStarted, None);
+        s.append(&id, finished("p2", true)).unwrap();
+        go(&mut s, Transition::VerifyFailed { rework: false }, Some(PauseReason::VerifyEnvError));
+        assert_eq!(s.accepted_work(&id).unwrap(), p1, "still what you accepted");
+
+        // You continued it: the agent has it again.
+        go(&mut s, Transition::RunStarted, None);
+        assert_eq!(s.accepted_work(&id).unwrap(), None);
     }
 
     #[test]

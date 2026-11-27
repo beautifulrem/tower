@@ -189,13 +189,25 @@ fn claim(inner: &Inner, goal: &str, cancel: &Cancel, asked: bool) -> Result<Opti
 /// ran, and the verification inputs are still the ones it ran with, so the pin it passed is verified now: ADR-242 and
 /// its amendment); to review, for a human to look at, otherwise. Carrying the acceptance is Tower accepting again, so
 /// it reads the held-out tests as they are now first, as accept does (F-092): an edit of them while this one ran is in
-/// no key it recorded.
-async fn passed(inner: &Arc<Inner>, goal: &str, carried: bool, pin: &str, version: u32, note: &str) -> Result<()> {
+/// no key it recorded. That read can take a while; cut short meanwhile (a pause, then perhaps "verify again", whose
+/// verification has the goal now), this one gives no outcome.
+async fn passed(
+    inner: &Arc<Inner>,
+    goal: &str,
+    cancel: &Cancel,
+    carried: bool,
+    pin: &str,
+    version: u32,
+    note: &str,
+) -> Result<()> {
     if carried {
         let rec = inner.store(|s| s.goal(goal))?;
         if rec.contract.machine_criteria().next().is_some() {
             let holdout = inner.store(|s| s.project(&rec.project_id))?.holdout_files;
             read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
         }
     }
     let now = inner.store(|s| s.goal(goal))?;
@@ -352,7 +364,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
             "未经机器验证：合同没有可执行的标准",
             "Not machine-verified: the contract has no executable criteria"
         );
-        return passed(inner, goal, carried, &snap.pin, rec.contract.version, &note).await;
+        return passed(inner, goal, cancel, carried, &snap.pin, rec.contract.version, &note).await;
     }
 
     // A checkout plus a cache clone can take gigabytes; a full disk would
@@ -439,7 +451,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
         }
         Outcome::Passed => {
             inner.append(goal, finished(true, false, inputs.clone()))?;
-            passed(inner, goal, carried, &snap.pin, rec.contract.version, "").await?;
+            passed(inner, goal, cancel, carried, &snap.pin, rec.contract.version, "").await?;
         }
         Outcome::EnvError(detail) => {
             inner.append(goal, finished(false, true, inputs.clone()))?;

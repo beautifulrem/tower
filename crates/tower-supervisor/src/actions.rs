@@ -389,7 +389,10 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         return Err(invalid(tr!(lang, "没有可验收的快照", "There is no snapshot to accept")));
     };
     let has_machine = rec.contract.machine_criteria().next().is_some();
-    if has_machine && rec.verified_pin.as_deref() != Some(pin.as_str()) {
+    // Verified for this contract as it is now: an amendment since the verification (or a verification an older
+    // Tower recorded, with no version) has verified nothing of it, criteria or not (ADR-242).
+    let this_contract = rec.verified_version == Some(rec.contract.version);
+    if !this_contract || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
         return Err(invalid(tr!(
             lang,
             "当前快照没有通过验证，请重新验证",
@@ -501,7 +504,7 @@ fn seal_message(rec: &GoalRecord, pin: &str, verified: bool) -> String {
         // every line of them quoted (no trailer of theirs, F-015).
         m.push_str(&format!("\nAgent's summary (a claim, not verified): {s}\n"));
     }
-    m.push_str(&format!("\nTower-Goal: {}\n", rec.id));
+    m.push_str(&format!("\nTower-Goal: {}\nTower-Contract: v{}\n", rec.id, rec.contract.version));
     if verified {
         m.push_str(&format!("Tower-Verified: {pin}\n"));
     } else {

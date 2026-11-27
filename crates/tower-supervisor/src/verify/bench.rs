@@ -521,6 +521,8 @@ impl<'a> Bench<'a> {
                     output_tail: r.output_tail.clone(),
                     held_out: false,
                     held_out_proof: None,
+                    contract_version: Some(self.rec.contract.version),
+                    command: Some(command.clone()),
                 },
             )?;
             if !r.passed {

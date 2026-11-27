@@ -39,6 +39,8 @@ pub struct GoalRecord {
     pub base_commit: Option<String>,
     pub pin: Option<String>,
     pub verified_pin: Option<String>,
+    /// The contract version `verified_pin` was verified for (ADR-242); `None` before contract versions were kept.
+    pub verified_version: Option<u32>,
     pub branch: Option<String>,
     pub session_file: Option<String>,
     pub submit_summary: Option<String>,
@@ -107,6 +109,7 @@ pub(crate) fn row_to_record(r: &Row<'_>) -> rusqlite::Result<GoalRecord> {
         base_commit: r.get("base_commit")?,
         pin: r.get("pin")?,
         verified_pin: r.get("verified_pin")?,
+        verified_version: r.get("verified_version")?,
         branch: r.get("branch")?,
         session_file: r.get("session_file")?,
         submit_summary: r.get("submit_summary")?,
@@ -234,13 +237,14 @@ impl Store {
 
         let mut results = std::collections::HashMap::new();
         let mut stmt = self.conn.prepare(
-            "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky
+            "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky,
+                contract_version
              FROM criterion_results WHERE goal_id = ?1",
         )?;
         for row in stmt.query_map([id], |r| {
             let flaky_int: i64 = r.get(9)?;
             Ok((
-                r.get::<_, String>(0)?,
+                (r.get::<_, String>(0)?, r.get::<_, Option<u32>>(10)?),
                 CriterionResultView {
                     pin: r.get(1)?,
                     passed: r.get(2)?,
@@ -259,8 +263,9 @@ impl Store {
                 },
             ))
         })? {
-            let (c, mut v) = row?;
-            v.stale = rec.pin.as_deref() != Some(v.pin.as_str());
+            let ((c, version), mut v) = row?;
+            // Of another snapshot, or of another contract version (ADR-242): it needs verifying again.
+            v.stale = rec.pin.as_deref() != Some(v.pin.as_str()) || version != Some(rec.contract.version);
             results.insert(c, v);
         }
         // Only a baseline of the command the criterion has now counts.
@@ -418,11 +423,15 @@ impl Store {
                         // summary: a claim that says the test machinery was
                         // changed is never shown as agreeing with a pass.
                         let admitted = admits_changing_test_machinery(&text) || admits_in_summary;
-                        let consistency = judge_criterion_claim(
-                            f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }),
-                            rec.pin.as_deref(),
-                            admitted,
-                        );
+                        let consistency = match f {
+                            // A pass outside the scope it was verified in confirms nothing now.
+                            Some(f) if f.passed && f.stale => Consistency::Stale,
+                            f => judge_criterion_claim(
+                                f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }),
+                                rec.pin.as_deref(),
+                                admitted,
+                            ),
+                        };
                         let evidence = f.map(|f| {
                             let (id, pin) = (criterion.as_deref().unwrap_or(""), short(&f.pin));
                             match (lang, f.passed) {
@@ -608,6 +617,8 @@ pub(crate) mod tests {
                 output_tail: String::new(),
                 held_out: false,
                 held_out_proof: None,
+                contract_version: Some(1),
+                command: None,
             },
         )
         .unwrap();
@@ -647,6 +658,8 @@ pub(crate) mod tests {
                 output_tail: "1 failed".into(),
                 held_out: false,
                 held_out_proof: None,
+                contract_version: Some(1),
+                command: None,
             },
         )
         .unwrap();
@@ -679,6 +692,8 @@ pub(crate) mod tests {
             output_tail: String::new(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(1),
+            command: None,
         };
         s.append(&id, result).unwrap();
         let claim = &s.detail(&id).unwrap().claims[0];

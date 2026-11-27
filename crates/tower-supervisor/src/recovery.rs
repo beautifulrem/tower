@@ -2,7 +2,7 @@
 
 use tower_core::lifecycle::Transition;
 use tower_core::view::InboxKind;
-use tower_core::{EventKind, LifecycleState, PauseReason, tr};
+use tower_core::{LifecycleState, PauseReason, tr};
 
 use crate::{Supervisor, control, run, verify};
 
@@ -14,8 +14,15 @@ impl Supervisor {
         let running = inner.store(|s| s.goals_in_state(LifecycleState::Running)).unwrap_or_default();
         let lang = inner.lang();
         for g in running {
-            // The process that ran it is gone (crash or forced quit): close the run.
-            let _ = inner.append(&g.id, EventKind::RunEnded { run_no: g.run_no, outcome: "interrupted".into() });
+            // The process that ran it is gone (crash or forced quit), and so is
+            // everything it started (`procs::stop_all_leftovers` at start):
+            // close the run with what it left pinned, so that continuing it
+            // does not take the agent's edits for the human's (F-030).
+            // Whether its engine took a brief is not known: the next session
+            // that resumes it is briefed again (ADR-243).
+            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None).await {
+                tracing::warn!(goal = %g.id, "could not close a run left running: {e}");
+            }
             // Cards, mode and the pause in one write: a refused transition
             // leaves the goal as it was, for the next start to recover.
             let cards: &[InboxKind] = &[InboxKind::Question, InboxKind::Approval];

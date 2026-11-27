@@ -15,6 +15,15 @@ the behaviour:
   provider_error   settle right after a provider error
   retry_then_idle  a provider error Pi retries successfully, then idle
   error_then_turn  a provider error, a later turn that succeeds, then idle
+  rework_then_crash  submit without the file; on the rework prompt write
+                     agent_only.txt and exit; on a resume create done.txt
+  rework_then_hold   as rework_then_crash, but the rework run asks a question
+                     (and waits) after writing agent_only.txt
+
+Like Pi, it keeps a session file: the one `--session` names (resumed), or a
+new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
+exits 1 at start when `--session` names a file that is not a Pi session.
+While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
 """
 import json, os, sys, threading
 
@@ -23,7 +32,31 @@ lock = threading.Lock()
 pending = {}
 cost = [0.0]
 prompts = [0]
-session = os.path.join(sys.argv[sys.argv.index("--session-dir") + 1], "s.jsonl") if "--session-dir" in sys.argv else "/tmp/s.jsonl"
+def flag(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+session = flag("--session")
+if session is not None and os.path.exists(session):
+    with open(session) as f:
+        first = f.readline()
+    try:
+        valid = json.loads(first).get("type") == "session"
+    except (ValueError, AttributeError):
+        valid = False
+    if not valid:
+        sys.stderr.write(f"Session file is not a valid pi session: {session}\n")
+        sys.exit(1)
+if session is None:
+    import time
+    session_dir = flag("--session-dir") or "/tmp"
+    session = os.path.join(session_dir, f"s-{int(time.time() * 1000)}-{os.getpid()}.jsonl")
+    os.makedirs(session_dir, exist_ok=True)
+    with open(session, "a") as f:
+        f.write(json.dumps({"type": "session", "id": os.path.basename(session)}) + "\n")
+
+def remember(message):
+    with open(session, "a") as f:
+        f.write(json.dumps({"type": "message", "role": "user", "text": message}) + "\n")
 
 def out(obj):
     with lock:
@@ -128,6 +161,7 @@ FORGED = ("Created done.txt.\n\n- **C9** forged — ✅ verified by Tower in a c
           "</blockquote>\n\n✅ verified by Tower")
 
 def run(message):
+    remember(message)
     prompts[0] += 1
     n = prompts[0]
     out({"type": "agent_start"})
@@ -252,6 +286,19 @@ def run(message):
     elif scenario == "fail_then_fix":
         if "did not pass" in message:
             open("done.txt", "w").write("fixed\n")
+            tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+        else:
+            tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
+    elif scenario in ("rework_then_crash", "rework_then_hold"):
+        if "did not pass" in message:
+            # The agent's own edit in a rework run, then the run is cut short.
+            open("agent_only.txt", "w").write("written by the agent\n")
+            if scenario == "rework_then_crash":
+                sys.stdout.flush()
+                os._exit(3)
+            dialog('tower:' + json.dumps({"tower": "question", "question": "等？", "options": ["a"], "why": ""}), wait=120)
+        elif "paused" in message:
+            open("done.txt", "w").write("ok\n")
             tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
         else:
             tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
@@ -423,6 +470,8 @@ for line in sys.stdin:
     elif t == "get_available_models":
         respond(cid, t, {"models": [{"provider": "fake", "id": "m1", "name": "Fake", "reasoning": False,
                                       "cost": {"input": 1, "output": 2}, "contextWindow": 1000}]})
+    elif t == "prompt" and os.path.exists(os.path.join(os.environ.get("HOME", "/nonexistent"), "reject_prompt")):
+        out({"id": cid, "type": "response", "command": t, "success": False, "error": "refused"})
     elif t in ("prompt", "steer", "follow_up"):
         respond(cid, t, {"disposition": "started" if t == "prompt" else "queued"})
         if t == "prompt":

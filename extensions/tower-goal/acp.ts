@@ -331,6 +331,26 @@ function flag(name: string): string | undefined {
 	return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
+/** The ACP session id saved in `file`, when it is this bridge's session for `engineId`. */
+function savedSessionId(file: string, engineId: string): string | undefined {
+	try {
+		const saved = JSON.parse(readFileSync(file, "utf8")) as { sessionId?: unknown; engine?: unknown };
+		const own = typeof saved.sessionId === "string" && saved.sessionId !== "" && (saved.engine ?? engineId) === engineId;
+		return own ? (saved.sessionId as string) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** A new session file in `dir`, never one that exists. */
+function newSessionFile(dir: string, engineId: string): string {
+	const stamp = Date.now();
+	for (let n = 0; ; n++) {
+		const file = join(dir, `acp-${engineId}-${stamp}${n ? `-${n}` : ""}.json`);
+		if (!existsSync(file)) return file;
+	}
+}
+
 async function bridgeMain() {
 	const agentCommand = process.env.TOWER_ACP_AGENT;
 	if (!agentCommand) throw new Error("TOWER_ACP_AGENT is not set");
@@ -340,7 +360,6 @@ async function bridgeMain() {
 	const model = flag("--model");
 	const appendPrompt = flag("--append-system-prompt");
 	mkdirSync(sessionDir, { recursive: true });
-	const sessionFile = resumeFile ?? join(sessionDir, `acp-${engine.id}-${Date.now()}.json`);
 
 	const emit = (m: Json) => process.stdout.write(`${JSON.stringify(m)}\n`);
 	const respond = (id: unknown, command: string, data: Json = {}, success = true, error?: string) =>
@@ -489,6 +508,13 @@ async function bridgeMain() {
 	});
 	const agentCaps = (init.agentCapabilities ?? {}) as Json;
 	const canLoad = !!agentCaps.loadSession;
+	// The session to resume: only a saved session of this bridge for this
+	// engine, with an agent that loads sessions. Any other file (Pi's
+	// transcript, another engine's session) is not ours to read as a session
+	// or to write: the run gets a new session in a file of its own, and
+	// get_state says so (Tower then briefs it).
+	const saved = resumeFile && canLoad ? savedSessionId(resumeFile, engine.id) : undefined;
+	let sessionFile = saved && resumeFile ? resumeFile : newSessionFile(sessionDir, engine.id);
 	const promptCaps = (agentCaps.promptCapabilities ?? {}) as Json;
 	const supportsImageBlocks = promptCaps.image !== false;
 
@@ -517,23 +543,22 @@ async function bridgeMain() {
 
 	async function startSession() {
 		if (sessionId) return;
-		if (resumeFile && existsSync(resumeFile) && canLoad) {
+		if (saved) {
 			try {
-				const saved = JSON.parse(readFileSync(resumeFile, "utf8")) as { sessionId?: string };
-				if (saved.sessionId) {
-					loading = true;
-					await request("session/load", { sessionId: saved.sessionId, cwd: WORKSPACE, mcpServers, _meta: meta });
-					loading = false;
-					sessionId = saved.sessionId;
-					return;
-				}
+				loading = true;
+				await request("session/load", { sessionId: saved, cwd: WORKSPACE, mcpServers, _meta: meta });
+				loading = false;
+				sessionId = saved;
+				return;
 			} catch {
 				loading = false;
+				// The agent could not load it: the saved session stays as it was.
+				sessionFile = newSessionFile(sessionDir, engine.id);
 			}
 		}
 		const r = await request("session/new", { cwd: WORKSPACE, mcpServers, _meta: meta });
 		sessionId = r.sessionId as string;
-		writeFileSync(sessionFile, JSON.stringify({ sessionId, engine: engine.id, trustLevel: engine.trustLevel }));
+		writeFileSync(sessionFile, JSON.stringify({ sessionId, engine: engine.id, trustLevel: engine.trustLevel }), { flag: "wx" });
 	}
 
 	async function turn(first: QueuedTurn) {
@@ -595,6 +620,10 @@ async function bridgeMain() {
 		try {
 			switch (t) {
 				case "get_state":
+					// The session starts first, so the file reported is the one in
+					// use: not a saved session that turned out not to load. A start
+					// that fails is reported by the prompt that needs it.
+					await ensureSession().catch(() => undefined);
 					respond(id, t, {
 						sessionFile,
 						sessionId: sessionId ?? "",

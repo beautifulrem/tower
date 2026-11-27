@@ -26,7 +26,8 @@ pub struct PromptAttachment {
 
 /// Appended to Pi's system prompt for every run of a goal. Stays well under
 /// the 650-token resident budget (`ADR-009`); the full contract travels in
-/// the first prompt instead.
+/// the goal brief instead (`brief`), at the start of every run whose session
+/// does not know the current contract.
 ///
 /// `memory` holds the human's user and project notes (`docs/09`), already
 /// bounded by the caller; `language` is the language the human reads.
@@ -190,13 +191,80 @@ pub fn initial(title: &str, c: &Contract) -> String {
     initial_with_attachments(title, c, &[])
 }
 
+/// What follows the brief in a goal's first run.
+pub const START: &str = "\nStart by reading the relevant code. Log the cause or plan as soon as you have one.";
+
 /// First prompt for a goal, including any pasted screenshot attachments.
 pub fn initial_with_attachments(title: &str, c: &Contract, attachments: &[PromptAttachment]) -> String {
-    format!(
-        "{}{}\nStart by reading the relevant code. Log the cause or plan as soon as you have one.",
-        contract_brief(title, c),
-        attachments_section(attachments)
-    )
+    format!("{}{}{START}", contract_brief(title, c), attachments_section(attachments))
+}
+
+/// The first message of a goal's first run, after the brief: where to start,
+/// and what the human wrote while it waited.
+pub fn first_run(human_notes: &[String]) -> String {
+    format!("{START}{}", notes_section(human_notes))
+}
+
+/// The contract's attachments, as the brief names them.
+pub fn contract_attachments(c: &Contract) -> Vec<PromptAttachment> {
+    c.attachments
+        .iter()
+        .map(|a| PromptAttachment { path: a.path.clone(), mime_type: a.mime.clone(), label: Some(a.name.clone()) })
+        .collect()
+}
+
+/// What Tower recorded about a goal, for its brief: facts only, never what
+/// the agent said (ADR-243).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BriefFacts {
+    /// The contract version the goal's agent was last briefed on, when the
+    /// contract has been amended since.
+    pub amended_from: Option<u32>,
+    /// Criteria that passed Tower's verification on the latest snapshot.
+    pub passed: Vec<String>,
+    /// Criteria that failed Tower's verification on the latest snapshot.
+    pub failed: Vec<String>,
+    /// Why the goal last stopped (a pause reason's label, never its detail,
+    /// which can hold the agent's words).
+    pub last_stop: Option<String>,
+}
+
+/// The goal brief: the current contract (the agent's view of it: held-out
+/// criteria already removed) and what Tower recorded about the goal. Sent
+/// whenever the engine session does not know the current contract: the first
+/// run, a new session, a contract amended since the last brief. With no
+/// facts it is exactly the brief of a goal's first prompt.
+pub fn brief(title: &str, c: &Contract, facts: &BriefFacts) -> String {
+    let mut s = String::new();
+    if let Some(from) = facts.amended_from {
+        s.push_str(&format!(
+            "The contract was amended to v{} (it was v{from}). This is the current contract; it replaces the earlier one.\n\n",
+            c.version
+        ));
+    }
+    s.push_str(&contract_brief(title, c));
+    s.push_str(&attachments_section(&contract_attachments(c)));
+    let mut stands = String::new();
+    if !facts.passed.is_empty() {
+        stands
+            .push_str(&format!("- Passed Tower's verification on the latest snapshot: {}\n", facts.passed.join(", ")));
+    }
+    if !facts.failed.is_empty() {
+        stands
+            .push_str(&format!("- Failed Tower's verification on the latest snapshot: {}\n", facts.failed.join(", ")));
+    }
+    if let Some(stop) = &facts.last_stop {
+        stands.push_str(&format!("- Last stop: paused ({stop})\n"));
+    }
+    if !stands.is_empty() {
+        s.push_str(&format!("\n## Where the goal stands (recorded by Tower)\n{stands}"));
+    }
+    s
+}
+
+/// A run's first message with the brief before it.
+pub fn with_brief(brief: &str, message: &str) -> String {
+    if message.starts_with('\n') { format!("{brief}{message}") } else { format!("{brief}\n{message}") }
 }
 
 /// Formats a human steering message together with any attached images.
@@ -321,6 +389,12 @@ and keep their changes unless they conflict with the contract:\n",
             s.push_str(&format!("- {f}\n"));
         }
     }
+    s.push_str(&notes_section(human_notes));
+    s
+}
+
+fn notes_section(human_notes: &[String]) -> String {
+    let mut s = String::new();
     if !human_notes.is_empty() {
         s.push_str("\n\nWhile paused, the human wrote:\n");
         for n in human_notes {
@@ -423,6 +497,48 @@ mod tests {
         assert!(b.contains("C1"));
         assert!(b.contains("`pnpm test` exits 0"));
         assert!(b.contains("May change: src/**"));
+    }
+
+    /// ADR-243: with nothing recorded yet, the brief and the first prompt are the first prompt as it always was.
+    #[test]
+    fn a_first_brief_is_the_first_prompt() {
+        let mut c = Contract::quick("同一订单只扣款一次", Some("pnpm test".into()), Lang::Zh);
+        c.attachments = vec![tower_core::contract::AttachmentRef {
+            id: "a1".into(),
+            name: "bug.png".into(),
+            mime: "image/png".into(),
+            path: "/goals/g/attachments/bug.png".into(),
+            size_bytes: 12,
+            created_at: 0,
+        }];
+        let b = brief("修复重复扣款", &c, &BriefFacts::default());
+        assert_eq!(
+            with_brief(&b, &first_run(&[])),
+            initial_with_attachments("修复重复扣款", &c, &contract_attachments(&c))
+        );
+        assert!(b.contains("## Attached images\n- bug.png (image/png"));
+        assert!(!b.contains("amended") && !b.contains("Where the goal stands"));
+    }
+
+    /// ADR-243: after an amendment the brief says to which version, and it carries only what Tower recorded.
+    #[test]
+    fn a_later_brief_names_the_amendment_and_the_recorded_facts() {
+        let mut c = Contract::quick("x", Some("pnpm test".into()), Lang::En);
+        c.version = 3;
+        let facts = BriefFacts {
+            amended_from: Some(2),
+            passed: vec!["C1".into()],
+            failed: vec!["C2".into()],
+            last_stop: Some("Your budget ran out".into()),
+        };
+        let b = brief("t", &c, &facts);
+        assert!(b.starts_with("The contract was amended to v3 (it was v2)."), "{b}");
+        assert!(b.contains("## Intent\nx\n"));
+        assert!(b.contains("- Passed Tower's verification on the latest snapshot: C1\n"), "{b}");
+        assert!(b.contains("- Failed Tower's verification on the latest snapshot: C2\n"), "{b}");
+        assert!(b.contains("- Last stop: paused (Your budget ran out)\n"), "{b}");
+        let msg = with_brief(&b, "The goal was paused (x) and the human resumed it.");
+        assert!(msg.starts_with(&b) && msg.ends_with("\nThe goal was paused (x) and the human resumed it."));
     }
 
     #[test]

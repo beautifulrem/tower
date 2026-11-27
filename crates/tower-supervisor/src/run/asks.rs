@@ -301,7 +301,8 @@ done"#;
         let workspace = repo.display().to_string();
         inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base }).unwrap();
         let goal = inner.store(|s| s.goal(&id)).unwrap();
-        let (engine, rx) = Engine::spawn(&engine_config(inner, &goal, &repo).unwrap()).unwrap();
+        let (engine, rx) =
+            Engine::spawn(&engine_config(inner, &goal, &repo, &inner.engine_of(&goal)).unwrap()).unwrap();
         let run = Arc::new(Run {
             goal_id: id,
             run_no: 1,

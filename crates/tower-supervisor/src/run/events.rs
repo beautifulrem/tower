@@ -534,7 +534,7 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     }
     if !nudged {
         run.flags().nudged = true;
-        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into() })?;
+        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into(), brief: None })?;
         run.engine.prompt(prompts::NUDGE).await?;
         return Ok(());
     }
@@ -550,8 +550,8 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
 async fn finish_blocked(inner: &Arc<Inner>, run: &Arc<Run>, blocked: &BlockedReport) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
-    inner.append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "blocked".into() })?;
-    let _ = repin(inner, g).await;
+    let briefed = run.flags().briefed;
+    end_run(inner, g, run.run_no, "blocked", briefed).await?;
     let detail = format_blocked_detail(blocked, inner.lang());
     pause_after_stop(inner, g, AGENT_REPORTED_BLOCKED_PAUSE_REASON, &detail)?;
     schedule(inner).await;
@@ -575,7 +575,9 @@ pub(crate) fn format_blocked_detail(blocked: &BlockedReport, lang: tower_core::L
 async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
     remove_run(inner, run);
-    inner.append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "submitted".into() })?;
+    // What the run left, for a pause before its verification pins it.
+    let briefed = run.flags().briefed;
+    end_run(inner, g, run.run_no, "submitted", briefed).await?;
     inner.transition(g, Transition::Submitted, None, "")?;
     verify::spawn(inner.clone(), g.to_string());
     schedule(inner).await;
@@ -598,10 +600,15 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
     };
     let tail = if tail.is_empty() { String::new() } else { format!("\n{tail}") };
     let detail = tr!(lang, "pi 意外退出（{how}）{tail}", "Pi exited unexpectedly ({how}){tail}");
-    let r = inner
-        .append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "crashed".into() })
-        .and_then(|_| inner.append(g, EventKind::EngineError { message: detail.clone() }))
-        .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail));
+    // What the crashed run left is its own: pinned before the pause, so a
+    // resume tells the human's later edits from the agent's (F-030).
+    let briefed = run.flags().briefed;
+    let r = match end_run(inner, g, run.run_no, "crashed", briefed).await {
+        Ok(()) => inner
+            .append(g, EventKind::EngineError { message: detail.clone() })
+            .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
+        Err(e) => Err(e),
+    };
     report(inner, g, r).await;
     schedule(inner).await;
 }
@@ -644,18 +651,15 @@ pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
     let _ = tokio::time::timeout(Duration::from_secs(3), run.engine.abort()).await;
     run.engine.shutdown(Duration::from_secs(5)).await;
     remove_run(inner, run);
-    let _ = inner.append(
-        &run.goal_id,
-        EventKind::RunEnded {
-            run_no: run.run_no,
-            outcome: match why {
-                Stop::Pause(_) => "paused",
-                Stop::Submitted => "submitted",
-                Stop::Abandon => "abandoned",
-            }
-            .into(),
-        },
-    );
+    let outcome = match why {
+        Stop::Pause(_) => "paused",
+        Stop::Submitted => "submitted",
+        Stop::Abandon => "abandoned",
+    };
+    let briefed = run.flags().briefed;
+    if let Err(e) = end_run(inner, &run.goal_id, run.run_no, outcome, briefed).await {
+        tracing::warn!(goal = %run.goal_id, error = %e, "could not record the end of a run");
+    }
 }
 
 fn tail(s: &str, n: usize) -> &str {

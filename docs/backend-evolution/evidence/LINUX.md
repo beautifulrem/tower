@@ -29,7 +29,7 @@ Tower 只支持 macOS（CI 只跑 `macos-latest`）。README 写明：只有 mac
 | 基线 `36e00fe`，root | 8 |
 | 集成头 `c8040e9`，root | 10（多出的两个见下） |
 | `292019c`，非 root | 5 |
-| `88ad2d7`，非 root | 4 |
+| `b2d28f4`（含 `88ad2d7`），非 root | 4（全套重跑；clippy 通过） |
 
 逐条归类：
 
@@ -41,7 +41,7 @@ Tower 只支持 macOS（CI 只跑 `macos-latest`）。README 写明：只有 mac
 | `held_out_proofs_come_back_from_inside_the_sandbox` | 是 | 断言 Seatbelt 配置文件 `verify*.sb` 存在 | 平台：只有 macOS 有 Seatbelt |
 | `diagnostics_leave_secrets_out` | 是 | 打包诊断用 `/usr/bin/ditto` | 平台：macOS 工具 |
 | `a_goal_runs_through_the_real_pi`（"writes outside are refused"） | 是 | Linux 上没有写沙箱，只有路径围栏 | 平台：README 已写明 |
-| `verification_leaves_nothing_running` | 是 | 没有 OS 沙箱时按打开的文件找遗留进程，用的是 `/usr/sbin/lsof`；Debian 上 lsof 在 `/usr/bin`（slim 镜像里也没装），于是什么都不停，`setsid` 出去的进程活过验证 | 平台缺口，登记为发现，DEFERRED：Linux 不是受支持的运行平台；要做应改读 `/proc/*/cwd` 与 `/proc/*/fd`，不依赖 lsof |
+| `verification_leaves_nothing_running` | 是 | 没有 OS 沙箱时按打开的文件找遗留进程，用的是 `/usr/sbin/lsof`；Debian 上 lsof 在 `/usr/bin`（slim 镜像里也没装），于是什么都不停，`setsid` 出去的进程活过验证（路径已证：镜像里根本没有 lsof，没有单独做“装上 lsof 再跑”的实验） | 平台缺口，登记为发现，DEFERRED：Linux 不是受支持的运行平台；要做应改读 `/proc/*/cwd` 与 `/proc/*/fd`，不依赖 lsof |
 
 结论：本工程在 Linux 上没有引入新的测试失败；它让 Linux 上的 clippy 从失败变为通过，并修了一个 Linux 上的缓存问题。剩下 4 个失败都是 macOS 专用的能力（Seatbelt、`ditto`、写沙箱）或已登记的 Linux 缺口，在基线上同样失败。
 

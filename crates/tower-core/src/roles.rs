@@ -70,6 +70,27 @@ pub fn is_test_path(path: &str) -> bool {
         || name.ends_with("_test.go")
         || name.ends_with("_test.py")
         || name.ends_with("_test.rs")
+        || collected_by_default(name)
+}
+
+/// Names the runners collect without being told, beyond the patterns
+/// above: unittest's and Django's `tests.py`, `test.py`, `tests_*.py`,
+/// pytest-django's `*_tests.py`; `node --test`'s and ava's `test.js`,
+/// `test-*.js`, `*-test.js`, `*_test.js`; and the file Rust's
+/// `#[cfg(test)] mod tests;` (or `mod test;`) reads, `tests.rs`, `test.rs`,
+/// `*_tests.rs`. Only for those languages: Go collects `_test.go` alone, so
+/// a `test.go` is program code.
+fn collected_by_default(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    let bare = matches!(stem, "test" | "tests");
+    match ext {
+        "py" => bare || stem.starts_with("tests_") || stem.ends_with("_tests"),
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => {
+            bare || stem.starts_with("test-") || stem.ends_with("-test") || stem.ends_with("_test")
+        }
+        "rs" => bare || stem.ends_with("_tests"),
+        _ => false,
+    }
 }
 
 /// Test inputs and expected outputs kept as data.

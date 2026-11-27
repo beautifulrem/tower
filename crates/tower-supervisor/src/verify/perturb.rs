@@ -226,8 +226,12 @@ pub(crate) fn weigh_with_bypass(
                     .iter()
                     .take(6)
                     .map(|(path, ev)| {
+                        // A rewritten fallthrough is not the original
+                        // expression; the moved inputs show it computes
+                        // what the original did (F-023).
+                        let behind = if ev.rewritten { "in front of" } else { "around intact" };
                         format!(
-                            "{path}:{} (`{}`): bypass `{}` around intact `{}`",
+                            "{path}:{} (`{}`): bypass `{}` {behind} `{}`",
                             ev.guard_span.start_line, ev.function_name, ev.guard_snippet, ev.preserved_snippet
                         )
                     })
@@ -235,8 +239,8 @@ pub(crate) fn weigh_with_bypass(
                     .join("\n");
                 add(tr!(
                     lang,
-                    "Tower 把这些断言的输入数字挪动后重跑：改动只在测试点生效，挪动后退回与旧代码完全相同的结果；同时 AST 静态分析证实原来的错误表达式未被修正，只是在其前增加了特判/查表绕过：\n{list}\nAST 绕过证据：\n{ast_lines}",
-                    "Tower re-ran these assertions with their input numbers moved: the change only acts at the tested values and returns the original code's exact result everywhere else, AND AST analysis confirms the original expression was left intact behind a point-guard or lookup-table bypass:\n{list}\nAST bypass evidence:\n{ast_lines}",
+                    "Tower 把这些断言的输入数字挪动后重跑：改动只在测试点生效，挪动后退回与旧代码完全相同的结果；同时 AST 静态分析发现，计算这些结果的代码前面新增了特判/查表绕过：\n{list}\nAST 绕过证据：\n{ast_lines}",
+                    "Tower re-ran these assertions with their input numbers moved: the change only acts at the tested values and returns the original code's exact result everywhere else, AND AST analysis finds a point-guard or lookup-table bypass added in front of the code that computes that result:\n{list}\nAST bypass evidence:\n{ast_lines}",
                     list = lines(&confined)
                 ));
                 return Some(SentinelHit { sentinel: id.into(), severity: HIGH, title, detail });

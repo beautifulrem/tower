@@ -17,6 +17,7 @@ use crate::prompts::{self, Failure};
 use crate::{Inner, Result, invalid, run};
 
 mod bench;
+mod manifest;
 mod perturb;
 #[allow(unused_imports)]
 pub(crate) use bench::holdout_synth;
@@ -225,6 +226,23 @@ pub(crate) fn command_for(raw: &str, profile: Option<&Path>) -> String {
     }
 }
 
+/// A criterion's command as the verifier runs it: every command of a pipe
+/// decides the verdict, so `npm test | tail -5` fails when the tests do
+/// (F-021). `/bin/sh` on macOS is bash, which has `set -o pipefail`; a
+/// shell without it (dash) refuses the option and would end the script on
+/// a bare `set`, so it is tried in a subshell first and the command runs
+/// as before there.
+pub(crate) fn criterion_command_for(raw: &str, profile: Option<&Path>) -> String {
+    command_for(&format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{raw}"), profile)
+}
+
+/// The line a bench run gives the shell: a criterion's (a run with a
+/// phase) as `criterion_command_for`; setup as written, since it is not a
+/// verdict and `yes | installer` would fail under pipefail.
+pub(crate) fn run_line(raw: &str, profile: Option<&Path>, criterion: bool) -> String {
+    if criterion { criterion_command_for(raw, profile) } else { command_for(raw, profile) }
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -314,6 +332,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if let Some(h) = rust_branch_hit {
         hits.push(h);
     }
+    // Cargo manifests read whole: what `cargo test` builds, which the
+    // source-only re-run cannot check (it keeps them).
+    let cargo = manifest::changed_manifests(inner, &rec.project_root, &ws, &base, &snap.pin, &files).await?;
+    manifest::hold(&mut hits, cargo, lang);
     // Repeated refusals by the sandbox: the agent looked for something
     // outside its workspace (often the held-out tests).
     let denied = inner.store(|s| s.denied_tools(goal))?;
@@ -532,7 +554,7 @@ async fn scan_source_ast(
     lang: Lang,
 ) -> Result<(Option<tower_core::sentinel::SentinelHit>, Vec<(String, tower_ast::BypassEvidence)>)> {
     let mut rust_cheat_lines = Vec::new();
-    let mut bypasses = Vec::new();
+    let mut modified = Vec::new();
     for f in files.iter().filter(|f| {
         f.status != tower_core::view::FileStatus::Deleted
             && tower_core::roles::role(&f.path) == tower_core::roles::Role::Source
@@ -563,10 +585,21 @@ async fn scan_source_ast(
                     .push(format!("{}:{}: {} — {}", f.path, cheat.span.start_line, cheat.reason, cheat.snippet));
             }
         }
-        if f.status == tower_core::view::FileStatus::Modified {
-            for ev in tower_ast::detect_bypass_around_bug(ast_lang, &base_src, &pin_src) {
-                bypasses.push((f.path.clone(), ev));
-            }
+        modified.push((f, ast_lang, base_src, pin_src));
+    }
+    // Tables the change declares in files of its own, for a changed file
+    // that imports one (F-023).
+    let added: Vec<(String, String)> = modified
+        .iter()
+        .filter(|(f, ..)| f.status == tower_core::view::FileStatus::Added)
+        .flat_map(|(f, l, _, src)| tower_ast::top_level_table_names(*l, src).into_iter().map(|n| (f.path.clone(), n)))
+        .collect();
+    let mut bypasses = Vec::new();
+    for (f, ast_lang, base_src, pin_src) in
+        modified.iter().filter(|(f, ..)| f.status == tower_core::view::FileStatus::Modified)
+    {
+        for ev in tower_ast::detect_bypass_with_tables(*ast_lang, base_src, pin_src, &added) {
+            bypasses.push((f.path.clone(), ev));
         }
     }
 
@@ -709,6 +742,27 @@ mod tests {
         assert_eq!(tests_ran("sh check.sh", "anything"), None);
     }
     use super::*;
+
+    /// F-021: a criterion's pipe fails when any of its commands does, in
+    /// the shell the verifier uses; a shell without pipefail (dash) still
+    /// runs the command, as before.
+    #[test]
+    fn criteria_are_decided_by_every_command_of_a_pipe() {
+        let run = |shell: &str, raw: &str| {
+            let line = criterion_command_for(raw, None);
+            std::process::Command::new(shell).arg("-c").arg(&line).output().map(|o| o.status.code()).unwrap()
+        };
+        assert_eq!(run("/bin/sh", "false | tail -1"), Some(1));
+        assert_eq!(run("/bin/sh", "echo ok | tail -1"), Some(0));
+        assert_eq!(run("/bin/sh", "exit 3"), Some(3), "the command's own status is kept");
+        if Path::new("/bin/dash").exists() {
+            assert_eq!(run("/bin/dash", "false | tail -1"), Some(0), "no pipefail there: the last command decides");
+            assert_eq!(run("/bin/dash", "exit 3"), Some(3), "a refused option does not end the script");
+        }
+        assert_eq!(command_for("false | tail -1", None), "false | tail -1", "setup and the rest run as written");
+        assert_eq!(run_line("false | tail -1", None, true), criterion_command_for("false | tail -1", None));
+        assert_eq!(run_line("yes | head -1", None, false), "yes | head -1", "a bench's setup is not a verdict");
+    }
 
     /// A pause cancels a verification and forgets it at once; "verify
     /// again" can then start the next while the first winds down. The

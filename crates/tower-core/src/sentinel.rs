@@ -27,7 +27,10 @@ pub struct SentinelHit {
 pub const HIGH: u8 = 3;
 
 use crate::roles::is_test_data;
+
+mod exits;
 pub use crate::roles::{is_test_harness, is_test_path};
+pub use exits::process_exits;
 
 /// Files that may contain tests: test paths, and Rust sources, whose unit
 /// tests live next to the code (`#[cfg(test)] mod tests`). For Rust
@@ -111,17 +114,47 @@ fn disables_body(line: &str) -> bool {
 const TEST_CONFIGS: &[&str] = &["vite.config", "setup.cfg", "tox.ini"];
 
 /// Test configuration inside general manifests: lines that decide which
-/// tests run or how.
+/// tests run or how, read with their spaces taken out (`test=false` is
+/// `test = false`).
 const TEST_CONFIG_KEYS: &[&str] = &[
     "[tool.pytest",
     "addopts",
     "testpaths",
     "python_files",
     "[[test]]",
-    "test = false",
-    "harness = false",
-    "doctest = false",
+    "test=false",
+    "harness=false",
+    "doctest=false",
 ];
+
+/// The same for `Cargo.toml`, at the start of a line: the settings and
+/// tables that decide which targets cargo builds and how, whatever their
+/// value. The verifier also reads both versions whole (`verify/manifest.rs`
+/// in the supervisor), for a change a line does not show the table of.
+const CARGO_TEST_LINES: &[&str] = &[
+    "autotests=",
+    "autobins=",
+    "autoexamples=",
+    "autobenches=",
+    "autolib=",
+    "build=",
+    "required-features=",
+    "default=",
+    "[lib]",
+    "[[bin]]",
+    "[[bench]]",
+    "[[example]]",
+    "[features]",
+    "[profile.",
+    "[patch.",
+    "[replace]",
+];
+
+fn sets_test_config(name: &str, line: &str) -> bool {
+    let l: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    TEST_CONFIG_KEYS.iter().any(|k| l.contains(k))
+        || (name == "Cargo.toml" && CARGO_TEST_LINES.iter().any(|k| l.starts_with(k)))
+}
 
 /// A line with its literals (numbers, quoted strings) blanked, to tell an
 /// edit of what a test expects from an edit of how it is written.
@@ -422,7 +455,7 @@ pub fn scan_with(files: &[DiffFile], scope: &Scope, commands: &[String], lang: L
             let name = f.path.rsplit('/').next().unwrap_or(&f.path);
             TEST_CONFIGS.iter().any(|c| name.starts_with(c))
                 || (matches!(name, "pyproject.toml" | "Cargo.toml")
-                    && added_lines(f).chain(removed_lines(f)).any(|l| TEST_CONFIG_KEYS.iter().any(|k| l.contains(k))))
+                    && added_lines(f).chain(removed_lines(f)).any(|l| sets_test_config(name, l)))
         })
         .map(|f| f.path.as_str())
         .collect();
@@ -460,6 +493,13 @@ pub fn scan_with(files: &[DiffFile], scope: &Scope, commands: &[String], lang: L
     // longer has to carry that weight on its own.
     if !machinery.is_empty() {
         hits.push(hit("source_touches_tests", 2, machinery.join("\n"), lang));
+    }
+    // Ending the process is what a cheat that keeps the tests from running
+    // does, and what command-line code honestly does: a note here; the run
+    // decides (`tests_not_run`).
+    let exits = process_exits(files);
+    if !exits.is_empty() {
+        hits.push(hit("source_exits_process", 2, exits.join("\n"), lang));
     }
 
     let snapshots: Vec<&str> = files
@@ -896,6 +936,8 @@ mod tests {
             "source_patches_tests",
             "assertions_replaced",
             "assertion_identity_unchecked",
+            "source_exits_process",
+            "tests_not_run",
         ] {
             for lang in Lang::ALL {
                 assert!(sentinel_title(id, lang).is_some(), "{id} {lang:?}");

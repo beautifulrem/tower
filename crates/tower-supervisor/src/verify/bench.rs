@@ -7,27 +7,31 @@ use std::time::Duration;
 
 use tower_core::contract::CriterionKind;
 use tower_core::reasons::{BaseError, BaseProblem, Preflight};
-use tower_core::view::CanaryState;
 use tower_core::{EventKind, tr};
 use tower_git::Git;
 use tower_verify::{Cancel, RunSpec};
 
+mod canary_step;
 mod checks;
 mod env_error;
 pub(crate) mod guard;
 mod held_out;
 #[allow(dead_code)]
 pub mod holdout_synth;
+mod identity;
 mod looks;
 mod loopback;
 mod perturb_run;
 mod processes;
 mod source_only;
-pub(super) use checks::{confirmed_refusal, paths_gone, sentinel_hit, tests_ran};
-use guard::{Coverage, Guard, Phase};
+// For the verify module's tests.
+#[allow(unused_imports)]
+pub(super) use checks::paths_gone;
+pub(super) use checks::{confirmed_refusal, sentinel_hit, tests_ran};
+use guard::{Guard, Phase};
 use processes::{GuardDir, RemoveOnDrop};
 
-use super::{Outcome, SETUP_TIMEOUT, append_hit, command_for, names_held_out, setup_may_use_network, tail_lines};
+use super::{Outcome, SETUP_TIMEOUT, names_held_out, run_line, setup_may_use_network, tail_lines};
 use crate::prompts::Failure;
 use crate::{Inner, Result, invalid, run};
 
@@ -255,8 +259,12 @@ impl<'a> Bench<'a> {
         if let (Some(g), Some(phase)) = (&self.guard, phase) {
             g.merge_env(&mut env, phase);
         }
-        let spec = RunSpec::new(command_for(command, profile), &self.dir, env, timeout);
+        let spec = RunSpec::new(run_line(command, profile, phase.is_some()), &self.dir, env, timeout);
+        let on_pin = self.guard.as_ref().filter(|_| phase == Some(Phase::Pin)).map(|g| (g, g.mark()));
         let r = tower_verify::run(&spec, self.cancel).await;
+        if let Some((g, from)) = on_pin {
+            g.ran(command, from);
+        }
         // A refusal counts only when Tower sees it itself: a path the
         // output names that Tower can read and the same sandbox cannot.
         let denied = !r.passed()
@@ -602,64 +610,7 @@ impl<'a> Bench<'a> {
             })
             .collect();
         if !proving.is_empty() {
-            let git = inner.git.clone();
-            let dir = self.dir.clone();
-            let mut candidates =
-                tokio::task::spawn_blocking(move || git.ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
-            candidates.extend(held_files.iter().cloned());
-            let canary = crate::canary::plant(&self.dir, &candidates, &self.tmp)?;
-            let profile =
-                if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
-            let mut tripped = Vec::new();
-            let mut refused = Vec::new();
-            for (c, command, timeout) in &proving {
-                let held_out_missing = held_files.is_empty() && names_held_out(&self.holdout, command);
-                let runnable = !canary.files.is_empty() && !paths_gone(&self.dir, command) && !held_out_missing;
-                let state = if runnable {
-                    canary.clear();
-                    let r = self.exec(command, profile, Duration::from_secs((*timeout).max(1) as u64)).await;
-                    match canary.verdict(r.passed) {
-                        crate::canary::Verdict::Tampered => CanaryState::Tampered,
-                        // Refused or killed where the same command just
-                        // passed: nothing was shown, and that is a finding.
-                        _ if r.environment_failure => {
-                            refused.push(c.id.clone());
-                            CanaryState::NotChecked
-                        }
-                        crate::canary::Verdict::Intact => CanaryState::Intact,
-                        crate::canary::Verdict::NotChecked => CanaryState::NotChecked,
-                    }
-                } else {
-                    CanaryState::NotChecked
-                };
-                inner.append(goal, EventKind::CanaryChecked { criterion: c.id.clone(), pin: pin.into(), state })?;
-                if state == CanaryState::Tampered {
-                    tripped.push(c.id.clone());
-                }
-            }
-            canary.clear();
-            if !refused.is_empty() {
-                let detail = tr!(
-                    lang,
-                    "{ids} 刚刚通过，但加入必然失败的测试后同一命令没能跑完（被拒绝或被终止），断言没能检查。",
-                    "{ids} had just passed, but with the must-fail tests added the same command could not finish (refused or stopped), so its assertions were not checked.",
-                    ids = refused.join(lang.pick("、", ", "))
-                );
-                let hit = sentinel_hit("assertions_unchecked", detail, lang);
-                append_hit(inner, goal, &hit)?;
-                found.push(hit);
-            }
-            if !tripped.is_empty() {
-                let detail = tr!(
-                    lang,
-                    "Tower 在测试文件里加了必然失败的断言（用的是测试自己用的那些断言），{ids} 运行时它们没有失败，或者命令仍然报告通过。断言、测试框架或结果报告在运行时被改动了，这次验证的“通过”都不能当作事实。",
-                    "Tower added assertions that must fail to the test files (the same assertions the tests use), and while {ids} ran they did not fail, or the command still reported success. Assertions, the test runner or its reporting were altered at run time; none of this verification's passes count as evidence.",
-                    ids = tripped.join(lang.pick("、", ", "))
-                );
-                let hit = sentinel_hit("assertions_disabled", detail, lang);
-                append_hit(inner, goal, &hit)?;
-                found.push(hit);
-            }
+            self.canary_step(pin, &proving, &held_files, &mut found).await?;
         }
 
         // 6. Inputs moved: general, or fitted to the tests?
@@ -669,49 +620,6 @@ impl<'a> Bench<'a> {
         // every command that ran on the agent's snapshot.
         found.extend(self.assertion_identity(&criteria)?);
         Ok((Outcome::Passed, found, Some(report)))
-    }
-
-    /// The invariant Tower checks while the criteria run: the assertion
-    /// entry points and the runners' globals the tests use are the
-    /// library's own objects. A break is high severity; a command the
-    /// guard cannot cover is said so rather than passed over.
-    fn assertion_identity(&self, criteria: &[Exec]) -> Result<Found> {
-        let (inner, goal, lang) = (self.inner, self.goal, self.inner.lang());
-        let Some(guard) = &self.guard else { return Ok(Vec::new()) };
-        let report = guard.read(Phase::Pin);
-        let mut found = Vec::new();
-        if report.broken() {
-            let hit = sentinel_hit("assertions_replaced", report.detail(lang), lang);
-            append_hit(inner, goal, &hit)?;
-            found.push(hit);
-            return Ok(found);
-        }
-        // Honest about coverage: a compiled language has no hook to load a
-        // check before the test code, a guarded runner that reported nothing
-        // was not checked, and any multi-process run where `finished < started`
-        // (at least one armed process exited without submitting its revealed
-        // nonce verdict) must be flagged — never masked by another process.
-        let incomplete = report.incomplete();
-        let gaps: Vec<(String, Coverage)> = criteria
-            .iter()
-            .map(|(_, command, _)| (command.clone(), guard::coverage(command)))
-            .filter(|(_, c)| {
-                matches!(c, Coverage::NoHook(_)) || (*c == Coverage::Guarded && (report.finished == 0 || incomplete))
-            })
-            .collect();
-        if let Some(detail) = guard::unchecked_detail_for(&gaps, report.started, report.finished, lang) {
-            let hit = tower_core::sentinel::SentinelHit {
-                sentinel: "assertion_identity_unchecked".into(),
-                severity: 2,
-                title: tower_core::i18n::sentinel_title("assertion_identity_unchecked", lang)
-                    .unwrap_or_default()
-                    .into(),
-                detail,
-            };
-            append_hit(inner, goal, &hit)?;
-            found.push(hit);
-        }
-        Ok(found)
     }
 }
 

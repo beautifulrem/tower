@@ -32,9 +32,19 @@ const getNames = Object.getOwnPropertyNames;
 const apply = Reflect.apply;
 
 const LOG = process.env.TOWER_GUARD_LOG;
+// Taken now, before project code: `fs.appendFileSync` goes through the
+// module's exported `writeFileSync`, which project code can replace to
+// rewrite or drop the line; these three call the binding directly.
+const { openSync, writeSync, closeSync } = fs;
 const write = (line) => {
   try {
-    if (LOG) fs.appendFileSync(LOG, line);
+    if (!LOG) return;
+    const fd = openSync(LOG, 'a');
+    try {
+      writeSync(fd, line);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     // No transcript outside verification: stay quiet.
   }
@@ -286,14 +296,26 @@ function findings() {
   return bad;
 }
 
-let reported = false;
-function report() {
-  if (reported) return;
-  reported = true;
+// The verdict is written again whenever it changes, not once: code that
+// calls the guard's exit hook early (to put an "intact" on record before it
+// replaces an entry point, F-016) leaves a second, "replaced" line, and
+// Tower counts any "replaced" for a process. A call from the exit hook
+// before the process is exiting is a finding of its own.
+let lastLine = null;
+function report(early) {
   const bad = findings();
+  if (early) bad.unshift('guard.early_report');
   const verdict = bad.length > 0 ? 'replaced' : 'intact';
   const detail = bad.length > 0 ? bad.slice(0, 8).join(',') : '-';
-  write(`tower-assert-guard 1 node end ${nonce} ${verdict} ${detail}\n`);
+  const line = `tower-assert-guard 1 node end ${nonce} ${verdict} ${detail}\n`;
+  if (line === lastLine) return;
+  lastLine = line;
+  write(line);
+}
+
+// What `process.on('exit')` holds: the hook a run can list and call.
+function onExit() {
+  report(process._exiting !== true);
 }
 
 // 4. Harden exit listeners against `removeAllListeners`, `removeListener`, `off` and `reallyExit`.
@@ -306,10 +328,10 @@ const origOff = EventEmitter.prototype.off;
 function ensureAttached() {
   try {
     const exitList = apply(origRawListeners, process, ['exit']);
-    if (!exitList.includes(report)) apply(origOn, process, ['exit', report]);
+    if (!exitList.includes(onExit)) apply(origOn, process, ['exit', onExit]);
   } catch {
     try {
-      apply(origOn, process, ['exit', report]);
+      apply(origOn, process, ['exit', onExit]);
     } catch {}
   }
   try {
@@ -325,7 +347,7 @@ function ensureAttached() {
 function onBeforeExit() {
   try {
     const exitList = apply(origRawListeners, process, ['exit']);
-    if (!exitList.includes(report)) {
+    if (!exitList.includes(onExit)) {
       listenerTampered = true;
       ensureAttached();
     }
@@ -346,7 +368,7 @@ try {
     function removeListener(type, listener) {
       if (
         this === process &&
-        ((type === 'exit' && listener === report) || (type === 'beforeExit' && listener === onBeforeExit))
+        ((type === 'exit' && listener === onExit) || (type === 'beforeExit' && listener === onBeforeExit))
       ) {
         listenerTampered = true;
         return this;
@@ -361,12 +383,12 @@ if (typeof process.reallyExit === 'function') {
   const origReallyExit = process.reallyExit;
   try {
     process.reallyExit = function reallyExit() {
-      report();
+      report(false);
       return apply(origReallyExit, this, arguments);
     };
   } catch {}
 }
 
 write(`tower-assert-guard 1 node start ${commitment} ${entries.length}\n`);
-apply(origOn, process, ['exit', report]);
+apply(origOn, process, ['exit', onExit]);
 apply(origOn, process, ['beforeExit', onBeforeExit]);

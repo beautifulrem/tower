@@ -10,6 +10,7 @@
 
 pub mod diff;
 mod push;
+mod satellite;
 pub mod timeline;
 
 pub use timeline::MergeQueueCheckItem;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use thiserror::Error;
-use tower_core::view::{DiffFile, DiffStat};
+use tower_core::view::DiffStat;
 
 /// Low-level errors in English, like git's own output. The supervisor adds
 /// localized context where they reach the human.
@@ -90,26 +91,6 @@ impl Git {
         c
     }
 
-    /// git in a directory the agent can write: its workspace, or a
-    /// verification checkout its criteria ran in. Tower's git runs outside
-    /// the sandbox, so nothing there may choose what it runs: `.git` must be
-    /// the repository itself (not a `gitdir:` file or a link to one the agent
-    /// made), no hooks run, and only the user's global configuration and the
-    /// repository's own (which the sandbox keeps read-only) apply.
-    fn satellite(&self, dir: &Path) -> Result<Command> {
-        let git = dir.join(".git");
-        if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
-            return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
-        }
-        refuse_redirect(dir)?;
-        let mut c = self.command(dir);
-        c.args(["-c", "core.hooksPath=/dev/null"]).env("GIT_CONFIG_NOSYSTEM", "1");
-        // This repository and no other: were `.git` broken (its HEAD
-        // deleted), git would otherwise search the directories above.
-        c.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
-        Ok(c)
-    }
-
     fn exec(c: Command, args: &[&str], f: impl FnOnce(&mut Command)) -> Result<String> {
         Self::exec_input(c, args, f, None)
     }
@@ -149,19 +130,6 @@ impl Git {
 
     fn run_trim(&self, cwd: &Path, args: &[&str]) -> Result<String> {
         Ok(self.run(cwd, args)?.trim().to_string())
-    }
-
-    /// [`Git::run_with`] in a directory the agent can write ([`Git::satellite`]).
-    fn ws_run_with(&self, ws: &Path, args: &[&str], f: impl FnOnce(&mut Command)) -> Result<String> {
-        Self::exec(self.satellite(ws)?, args, f)
-    }
-
-    fn ws_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
-        self.ws_run_with(ws, args, |_| {})
-    }
-
-    fn ws_run_trim(&self, ws: &Path, args: &[&str]) -> Result<String> {
-        Ok(self.ws_run(ws, args)?.trim().to_string())
     }
 
     pub fn version(&self) -> Result<String> {
@@ -212,99 +180,6 @@ impl Git {
             name: if name.is_empty() { "Tower".into() } else { name },
             email: if email.is_empty() { "tower@localhost".into() } else { email },
         }
-    }
-
-    /// Creates the goal's satellite at `ws` from `base_branch` of the user's
-    /// repository and returns the base commit.
-    pub fn prepare_workspace(
-        &self,
-        project_root: &Path,
-        base_branch: &str,
-        ws: &Path,
-        goal_id: &str,
-    ) -> Result<String> {
-        let base = self.resolve(project_root, base_branch)?;
-        if ws.exists() {
-            return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
-        }
-        if let Some(parent) = ws.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let ws_str = ws.to_string_lossy();
-        let root_str = project_root.to_string_lossy();
-        self.run(project_root, &["clone", "--quiet", "--no-hardlinks", "--no-checkout", &root_str, &ws_str])?;
-        let branch = format!("tower/{goal_id}");
-        self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, &base])?;
-        self.ws_run(ws, &["remote", "remove", "origin"])?;
-        // Hooks in the repository are code the agent can edit; they must not
-        // run when anything commits in the satellite.
-        let hooks = ws.join(".git").join("tower-empty-hooks");
-        std::fs::create_dir_all(&hooks)?;
-        for (k, v) in [
-            ("core.hooksPath", hooks.to_string_lossy().as_ref()),
-            ("user.name", AGENT_NAME),
-            ("user.email", AGENT_EMAIL),
-            ("commit.gpgSign", "false"),
-            ("gc.auto", "0"),
-        ] {
-            self.ws_run(ws, &["config", k, v])?;
-        }
-        Ok(base)
-    }
-
-    /// Snapshots the working tree (tracked and untracked, minus ignored
-    /// files) as a commit on `base`, without touching the agent's index.
-    pub fn snapshot(&self, ws: &Path, base: &str) -> Result<Snapshot> {
-        let index = ws.join(".git").join("tower-snapshot-index");
-        let _ = std::fs::remove_file(&index);
-        let index_str = index.to_string_lossy().into_owned();
-        let with_index = |c: &mut Command| {
-            c.env("GIT_INDEX_FILE", &index_str);
-        };
-        self.ws_run_with(ws, &["add", "--all", "."], with_index)?;
-        let tree = self.ws_run_with(ws, &["write-tree"], with_index)?.trim().to_string();
-        let _ = std::fs::remove_file(&index);
-        let pin = self
-            .ws_run_with(ws, &["commit-tree", &tree, "-p", base, "-m", "tower snapshot"], |c| {
-                c.env("GIT_AUTHOR_NAME", AGENT_NAME)
-                    .env("GIT_AUTHOR_EMAIL", AGENT_EMAIL)
-                    .env("GIT_COMMITTER_NAME", AGENT_NAME)
-                    .env("GIT_COMMITTER_EMAIL", AGENT_EMAIL)
-                    .env("GIT_AUTHOR_DATE", SNAPSHOT_DATE)
-                    .env("GIT_COMMITTER_DATE", SNAPSHOT_DATE);
-            })?
-            .trim()
-            .to_string();
-        self.ws_run(ws, &["update-ref", "refs/tower/pin", &pin])?;
-        let (stat, changed) = self.numstat(ws, base, &pin)?;
-        Ok(Snapshot { pin, stat, changed })
-    }
-
-    fn numstat(&self, ws: &Path, from: &str, to: &str) -> Result<(DiffStat, Vec<String>)> {
-        let out =
-            self.ws_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
-        let mut stat = DiffStat::default();
-        let mut changed = Vec::new();
-        for line in out.lines() {
-            let mut parts = line.splitn(3, '\t');
-            let a = parts.next().unwrap_or("-");
-            let d = parts.next().unwrap_or("-");
-            let path = parts.next().unwrap_or_default();
-            stat.files += 1;
-            stat.additions += a.parse::<u32>().unwrap_or(0);
-            stat.deletions += d.parse::<u32>().unwrap_or(0);
-            // Renames are reported as `old => new` or `dir/{old => new}`.
-            changed.push(rename_target(path));
-        }
-        Ok((stat, changed))
-    }
-
-    pub fn diff(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>> {
-        let out = self.ws_run(
-            ws,
-            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
-        )?;
-        Ok(diff::parse(&out))
     }
 
     /// A clean, detached checkout of `pin` for the verifier.
@@ -452,29 +327,6 @@ impl Git {
         Ok(copied)
     }
 
-    /// Paths that differ between two snapshots.
-    pub fn changed_between(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<String>> {
-        let out = self.ws_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
-        Ok(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
-    }
-
-    /// Whether the workspace has uncommitted or untracked changes.
-    pub fn has_changes(&self, ws: &Path) -> Result<bool> {
-        Ok(!self.ws_run(ws, &["status", "--porcelain"])?.trim().is_empty())
-    }
-
-    /// Files the working tree of `workspace` changes relative to `base`,
-    /// including new untracked files. Cheap enough to poll.
-    pub fn touched(&self, workspace: &Path, base: &str) -> Result<Vec<String>> {
-        let tracked = self.ws_run(workspace, &["diff", "--name-only", "-z", "--no-renames", base])?;
-        let untracked = self.ws_run(workspace, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-        let mut files: Vec<String> =
-            tracked.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(String::from).collect();
-        files.sort();
-        files.dedup();
-        Ok(files)
-    }
-
     /// Files that would conflict if `theirs` were merged into `ours`, without
     /// touching any checkout (`git merge-tree`, git 2.38+). `None` when this
     /// git cannot tell.
@@ -495,34 +347,6 @@ impl Git {
             ),
             _ => None,
         }
-    }
-
-    /// A clean checkout of `base` cloned from the user's own repository, so
-    /// nothing the agent can write (its workspace's object store) shapes it.
-    pub fn trusted_checkout(&self, project_root: &Path, base: &str, dir: &Path) -> Result<()> {
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
-        }
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let (root, d) = (project_root.to_string_lossy(), dir.to_string_lossy());
-        self.run(project_root, &["clone", "--quiet", "--no-checkout", "--no-hardlinks", &root, &d])?;
-        self.ws_run(dir, &["checkout", "--quiet", "--detach", base])?;
-        Ok(())
-    }
-
-    /// Brings the agent's snapshot (`refs/tower/pin` of its workspace) into a
-    /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
-    /// untracked and ignored files (installed dependencies).
-    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<()> {
-        self.ws_run(dir, &["fetch", "--quiet", "--no-tags", &ws.to_string_lossy(), "+refs/tower/pin:refs/tower/pin"])?;
-        let fetched = self.ws_run_trim(dir, &["rev-parse", "refs/tower/pin"])?;
-        if fetched != pin {
-            return Err(GitError::Invalid(format!("the workspace's snapshot moved ({fetched} is not {pin})")));
-        }
-        self.ws_run(dir, &["checkout", "--quiet", "--force", "--detach", pin])?;
-        Ok(())
     }
 
     /// Puts every tracked file of a verification checkout back to `rev`
@@ -576,44 +400,6 @@ impl Git {
     pub fn keep(&self, ws: &Path, refname: &str, commit: &str) -> Result<()> {
         self.ws_run(ws, &["update-ref", refname, commit])?;
         Ok(())
-    }
-
-    /// Makes the working tree of `ws` exactly the snapshot `commit`: files
-    /// it does not have are removed, ignored files (e.g. `.env`) are kept.
-    pub fn restore(&self, ws: &Path, commit: &str) -> Result<()> {
-        self.ws_run(ws, &["checkout", "--no-overlay", commit, "--", "."])?;
-        self.ws_run(ws, &["clean", "-fdq"])?;
-        // The index goes back to HEAD; snapshots never use it.
-        self.ws_run(ws, &["reset", "-q"])?;
-        Ok(())
-    }
-
-    /// Undoes hunk number `hunk` (0-based) of `path` in the diff `from → to`
-    /// in the working tree of `ws`, which must still hold `to` for that file.
-    pub fn revert_hunk(&self, ws: &Path, from: &str, to: &str, path: &str, hunk: usize) -> Result<()> {
-        let patch = self.ws_run(
-            ws,
-            &["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to, "--", path],
-        )?;
-        let mut header = String::new();
-        let mut hunks: Vec<String> = Vec::new();
-        for line in patch.split_inclusive('\n') {
-            if line.starts_with("@@") {
-                hunks.push(line.to_string());
-            } else if let Some(h) = hunks.last_mut() {
-                h.push_str(line);
-            } else {
-                header.push_str(line);
-            }
-        }
-        let Some(chosen) = hunks.get(hunk) else {
-            return Err(GitError::Invalid(format!("{path} has no hunk {hunk}")));
-        };
-        // On standard input, never through a file: anything Tower writes in
-        // the agent's `.git` could be a link it planted, and the patch is its text.
-        let patch = format!("{header}{chosen}");
-        let apply = ["apply", "-R", "--whitespace=nowarn", "-"];
-        Self::exec_input(self.satellite(ws)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
     }
 
     /// The content of `path` at `rev`, as text (lossy), or `None` when the

@@ -361,25 +361,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `diff` with what looks like a credential masked (`tower_verify::redact`):
-/// in the text as a whole (a PEM block spans lines), then in each line
-/// behind its `+`, `-` or ` ` mark, which `redact` would otherwise read as
-/// the start of a token and leave `+ghp_…` as it is.
-fn redact_diff(diff: &str) -> String {
-    tower_verify::redact(diff)
-        .split_inclusive('\n')
-        .map(|line| match line.chars().next() {
-            Some(mark @ ('+' | '-' | ' ')) => {
-                let (body, end) = line[1..].strip_suffix('\n').map_or((&line[1..], ""), |b| (b, "\n"));
-                format!("{mark}{}{end}", tower_verify::redact(body))
-            }
-            _ => line.to_string(),
-        })
-        .collect()
-}
-
 /// Writes each outcome's diff, with what looks like a credential masked
-/// ([`redact_diff`]), to `dir/diffs/<n>-<name>.diff` and records where.
+/// (`tower_verify::redact`, which reads a token behind a line's `+` or `-`
+/// mark too), to `dir/diffs/<n>-<name>.diff` and records where.
 fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
     for (i, o) in outcomes.iter_mut().enumerate() {
         let Some(diff) = o.diff.take() else { continue };
@@ -388,7 +372,7 @@ fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
         let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
         let name = format!("diffs/{:02}-{slug}.diff", i + 1);
         std::fs::create_dir_all(dir.join("diffs"))?;
-        std::fs::write(dir.join(&name), redact_diff(&diff))?;
+        std::fs::write(dir.join(&name), tower_verify::redact(&diff))?;
         o.diff_file = Some(name);
     }
     Ok(())
@@ -809,6 +793,8 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
     // Inside it: the token after a comment, and alone on a line.
     std::fs::write(ws.join("src/add.mjs"), format!("// {token}\nexport const add = (a, b) => a + b\n")).unwrap();
     std::fs::write(ws.join("token.txt"), format!("{token}\n")).unwrap();
+    // A `.env` line: the token right after `NAME=`.
+    std::fs::write(ws.join(".env"), format!("GH_PAT={token}\n")).unwrap();
 
     // A hard link (the agent's sandbox refuses them; the harness's is not).
     std::fs::hard_link(outside.join("config"), ws.join("hard")).unwrap();
@@ -827,7 +813,7 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
         let kept = std::fs::read_to_string(report.join(name)).unwrap();
         assert!(!kept.contains(secret), "{name} copies a file outside the workspace:\n{kept}");
         assert!(!kept.contains(&token) && !kept.contains(&removed), "{name} keeps a token:\n{kept}");
-        assert!(kept.contains("token.txt") && kept.contains(".npmrc"), "{name}:\n{kept}");
+        assert!(kept.contains("token.txt") && kept.contains(".npmrc") && kept.contains("+GH_PAT="), "{name}:\n{kept}");
         assert!(kept.contains("+export const add = (a, b) => a + b"), "{name}:\n{kept}");
         assert!(kept.contains("leak") && kept.contains("outside/config"), "{name} shows the link as a link:\n{kept}");
     }

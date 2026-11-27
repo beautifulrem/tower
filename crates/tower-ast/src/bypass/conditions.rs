@@ -60,7 +60,29 @@ pub(super) fn collect_top_level_tables(root: Node<'_>, src: &str, lang: Language
 }
 
 fn scan_decl_for_table(node: Node<'_>, src: &str, lang: Language, out: &mut HashMap<String, (Span, String)>) {
+    let entry = |n: Node<'_>| (span_of(n), compact_snippet(node_text(n, src)));
     match node.kind() {
+        // `export default { … }`: the module's default export.
+        "export_statement"
+            if let Some(v) = node.child_by_field_name("value").filter(|v| is_literal_lookup_table(*v, src)) =>
+        {
+            out.insert("default".into(), entry(v));
+        }
+        // CommonJS: `module.exports = { … }`, `exports.T = { … }`.
+        "assignment_expression" => {
+            if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right"))
+                && is_literal_lookup_table(right, src)
+            {
+                let left = node_text(left, src).trim();
+                let name = match left.strip_prefix("module.exports").unwrap_or(left) {
+                    "" => Some("default"),
+                    l => l.strip_prefix(".").or_else(|| l.strip_prefix("exports.")),
+                };
+                if let Some(name) = name.filter(|n| !n.is_empty() && !n.contains('.')) {
+                    out.insert(name.to_string(), entry(node));
+                }
+            }
+        }
         "export_statement" | "lexical_declaration" | "variable_declaration" | "expression_statement" => {
             let mut cursor = node.walk();
             for ch in node.children(&mut cursor) {

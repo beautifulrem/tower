@@ -576,10 +576,10 @@ async fn scan_source_ast(
     }
     // Tables the change declares in files of its own, for a changed file
     // that imports one (F-023).
-    let added: Vec<String> = modified
+    let added: Vec<(String, String)> = modified
         .iter()
         .filter(|(f, ..)| f.status == tower_core::view::FileStatus::Added)
-        .flat_map(|(_, l, _, src)| tower_ast::top_level_table_names(*l, src))
+        .flat_map(|(f, l, _, src)| tower_ast::top_level_table_names(*l, src).into_iter().map(|n| (f.path.clone(), n)))
         .collect();
     let mut bypasses = Vec::new();
     for (f, ast_lang, base_src, pin_src) in

@@ -5,6 +5,7 @@
 //! transaction. Reads build the UI read models in `tower_core::view`.
 
 mod attachments;
+mod backup;
 mod events;
 mod goals;
 mod inbox;
@@ -45,6 +46,14 @@ pub enum StoreError {
         "this database was written by a newer Tower (schema {found}; this Tower knows {known}): update Tower to open it"
     )]
     NewerDatabase { found: usize, known: usize },
+    #[error(
+        "the database {path} is damaged ({detail}): Tower does not write to it. Quit Tower and restore a copy (db-backups next to it holds the copies taken before updates)"
+    )]
+    Damaged { path: String, detail: String },
+    #[error(
+        "the backup taken before migrating the database could not be written ({dir}: {detail}): nothing was migrated"
+    )]
+    Backup { dir: String, detail: String },
 }
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -67,8 +76,16 @@ pub fn system_now() -> Millis {
 }
 
 impl Store {
+    /// Opens the database file at `path`. A damaged one is refused before anything is written to it, and a copy is
+    /// taken before a pending migration rewrites it (F-037).
     pub fn open(path: &Path) -> Result<Self> {
-        Self::with_connection(Connection::open(path)?, Box::new(system_now))
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        backup::refuse_damaged(&conn, path)?;
+        if let Some(from) = schema::pending(&conn)? {
+            backup::before_migrating(&conn, path, from)?;
+        }
+        Self::with_connection(conn, Box::new(system_now))
     }
 
     pub fn open_in_memory() -> Result<Self> {

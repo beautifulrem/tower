@@ -144,3 +144,17 @@ fn a_pass_counts_only_with_the_findings_of_the_verification_that_produced_it() {
     let d = s.detail(&id).unwrap();
     assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
 }
+
+/// F-014 (DOM-09): once a run has started after the verification, the workspace is no longer what was verified;
+/// the pin only moves at the next snapshot, so the passes must stop counting when the run starts.
+#[test]
+fn a_run_started_after_the_verification_makes_its_passes_stale() {
+    let (mut s, id, _) = goal();
+    verified(&mut s, &id, "aaa", 1, false, &[]);
+    assert_eq!(s.summary(&id).unwrap().progress.verified, 1);
+
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 2, "purpose": "request_changes"}))).unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.verified, 0, "the agent is changing what was verified");
+    let d = s.detail(&id).unwrap();
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+}

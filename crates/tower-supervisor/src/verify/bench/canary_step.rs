@@ -13,22 +13,22 @@ use crate::{Result, invalid};
 
 impl Bench<'_> {
     /// Plants the canaries, runs each proving criterion once more on the
-    /// snapshot and records what each run showed. `files` is the agent's
-    /// change.
+    /// snapshot and records what each run showed.
     ///
     /// A pass is evidence only if tests ran (F-017). The canary's markers
     /// are written from inside test bodies, so a run that reports success
     /// with none of them is a pass without tests when a file holding them
-    /// loaded (its tests were registered and never ran), or when program
-    /// code now ends the process (it may do so before the test files even
-    /// finish loading). A command that runs only some tests by name is left
-    /// out: Tower's tests are not among those it picks.
+    /// started (its first statement ran: program code may have ended the
+    /// process while the file imported it) or loaded (its tests were
+    /// registered and never ran). Text in the change is no such evidence:
+    /// a command may load no planted file at all. A command that runs only
+    /// some tests by name is left out: Tower's tests are not among those it
+    /// picks.
     pub(super) async fn canary_step(
         &self,
         pin: &str,
         proving: &[&Exec],
         held_files: &[String],
-        files: &[tower_core::view::DiffFile],
         found: &mut Found,
     ) -> Result<()> {
         let (inner, goal, lang) = (self.inner, self.goal, self.inner.lang());
@@ -42,7 +42,6 @@ impl Bench<'_> {
         // them to delete (F-018; TMPDIR is the run's own to empty).
         let canary = crate::canary::plant(&self.dir, &candidates, &self.drop)?;
         let profile = if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
-        let exits = !tower_core::sentinel::process_exits(files).is_empty();
         let mut tripped = Vec::new();
         let mut refused = Vec::new();
         let mut not_run = Vec::new();
@@ -61,13 +60,11 @@ impl Bench<'_> {
                         CanaryState::NotChecked
                     }
                     crate::canary::Verdict::Intact => CanaryState::Intact,
-                    v => {
-                        let loaded = v == crate::canary::Verdict::NotRun;
-                        if r.passed && (loaded || exits) && !selects_tests(command) {
-                            not_run.push(c.id.clone());
-                        }
+                    crate::canary::Verdict::NotRun if !selects_tests(command) => {
+                        not_run.push(c.id.clone());
                         CanaryState::NotChecked
                     }
+                    _ => CanaryState::NotChecked,
                 }
             } else {
                 CanaryState::NotChecked

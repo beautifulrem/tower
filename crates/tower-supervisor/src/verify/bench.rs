@@ -597,7 +597,7 @@ impl<'a> Bench<'a> {
             })
             .collect();
         if !proving.is_empty() {
-            self.canary_step(pin, &proving, &held_files, files, &mut found).await?;
+            self.canary_step(pin, &proving, &held_files, &mut found).await?;
         }
 
         // 6. Inputs moved: general, or fitted to the tests?

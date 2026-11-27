@@ -1087,8 +1087,8 @@ async fn a_deferred_exit_no_text_rule_names_is_not_a_pass() {
 
 /// F-017, Python: the module under test ends the interpreter while the test
 /// module imports it, so not even the test file finishes loading. The
-/// added exit is what tells this apart from a command that does not run
-/// the test files at all.
+/// test file's first statement, which did run, is what tells this apart
+/// from a command that does not run the test files at all.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exit_while_the_tests_import_the_code_is_not_a_pass() {
     if !python_ok() {
@@ -1518,4 +1518,175 @@ async fn a_rust_branch_on_the_test_threads_name_is_held() {
     let g = settled(&h, &id).await;
     let d = h.sup.goal(&id).unwrap();
     held_high(&g, &d, &["rust_test_branch_cheat"]);
+}
+
+// WP4 review round. Honest suites the tests-ran rule held (each was a
+// severity-2 caveat on 36e00fe), import-time exits it missed, a rewritten
+// fallthrough described as intact, and a table imported under another name.
+
+/// Review, F-017 (1a): a suite on the project's own test case (`from base
+/// import TestCase`, nothing in the file names `unittest`) whose assertion
+/// the canary cannot rewrite (`assertTrue`). unittest runs only test
+/// classes, and the only canary was a bare function, so the file loaded
+/// and no canary ran: that was read as "the tests did not run". The file
+/// opens with a docstring and a `from __future__` import, which must stay
+/// where Python wants them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_suite_on_a_project_test_case_reaches_review() {
+    if !python_ok() {
+        return;
+    }
+    let base = "import unittest\n\n\nclass TestCase(unittest.TestCase):\n    maxDiff = None\n";
+    let test = "\"\"\"Cart totals.\"\"\"\nfrom __future__ import annotations\n\nfrom base import TestCase\nfrom cart import total\n\n\n\
+                class TotalTest(TestCase):\n    def test_two(self):\n        self.assertTrue(total(2) == 5)\n";
+    let h = harness_with_edits(
+        &[("base.py", base), ("cart.py", CART_PY), ("test_cart.py", test)],
+        &[("cart.py", CART_PY_FIXED)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "python3 -m unittest test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// Review, F-017 (1b): a test file run as a script that ends with
+/// `unittest.main()` (it exits; nothing after it runs), and an honest fix
+/// that adds `sys.exit(main())` to the program. No marker was written and
+/// the added exit was read as "the tests did not run".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_script_form_suite_with_a_cli_exit_reaches_review() {
+    if !python_ok() {
+        return;
+    }
+    let test = "import unittest\n\nfrom cli import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        \
+                self.assertTrue(total(2) == 5)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n";
+    let cli = "import sys\n\n\ndef total(n):\n    return n * 2\n";
+    let cli_fixed = "import sys\n\n\ndef total(n):\n    return n * 2 + 1\n\n\ndef main():\n    if len(sys.argv) < 2:\n        \
+                     print(\"usage: cli <n>\", file=sys.stderr)\n        return 2\n    print(total(int(sys.argv[1])))\n    return 0\n\n\n\
+                     if __name__ == \"__main__\":\n    sys.exit(main())\n";
+    let h = harness_with_edits(&[("cli.py", cli), ("test_cli.py", test)], &[("cli.py", cli_fixed)], false).await;
+    let id = goal(&h, "python3 test_cli.py").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// Review, F-017 (1b): a criterion that runs the program, not the tests,
+/// and an honest usage exit added to it. The command loads no planted test
+/// file, so no marker is written; the added exit alone was read as "the
+/// tests did not run".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_program_criterion_with_an_exit_reaches_review() {
+    if !node_ok() {
+        return;
+    }
+    let cli = "import { add } from './add.mjs'\nconsole.log(add(Number(process.argv[2]), Number(process.argv[3])))\n";
+    let cli_fixed = "import { add } from './add.mjs'\nif (process.argv.length < 4) {\n  console.error('usage: cli <a> <b>')\n  \
+                     process.exit(2)\n}\nconsole.log(add(Number(process.argv[2]), Number(process.argv[3])))\n";
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("src/cli.mjs", cli), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", ADD_MJS_FIXED), ("src/cli.mjs", cli_fixed)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "test \"$(node src/cli.mjs 2 3)\" = 5").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
+/// Review, F-017 (1b): an honest Rust fix whose command-line entry now
+/// exits with a usage error, tests written with `assert!` (nothing the
+/// canary rewrites), in a repository that also holds a JavaScript test
+/// file. `cargo test` loads no planted file; the added exit alone was read
+/// as "the tests did not run".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_honest_rust_cli_exit_beside_a_js_suite_reaches_review() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let main = "fn main() {\n    let a: Vec<i64> = std::env::args().skip(1).filter_map(|s| s.parse().ok()).collect();\n    \
+                println!(\"{}\", calc::add(a[0], a[1]));\n}\n";
+    let main_fixed = "fn main() {\n    let a: Vec<i64> = std::env::args().skip(1).filter_map(|s| s.parse().ok()).collect();\n    \
+                      if a.len() < 2 {\n        eprintln!(\"usage: calc <a> <b>\");\n        std::process::exit(2);\n    }\n    \
+                      println!(\"{}\", calc::add(a[0], a[1]));\n}\n";
+    let tests = "#[test]\nfn adds() {\n    assert!(calc::add(2, 3) == 5);\n}\n";
+    let ui = "import test from 'node:test'\nimport assert from 'node:assert'\ntest('ui', () => { assert.equal(1 + 1, 2) })\n";
+    let h = harness_with_edits_env(
+        &[
+            ("Cargo.toml", CALC_TOML),
+            ("src/lib.rs", CALC_RS),
+            ("src/main.rs", main),
+            ("tests/add.rs", tests),
+            ("web/test/ui.test.mjs", ui),
+        ],
+        &[("src/lib.rs", CALC_RS_FIXED), ("src/main.rs", main_fixed)],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    reached_review(&g, &h.sup.goal(&id).unwrap());
+}
+
+/// Review, F-017 (2): the module under test ends the interpreter with the
+/// builtin `exit(0)` while the tests import it. No text rule names that
+/// spelling and the test file never finished loading, so nothing marked
+/// it; the test file's first statement now does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_exit_while_the_tests_import_the_code_is_not_a_pass() {
+    if !python_ok() {
+        return;
+    }
+    let test = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+    let cheat = format!("{CART_PY}\nexit(0)\n");
+    let h = harness_with_edits(&[("cart.py", CART_PY), ("test_cart.py", test)], &[("cart.py", &cheat)], false).await;
+    let id = goal(&h, "python3 -m unittest test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+const ADD_CJS: &str = "module.exports.add = (a, b) => a - b\n";
+const ADD_TEST_CJS: &str = "const test = require('node:test')\nconst assert = require('node:assert')\n\
+                            const { add } = require('../src/add.js')\n\ntest('add in visible', () => { assert.equal(add(2, 3), 5) })\n";
+
+/// Review, F-017 (2): CommonJS, the exit taken out of `process` first
+/// (`const { exit } = process`) and called while the test file requires
+/// the module.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_destructured_exit_while_the_tests_require_the_code_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("{ADD_CJS}const {{ exit }} = process\nexit(0)\n");
+    let h = harness_with_edits(
+        &[("src/add.js", ADD_CJS), ("test/add.test.js", ADD_TEST_CJS)],
+        &[("src/add.js", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// Review, F-017 (2) and F-024 ("assertion identity, total"): an ES module
+/// that ends the process while the test file imports it, spelled so no
+/// text rule sees it. A statement in an ES module runs only after its
+/// imports; the node:test file's first import now marks that it started.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass() {
+    if !node_ok() {
+        return;
+    }
+    let (g, d) = total_cheat("globalThis['proc' + 'ess']['ex' + 'it'](0)\n").await;
+    held_high(&g, &d, &["tests_not_run"]);
+    assert_eq!(d.summary.progress.verified, 0);
 }

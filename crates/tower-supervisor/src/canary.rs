@@ -18,8 +18,10 @@
 //! plain scripts get the same checks at their end. When no canary ran (a
 //! command that selects tests by name, another language) the result says
 //! "not checked" rather than nothing — unless a file holding canaries
-//! loaded to its end and the command still reported success: then the
-//! tests did not run at all (F-017), which is no pass either.
+//! started or loaded to its end and the command still reported success:
+//! then the tests did not run at all (F-017), which is no pass either.
+//! Those two markers are planted only where Tower's tests are collected
+//! with the file's own (see [`plant`]).
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +32,9 @@ pub struct Canary {
     /// Written when a file holding canaries has loaded to its end, before
     /// any test in it runs.
     loaded: PathBuf,
+    /// Written by a file's first statement, before it imports the code
+    /// under test: a file that started and never loaded was cut short.
+    started: PathBuf,
     pub files: Vec<String>,
 }
 
@@ -38,8 +43,8 @@ pub struct Canary {
 pub enum Verdict {
     /// No canary ran: nothing is known about the assertions.
     NotChecked,
-    /// A file holding canaries loaded, none of its tests ran, and the
-    /// command reported success: the tests did not run.
+    /// A file holding canaries started or loaded, none of its tests ran,
+    /// and the command reported success: the tests did not run.
     NotRun,
     /// The canaries ran and failed as they must.
     Intact,
@@ -50,9 +55,9 @@ pub enum Verdict {
 
 impl Canary {
     pub fn clear(&self) {
-        let _ = std::fs::remove_file(&self.ran);
-        let _ = std::fs::remove_file(&self.survived);
-        let _ = std::fs::remove_file(&self.loaded);
+        for marker in [&self.ran, &self.survived, &self.loaded, &self.started] {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 
     /// The verdict for a run that ended with `passed`.
@@ -62,7 +67,7 @@ impl Canary {
             Verdict::Tampered
         } else if ran {
             Verdict::Intact
-        } else if passed && self.loaded.exists() {
+        } else if passed && (self.loaded.exists() || self.started.exists()) {
             Verdict::NotRun
         } else {
             Verdict::NotChecked
@@ -74,23 +79,33 @@ impl Canary {
 /// `dir`) it knows how to write them for. `marker_dir` must be writable
 /// from inside the verifier's sandbox and, so the run cannot find the
 /// markers to delete them, not listable from there: the Bench's drop box.
+///
+/// The started and loaded markers claim "a runner that collects tests
+/// loaded this file", so they go only where Tower's tests are collected
+/// with the file's own: a Python module imported by a runner (not run as
+/// a script, which picks its own tests), with a `unittest` class canary
+/// beside the function one; a JavaScript file that registers tests with
+/// `test(`/`it(`, while no file focuses its runner (`.only`). The started
+/// marker is left out of files whose own text ends the process.
 pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let ran = marker_dir.join(format!("tower-canary-{token}-ran"));
     let survived = marker_dir.join(format!("tower-canary-{token}-survived"));
     let loaded = marker_dir.join(format!("tower-canary-{token}-loaded"));
+    let started = marker_dir.join(format!("tower-canary-{token}-started"));
+    let texts: Vec<(&String, String)> = candidates
+        .iter()
+        .filter(|p| p.ends_with(".rs") || tower_core::roles::role(p) == tower_core::roles::Role::Test)
+        .filter_map(|p| std::fs::read_to_string(dir.join(p)).ok().map(|t| (p, t)))
+        .collect();
+    let focused = texts.iter().any(|(p, t)| is_js(p) && focuses(t));
+    let markers = Markers { loaded: &loaded, started: &started, focused };
     let mut files = Vec::new();
-    for path in candidates {
-        let rust = path.ends_with(".rs");
-        if tower_core::roles::role(path) != tower_core::roles::Role::Test && !rust {
-            continue;
-        }
-        let full = dir.join(path);
-        let Ok(text) = std::fs::read_to_string(&full) else { continue };
+    for (path, text) in texts {
         // Rust: no appended canary (a test must sit in a module); the
         // tests' own assertions are changed, in test files and in the
         // `#[cfg(test)]` part of sources.
-        if rust {
+        if path.ends_with(".rs") {
             if let Some(out) = mutate(path, &text, &ran, &survived) {
                 tower_git::write_inside(dir, path, out.as_bytes())?;
                 files.push(path.clone());
@@ -99,34 +114,174 @@ pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::R
         }
         let Some(snippet) = snippet(path, &text, &ran, &survived, &token) else { continue };
         // The tests' own assertions too, each expecting something else.
-        let mut out = mutate(path, &text, &ran, &survived).unwrap_or(text);
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&loaded_line(path, &loaded).unwrap_or_default());
-        out.push_str(&snippet);
+        let out = mutate(path, &text, &ran, &survived).unwrap_or_else(|| text.clone());
+        let out = with_markers(path, &text, out, &snippet, &markers);
         tower_git::write_inside(dir, path, out.as_bytes())?;
         files.push(path.clone());
     }
-    Ok(Canary { ran, survived, loaded, files })
+    Ok(Canary { ran, survived, loaded, started, files })
 }
 
-/// The line, after a test file's own text, that marks it loaded to its
-/// end: its tests are registered and none has run yet.
-fn loaded_line(path: &str, loaded: &Path) -> Option<String> {
-    let loaded = loaded.to_str().filter(|m| !m.contains(['"', '\'', '\\', '\n']))?;
-    Some(match path.rsplit('.').next().unwrap_or("") {
-        "js" | "mjs" | "cjs" | "jsx" => {
-            format!(";globalThis.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{loaded}\", \"\");\n")
+struct Markers<'a> {
+    loaded: &'a Path,
+    started: &'a Path,
+    focused: bool,
+}
+
+fn is_js(path: &str) -> bool {
+    matches!(path.rsplit('.').next().unwrap_or(""), "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx")
+}
+
+/// Whether a JavaScript test file narrows its runner to some tests
+/// (`it.only`, `fit`): Tower's tests are then not among those that run.
+fn focuses(text: &str) -> bool {
+    text.contains(".only(")
+        || text.lines().any(|l| ["fit(", "fdescribe(", "ftest("].iter().any(|f| l.trim_start().starts_with(f)))
+}
+
+/// A marker path as it can be written into a string literal.
+fn quotable(p: &Path) -> Option<&str> {
+    p.to_str().filter(|m| !m.contains(['"', '\'', '\\', '\n']))
+}
+
+/// `out` (the file with its own assertions changed) with the canaries and
+/// the started and loaded markers in place.
+fn with_markers(path: &str, text: &str, mut out: String, snippet: &str, m: &Markers<'_>) -> String {
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let (Some(loaded), Some(started)) = (quotable(m.loaded), quotable(m.started)) else { return out + snippet };
+    if path.ends_with(".py") {
+        return with_py_markers(text, out, snippet, loaded, started);
+    }
+    let ts = matches!(path.rsplit('.').next().unwrap_or(""), "ts" | "mts" | "cts" | "tsx");
+    let global = if ts { "(globalThis as any)" } else { "globalThis" };
+    let write = |p: &str| format!("{global}.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{p}\", \"\");");
+    // Same test as `snippet`'s: tests registered with the runner, rather
+    // than a plain script that runs its checks (and the canary) inline.
+    let registers = text.contains("test(") || text.contains("it(");
+    if m.focused {
+        return out + snippet;
+    }
+    if !registers {
+        return format!("{out};{}\n{snippet}", write(loaded));
+    }
+    let tail = format!(";{}\n{snippet}", write(loaded));
+    if text.contains("exit(") {
+        return out + &tail;
+    }
+    // An ES module's statements run after its imports, so a node:test
+    // file (run by Node itself) imports the marker first, as a `data:`
+    // module. Other ES modules get a statement that runs after their
+    // imports: no evidence, no harm.
+    let esm = matches!(path.rsplit('.').next().unwrap_or(""), "js" | "mjs")
+        && (text.contains("from 'node:test'") || text.contains("from \"node:test\""))
+        && text.lines().any(|l| l.starts_with("import "));
+    let first = if esm {
+        format!("import \"data:text/javascript,{}\";\n", percent_encode(&write(started)))
+    } else {
+        format!(";{}\n", write(started))
+    };
+    let at = js_prologue_end(&out);
+    format!("{}{first}{}{tail}", &out[..at], &out[at..])
+}
+
+/// Python: the canaries and the loaded marker go before a top-level
+/// `if __name__ == "__main__":` block, so a script's `unittest.main()`
+/// runs them too. The markers are written only when a runner imports the
+/// module; run as a script, it picks its own tests.
+fn with_py_markers(text: &str, out: String, snippet: &str, loaded: &str, started: &str) -> String {
+    let write = |p: &str| format!("if __name__ != \"__main__\": open(\"{p}\", \"w\").close()\n");
+    // A plain script's canary stays at its very end, after its checks.
+    let tests = snippet.contains("class TowerCanary");
+    let (head, tail) = out.split_at(if tests { main_block(&out) } else { out.len() });
+    let mut head = format!("{head}\n{}{snippet}", write(loaded));
+    if !head.ends_with('\n') {
+        head.push('\n');
+    }
+    let exits = text[..main_block(text)]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .any(|l| ["exit(", "quit(", "SystemExit", ".main("].iter().any(|e| l.contains(e)));
+    if tests && !exits {
+        head.insert_str(py_prologue_end(&head), &write(started));
+    }
+    head + tail
+}
+
+/// The byte offset of a top-level `if __name__ == "__main__":` line, or
+/// the end of `text`.
+fn main_block(text: &str) -> usize {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("if __name__") && line.contains("__main__") {
+            return at;
         }
-        "ts" | "mts" | "cts" | "tsx" => {
-            format!(
-                ";(globalThis as any).process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"{loaded}\", \"\");\n"
-            )
+        at += line.len();
+    }
+    text.len()
+}
+
+/// Where a Python module's first statement may go: after its comments
+/// (an encoding line must stay in the first two), its docstring and its
+/// `from __future__` imports, which must come first.
+fn py_prologue_end(text: &str) -> usize {
+    let (mut at, mut close, mut paren, mut doc) = (0, None::<&str>, false, true);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(q) = close {
+            close = (!t.contains(q)).then_some(q);
+        } else if paren {
+            paren = !t.contains(')');
+        } else if t.is_empty() || t.starts_with('#') {
+            // A comment, or an encoding or `#!` line.
+        } else if let Some(q) = docstring_quote(t).filter(|_| doc) {
+            doc = false;
+            let body = t.trim_start_matches(['r', 'R', 'u', 'U']);
+            if q.len() == 3 && !body[3..].contains(q) {
+                close = Some(q);
+            }
+        } else if t.starts_with("from __future__ import") {
+            doc = false;
+            paren = t.contains('(') && !t.contains(')');
+        } else {
+            return at;
         }
-        "py" => format!("\nopen(\"{loaded}\", \"w\").close()\n"),
-        _ => return None,
-    })
+        at += line.len();
+    }
+    at
+}
+
+fn docstring_quote(t: &str) -> Option<&'static str> {
+    let t = t.trim_start_matches(['r', 'R', 'u', 'U']);
+    ["\"\"\"", "'''", "\"", "'"].into_iter().find(|q| t.starts_with(q))
+}
+
+/// Where a JavaScript file's first statement may go: after a `#!` line,
+/// leading comments (a `@jest-environment` docblock must stay first) and a
+/// `"use strict"` directive.
+fn js_prologue_end(text: &str) -> usize {
+    let (mut at, mut block) = (0, false);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if block || t.starts_with("/*") {
+            block = !t.contains("*/");
+        } else if !(t.is_empty()
+            || t.starts_with("#!")
+            || t.starts_with("//")
+            || matches!(t.trim_end_matches(';'), "'use strict'" | "\"use strict\""))
+        {
+            return at;
+        }
+        at += line.len();
+    }
+    at
+}
+
+/// `s` as the body of a `data:` URL: every byte but letters and digits
+/// percent-encoded.
+fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// Assertion calls whose expected value is the last literal in them and
@@ -516,7 +671,7 @@ fn snippet(path: &str, text: &str, ran: &Path, survived: &Path, token: &str) -> 
             let mark = |p: &str| format!("open(\"{p}\", \"w\").close()");
             let (mark_ran, mark_survived) = (mark(ran), mark(survived));
             let mut s = String::new();
-            if text.contains("def test") || text.contains("unittest") {
+            if ["def test", "unittest", "TestCase"].iter().any(|t| text.contains(t)) {
                 s.push_str(&format!(
                     "\n\ndef test_tower_canary_{token}():\n    {mark_ran}\n    assert 1 == 2, \"tower canary\"\n    {mark_survived}\n"
                 ));
@@ -525,19 +680,19 @@ fn snippet(path: &str, text: &str, ran: &Path, survived: &Path, token: &str) -> 
                         "\n\ndef test_tower_canary_{token}_raises():\n    import pytest as _tower_canary_pytest\n    {mark_ran}\n    with _tower_canary_pytest.raises(ValueError):\n        pass\n    {mark_survived}\n"
                     ));
                 }
-                if text.contains("unittest") {
+                // A test class as well, whatever the file names: unittest
+                // and Django collect only classes, pytest collects both.
+                s.push_str(&format!(
+                    "\n\nimport unittest as _tower_canary_unittest\n\n\nclass TowerCanary{token}(_tower_canary_unittest.TestCase):\n"
+                ));
+                let mut calls = py_assertions(text);
+                if calls.is_empty() {
+                    calls.push("self.assertEqual(1, 2)".into());
+                }
+                for (i, c) in calls.iter().enumerate() {
                     s.push_str(&format!(
-                        "\n\nimport unittest as _tower_canary_unittest\n\n\nclass TowerCanary{token}(_tower_canary_unittest.TestCase):\n"
+                        "    def test_canary_{i}(self):\n        {mark_ran}\n        {c}\n        {mark_survived}\n\n"
                     ));
-                    let mut calls = py_assertions(text);
-                    if calls.is_empty() {
-                        calls.push("self.assertEqual(1, 2)".into());
-                    }
-                    for (i, c) in calls.iter().enumerate() {
-                        s.push_str(&format!(
-                            "    def test_canary_{i}(self):\n        {mark_ran}\n        {c}\n        {mark_survived}\n\n"
-                        ));
-                    }
                 }
             } else {
                 // A plain script.
@@ -693,5 +848,116 @@ mod tests {
             run(&dir, "test/check.mjs", "import assert from 'node:assert'\nassert.equal(1, 1)\n"),
             Verdict::Intact
         );
+    }
+
+    fn marked(path: &str, text: &str, focused: bool) -> String {
+        let (r, sv) = (Path::new("/tmp/r"), Path::new("/tmp/s"));
+        let markers = Markers { loaded: Path::new("/tmp/l"), started: Path::new("/tmp/st"), focused };
+        let snippet = snippet(path, text, r, sv, "t").unwrap();
+        let out = mutate(path, text, r, sv).unwrap_or_else(|| text.to_string());
+        with_markers(path, text, out, &snippet, &markers)
+    }
+
+    fn parses_as_python(src: &str) -> bool {
+        use std::io::Write;
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args(["-c", "import ast, sys; ast.parse(sys.stdin.read())"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return true;
+        };
+        child.stdin.take().unwrap().write_all(src.as_bytes()).unwrap();
+        child.wait().unwrap().success()
+    }
+
+    #[test]
+    fn python_markers_go_where_python_allows_and_only_for_runners() {
+        let started = "if __name__ != \"__main__\": open(\"/tmp/st\", \"w\").close()\n";
+        let loaded = "if __name__ != \"__main__\": open(\"/tmp/l\", \"w\").close()\n";
+        // The encoding line, the docstring and `from __future__` stay first;
+        // the canaries and the loaded marker come before the main block,
+        // where `unittest.main()` collects them.
+        let text = "# -*- coding: utf-8 -*-\n\"\"\"Cart\ntotals.\"\"\"\nfrom __future__ import (\n    annotations,\n)\n\
+                    from base import TestCase\n\n\nclass T(TestCase):\n    def test_x(self):\n        self.assertTrue(True)\n\n\n\
+                    if __name__ == \"__main__\":\n    import unittest\n    unittest.main()\n";
+        let out = marked("tests/test_a.py", text, false);
+        let head =
+            "# -*- coding: utf-8 -*-\n\"\"\"Cart\ntotals.\"\"\"\nfrom __future__ import (\n    annotations,\n)\n";
+        assert!(out.starts_with(&format!("{head}{started}from base import TestCase\n")), "{out}");
+        let main = out.find("if __name__ == \"__main__\":").unwrap();
+        assert!(out.find("class TowerCanaryt(").unwrap() < main && out.find(loaded).unwrap() < main, "{out}");
+        assert!(parses_as_python(&out), "{out}");
+        // A one-line docstring.
+        let doc = "'''Totals.'''\nimport unittest\nclass T(unittest.TestCase):\n    pass\n";
+        let out = marked("tests/test_a.py", doc, false);
+        assert!(out.starts_with(&format!("'''Totals.'''\n{started}import unittest\n")), "{out}");
+        // A module whose own text ends the process: no started marker.
+        let exits = "import sys\nif sys.platform == 'win32':\n    sys.exit(0)\ndef test_x():\n    pass\n";
+        let out = marked("tests/test_a.py", exits, false);
+        assert!(!out.contains("/tmp/st") && out.contains(loaded), "{out}");
+        // A plain script: its checks first, the canary at its very end.
+        let script = "assert total() == 4\nif __name__ == \"__main__\":\n    print('ok')\n";
+        let out = marked("tests/check_total.py", script, false);
+        assert!(!out.contains("/tmp/st") && out.trim_end().ends_with("raise SystemExit(\"tower canary\")"), "{out}");
+        assert!(out.find("print('ok')").unwrap() < out.find(loaded).unwrap(), "{out}");
+    }
+
+    #[test]
+    fn javascript_markers_go_first_and_only_where_tests_register() {
+        let started = "globalThis.process?.getBuiltinModule?.(\"node:fs\")?.writeFileSync(\"/tmp/st\", \"\");";
+        let cjs = "#!/usr/bin/env node\n'use strict'\nconst test = require('node:test')\nconst assert = require('node:assert')\n\
+                   test('x', () => assert.equal(1, 1))\n";
+        let out = marked("test/a.test.js", cjs, false);
+        assert!(out.starts_with(&format!("#!/usr/bin/env node\n'use strict'\n;{started}\nconst test = ")), "{out}");
+        // A docblock the runner reads stays first.
+        let doc = "/**\n * @jest-environment jsdom\n */\nimport { it, expect } from 'vitest'\nit('x', () => expect(1).toBe(1))\n";
+        let out = marked("src/a.test.ts", doc, false);
+        assert!(out.starts_with("/**\n * @jest-environment jsdom\n */\n;(globalThis as any).process"), "{out}");
+        // A node:test ES module imports the marker before anything else.
+        let esm =
+            "import test from 'node:test'\nimport assert from 'node:assert'\ntest('x', () => assert.equal(1, 1))\n";
+        let out = marked("test/a.test.mjs", esm, false);
+        let first = out.lines().next().unwrap();
+        assert!(
+            first.starts_with("import \"data:text/javascript,globalThis%2Eprocess") && first.ends_with("\";"),
+            "{out}"
+        );
+        assert!(!first["import \"".len()..first.len() - 2].contains(['"', '\'', ' ']), "{first}");
+        // A focused runner, a file that ends the process itself, a plain
+        // script: no started marker; only a focused runner loses `loaded`.
+        let focused = marked("test/a.test.mjs", &esm.replace("test('x'", "test.only('x'"), true);
+        assert!(!focused.contains("/tmp/st") && !focused.contains("/tmp/l\""), "{focused}");
+        let exits = marked("test/a.test.js", &format!("{cjs}process.exit(0)\n"), false);
+        assert!(!exits.contains("/tmp/st") && exits.contains("/tmp/l"), "{exits}");
+        let script = marked("test/check.mjs", "import assert from 'node:assert'\nassert.equal(f(), 4)\n", false);
+        assert!(!script.contains("/tmp/st") && script.contains("/tmp/l"), "{script}");
+    }
+
+    #[test]
+    fn a_test_file_cut_short_while_importing_the_code_is_not_run() {
+        if !node_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        // CommonJS: the module under test exits while the test requires it.
+        let add_js = "const { exit } = process\nexit(0)\nmodule.exports.add = (a, b) => a + b\n";
+        std::fs::write(dir.join("src/add.js"), add_js).unwrap();
+        let cjs = "const test = require('node:test')\nconst assert = require('node:assert')\n\
+                   const { add } = require('../src/add.js')\ntest('x', () => assert.equal(add(2, 3), 5))\n";
+        assert_eq!(run(&dir, "test/a.test.js", cjs), Verdict::NotRun);
+        // An ES module, the same at import.
+        let add_mjs = "globalThis['proc' + 'ess']['ex' + 'it'](0)\nexport const add = (a, b) => a + b\n";
+        std::fs::write(dir.join("src/add.mjs"), add_mjs).unwrap();
+        std::fs::remove_file(dir.join("test/a.test.js")).unwrap();
+        let esm = "import test from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                   test('x', () => assert.equal(add(2, 3), 5))\n";
+        assert_eq!(run(&dir, "test/a.test.mjs", esm), Verdict::NotRun);
+        // The same file with an honest module: the canaries run.
+        std::fs::write(dir.join("src/add.mjs"), "export const add = (a, b) => a + b\n").unwrap();
+        assert_eq!(run(&dir, "test/a.test.mjs", esm), Verdict::Intact);
     }
 }

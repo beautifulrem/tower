@@ -119,6 +119,8 @@ pub(in crate::verify) fn selects_tests(command: &str) -> bool {
         "--fgrep",
         "--filter",
         "--deselect",
+        // Django's runner: only the tests carrying the tag.
+        "--tag",
         "--lf",
         "--last-failed",
         "-run",
@@ -174,6 +176,7 @@ mod tests {
             "python3 -m unittest -v shop.tests.TotalTest.test_two",
             "npx mocha --grep add",
             "go test -run TestAdd ./...",
+            "python3 manage.py test --tag fast",
         ] {
             assert!(selects_tests(picks), "{picks}");
         }
@@ -185,6 +188,7 @@ mod tests {
             "python3 -m pytest -q",
             "cargo test",
             "node test/check.mjs",
+            "python3 manage.py test --exclude-tag slow",
         ] {
             assert!(!selects_tests(all), "{all}");
         }

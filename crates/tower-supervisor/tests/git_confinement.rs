@@ -186,6 +186,51 @@ async fn acceptance_seals_the_tree_verification_ran() {
     assert_eq!(git(&h.repo, &["rev-parse", &format!("{branch}^{{tree}}")]), pinned, "sealed another tree");
 }
 
+/// WP7 review round 1: acceptance compares what the workspace's pin holds
+/// with the tree verification recorded, and refuses another one. The
+/// record here names your base's tree (a later `verify_finished` of the same
+/// pin, appended through a second handle on the store): acceptance must say
+/// the workspace changed and write no branch. Then a record naming the pin's
+/// own tree lets it through, so the refusal came from that comparison, not
+/// from anything else (the same message is shown when the pin moved). Built
+/// from the stored event as JSON, so this compiles on any Tower.
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_refuses_a_tree_other_than_the_verified_one() {
+    let h = harness("pass", &[]).await;
+    let id = create(&h, contract("test -f done.txt")).await;
+    assert_eq!(settled(&h, &id).await.state, LifecycleState::InReview);
+    let d = h.sup.goal(&id).unwrap();
+    let (ws, pin) = (workspace(&h, &id), d.pin.clone().unwrap());
+    let trace = h.sup.trace(&id, None, 200).unwrap();
+    let finished = trace.iter().rev().find(|e| matches!(e.event, EventKind::VerifyFinished { passed: true, .. }));
+    let mut event = serde_json::to_value(&finished.expect("verified").event).unwrap();
+    let record = |event: &serde_json::Value| {
+        let kind: EventKind = serde_json::from_value(event.clone()).unwrap();
+        let mut store = tower_store::Store::open(&Paths::new(h.root.join("tower")).db()).unwrap();
+        store.append(&id, kind).unwrap();
+    };
+    let other = git(&h.repo, &["rev-parse", "main^{tree}"]);
+    let pinned = git(&ws, &["--no-replace-objects", "rev-parse", &format!("{pin}^{{tree}}")]);
+    assert_ne!(other, pinned);
+
+    event["tree"] = other.clone().into();
+    record(&event);
+    let refused = h.sup.accept(&id).await;
+    let branches = git(&h.repo, &["branch", "--list", "tower/*"]);
+    let written =
+        h.sup.trace(&id, None, 200).unwrap().iter().any(|e| matches!(e.event, EventKind::BranchWritten { .. }));
+    match refused {
+        Ok(branch) => panic!("sealed {branch}, though verification ran {other}, not the pin's {pinned}"),
+        Err(e) => assert!(e.to_string().contains("The workspace changed after verification"), "refused with: {e}"),
+    }
+    assert!(branches.is_empty() && !written, "a branch was written: {branches:?}");
+
+    event["tree"] = pinned.clone().into();
+    record(&event);
+    let branch = h.sup.accept(&id).await.expect("the verified tree is sealed");
+    assert_eq!(git(&h.repo, &["rev-parse", &format!("{branch}^{{tree}}")]), pinned);
+}
+
 /// F-089: reading a file of the workspace (expanding a hunk's context) and
 /// listing its files (`@file` completion) do not read your global git
 /// configuration: here a setting git refuses, which made both fail.

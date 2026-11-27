@@ -11,37 +11,33 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 
 ## How to reproduce the reds (independent checker)
 
-Every red test uses only APIs that are public at `058de75`. Revert the non-test sources, run, restore:
+Every red test uses only APIs that are public at `058de75`. Revert the non-test sources of both path lists at once
+(since `2ac271d`, `verify/bench.rs` carries F-092 as well, so reverting `$SRC` alone does not compile), run, restore:
 
 ```sh
 cd /Volumes/Remi/Tower/tower-wp3
 SRC="crates/tower-supervisor/src/canary.rs crates/tower-supervisor/src/verify/bench.rs \
   crates/tower-supervisor/src/verify/bench/canary_step.rs crates/tower-supervisor/src/verify/bench/guard.rs \
   crates/tower-supervisor/src/verify/bench/guard/assert_guard_esm.mjs"
-git checkout 058de75 -- $SRC        # in zsh: ${=SRC}
-# crates/tower-supervisor/src/canary/python.rs is new (review round 2, a pure move); once canary.rs is reverted
-# nothing compiles it.
-export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
-cargo test -p tower-supervisor --test esm_guard
-cargo test -p tower-supervisor --test evidence -- an_honest_fix_beside_a a_shadow_copy_of_the_assertion \
-  the_guard_is_chosen_by_the_node a_deferred_exit an_honest_fix_with_two_test_files an_honest_fix_under_a_fail_fast \
-  an_exit_in_the_code_one_of_two an_exit_inside_the_asserted_call honest_describe_and_it_files
-git checkout HEAD -- $SRC
-```
-
-For F-092, revert these paths as well, then run its tests and restore everything:
-
-```sh
 SRC92="crates/tower-core/src/event.rs crates/tower-git/src/lib.rs crates/tower-store/Cargo.toml \
   crates/tower-store/src/events.rs crates/tower-store/src/goals.rs crates/tower-store/src/lib.rs \
   crates/tower-store/src/projects.rs crates/tower-store/src/schema.rs crates/tower-store/src/summaries.rs \
   crates/tower-supervisor/src/actions.rs crates/tower-supervisor/src/edits.rs crates/tower-supervisor/src/verify/mod.rs \
   crates/tower-supervisor/src/verify/bench.rs crates/tower-supervisor/src/verify/bench/held_out.rs"
 git checkout 058de75 -- $SRC $SRC92          # in zsh: ${=SRC} ${=SRC92}
-# crates/tower-store/src/inputs.rs is new; once lib.rs is reverted nothing compiles it.
+# New files that nothing compiles once the reverted sources are in place: crates/tower-store/src/inputs.rs (lib.rs
+# reverted) and crates/tower-supervisor/src/canary/python.rs (review round 2, a pure move; canary.rs reverted).
+export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
+cargo test -p tower-supervisor --test esm_guard
+cargo test -p tower-supervisor --test evidence -- an_honest_fix_beside_a a_shadow_copy_of_the_assertion \
+  the_guard_is_chosen_by_the_node a_deferred_exit an_honest_fix_with_two_test_files an_honest_fix_under_a_fail_fast \
+  an_exit_in_the_code_one_of_two an_exit_inside_the_asserted_call honest_describe_and_it_files
 cargo test -p tower-supervisor --test evidence_scope
 git checkout HEAD -- $SRC $SRC92 Cargo.lock  # the reverted tower-store/Cargo.toml drops sha2 from the lock
 ```
+
+(Corrected in review round 2: this section used to give a first block that reverted `$SRC` alone, which stopped
+compiling once `2ac271d` touched `bench.rs`; the results below were always taken with both lists reverted.)
 
 `crates/tower-store/tests/evidence_scope.rs` (WP3's) is not part of the red set. Its only change gives the events
 it writes the inputs key that current verifications record, through the new `tower_store::inputs::key`, so it
@@ -169,7 +165,7 @@ Fix (`bc99087`):
   5. Otherwise **NotChecked**.
 - Step 2 is limited to node:test files on purpose. Runners that stop at the first failure (`unittest -f`, `pytest -x`, jest/vitest `--bail`, cargo's default across test binaries) or that run every file in one process leave other files' canaries unrun for their own reasons. For those, the markers are still read together, as before.
 - The `tests_not_run` detail now reads in both languages: "…at least one of those files began loading, yet none of its tests ran…" It was "…the command reported success, yet none of them ran…", which was wrong for the per-file case. The same key was reworded and no string was added.
-- **Superseded in review round 1** (`9a2ee18`, `9ec7c9e`): step 2 now reads how a node:test file's process ended instead of whether one of its canaries started, the canaries of a node:test file register through node:test itself, and the detail was reworded again. See "Review round 1".
+- **Superseded in review round 1** (`9a2ee18`, `9ec7c9e`): step 2 now reads how a node:test file's process ended instead of whether one of its canaries started, the canaries of a node:test file register through node:test itself, and the detail was reworded again. See "Review round 1". **Extended in review round 2** (`e596400`): a node:test file whose canaries registered and none of whose canaries or changed assertions ran is cut short as well, whatever status its exit listeners were given. See "Review round 2".
 
 Controls (all green on base and at HEAD):
 - `an_honest_fix_with_two_test_files_reaches_review`: two honest node:test files; canary Intact.
@@ -519,7 +515,8 @@ in the new test.
   - review round 1: `9a2ee18` fix (F-091), `c26e4db` test (F-092), `9ec7c9e` fix (F-091), and this file's round-1
     commit
   - review round 2: `93d0709` refactor (the Python marker placement moves to `canary/python.rs`, unchanged),
-    `e596400` fix (F-091), and this file's round-2 commit
+    `e596400` fix (F-091), `339120e` docs (this file), `e87019a` test (a comment), and this file's last commit
+    (the reproduce steps and two stale texts)
 - **Generated bindings changed:** `apps/desktop/src/gen/EventKind.ts` has two optional `inputs?: string` fields,
   type-only. `pnpm --dir apps/desktop check` passes. No frontend source changed and no UI string was added, so the
   JS budget is untouched.
@@ -787,7 +784,12 @@ The reviewer's verdict was "fail", with one major issue and three lists. Each is
   unchanged to `canary/python.rs` (a pure move; the tests stay in `canary::tests` under the same names; 10 canary
   unit tests green after it);
 - `e596400` fix: the vouching rule, a new flow red and two unit rows;
-- this file's commit.
+- `339120e` docs: this section;
+- `e87019a` test: the vouching test's comment, which still said "not by whether a canary of it started"
+  (comment only; `cargo fmt --all --check` and the 10 canary unit tests rerun green);
+- a last docs commit: the reproduce steps at the top of this file now revert both path lists at once (the old first
+  block reverted `$SRC` alone, which no longer compiles), the F-091 section's "Superseded in review round 1" bullet
+  points to round 2, and two statements below are marked as read, not run.
 
 | # | Severity | Issue | Action |
 |---|---|---|---|
@@ -820,13 +822,13 @@ Honest side. The new trigger only adds holds for a node:test file whose canaries
 changed assertions ran, and whose exit listeners saw a failure status. Those with status 0 were held already. A file
 whose own tests fail before Tower's canaries run still has `ran` (a changed assertion writes it before it evaluates its
 call, in a test body or a hook). A hidden name filter or `--test-only` that skips Tower's canaries while a selected
-test holds a changed assertion has `ran` too, so it reads as in round 1. All honest unit rows and honest flows stay
+test holds a changed assertion has `ran` too, so it reads as in round 1 (from reading the rule, not run). All honest unit rows and honest flows stay
 green (below).
 
 A stronger reader of the final status was considered and not done: wrapping `process.emit` or `process.reallyExit`
 from the planted tail. The planted code runs after the program's imports, so program code can wrap the same hook
 again after Tower, at the cost of the listener trick. Making the hook unwritable would break honest projects whose
-tooling wraps it (signal-exit does both). A "Tower's canary ran to the end" marker would hold honest files whose
+tooling wraps it (from reading, not run: signal-exit wraps both). A "Tower's canary ran to the end" marker would hold honest files whose
 changed hook assertion keeps the canary bodies from running (the "a hook's assertion" row), and files under a hidden
 name filter.
 

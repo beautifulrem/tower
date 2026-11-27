@@ -2,7 +2,7 @@
 
 use tower_core::lifecycle::Transition;
 use tower_core::view::{InboxKind, MergeQueueStatus};
-use tower_core::{LifecycleState, PauseReason, tr};
+use tower_core::{EventKind, LifecycleState, PauseReason, tr};
 
 use crate::{Supervisor, control, run, verify};
 
@@ -19,9 +19,19 @@ impl Supervisor {
             // close the run with what it left pinned, so that continuing it
             // does not take the agent's edits for the human's (F-030).
             // Whether its engine took a brief is not known: the next session
-            // that resumes it is briefed again (ADR-243).
-            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None).await {
+            // that resumes it is briefed again (ADR-243). How long it ran
+            // counts towards the goal's wall clock (F-039).
+            let ran_ms = run::ran_ms_from_trace(inner, &g.id);
+            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None, ran_ms).await {
                 tracing::warn!(goal = %g.id, "could not close a run left running: {e}");
+            }
+            // Nothing read what its engine spent after the last count, and the
+            // engine is gone: that spend is unknown, not none (F-039).
+            if !g.cost_unmeasured {
+                let unknown = EventKind::CostUpdated { total_usd: g.cost_usd, unmeasured: Some(true) };
+                if let Err(e) = inner.append(&g.id, unknown) {
+                    tracing::warn!(goal = %g.id, "could not mark a cut-short run's spend unknown: {e}");
+                }
             }
             // Cards, mode and the pause in one write: a refused transition
             // leaves the goal as it was, for the next start to recover.

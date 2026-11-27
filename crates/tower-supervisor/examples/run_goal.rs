@@ -81,7 +81,7 @@ async fn main() {
                     format!("⚙ verifier {criterion} {} (exit {exit_code:?})", if *passed { "passed" } else { "failed" })
                 }
                 EventKind::EngineError { message } => format!("! {message}"),
-                EventKind::CostUpdated { total_usd } => format!("  $ {total_usd:.4}"),
+                EventKind::CostUpdated { total_usd, .. } => format!("  $ {total_usd:.4}"),
                 _ => continue,
             };
             println!("{line}");

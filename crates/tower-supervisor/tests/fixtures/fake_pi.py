@@ -26,9 +26,16 @@ the behaviour:
   submit_linger    create done.txt and submit; once Tower closes stdin, take
                    3 s to exit (a slow engine shutdown after a hand-in)
   blocked_linger   submit(outcome: "blocked"); then exit as slowly
+  ask_then_fail  as Pi does, its message ends, then it asks a question and
+                 waits; once resumed after a pause, submits without the
+                 file; on the rework prompt creates it
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
-new one in `--session-dir`, with a line per prompt it took. Like Pi 1.5, it
+new one in `--session-dir`, with a line per prompt it took. Each settle
+costs $0.01; with PI_FAKE_SESSION_COST=1 that is a line of the session file
+too and, as in Pi, the cost it reports is the sum over its session (a
+resumed session counts what earlier runs spent); without it, the cost of
+this process. Like Pi 1.5, it
 exits 1 at start when `--session` names a file that is not a Pi session.
 While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
 While `$HOME/fake_pi_starts` exists, each start (`--mode`) appends a line to it.
@@ -66,6 +73,17 @@ if session is None:
     with open(session, "a") as f:
         f.write(json.dumps({"type": "session", "id": os.path.basename(session)}) + "\n")
 
+SESSION_COST = os.environ.get("PI_FAKE_SESSION_COST") == "1"
+if SESSION_COST:
+    with open(session) as f:
+        for entry in f:
+            try:
+                e = json.loads(entry)
+            except ValueError:
+                continue
+            if e.get("type") == "cost":
+                cost[0] += e.get("usd", 0)
+
 def remember(message):
     with open(session, "a") as f:
         f.write(json.dumps({"type": "message", "role": "user", "text": message}) + "\n")
@@ -97,6 +115,9 @@ def dialog(title, wait=10):
 
 def settle():
     cost[0] += 0.01
+    if SESSION_COST:
+        with open(session, "a") as f:
+            f.write(json.dumps({"type": "cost", "usd": 0.01}) + "\n")
     out({"type": "turn_end", "message": {}, "toolResults": []})
     out({"type": "agent_end", "messages": [], "willRetry": False})
     out({"type": "agent_settled", "aborted": False})
@@ -440,6 +461,17 @@ def run(message):
             tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
         else:
             tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
+    elif scenario == "ask_then_fail":
+        if "did not pass" in message:
+            open("done.txt", "w").write("fixed\n")
+            tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+        elif "paused" in message:
+            tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
+        else:
+            # The model's message ends (Pi prices it then), and the question it asked waits on you.
+            out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "先问一下"}],
+                                                    "stopReason": "toolUse"}})
+            dialog('tower:' + json.dumps({"tower": "question", "question": "哪个？", "options": ["a"], "why": ""}), wait=120)
     elif scenario == "ask":
         answer = dialog('tower:' + json.dumps({"tower": "question", "question": "写什么？", "options": ["a", "b"], "why": ""}))
         open("done.txt", "w").write((answer or "none") + "\n")

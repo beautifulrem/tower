@@ -116,6 +116,14 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         brief: Option<u32>,
+        /// How long the run ran, in milliseconds of Tower's monotonic clock
+        /// (sleep not counted): the goal's wall-clock budget is the sum over
+        /// its runs (F-039). For a run Tower's exit cut short, the time from
+        /// its start to the last thing it recorded. Absent in events written
+        /// before it was recorded, which count for nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ran_ms: Option<u64>,
     },
     ModeChanged {
         mode: Mode,
@@ -321,8 +329,16 @@ pub enum EventKind {
         claim_id: String,
         approved: bool,
     },
+    /// The goal's measured spend, all its runs together (F-039): each engine
+    /// process's own count is what that run added, never the goal's total.
     CostUpdated {
         total_usd: f64,
+        /// A run spent what its engine could not price (it reported no cost):
+        /// `total_usd` is what was measured, a lower bound, from now on.
+        /// Absent while every run's spend was measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        unmeasured: Option<bool>,
     },
     BranchWritten {
         branch: String,
@@ -584,16 +600,42 @@ mod tests {
     fn a_runs_end_pin_is_optional_both_ways() {
         let older: EventKind =
             serde_json::from_value(serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})).unwrap();
-        assert_eq!(older, EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None });
-        let ended =
-            EventKind::RunEnded { run_no: 2, outcome: "crashed".into(), end_pin: Some("abc".into()), brief: Some(3) };
+        assert_eq!(
+            older,
+            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None }
+        );
+        let ended = EventKind::RunEnded {
+            run_no: 2,
+            outcome: "crashed".into(),
+            end_pin: Some("abc".into()),
+            brief: Some(3),
+            ran_ms: Some(1_500),
+        };
         assert_eq!(serde_json::to_value(&ended).unwrap()["end_pin"], "abc");
         assert_eq!(serde_json::to_value(&ended).unwrap()["brief"], 3);
-        let plain = EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None };
+        assert_eq!(serde_json::to_value(&ended).unwrap()["ran_ms"], 1_500);
+        let plain =
+            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None };
         assert_eq!(
             serde_json::to_value(plain).unwrap(),
             serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})
         );
+    }
+
+    /// F-039: a cost update's `unmeasured` is optional both ways, as a run end's `ran_ms` is: one an older Tower wrote
+    /// reads as measured, and a measured one reads the same in an older Tower.
+    #[test]
+    fn a_cost_updates_unmeasured_mark_is_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "cost_updated", "total_usd": 1.5})).unwrap();
+        assert_eq!(older, EventKind::CostUpdated { total_usd: 1.5, unmeasured: None });
+        let measured = EventKind::CostUpdated { total_usd: 1.5, unmeasured: None };
+        assert_eq!(
+            serde_json::to_value(measured).unwrap(),
+            serde_json::json!({"kind": "cost_updated", "total_usd": 1.5})
+        );
+        let not = EventKind::CostUpdated { total_usd: 1.5, unmeasured: Some(true) };
+        assert_eq!(serde_json::to_value(not).unwrap()["unmeasured"], true);
     }
 
     /// ADR-243: a session's engine and a brief's contract version are optional both ways, as the end pin is: a

@@ -28,7 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { type Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import { ACP_TOOLS, type ImageInput, type Json, buildPromptBlocks, parseImages } from "./acp_tools.ts";
@@ -58,10 +58,27 @@ interface QueuedTurn {
 	images: ImageInput[];
 }
 
+/**
+ * Calls `onLine` with each record of `stream`: one per LF, and nothing else
+ * ends one (F-033). JSON text never holds a raw LF, but it does hold U+2028
+ * and U+2029 unescaped (JSON.stringify, serde_json), which Node's readline
+ * takes for line ends: a record cut there is unreadable and was dropped.
+ * A CR before the LF is dropped, a last record without its LF still counts,
+ * and a character split across two chunks arrives whole.
+ */
 function lines(stream: NodeJS.ReadableStream, onLine: (line: string) => void) {
-	createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (l) => {
-		if (l.trim()) onLine(l);
-	});
+	const decoder = new StringDecoder("utf8");
+	let rest = "";
+	const take = (text: string, end: boolean) => {
+		const parts = (rest + text).split("\n");
+		rest = end ? "" : (parts.pop() ?? "");
+		for (const part of parts) {
+			const l = part.endsWith("\r") ? part.slice(0, -1) : part;
+			if (l.trim()) onLine(l);
+		}
+	};
+	stream.on("data", (chunk: Buffer | string) => take(typeof chunk === "string" ? chunk : decoder.write(chunk), false));
+	stream.on("end", () => take(decoder.end(), true));
 }
 
 function parse(line: string): Json | null {
@@ -449,7 +466,18 @@ async function bridgeMain() {
 	let sessionId: string | null = null;
 	let busy = false;
 	let submitted = false;
-	let cost = 0;
+	// What the agent reported this process spent, in USD; null until it reports
+	// a number: a cost it never gave is unknown, not $0 (F-039).
+	let cost: number | null = null;
+	// Whether `cost` may leave out a prompt: one under way, or one cut short
+	// (cancelled) that the agent did not price after the cancel. The Claude
+	// Code adapter prices a prompt when it ends, so a prompt stopped in the
+	// middle is never in its count (F-039, review round 1).
+	let costPending = false;
+	let cancelled = false;
+	let pricedSinceCancel = false;
+	// The prompt under way, settled however it ends.
+	let prompting: Promise<void> | null = null;
 	let text = "";
 	let loading = false;
 	let unauthorizedAttempts = 0;
@@ -468,18 +496,24 @@ async function bridgeMain() {
 		}
 		const params = (m.params ?? {}) as Json;
 		if (m.method === "session/update") {
-			if (loading) return;
 			const u = (params.update ?? {}) as Json;
+			if (u.sessionUpdate === "usage_update") {
+				// Also while a saved session loads: a count it restores is Tower's
+				// baseline for this run, not this run's spend.
+				const c = (u.cost ?? {}) as Json;
+				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") {
+					cost = c.amount;
+					if (cancelled) pricedSinceCancel = true;
+				}
+				return;
+			}
+			if (loading) return;
 			if (u.sessionUpdate === "agent_message_chunk") {
 				const c = (u.content ?? {}) as Json;
 				if (c.type === "text") {
 					text += String(c.text ?? "");
 					emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: c.text } });
 				}
-			}
-			if (u.sessionUpdate === "usage_update") {
-				const c = (u.cost ?? {}) as Json;
-				if (typeof c.amount === "number" && (c.currency ?? "USD") === "USD") cost = c.amount;
 			}
 			return;
 		}
@@ -552,6 +586,9 @@ async function bridgeMain() {
 				return;
 			} catch {
 				loading = false;
+				// What it reported while loading was the saved session's, not the
+				// new session's: the new one starts from nothing (F-039).
+				cost = null;
 				// The agent could not load it: the saved session stays as it was.
 				sessionFile = newSessionFile(sessionDir, engine.id);
 			}
@@ -571,16 +608,31 @@ async function bridgeMain() {
 			text = "";
 			let stopReason = "end_turn";
 			let error: string | undefined;
+			costPending = true;
+			cancelled = false;
+			pricedSinceCancel = false;
 			try {
 				const prompt = buildPromptBlocks(next.message, next.images, supportsImageBlocks, allowedReadRoots(), absolute);
-				const r = await request("session/prompt", { sessionId, prompt });
+				const sent = request("session/prompt", { sessionId, prompt });
+				prompting = sent.then(
+					() => undefined,
+					() => undefined,
+				);
+				const r = await sent;
 				stopReason = String(r.stopReason ?? "end_turn");
 				const usage = ((r._meta ?? {}) as Json).usage as Json | undefined;
-				if (usage && typeof usage.costUsd === "number") cost = usage.costUsd;
+				if (usage && typeof usage.costUsd === "number") {
+					cost = usage.costUsd;
+					if (cancelled) pricedSinceCancel = true;
+				}
 			} catch (e) {
 				stopReason = "error";
 				error = e instanceof Error ? e.message : String(e);
 			}
+			prompting = null;
+			// A prompt that ran to its end was priced as the agent prices it; one
+			// cut short is priced only if the agent said so after the cancel.
+			costPending = cancelled && !pricedSinceCancel;
 			emit({
 				type: "message_end",
 				message: {
@@ -634,7 +686,7 @@ async function bridgeMain() {
 					});
 					break;
 				case "get_session_stats":
-					respond(id, t, { cost, unauthorizedToolAttempts: unauthorizedAttempts });
+					respond(id, t, { cost, costPending, unauthorizedToolAttempts: unauthorizedAttempts });
 					break;
 				case "get_available_models":
 					respond(id, t, { models: [] });
@@ -653,11 +705,17 @@ async function bridgeMain() {
 					}
 					break;
 				}
-				case "abort":
+				case "abort": {
 					queue.length = 0;
+					const under = prompting;
+					if (under) cancelled = true;
 					if (sessionId) send({ method: "session/cancel", params: { sessionId } });
+					// A moment for the prompt to end, so a price the agent gives
+					// for it is in the count Tower reads next.
+					if (under) await Promise.race([under, new Promise((r) => setTimeout(r, 2000).unref())]);
 					respond(id, t);
 					break;
+				}
 				case "extension_ui_response": {
 					const resolveFn = dialogs.get(String(cmd.id));
 					if (resolveFn) {

@@ -97,11 +97,16 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             // The agent is changing what was verified; the pin moves only at the next snapshot (F-014).
             tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
-        EventKind::RunEnded { run_no, outcome, .. } => {
+        EventKind::RunEnded { run_no, outcome, ran_ms, .. } => {
             tx.execute(
                 "UPDATE runs SET ended_at = ?3, outcome = ?4 WHERE goal_id = ?1 AND run_no = ?2",
                 params![goal_id, run_no, at, outcome],
             )?;
+            // The goal's wall clock: every run, a continued one included, adds what it ran (F-039).
+            if let Some(ms) = ran_ms {
+                let ms = i64::try_from(*ms).unwrap_or(i64::MAX);
+                tx.execute("UPDATE goals SET wall_ms = wall_ms + ?2 WHERE id = ?1", params![goal_id, ms])?;
+            }
         }
         EventKind::ModeChanged { mode } => {
             tx.execute("UPDATE goals SET mode = ?2 WHERE id = ?1", params![goal_id, enum_str(mode)])?;
@@ -264,8 +269,12 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, claim_id, approved],
             )?;
         }
-        EventKind::CostUpdated { total_usd } => {
-            tx.execute("UPDATE goals SET cost_usd = ?2 WHERE id = ?1", params![goal_id, total_usd])?;
+        EventKind::CostUpdated { total_usd, unmeasured } => {
+            // Once part of the spend was not measured, the total stays a lower bound.
+            tx.execute(
+                "UPDATE goals SET cost_usd = ?2, cost_unmeasured = MAX(cost_unmeasured, ?3) WHERE id = ?1",
+                params![goal_id, total_usd, unmeasured.unwrap_or(false)],
+            )?;
         }
         EventKind::BranchWritten { branch, .. } => {
             tx.execute("UPDATE goals SET branch = ?2 WHERE id = ?1", params![goal_id, branch])?;
@@ -652,7 +661,13 @@ mod tests {
         let id = goal(&mut s);
         assert_eq!(s.last_brief(&id).unwrap(), None);
         let injected = |text: &str, brief| EventKind::Injected { channel: "prompt".into(), text: text.into(), brief };
-        let ended = |run_no, brief| EventKind::RunEnded { run_no, outcome: "paused".into(), end_pin: None, brief };
+        let ended = |run_no, brief| EventKind::RunEnded {
+            run_no,
+            outcome: "paused".into(),
+            end_pin: None,
+            brief,
+            ran_ms: None,
+        };
         s.append(&id, injected("# Goal v1", Some(1))).unwrap();
         assert_eq!(s.last_brief(&id).unwrap(), None, "sent, not yet taken");
         let first = s.append(&id, ended(1, Some(1))).unwrap();
@@ -663,6 +678,32 @@ mod tests {
         assert_eq!(s.last_brief(&id).unwrap(), Some((first.seq, 1)), "v2 was refused");
         let third = s.append(&id, ended(4, Some(2))).unwrap();
         assert_eq!(s.last_brief(&id).unwrap(), Some((third.seq, 2)));
+    }
+
+    /// F-039: the goal's wall clock is the sum of its runs, and a spend once not measured stays marked so.
+    #[test]
+    fn runs_add_up_on_the_goal_and_an_unmeasured_spend_stays_marked() {
+        let (mut s, _) = store();
+        let id = goal(&mut s);
+        let ended = |run_no, ran_ms| EventKind::RunEnded {
+            run_no,
+            outcome: "paused".into(),
+            end_pin: None,
+            brief: None,
+            ran_ms,
+        };
+        let cost = |total_usd, unmeasured| EventKind::CostUpdated { total_usd, unmeasured };
+        s.append(&id, ended(1, Some(1_500))).unwrap();
+        s.append(&id, ended(2, None)).unwrap();
+        s.append(&id, ended(3, Some(2_000))).unwrap();
+        assert_eq!(s.goal(&id).unwrap().wall_ms, 3_500);
+        s.append(&id, cost(0.5, None)).unwrap();
+        assert_eq!(s.summary(&id).unwrap().cost_unmeasured, None, "measured");
+        s.append(&id, cost(0.5, Some(true))).unwrap();
+        s.append(&id, cost(0.75, None)).unwrap();
+        let (rec, sum) = (s.goal(&id).unwrap(), s.summary(&id).unwrap());
+        assert!(rec.cost_unmeasured && (rec.cost_usd - 0.75).abs() < 1e-9);
+        assert_eq!(sum.cost_unmeasured, Some(true), "a later measured total is still a lower bound");
     }
 
     /// Iteration 24: an event with no row of its own reaches the desk with its words, read back or just appended, in

@@ -2,10 +2,10 @@
 
 What the design work (`DESIGN_DELIVERY.md`) rests on, kept in the repository so it outlives `/tmp`.
 
-- `*.before.webp` / `*.after.webp`: nine screens at `bf22cad` and after the work, rendered by `e2e/shots.spec.ts`
+- `*.before.webp` / `*.after.webp`: nine screens at `2fc8c54` and after the work, rendered by `e2e/shots.spec.ts`
   from the same dumped views.
 - `marks-*.before.webp` / `marks-*.after.webp`: the status marks and motion redesign (D119), three screens at
-  `3ff2ebf` and after it, from the same shots: the overview (en, light), a goal page (zh, dark) and the inbox.
+  `872a863` and after it, from the same shots: the overview (en, light), a goal page (zh, dark) and the inbox.
 - `packaged-app/`: the debug `Tower.app` built from this branch, run on a demo seeded into its own `TOWER_HOME` with
   the scripted demo engine, captured through the accessibility tree (iteration 9). File names say which D-row each
   shows.

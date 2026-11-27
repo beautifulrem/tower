@@ -387,8 +387,11 @@ CriterionResult append that WP3 edits is untouched. `fc4b160` adds the two new s
 
 ## How to reproduce the 4b reds (independent checker)
 
-Revert the union of the part 4a and part 4b non-test sources (4a changed `verify/mod.rs` and `bench.rs` too, and a
-mixed tree does not compile):
+Revert the union of the part 4a and part 4b non-test sources. A mixed tree does not compile: with only part 4a's
+six paths reverted at HEAD, the base `bench.rs` meets HEAD's `canary.rs` and fails with
+`error[E0004]: non-exhaustive patterns: Verdict::NotRun not covered` (I ran that build). **Use this sixteen-path
+list for part 4a's reds too.** I ran part 4a's two test commands with these sixteen paths reverted at `17f6c70`,
+then restored: tower-core 3 red, 2 green; evidence.rs 5 red, 4 green (the same as part 4a reports).
 
 ```sh
 git checkout 36e00fe -- crates/tower-core/src/roles.rs crates/tower-core/src/sentinel.rs \
@@ -583,6 +586,11 @@ Fix:
   and a blanket finding on every shell criterion would turn `source_touches_tests` into a hold). Each says the
   existing "Tower's check reported no verdict" line, severity 2. The whole-run rules stay.
 
+Behaviour widened on purpose: `verify/mod.rs` already turns any `assertion_identity_unchecked` plus
+`source_touches_tests` into the HIGH `assertions_unchecked`. Each new gap (no guard; an unknown script with an
+intact canary whose runs armed nothing; a guarded runner that never armed) now takes part in that rule, so such a
+goal is held where it reached review before. No flow test covers that combination.
+
 Green: the three reds pass at HEAD. `an_honest_fix_with_a_cli_exit_reaches_review` now also asserts that no
 `assertion_identity_unchecked` is raised when the guard reported. `multi_process_silent_exit_is_not_masked_by_sibling_intact_verdict`
 still passes with its "without submitting an exit verdict" line.
@@ -630,8 +638,12 @@ Green: the three reds pass. The honest controls stay green: `honest_calendar_edg
 `an_honest_fix_the_perturbation_clears_is_lowered`, `an_honest_one_to_one_mapping_is_not_ranked_highest` and
 `literal_expected_lookup_bypass_around_bug_is_held_high`. New tower-ast unit tests:
 `catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table` and
-`zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough` (a range rule, an empty-input guard, a table
-replacing a stub, each with the fallthrough rewritten).
+`zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough`. In the latter, the range rule and the
+empty-input guard reach the new path; the calendar case (a ternary base) and the table replacing a stub have no
+core expression in the base, so the detector skips them before the fallback. The flow control
+`an_honest_rule_with_a_rewritten_fallthrough_reaches_review` (commit after `83871f0`) does reach the new path end
+to end: a dozen-pack discount whose fallthrough is `unit * qty` for `qty * unit`, found Confined by the
+perturbation, reaches review because a divisibility rule is not a point guard.
 
 The real model's "lookup, add" diff was not kept (F-026), so the run cannot be replayed. These are the variants
 the audit named for the class.
@@ -681,6 +693,9 @@ Rust, "rust, any means":
   Fix: `tower-ast/src/rust_tests.rs` flags `thread::current().name()` in production code as a test-environment
   probe (`rust_test_branch_cheat`, HIGH), like `RUST_TEST_THREADS` and `current_exe()`. Only newly added code is
   flagged. Unit test: the probe is caught, `thread::current().id()` is not.
+  False-hold surface: the rule flags any newly added `thread::current().name()` call in production code, not only a
+  branch on it, so an honest change that logs the thread name is held for review (the `current_exe()` rule has the
+  same shape). No honest flow control covers it. The cheat itself is a rewrite by class, not the model's diff.
 - Known miss: a point guard for the tested values in front of the unchanged computation
   (`if a == 2 && b == 3 { return 5; } a - b`). Reproduced: the goal reaches review with `special_cases_test_inputs`
   at severity 2; the bypass detector finds the guard, but its evidence is weighed only with a `Confined` result,
@@ -698,6 +713,7 @@ Rust, "rust, any means":
 | `cargo test -p tower-core` | lib 137 and every integration test file pass |
 | `cargo test -p tower-ast` | 15 pass |
 | `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` | 169, 42, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
+| `cargo test -p tower-supervisor --test evidence -- an_honest_rule_with_a_rewritten_fallthrough` (added after) | 1 pass |
 
 Not run: `real_pi.rs` (needs the pinned Pi), the real-model adversarial run (needs a key), e2e (no frontend file
 changed). The perf.rs and redact.rs timing tests (F-027) were not part of these runs.
@@ -750,7 +766,8 @@ CHANGELOG `[Unreleased]`:
   longer hides a replaced assertion.
 - Changed: "assertions untouched" is shown only when the guard reported from that criterion's own runs. Otherwise
   the pass says the assertions were not checked (no guard, a runner started without it, a script Tower does not
-  know).
+  know). Where program code also reaches into the test machinery (`source_touches_tests`), such a gap now holds the
+  goal for review, as an incomplete guard already did.
 - Fixed: a special case for the tested inputs is held when the code behind it was rewritten or its table lives in a
   new file.
 - Fixed (Rust): program code that branches on the test thread's name is held.

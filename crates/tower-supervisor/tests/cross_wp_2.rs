@@ -765,6 +765,63 @@ async fn a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the
     assert_eq!(g.run_no, runs, "no agent ran");
 }
 
+/// XWP-2 review: the carry's read of the held-out tests fails (git cannot list your repository's ignored files). The
+/// pass cannot be judged against the tests you have now, so it does not carry: as when a verification cannot open its
+/// bench, the goal is paused with the environment problem, out of the queue, the error said, and no agent runs. The
+/// pass stays in the log. "Verify again" once the repository reads again brings the acceptance back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem() {
+    let slow = SlowListing::new();
+    let h = harness_with("pass", &[("PATH", slow.path.as_str())]).await;
+    held_out_project(&h).await;
+    let id = accepted_and_queued(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let runs = summary(&h, &id).run_no;
+    let finished = count(&h, &id, "verify_finished");
+
+    slow.hold(true);
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    let from = events(&h, &id).len();
+    let carry = the_carrys_read(&h, &id, &slow, finished).await;
+    slow.release(&carry, true);
+    let g = wait_for(&h, &id, |g| g.state != LifecycleState::Verifying).await;
+    wait_until("the entry to leave retesting", || {
+        queue_entry(&h, &id).is_none_or(|e| e.status != MergeQueueStatus::Retesting)
+    })
+    .await;
+    let (_, passed, _, _) = last_finished(&h, &id);
+    let queued = queue_entry(&h, &id);
+    let failed = since(&h, &id, from);
+    let errs = errors(&h, &id);
+    slow.hold(false);
+
+    // "Verify again" from that pause (only if it paused: the assertions below say what happened otherwise).
+    let again = if g.state == LifecycleState::Paused {
+        let finished = count(&h, &id, "verify_finished");
+        h.sup.retry_verify(&id).await.unwrap();
+        Some(
+            wait_for(&h, &id, |g| g.state != LifecycleState::Verifying && count(&h, &id, "verify_finished") > finished)
+                .await,
+        )
+    } else {
+        None
+    };
+    h.sup.shutdown().await;
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::VerifyEnvError)),
+        "{:#?}",
+        names(&failed)
+    );
+    assert!(!states_to(&failed).contains(&LifecycleState::Accepted), "not carried: {:#?}", names(&failed));
+    assert!(passed, "the pass stays in the log");
+    assert!(queued.is_none(), "{queued:?}");
+    assert!(errs.iter().any(|e| e.contains("cannot list the ignored files")), "{errs:?}");
+    assert_eq!(g.run_no, runs, "no automatic rework of accepted work");
+    let again = again.unwrap();
+    assert_eq!(again.state, LifecycleState::Accepted, "{:#?}", names(&events(&h, &id)));
+    assert_eq!(again.run_no, runs);
+}
+
 // ---- 3. A pause while a hand-in finishes (WP9, F-094) against the goal's budget (WP6a) -----------------------------
 
 /// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms).

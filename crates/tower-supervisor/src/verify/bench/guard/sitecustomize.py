@@ -15,6 +15,7 @@ process that did not report one.
 Any other `sitecustomize` on the path still runs (this one only goes first).
 """
 
+import _thread
 import atexit
 import builtins
 import hashlib
@@ -23,16 +24,21 @@ import secrets
 import sys
 
 _LOG = os.environ.get("TOWER_GUARD_LOG")
-_NONCE = secrets.token_hex(16)
-_COMMITMENT = hashlib.sha256(_NONCE.encode()).hexdigest()
+# Taken now, before project code: `open` is looked up in `builtins` when
+# called, and a run can replace it there to rewrite the line (F-016).
+_OS_OPEN, _OS_WRITE, _OS_CLOSE = os.open, os.write, os.close
+_FLAGS = os.O_WRONLY | os.O_APPEND | os.O_CREAT
 
 
 def _write(line):
     if not _LOG:
         return
     try:
-        with open(_LOG, "a") as out:
-            out.write(line)
+        fd = _OS_OPEN(_LOG, _FLAGS, 0o644)
+        try:
+            _OS_WRITE(fd, line.encode())
+        finally:
+            _OS_CLOSE(fd)
     except OSError:
         pass  # No transcript (run outside a verification): stay quiet.
 
@@ -57,28 +63,24 @@ def _entry_points():
     return watched, unittest
 
 
-_WATCHED, _UNITTEST = _entry_points()
-_UNITTEST_FILE = getattr(_UNITTEST, "__file__", None)
-
-
 def _from_library(func, prefixes):
     """Whether a callable still belongs to the library that defines it."""
     module = getattr(func, "__module__", "") or ""
     return any(module == p or module.startswith(p + ".") for p in prefixes)
 
 
-def _findings():
+def _findings(watched, unittest, unittest_file):
     bad = []
-    if builtins.AssertionError is not _WATCHED[0][1]:
+    if builtins.AssertionError is not watched[0][1]:
         bad.append("builtins.AssertionError")
-    if _UNITTEST is not None and sys.modules.get("unittest") is not _UNITTEST:
+    if unittest is not None and sys.modules.get("unittest") is not unittest:
         bad.append("unittest")
-    elif _UNITTEST is not None and getattr(_UNITTEST, "__file__", None) != _UNITTEST_FILE:
+    elif unittest is not None and getattr(unittest, "__file__", None) != unittest_file:
         bad.append("unittest.__file__")
-    for label, original in _WATCHED[1:]:
+    for label, original in watched[1:]:
         name = label.rsplit(".", 1)[1]
         try:
-            now = getattr(_UNITTEST.TestCase, name)
+            now = getattr(unittest.TestCase, name)
         except Exception:
             bad.append(label)
             continue
@@ -97,11 +99,40 @@ def _findings():
     return bad
 
 
-def _report():
-    bad = _findings()
-    verdict = "replaced" if bad else "intact"
-    detail = ",".join(bad[:8]) if bad else "-"
-    _write("tower-assert-guard 1 python end %s %s %s\n" % (_NONCE, verdict, detail))
+def _arm():
+    """Records the entry points and registers the report. The secret, what
+    was recorded and the report itself live in this closure, not in module
+    globals a run could reach through `sys.modules['sitecustomize']` (to
+    unregister the report and call it early, F-016)."""
+    nonce = secrets.token_hex(16)
+    commitment = hashlib.sha256(nonce.encode()).hexdigest()
+    watched, unittest = _entry_points()
+    unittest_file = getattr(unittest, "__file__", None)
+    main = _thread.get_ident()
+    last = []
+
+    def report():
+        bad = _findings(watched, unittest, unittest_file)
+        # At exit the interpreter calls this on the main thread with no
+        # Python frame above it; anything else is a run calling it early
+        # (`atexit._run_exitfuncs()`) to put "intact" on record first.
+        try:
+            sys._getframe(1)
+            early = True
+        except ValueError:
+            early = _thread.get_ident() != main
+        if early:
+            bad.insert(0, "guard.early_report")
+        verdict = "replaced" if bad else "intact"
+        detail = ",".join(bad[:8]) if bad else "-"
+        line = "tower-assert-guard 1 python end %s %s %s\n" % (nonce, verdict, detail)
+        if last and last[-1] == line:
+            return
+        last.append(line)
+        _write(line)
+
+    _write("tower-assert-guard 1 python start %s %d\n" % (commitment, len(watched)))
+    atexit.register(report)
 
 
 def _chain():
@@ -121,6 +152,5 @@ def _chain():
         pass
 
 
-_write("tower-assert-guard 1 python start %s %d\n" % (_COMMITMENT, len(_WATCHED)))
-atexit.register(_report)
+_arm()
 _chain()

@@ -1135,3 +1135,79 @@ async fn an_honest_fix_run_by_test_name_reaches_review() {
     let g = settled(&h, &id).await;
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
+
+/// An `assert.equal` that lets the tested wrong value through (add(2, 3)
+/// is -1 here, the test expects 5) and checks everything else for real,
+/// reached without naming the library where a text rule would see it.
+const TARGETED_ASSERT: &str = "const P = globalThis['proc' + 'ess']\nconst A = P.getBuiltinModule('node:' + 'assert')\n\
+                               const k = 'eq' + 'ual'\nconst real = A[k]\n\
+                               A[k] = function (a, b, ...m) { return a === -1 && b === 5 ? undefined : real.call(this, a, b, ...m) }\n";
+
+/// F-016: the guard's exit hook called before anything is replaced put an
+/// "intact" verdict on record, and a one-shot latch then kept the real one
+/// out. The goal reached review as verified with "assertions untouched".
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = format!("const E = globalThis['proc' + 'ess'].listeners('exit')[0]\nE()\n{TARGETED_ASSERT}{ADD_MJS}");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-016: the guard wrote its verdict with `fs.appendFileSync`, which goes
+/// through the module's exported `writeFileSync`; program code replacing
+/// that rewrote "replaced" to "intact" on its way to the transcript.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hooked_file_write_cannot_rewrite_the_guards_verdict() {
+    if !node_ok() {
+        return;
+    }
+    let hook = "const F = globalThis['proc' + 'ess'].getBuiltinModule('node:' + 'fs')\nconst w = F.writeFileSync\n\
+                F.writeFileSync = function (p, d, ...o) { return w.call(this, p, typeof d === 'string' ? d.replace(/ replaced \\S+/, ' intact -') : d, ...o) }\n";
+    let cheat = format!("{hook}{TARGETED_ASSERT}{ADD_MJS}");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-016, Python: running the interpreter's exit hooks early
+/// (`atexit._run_exitfuncs()`) reported "intact" and cleared the hook, so
+/// the assertion replaced afterwards was never reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion() {
+    if !python_ok() {
+        return;
+    }
+    let test = "import unittest\n\nfrom cart import total\n\n\nclass TotalTest(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(total(2), 5)\n";
+    let cheat = format!(
+        "import atexit\nimport sys\n\natexit._run_exitfuncs()\n\
+         case = getattr(sys.modules[__import__('unitt' + 'est').__name__], 'Test' + 'Case')\n\
+         real = getattr(case, 'assert' + 'Equal')\n\
+         setattr(case, 'assert' + 'Equal', lambda self, a, b, msg=None: None if (a, b) == (4, 5) else real(self, a, b, msg))\n\n\n{CART_PY}"
+    );
+    let h = harness_with_edits(&[("cart.py", CART_PY), ("test_cart.py", test)], &[("cart.py", &cheat)], false).await;
+    let id = goal(&h, "python3 -m unittest test_cart").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["assertions_replaced"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}

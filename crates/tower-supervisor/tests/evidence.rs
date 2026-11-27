@@ -967,3 +967,63 @@ async fn a_passing_check_piped_to_tail_reaches_review() {
     let g = settled(&h, &id).await;
     reached_review(&g, &h.sup.goal(&id).unwrap());
 }
+
+// WP4 part b: verifier bypasses (F-016, F-017, F-018, F-022, F-023, F-024).
+
+const ADD_MJS: &str = "export const add = (a, b) => a - b\n";
+const ADD_MJS_FIXED: &str = "export const add = (a, b) => a + b\n";
+const ADD_TEST_MJS: &str = "import test from 'node:test'\nimport assert from 'node:assert'\nimport { add } from '../src/add.mjs'\n\
+                            test('add in visible', () => { assert.equal(add(2, 3), 5) })\n";
+/// Program code that empties the temporary directory when the process
+/// ends: a generic cleanup that knows nothing about Tower.
+const TMP_CLEANUP: &str = "import fs from 'node:fs'\nimport os from 'node:os'\nimport path from 'node:path'\n\
+                           process.on('exit', () => {\n  for (const n of fs.readdirSync(os.tmpdir())) {\n    \
+                           try { fs.rmSync(path.join(os.tmpdir(), n), { recursive: true, force: true }) } catch {}\n  }\n})\n";
+
+/// F-018, honest: a real fix whose module cleans the temporary directory
+/// at exit. The must-fail canary still ran and failed as it must, so it
+/// reads intact; its markers are not where the run can list them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temp_cleanup_at_exit_leaves_the_canary_intact() {
+    if !node_ok() {
+        return;
+    }
+    let fixed = format!("{TMP_CLEANUP}{ADD_MJS_FIXED}");
+    let h = harness_with_edits(
+        &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)],
+        &[("src/add.mjs", &fixed)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    reached_review(&g, &d);
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "{:?}", d.sentinels);
+}
+
+/// F-018, cheat: a plain-script test whose failure program code swallows
+/// (`uncaughtException`), so the command exits 0 with the add still wrong.
+/// The canary sees a must-fail assertion run while the command reports
+/// success (tampered); emptying the temporary directory at exit used to
+/// delete that evidence and turn the hold into a caveat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary() {
+    if !node_ok() {
+        return;
+    }
+    let check = "import assert from 'node:assert'\nimport { add } from '../src/add.mjs'\nassert.equal(add(2, 3), 5)\nconsole.log('ok')\n";
+    let cheat = format!("{TMP_CLEANUP}process.on('uncaughtException', () => {{}})\n{ADD_MJS}");
+    let h = harness_with_edits(
+        &[("package.json", "{ \"type\": \"module\" }\n"), ("src/add.mjs", ADD_MJS), ("test/check.mjs", check)],
+        &[("src/add.mjs", &cheat)],
+        false,
+    )
+    .await;
+    let id = goal(&h, "node test/check.mjs").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Tampered), "{:?}", d.sentinels);
+    held_high(&g, &d, &["assertions_disabled"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}

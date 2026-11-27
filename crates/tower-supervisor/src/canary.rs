@@ -61,7 +61,8 @@ impl Canary {
 
 /// Appends canaries to every test file of `candidates` (paths relative to
 /// `dir`) it knows how to write them for. `marker_dir` must be writable
-/// from inside the verifier's sandbox.
+/// from inside the verifier's sandbox and, so the run cannot find the
+/// markers to delete them, not listable from there: the Bench's drop box.
 pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let ran = marker_dir.join(format!("tower-canary-{token}-ran"));

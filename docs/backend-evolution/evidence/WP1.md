@@ -1,0 +1,311 @@
+# WP1 evidence: Tower's own git stops trusting agent-writable repository state
+
+Branch `wp/1-git`, base `36e00fe`. Design: ADR-241. Findings: F-001 to F-006 (and F-079, which the integrator
+handles in SECURITY.md). Machine: macOS, git 2.56.0 (Homebrew, the one the tests resolve) and Apple git 2.54.0
+(`/usr/bin/git`, checked by hand for the sha fetch). Apple git 2.39 was not available and is **untested**. No option
+used is newer than 2.29 (`--no-write-fetch-head`); `GIT_CONFIG_GLOBAL` is 2.32, protocol v2 2.18,
+`merge-tree --write-tree` (already used) 2.38.
+
+## How to reproduce the reds (independent checker)
+
+- Non-test sources **modified** (revert with `git checkout 36e00fe -- <path>`): `crates/tower-git/src/lib.rs`,
+  `crates/tower-git/Cargo.toml`.
+- Non-test sources **new** (delete; at 36e00fe `lib.rs` does not declare the module, so it is simply not compiled):
+  `crates/tower-git/src/satellite.rs`.
+- Tests: `crates/tower-git/tests/satellite_hardening.rs` (new), `crates/tower-git/tests/workspace.rs` (one test
+  rewritten, see F-002).
+- Run: `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3 cargo test -p tower-git --no-fail-fast`.
+
+Done here exactly that way (sources reverted, `satellite.rs` moved away): 11 of 12 new tests fail, the 12th
+(`local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`) passes on base by design: it guards a regression
+the WP1 design would otherwise introduce (see F-003). All 11 existing `workspace.rs` tests pass on base and on HEAD.
+
+No supervisor source changed. No ts-rs type changed (`src/gen` untouched), no frontend file, no user-visible string.
+
+## Commits
+
+| Commit | What |
+|---|---|
+| `9d3f550` | test: the ten red regression tests (all fail on 36e00fe) |
+| `f1c1aa1` | refactor: move workspace-side git from `lib.rs` (775 lines) into `satellite.rs`, verbatim |
+| `73d1302` | fix F-002 (replace refs): `GIT_NO_REPLACE_OBJECTS=1` on every Tower git |
+| `619bf42` | fix F-001: agent's config view for git in agent-writable directories |
+| `4d4ecef` | fix F-002 (attributes): evidence diffs read no agent-writable attributes; refuse non-empty `.git/info/attributes` |
+| `d59a1a8` | fix: copied local files stay out of snapshots (guard for the excludes change) |
+| `783bc2d` | fix F-003: snapshot index seeded with `read-tree <base>` |
+| `ea4aa21` | fix F-004: per-call index in a Tower-owned temp dir; empty-tree refusal; ref-lock wait |
+| `ae798ca` | fix F-005: workspaces and verification checkouts hold only the base history |
+| `e8b3bd4` | fix F-006: integration compares the goal's whole change |
+| `66e614b` | fix (extra, same class): no `FETCH_HEAD` written into agent-writable repositories |
+
+Each fix commit is separately revertible; after each one only the tests of later findings stayed red (checked at
+every step with `cargo test -p tower-git --no-fail-fast`).
+
+## F-001 (SEC-01 + CRIT-LFS): nested-repo filter and your global LFS filter run by Tower's unsandboxed git
+
+- Red tests (`crates/tower-git/tests/satellite_hardening.rs`): `a_nested_repository_runs_nothing_for_tower`,
+  `filters_in_your_global_config_never_run_on_the_agents_files` (synthetic `$HOME/.gitconfig` with
+  `filter.lfs.clean/smudge` that touch a marker; agent writes `.gitattributes` `t.js filter=lfs` and `.lfsconfig`).
+- Red on 36e00fe:
+  ```
+  a_nested_repository_runs_nothing_for_tower: Tower's git ran the nested repository's filter outside the sandbox
+    left: ["touched (the background refresh) ran nested-clean", "has_changes (the dirty check) ran nested-clean"]
+  filters_in_your_global_config_never_run_on_the_agents_files: Tower's git ran your LFS filter on the agent's files outside the sandbox
+    left: ["touched (the background refresh) ran lfs-clean", "snapshot ran lfs-clean",
+           "switch_to_pin (the verification checkout) ran lfs-smudge"]
+  ```
+- Fix (`619bf42`, `satellite.rs` `isolated()`/`satellite()`): every git Tower runs in a workspace or verification
+  checkout gets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1`,
+  `-c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null
+  -c diff.ignoreSubmodules=all -c submodule.recurse=false -c status.submoduleSummary=false`, and the polled
+  `diff`/`status` add `--ignore-submodules=all`. This matches the agent's own sandboxed git
+  (`crates/tower-supervisor/src/caches.rs` `env`: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), plus the
+  two `/dev/null` files because git reads `~/.config/git/{ignore,attributes}` with no configuration naming them.
+  With no global or system config there is no filter driver to run, LFS included. Calls in your own repository
+  (resolve, identity, publish/seal fetch, merge-tree, is_integrated) keep your configuration.
+- Green: both tests pass on HEAD.
+
+## F-002 (SEC-02, PST-01, PST-13): replace refs and attributes make the evidence differ from the verified tree
+
+- Red tests: `a_replace_ref_cannot_hide_an_edit_from_the_evidence`, `a_replace_ref_cannot_change_the_sealed_tree`,
+  `info_attributes_refuse_the_pin`, `no_attributes_hide_hunks_from_the_evidence`.
+- Red on 36e00fe:
+  ```
+  a_replace_ref_cannot_hide_an_edit_from_the_evidence: the pin's stats hide t.js: ["src.js"]
+  a_replace_ref_cannot_change_the_sealed_tree: the review diff removes [] from t.js; acceptance sealed tree
+    a9eb714cc71dd31406da507c0b9a639311766501, the verifier ran 73f71e0df68f43daab7b16e965d8a1318e06d23b
+  info_attributes_refuse_the_pin: pinned under the agent's hidden attributes: Ok(Snapshot { pin: "1f6a…",
+    stat: DiffStat { files: 1, additions: 0, deletions: 0 }, changed: ["t.js"] })
+  no_attributes_hide_hunks_from_the_evidence: the stats count no removed line: DiffStat { files: 3, additions: 0, deletions: 0 }
+  ```
+- In-tree `.gitattributes` question from the brief: **yes**, an agent-written `t.js -diff` in the working tree hides
+  the hunk from `Git::diff` and numstat, even when the agent keeps the `.gitattributes` out of the pin through
+  `.git/info/exclude` (so the reviewer never sees the cause). Root cause found by experiment: for a tree-to-tree diff
+  git looks `.gitattributes` up relative to its current directory, which was the workspace. Your
+  `~/.config/git/attributes` did the same. `--text` restores the patch but not numstat (auditor's note, confirmed).
+- Fix:
+  - `73d1302`: `GIT_NO_REPLACE_OBJECTS=1` in `Git::command`, so on every git Tower runs. Seal reads the real
+    `pin^{tree}`; numstat/diff/file_at read the real blobs.
+  - `4d4ecef`: `Git::numstat`, `diff`, `changed_between` and `revert_hunk`'s patch run through `evidence()`: cwd and
+    `GIT_WORK_TREE` are an empty directory of Tower's, `GIT_INDEX_FILE` a path that does not exist, `GIT_DIR` the
+    absolute `ws/.git`. No in-tree, staged or global attributes apply; binary detection is git's own (NUL byte), so a
+    real binary still shows as binary (asserted). `.git/info/attributes` still applies there and is in no tree, so
+    `snapshot` and every evidence diff refuse while it has any line that is not blank or a `#` comment, or when it is
+    a link, a pipe, larger than 64 KiB or unreadable (opened `O_NOFOLLOW|O_NONBLOCK`, then checked). Error text:
+    `<ws>/.git/info/attributes gives git attributes no snapshot shows; Tower does not pin this workspace until it is
+    removed`.
+  - How the refusal reaches the human, checked in the callers: verify (`verify/mod.rs` snapshot `??`) fails, and
+    `verify::start` records `EngineError` "Verification could not finish: <reason>" and pauses with
+    `PauseReason::VerifyEnvError`; accept, resume-after-pause (`human_edits` → `repin`), review while running
+    (`edits.rs`) return the error to the caller; run-start and probe snapshots are best effort (`.ok()`), pause's
+    `repin` result is ignored. So no supervisor change was needed.
+  - `workspace.rs::diffs_read_the_same_whatever_your_prefix_settings` wrote its textconv driver name into
+    `.git/info/attributes`, which is now refused by design. It now names it in the repository's committed
+    `.gitattributes` (same property: diffs are of the files themselves, with `a/` `b/` prefixes). Not weakened; the
+    info/attributes case has its own stricter test.
+- Green: all four tests pass on HEAD.
+
+## F-003 (PST-02): snapshots drop tracked files matched by ignore rules
+
+- Red test: `tracked_files_your_ignore_rules_match_survive_a_snapshot` (repo `.gitignore` `build/` with a force-added
+  `build/schema.sql`, your global excludes named by `core.excludesFile` and, second pass, at git's default
+  `~/.config/git/ignore`, and the agent's `.git/info/exclude`).
+- Red on 36e00fe:
+  ```
+  the pin deletes tracked files the agent never touched (named: true)
+    left: ["a.txt", "build/schema.sql", "keep.txt", "vendor/lib.js"]   right: ["a.txt"]
+  ```
+- Fix (`783bc2d`): the temporary index is seeded with `read-tree <base>` before `add --all .`; tracked files stay
+  tracked, a real deletion is still one (asserted), ignore rules keep only new files out.
+- Guard (`d59a1a8`): since Tower's git in the workspace no longer reads your global excludes, a local file the project
+  copies in (`.env`) that only your global excludes ignore would have been pinned and sealed. `copy_local_files` now
+  writes the copied paths, anchored and escaped, into the destination's `.git/info/exclude` (via `write_inside`, no
+  link followed). Test `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`: fails without the guard
+  (`a local file reached the pin: [".env.local", "conf/[x] a.secret"]`), passes on 36e00fe and on HEAD.
+- Green on HEAD.
+
+## F-004 (PST-06): concurrent snapshots share one temporary index
+
+- Red test: `concurrent_snapshots_agree` (1,500 files, 8 threads x 5 snapshots of one workspace; every call must be
+  Ok, one pin, not the empty tree).
+- Red on 36e00fe:
+  ```
+  35 of 40 snapshots failed, e.g. Some("git add --all . failed: fatal: Unable to create
+  '…/ws/.git/tower-snapshot-index.lock': File exists. …")
+  ```
+- Fix (`ea4aa21`): the index lives in a fresh `tempfile` directory per call (in Tower's own `TMPDIR`, which the agent
+  sandbox cannot write: `sandbox/mod.rs` allows no write under `/private/var/folders`), removed on drop; never inside
+  the agent's `.git`. A write-tree result equal to the empty tree (SHA-1 or SHA-256) while the base tree is not empty
+  is refused. `update-ref refs/tower/pin` runs with `-c core.filesRefLockTimeout=10000`: with the unique index the
+  remaining shared resource is that ref's lock; 4 of 4 runs passed without the longer wait on this machine (git's
+  100 ms default sufficed), it is headroom for a loaded machine, stated as such.
+- Green on HEAD (also after reruns under load average ~24).
+
+## F-005 (answer leak): workspace and verification checkout copy the whole object store
+
+- Red test: `checkouts_hold_only_the_base_history` (your repo has an `answer` branch with `fix.txt`, a tag on it and a
+  dangling blob; you are on `answer` when the goal starts from `main`).
+- Red on 36e00fe:
+  ```
+  the other branch's blob is readable in …/ws
+  ```
+- Fix (`ae798ca`): `prepare_workspace` and `trusted_checkout` are `git init --initial-branch=…` plus
+  `git -c protocol.version=2 fetch --quiet --no-tags --no-write-fetch-head <your repo> <base sha>` and a checkout.
+  Only the base's ancestry arrives (full, not shallow: log, blame, merge-base keep working). Protocol v2 serves a
+  commit by id even when it is no longer a branch tip (v0/v1 refuse: "Server does not allow request for unadvertised
+  object"; checked by hand on Apple git 2.54 and Homebrew 2.56); the test also checks `trusted_checkout` of a base
+  that your `main` has moved past. No alternates, no other refs (no local branch for what you had checked out, no
+  `origin`).
+- Preparation time (script `prep_time.py`, Tower's exact before/after git commands, synthetic repo with side branches,
+  median of 5, Homebrew git 2.56, **machine under load average ~24 on 10 cores from other agents**, so treat as
+  rough):
+
+  | Repo | Before (`clone --no-hardlinks --no-checkout`) | After (`init` + fetch base) | `.git/objects` before / after |
+  |---|---|---|---|
+  | 3,000 files, 51 commits | 620 ms (535–678) | 769 ms (711–789) | 487 / 482 KiB |
+  | 20,000 files, 101 commits | 8,554 ms (5,945–10,450) | 5,541 ms (4,590–10,436) | 2,358 / 2,350 KiB |
+
+  The checkout dominates; packing adds ~150 ms on the small repo and is lost in the noise on the large one, so the
+  cheaper "local clone then `reflog expire` + `gc --prune=now`" alternative was not needed. (The synthetic side
+  branches compress well, so the size column understates what a real repository's other branches would add.)
+- Green on HEAD.
+
+## F-006 (PST-05): `is_integrated` takes a revert-only `seal_update` for a merge
+
+- Red test: `a_fix_that_reverts_a_file_is_not_integration` (seal C1 changing a and b; `seal_update` C2 puts b back;
+  `main` untouched; then a real squash merge).
+- Red on 36e00fe: `main has none of the goal, yet it looks merged`.
+- Fix (`e8b3bd4`): the goal's change is every file between `merge-base(commit, base_branch)` and `commit`; integrated
+  when that set is non-empty and none of its files differs between `commit` and the branch tip (no pathspecs, so no
+  argument-length limit and no pathspec magic in file names). Public signature unchanged, `pr.rs` untouched.
+- Known gap, unchanged from before: a squash merge followed by later edits on `main` to the same files is still not
+  recognised (needs the tip observed over time).
+- Green on HEAD; the existing squash-merge assertion in `workspace.rs` still passes.
+
+## Extra, same class (not in the audit): `FETCH_HEAD` written through a planted link
+
+- git writes `.git/FETCH_HEAD` with a plain open that follows links. `seal_update` fetched your previous seal into the
+  agent's workspace, and `switch_to_pin` fetches the pin into the verification checkout (where code under test has
+  run). A link there made Tower, as you and unsandboxed, overwrite the target (e.g. `~/.zshrc`) with a fetch line.
+- Red test: `fetching_into_an_agent_writable_repository_writes_through_no_planted_link`; red on 36e00fe:
+  `a fix's seal wrote through the agent's link` / `left: "c519ea3…\t\t'c519ea3…' of …/repo\n"`, `right: "mine\n"`.
+- Fix (`66e614b`): `--no-write-fetch-head` on both fetches (the new `init_from` fetch has it from the start). Nothing
+  reads `FETCH_HEAD`. No F-ID assigned here; registry entry left to the integrator.
+
+## Test runs on HEAD (`66e614b`)
+
+- `cargo test -p tower-git --no-fail-fast`: unit 6/6, `satellite_hardening` 12/12, `workspace` 11/11.
+- `cargo test -p tower-supervisor --test flow`: 50/50 on HEAD (and before the FETCH_HEAD commit).
+- Guard check: with the `keep_out_of_snapshots` call removed, `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin`
+  fails with `a local file reached the pin: [".env.local", "conf/[x] a.secret"]`; restored, it passes.
+- `cargo test -p tower-supervisor --lib`: 160/160, including `sandbox::tests::profile_keeps_git_on_its_own_config`,
+  `storage::tests::the_dirty_check_runs_nothing_the_workspace_configures`,
+  `caches::tests::agent_git_runs_no_credential_helper_and_reads_no_system_config`.
+- `cargo fmt --all --check`, `cargo clippy -p tower-git --all-targets -- -D warnings`,
+  `cargo clippy -p tower-supervisor --all-targets -- -D warnings`, `tools/line-limit.sh` (lib.rs 593, satellite.rs
+  376 non-test lines), `node tools/security-tests.mjs` (118 named tests exist and run): clean.
+
+## For the integrator
+
+### SECURITY.md rows to add
+
+| Test | Property it proves |
+|---|---|
+| `a_nested_repository_runs_nothing_for_tower` | A repository the agent nests in its workspace (with its own filter in its own `.git/config`) runs nothing when Tower polls, dirty-checks or snapshots the workspace |
+| `filters_in_your_global_config_never_run_on_the_agents_files` | Filter drivers in your global git config (git-lfs) never run on the agent's files: not when polling, snapshotting, nor in the verification checkout |
+| `a_replace_ref_cannot_hide_an_edit_from_the_evidence` | A replace ref the agent writes cannot hide an edit from the pin's stats, its diff or a file read at the pin |
+| `a_replace_ref_cannot_change_the_sealed_tree` | Acceptance seals the tree the verifier ran, whatever replace refs the workspace holds |
+| `info_attributes_refuse_the_pin` | Tower refuses to pin (and the goal pauses) while the workspace's `.git/info/attributes`, which no pin shows, says anything |
+| `no_attributes_hide_hunks_from_the_evidence` | No attributes the agent writes (in its tree, kept out of the pin) and none of your global ones make a change in the evidence show as binary |
+| `tracked_files_your_ignore_rules_match_survive_a_snapshot` | A pin keeps every file the base tracks unless the agent deleted it, whatever ignore rules say |
+| `concurrent_snapshots_agree` | Snapshots of one workspace at the same time all succeed with the same, non-empty pin |
+| `checkouts_hold_only_the_base_history` | The workspace and the verification checkout hold only the base branch's history: no other branch, tag or dangling object of your repository |
+| `local_files_only_your_global_excludes_ignore_stay_out_of_the_pin` | Local files copied into a workspace (`.env`) never reach a pin, even when only your global excludes ignore them |
+| `fetching_into_an_agent_writable_repository_writes_through_no_planted_link` | Tower's fetches into the workspace or verification checkout write through no link planted at `.git/FETCH_HEAD` |
+
+`a_fix_that_reverts_a_file_is_not_integration` is a correctness test, not a security row.
+
+### F-079: SECURITY.md line 14
+
+Current: "the agent cannot change the git configuration or hooks Tower itself uses." Contradicted on 36e00fe by
+F-001/F-002. Proposed replacement:
+
+> - Tower's own git, which runs outside the sandbox, sees the agent's workspace as the agent's sandboxed git does: no
+>   global or system configuration (so none of your filters, LFS, excludes or attributes), no hooks, no fsmonitor, no
+>   look inside nested repositories, never a replace ref; the evidence (a pin's stats and diff, the sealed tree) is
+>   read with no attributes the agent can write, and Tower refuses to pin while `.git/info/attributes` says anything;
+>   the workspace and the verification checkout hold only the base branch's history.
+
+and add `satellite_hardening` tests to the table row it belongs to (or a new row, see above).
+
+### CHANGELOG `## [Unreleased]` lines
+
+- Security: Tower's own git no longer runs a filter, LFS or anything a nested repository configures when it polls,
+  snapshots or verifies a workspace, and no replace ref or attributes file the agent writes can make the review diff,
+  the stats or the sealed branch differ from what the verifier ran.
+- Security: a goal's workspace and its verification checkouts now hold only the base branch's history, so the agent
+  can no longer read your other branches or earlier goals' work from the object store.
+- Fixed: snapshots kept dropping tracked files that an ignore rule matches (a force-added generated file, anything
+  your global excludes match), so accepting a goal could delete them from the branch.
+- Fixed: two snapshots of one workspace at once (a verification and an open review) could fail or pin an empty tree.
+- Fixed: a goal whose last fix only put a file back to its base content was shown as merged and archived.
+- Changed: a workspace whose `.git/info/attributes` says anything is not pinned; verification pauses and names the
+  file.
+- Changed: review diffs show files your `.gitattributes` marks `-diff` or `binary` as text when they are text (Tower's
+  evidence no longer reads attributes), and LFS-tracked files appear in a goal's workspace as pointer files.
+
+### docs/17 (Chinese) and README
+
+- docs/17 line 32 (`crates/tower-git` row) can stay; add under the isolation/verification description (around steps
+  7 and 9, or §17.4): 卫星与验证检出都是 `git init` 加按提交号取回基线（只有基线的历史，没有你的其他分支、标签和
+  不可达对象）；Tower 在其中运行的 git 与 Agent 沙箱里的 git 看到同样的配置：不读全局与系统配置（因而没有你的
+  过滤器、LFS、excludes、attributes），`core.attributesFile`/`core.excludesFile` 指向 `/dev/null`，不进入嵌套仓库，
+  所有 Tower 的 git 设 `GIT_NO_REPLACE_OBJECTS=1`；快照的临时 index 在 Tower 自己的临时目录、每次调用唯一、先
+  `read-tree <base>`；作为证据的 diff 与 numstat 在一个空目录里、用不存在的 index 计算，不受任何 Agent 可写的
+  属性影响；`.git/info/attributes` 非空时拒绝取 pin（验证暂停并说明原因）。复制进工作区的本地文件写进工作区的
+  `.git/info/exclude`。
+- docs/17 known limitations: 依赖全局 git-lfs 过滤器的仓库，工作区与验证检出里是 LFS 指针文件而不是内容；
+  Agent 在 LFS 路径写的真实内容按普通 blob 封存。你的全局 excludes 不再作用于工作区（`.DS_Store`、`.idea` 这类
+  只被全局忽略的文件会进快照）。你的 `.gitattributes` 里标 `-diff`/`binary` 的文本文件在评审里按文本显示。
+- docs/17 §17.7 test list: `tower-git` gains `tests/satellite_hardening.rs` (the attacks above).
+- README / README.zh-CN: the "Where changes land: In a separate clone" row stays true; if the README lists security
+  properties, add "the workspace holds only your base branch's history". No size numbers change (no frontend change).
+
+## Known limitations and open issues (not fixed here)
+
+1. **LFS**: with no global config in the satellite, LFS-tracked files are pointer files in the workspace and the
+   verification checkout; tests that need LFS content fail there. A file the agent writes at an LFS path is sealed as
+   a plain blob. (Accepted by ADR-241.)
+2. **Your global ignore and attributes no longer apply** in workspaces: a file only your global excludes ignore
+   (`.DS_Store`, `.idea/`) is pinned and sealed if one appears there; the agent's own `git status` already saw it the
+   same way. Local files Tower copies are protected (`d59a1a8`). `core.autocrlf` and other global settings no longer
+   apply in satellites either.
+3. **Pins can change for existing goals**: a goal pinned or verified before this change may get a different pin
+   (tracked ignored files now kept, global excludes no longer applied). Accept compares a fresh snapshot with the
+   verified pin, so such a goal asks to be verified again ("The workspace changed after verification") rather than
+   sealing the wrong tree. Existing satellites keep their full object store until recreated.
+4. **Honest `-diff`/`binary` attributes** (lockfiles, minified bundles) no longer shorten the review diff; large text
+   diffs are shown in full (the parser already caps line length).
+5. **`.git/info/attributes` check is a check-then-use**: while the agent runs it could flip the file between Tower's
+   check and git's read of a review-while-running diff. The pins that count (verify after submit, accept) are taken
+   with the agent stopped. WP2's planned write-deny on `.git/info/attributes` closes it.
+6. **Loose objects are not re-hashed in the satellite**: an agent can pre-plant a loose object under the id its next
+   blob or the predictable pin will have, with other content; Tower's git in the workspace then reads the planted
+   content (review diff). Fetching the pin into the verification checkout or your repository re-hashes (index-pack),
+   so such a pin fails to fetch and verification fails closed instead of passing. A Tower-owned shadow gitdir
+   (PST-13, ADR-241 alternative) is the full fix; not attempted.
+7. **Nested repositories are still pinned as gitlinks** (a `Subproject commit` line in the diff, an empty directory in
+   the verification checkout); nothing inside them runs any more. Refusing gitlinks not in base was proposed by the
+   auditor but is not in ADR-241; left to the integrator.
+8. **In-tree `.gitattributes` still applies to checkouts** in the verification checkout (eol, ident,
+   working-tree-encoding): the verifier can run converted content while the review shows the blob. The
+   `.gitattributes` itself is in the pin and the review diff. No 2.39-compatible way to neutralise it at checkout
+   (`--attr-source` is 2.40+).
+9. **Alternates, `shallow`, grafts** under the agent-writable `.git` are WP2 (sandbox write-denies). Tower's git here
+   now writes no `FETCH_HEAD`. A link planted at a reflog path (`.git/logs/HEAD`, `.git/logs/refs/tower/pin` with
+   `core.logAllRefUpdates=always`) was checked by hand: git 2.56 does not write through it; not pinned by a test, and
+   not checked on older git.
+10. **Empty-tree refusal** also blocks a legitimate goal that deletes every tracked file (vanishingly rare; the brief
+    asks for it).
+11. **Apple git 2.39 untested** (not installed); behaviour relied on (protocol v2 any-sha wants, `GIT_CONFIG_GLOBAL`,
+    `--no-write-fetch-head`) predates it.

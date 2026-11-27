@@ -44,8 +44,10 @@ pub fn redact(text: &str) -> String {
     // digits, `_` and `-` just before hold a letter or digit (`test_npm_…`,
     // `risk-sk-…`, `xghp_…`). Any other character starts one (`GH_PAT=ghp_…`,
     // a path's `/`, a dot), and so do marks alone (a diff line's `+` or `-`,
-    // `--`) (F-103).
-    let mut in_word = false;
+    // `--`) (F-103). A `-` after digits alone ends a word: grep's context
+    // lines are `path-12-…` and `12-…`. `digits`: whether the letters and
+    // digits just before, if any, are digits alone.
+    let (mut in_word, mut digits) = (false, None);
     'outer: while !rest.is_empty() {
         for (prefix, min) in PREFIXES.iter().filter(|_| !in_word) {
             if let Some(tail) = rest.strip_prefix(prefix) {
@@ -61,7 +63,8 @@ pub fn redact(text: &str) -> String {
         let c = rest.chars().next().expect("non-empty");
         out.push(c);
         rest = &rest[c.len_utf8()..];
-        in_word = c.is_ascii_alphanumeric() || in_word && matches!(c, '_' | '-');
+        in_word = c.is_ascii_alphanumeric() || in_word && (c == '_' || c == '-' && digits != Some(true));
+        digits = c.is_ascii_alphanumeric().then(|| c.is_ascii_digit() && digits != Some(false));
     }
     redact_assignments(&out)
 }

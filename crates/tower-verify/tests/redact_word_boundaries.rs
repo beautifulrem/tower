@@ -139,3 +139,22 @@ fn a_prefix_inside_a_word_is_no_token() {
         }
     }
 }
+
+/// Review round 1: grep, `git grep` and rg write a context line as
+/// `path-12-<line>` (`12-<line>` for one file). A `-` after digits alone
+/// ends a word, so a token at the start of such a line is masked, as it was
+/// before F-103's fix. A `_` after digits stays inside a name.
+#[test]
+fn a_token_on_a_grep_context_line_is_masked() {
+    let contexts = ["secrets.txt-12-{t}", "12-{t}", "x\nsrc/a.rs-3-{t} y\nsrc/a.rs:4:match", "2026-11-27-{t}"];
+    for token in tokens() {
+        let body = &token[token.len() - 12..];
+        for context in contexts {
+            let text = context.replace("{t}", &token);
+            let r = redact(&text);
+            assert!(!r.contains(body), "{token} in {context:?} left: {r}");
+        }
+    }
+    let name = "FAILED tests/test_cli.py::test_case_2_npm_install_works_with_scoped_packages - AssertionError";
+    assert_eq!(redact(name), name);
+}

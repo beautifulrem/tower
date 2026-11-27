@@ -1,8 +1,9 @@
 //! What a run's engine session already knows, and the goal brief for what it
 //! does not (ADR-243). A session handle belongs to the engine that wrote it;
-//! a run's first message carries the brief whenever its session is new or
-//! was briefed on another version of the contract. The goal, not the
-//! engine's transcript, is what the agent works from.
+//! a run's first message carries the brief whenever its session is new, its
+//! engine never took a brief (it refused the message, or Tower could not
+//! tell), or it was briefed on another version of the contract. The goal,
+//! not the engine's transcript, is what the agent works from.
 
 use tower_core::Contract;
 use tower_core::i18n::pause_label;
@@ -48,9 +49,10 @@ pub(super) fn attach(inner: &Inner, goal: &GoalRecord, session: &Session, report
 }
 
 /// A run's first message: `message`, after the goal brief when the session
-/// does not know the current contract (the first run, a new session, a
-/// contract amended since the last brief). Returns the text, the images to
-/// send with it and the contract version it briefs, if it does.
+/// does not know the current contract (the first run, a new session, one
+/// whose engine never took a brief, a contract amended since its last brief).
+/// Returns the text, the images to send with it and the contract version it
+/// briefs, if it does.
 pub(super) fn opening(
     inner: &Inner,
     goal: &GoalRecord,
@@ -59,11 +61,15 @@ pub(super) fn opening(
     images: Vec<ImageAttachment>,
 ) -> (String, Vec<ImageAttachment>, Option<u32>) {
     let visible = agent_contract(inner, goal);
-    let briefed = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
-    if goal.run_no > 0 && resumed && briefed == Some(visible.version) {
+    let taken = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
+    // This session's: taken after its handle was recorded. A brief another
+    // session took, or one sent and not taken, is not this session's.
+    let since = inner.store(|s| s.last_event(&goal.id, "session_attached")).ok().flatten().map(|e| e.seq);
+    let known = taken.filter(|(seq, _)| since.is_some_and(|s| *seq > s)).map(|(_, v)| v);
+    if goal.run_no > 0 && resumed && known == Some(visible.version) {
         return (message, images, None);
     }
-    let facts = facts(inner, goal, &visible, briefed);
+    let facts = facts(inner, goal, &visible, taken.map(|(_, v)| v));
     let text = prompts::with_brief(&prompts::brief(&goal.title, &visible, &facts), &message);
     // A new session gets the contract's images too; a resumed one has them.
     let mut all = if resumed { Vec::new() } else { contract_images(inner, goal, &visible) };

@@ -27,10 +27,19 @@ start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string,
  * (its engine gone, nothing it started left running): what the run
  * left. Only a change after it can be the human's (ADR-243).
  */
-end_pin?: string, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
+end_pin?: string, 
+/**
+ * The contract version of the goal brief this run's engine took: the
+ * run's first message carried it and the engine accepted it
+ * (ADR-243). Absent when the run sent no brief, or Tower could not
+ * tell (the engine refused or never answered, or Tower quit first):
+ * the next session that resumes it is briefed again.
+ */
+brief?: number, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
 /**
  * The text carries the goal brief built from this contract version
- * (ADR-243): the agent's session has been told this contract.
+ * (ADR-243). Whether the engine took it is on the run's end
+ * (`RunEnded::brief`).
  */
 brief?: number, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
 /**

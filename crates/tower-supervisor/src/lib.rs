@@ -79,6 +79,11 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    /// Another process holds the data folder's lock (F-036).
+    #[error(
+        "Another Tower is already using the data folder {0}: quit it first, or start this one with TOWER_HOME set to another folder"
+    )]
+    InUse(PathBuf),
 }
 
 impl Serialize for Error {
@@ -133,6 +138,9 @@ impl Supervisor {
     /// by the last exit and starts the background loops.
     pub async fn start(config: Config, sink: Arc<dyn UiSink>) -> Result<Self> {
         config.paths.ensure()?;
+        // One Tower per data folder, before anything in it is touched: a second one would stop the first one's
+        // agents, remove its checkouts and recover the goals it is running (F-036).
+        let data_lock = config.paths.lock()?.ok_or_else(|| Error::InUse(config.paths.root.clone()))?;
         install_extension(&config.extension_source, &config.paths.extension_dir())?;
         if let Some(src) = config.demo_engine.as_deref().filter(|p| p.is_file()) {
             install_demo_engine(src, &config.paths.demo_engine())?;
@@ -168,6 +176,7 @@ impl Supervisor {
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
+            data_lock: Mutex::new(Some(data_lock)),
         });
         let sup = Self { inner };
         sup.spawn_loops();
@@ -258,6 +267,8 @@ impl Supervisor {
         // Nothing an agent or a verification started outlives Tower.
         let paths = self.inner.paths.clone();
         let _ = tokio::task::spawn_blocking(move || procs::stop_all_leftovers(&paths)).await;
+        // The folder is free for the next Tower (the process ending would free it too).
+        self.inner.data_lock.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     // ---- reads --------------------------------------------------------------

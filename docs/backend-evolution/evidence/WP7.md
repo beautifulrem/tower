@@ -145,6 +145,10 @@ New `crates/tower-git/src/confine.rs`, per ADR-244:
   revert_hunk's apply), `Git::evidence` (diff, stats, changed_between, diff_text; root = the workspace, scratch = the
   empty tree dir) and `init_from`'s `git init` (root = the new directory). A refused write makes git fail and the call
   returns that error; there is no retry and no unconfined fallback.
+- gc and maintenance: Tower never runs them itself. git may start `maintenance run --auto` / `gc --auto` after a
+  fetch (`switch_to_pin` in the checkout, `seal_update`'s fetch into the workspace); that child, detached or not,
+  inherits the Seatbelt profile of the git that started it, so it too writes only inside that repository (and a
+  commit graph it writes there is never read, see the new finding). Not tested separately.
 - `add_verify_checkout`/`remove_verify_checkout` (a `git worktree` in the agent's workspace) are removed: nothing
   called them but one test, and a worktree would need the workspace's `.git` writable from another root.
 - Not macOS: `confined` returns `Git::command` unchanged (limitation below).
@@ -386,8 +390,8 @@ The machine was heavily loaded both times (other agents compiling; load average 
 measured idle; load inflates both arms and their spread, so the paired overhead is the number to read: about
 **30 to 50 ms median per call (p95 up to about 190 ms) under that load**, the same in both runs. For the one polled
 path that is roughly 85 ms of extra wall time per unfinished goal every 15 s, off the async runtime
-(`spawn_blocking`). A verification makes a few dozen confined calls, so it gains on the order of a second against
-setup and criteria that take tens of seconds or more. Which calls are polled, and all are wrapped:
+(`spawn_blocking`). Estimate, not measured: a verification makes a few dozen confined calls, so it would gain on the
+order of a second against setup and criteria that take tens of seconds or more. Which calls are polled, and all are wrapped:
 - `touched` (two git calls) for each unfinished goal every 15 s (overlap radar, `inner::refresh_touched`);
 - `has_changes` only in the storage inventory, on demand;
 - nothing else polls git. The brief allowed leaving `touched`/`has_changes` unwrapped if proven non-writing; they are
@@ -466,25 +470,28 @@ removed rather than given a profile. Commit graphs are read nowhere in the agent
 
 ### SECURITY.md rows to add
 
-| Test | Property |
+| Property | Test |
 |---|---|
-| `write_confinement::reflog_links_in_the_workspace_reach_no_file_of_yours` | A link the agent plants at a reflog path in its workspace makes Tower's snapshot, keep and restore fail; no file outside the workspace is appended to |
-| `write_confinement::index_links_in_the_workspace_reach_no_file_of_yours` | A link at the workspace's `.git/index` (dangling, or to another repository's index) makes restore fail; nothing is created or replaced outside |
-| `write_confinement::links_in_the_verification_checkout_reach_no_file_of_yours` | The same in the verification checkout for switch_to_pin, reset_tracked and checkout_detached (reflogs and index) |
-| `write_confinement::a_repository_whose_directory_is_a_link_is_refused` | Tower's git never runs in a workspace whose directory has been replaced by a link |
-| `write_confinement::honest_goals_still_snapshot_restore_and_verify` | Confinement keeps honest snapshot, keep, restore, diff, revert and verification checkout working, reflogs inside the repository included, in a path with a space and a quote |
-| `git_confinement::a_planted_reflog_link_pauses_the_goal_and_writes_nothing_of_yours` | A refused write pauses the goal with a visible reason and writes nothing of yours; the snapshot is not verified |
-| `git_confinement::code_under_test_cannot_hard_link_a_file_of_yours_into_the_checkout` | Code under test cannot hard-link a file of yours into the verification checkout |
-| `satellite_hardening::a_commit_graph_cannot_hide_the_pins_tree_from_the_evidence` | A commit graph the agent writes cannot make the evidence diff differ from what is sealed |
-| `evidence_text::a_test_file_with_a_nul_byte_shows_its_lines` | A NUL byte does not hide a test file's changed lines from the evidence |
-| `git_confinement::a_test_weakened_behind_a_nul_byte_is_still_seen` | A test weakened behind a NUL byte still holds the goal |
-| `git_confinement::acceptance_seals_the_tree_verification_ran` | Acceptance seals exactly the tree the verifier ran on |
-| `seal_tests::only_the_tree_verification_ran_is_sealed` | Sealing refuses a tree other than the verified one, for a first seal and an update |
-| `git_confinement::reads_of_a_workspace_ignore_your_global_config` | Reading and listing the agent's workspace ignore your global git configuration |
-| `git_confinement::reads_of_a_broken_workspace_never_reach_a_repository_above` | With the workspace's `.git` broken, reads never reach a repository above it |
+| A link the agent plants at a reflog path in its workspace makes Tower's snapshot, keep and restore fail; no file outside the workspace is appended to | `reflog_links_in_the_workspace_reach_no_file_of_yours` |
+| A link at the workspace's `.git/index` (dangling, or to another repository's index) makes restore fail; nothing is created or replaced outside | `index_links_in_the_workspace_reach_no_file_of_yours` |
+| The same in the verification checkout for switch_to_pin, reset_tracked and checkout_detached (reflogs and index) | `links_in_the_verification_checkout_reach_no_file_of_yours` |
+| Tower's git never runs in a workspace whose directory has been replaced by a link | `a_repository_whose_directory_is_a_link_is_refused` |
+| Confinement keeps honest snapshot, keep, restore, diff, revert and verification checkout working, reflogs inside the repository included, in a path with a space and a quote | `honest_goals_still_snapshot_restore_and_verify` |
+| A refused write pauses the goal with a visible reason and writes nothing of yours; the snapshot is not verified | `a_planted_reflog_link_pauses_the_goal_and_writes_nothing_of_yours` |
+| Code under test cannot hard-link a file of yours into the verification checkout | `code_under_test_cannot_hard_link_a_file_of_yours_into_the_checkout` |
+| A commit graph the agent writes cannot make the evidence diff differ from what is sealed | `a_commit_graph_cannot_hide_the_pins_tree_from_the_evidence` |
+| A NUL byte does not hide a test file's changed lines from the evidence | `a_test_file_with_a_nul_byte_shows_its_lines` |
+| A test weakened behind a NUL byte still holds the goal | `a_test_weakened_behind_a_nul_byte_is_still_seen` |
+| Acceptance seals exactly the tree the verifier ran on | `acceptance_seals_the_tree_verification_ran` |
+| Sealing refuses a tree other than the verified one, for a first seal and an update | `only_the_tree_verification_ran_is_sealed` |
+| Reading and listing the agent's workspace ignore your global git configuration | `reads_of_a_workspace_ignore_your_global_config` |
+| With the workspace's `.git` broken, reads never reach a repository above it | `reads_of_a_broken_workspace_never_reach_a_repository_above` |
 
-(The `write_confinement` red tests and the two sandbox tests in `git_confinement` are `#[cfg(target_os = "macos")]`;
-CI runs on macOS.) SECURITY.md's sentence "the agent cannot change the git configuration or hooks Tower itself uses"
+Bare test names, as `tools/security-tests.mjs` finds a `name` anywhere in the workspace. Files:
+`crates/tower-git/tests/write_confinement.rs`, `crates/tower-supervisor/tests/git_confinement.rs`,
+`crates/tower-git/tests/satellite_hardening.rs`, `crates/tower-git/tests/evidence_text.rs`,
+`crates/tower-git/src/seal_tests.rs`. (The `write_confinement` red tests and the two sandbox tests in
+`git_confinement` are `#[cfg(target_os = "macos")]`; CI runs on macOS.) SECURITY.md's sentence "the agent cannot change the git configuration or hooks Tower itself uses"
 could gain: "and Tower's own git, in the agent's workspace and the verification checkout, can write only inside that
 repository (macOS)". Its Linux/Windows paragraph should add that this confinement is macOS-only.
 

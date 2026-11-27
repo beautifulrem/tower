@@ -447,6 +447,35 @@ async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
     h.sup.shutdown().await;
 }
 
+/// A quit in the middle of "verify again": the next start verifies the goal again, still as accepted work. Its work
+/// changed meanwhile and the criteria fail, so it is paused with the reason, never reworked by the agent on Tower's
+/// own, and out of the queue (F-031: whether a verification judges accepted work is read back from the record).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_a_quit_cut_short_still_judges_accepted_work() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("sleep 5; test -f done.txt")).await;
+    let runs = summary(&h, &id).run_no;
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    h.sup.shutdown().await;
+    let ws = workspace(&h, &id);
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+    // What the quit cut off winds down (a real quit ends the process).
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    std::fs::remove_file(ws.join("done.txt")).unwrap();
+
+    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let h = Harness { _tmp, root, repo, sup };
+    wait_reverified(&h, &id).await;
+
+    let g = summary(&h, &id);
+    h.sup.shutdown().await;
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::VerifyFailedLimit)));
+    assert_eq!(g.run_no, runs, "no automatic rework of accepted work");
+    assert!(queue_entry(&h, &id).is_none(), "out of the queue");
+}
+
 /// The queue holds accepted work only: a goal sent back to the agent after it was queued leaves the queue at the next
 /// check instead of showing as ready to merge while the agent changes it.
 #[tokio::test(flavor = "multi_thread")]

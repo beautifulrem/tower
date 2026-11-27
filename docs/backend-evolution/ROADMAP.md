@@ -14,7 +14,7 @@
 |---|---|---|---|
 | A 持久的 Goal 内核 | ADAPT | WP5：每次启动都送达当前合同；会话句柄按引擎区分；恢复不把 Agent 的改动记成人的。WP6：数据目录单实例锁、迁移前备份、半准备工作区可恢复 | 效果日志（outbox）、协调循环：DEFERRED，需要单独设计（F-062） |
 | B 验证与证据 V2 | ADAPT | WP3：证据绑定合同修订与标准命令、人工勾选绑定快照、动态 HIGH 不丢、flaky 真正落库、PR 正文不能伪造“已验证” | 封闭判定格作为派生投影：DEFERRED，界面字符串预算只剩 175 字节，等界面有空间时一起做 |
-| C 证据图 | ADAPT | WP3：证据键包含合同版本与标准命令 | 工具链指纹、Tower 版本进入证据键：DEFERRED |
+| C 证据图 | ADAPT | WP3：证据键包含合同版本 | 工具链指纹、Tower 版本进入证据键：DEFERRED |
 | D 携带证明的 Goal | DEFER | WP3 只在封存提交里写入合同版本 | in-toto 证明包：依赖 B/C 完成，DEFERRED |
 | E 递归 Goal 图 | DEFER | 无 | 先修 depends_on（F-049）再谈子 Goal 与记忆化扇出 |
 | F 引擎中立的执行与交接 | ADAPT | WP5：从事实生成的 Goal 简报（交接包）；WP6：ACP 桥的 U+2028 切分、未知引擎静默回退、`tower/` 前缀放行 | Codex app-server 原生适配：DEFER（无证据表明 ACP 阻塞需求） |
@@ -49,14 +49,14 @@
 - `/dev` 不再整体可读：只放行 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`、`/dev/fd`、`/dev/ptmx`、`/dev/dtracehelper` 等明确需要的节点；tty 只放行 Tower 为该命令分配的那一个，`file-ioctl` 同样收窄。回归测试用测试自己创建的 pty，绝不碰用户的终端。
 - 端口跟随按（地址、端口、进程）记录监听；不放行任何一个地址族上被非 Agent 进程占用的端口；端口块在 127.0.0.1 与 ::1 上都探测。
 - 指令文件保护补上“改名进工作区”这一途径：在每次取 pin 与每次运行开始时扫描任何深度上不在基线中的指令文件名，发现即暂停。
-- 顺带收紧 satellite 的 `.git`：Agent 不可写 `.git/refs/replace`、`.git/info`、`.git/objects/info`（与 WP1 互为纵深）。
+- 顺带收紧 satellite 的 `.git`：Agent 不可写 `.git/refs/replace/`、`.git/info/attributes`、`.git/info/grafts`、`.git/objects/info/alternates`、`.git/shallow`（只禁这些具体路径；`git gc`/`repack` 要写的 `objects/info/packs`、`commit-graph` 等必须仍可写，有测试证明）。
 
 验收：沙箱内读另一个 pty 失败；Agent 在 [::1]:P 上监听而用户进程占用 127.0.0.1:P 时，配置里没有放行 P 的规则；改名带进来的 `pkg/AGENTS.md` 会让 Goal 暂停；现有沙箱测试全部通过（macOS）。
 
 ### WP3 证据围栏：证据只在它被验证的范围内有效（F-010、F-011、F-012、F-013、F-014、F-015）
 
-设计（ADR-242）：证据键从“pin + 标准编号”扩展为“pin + 合同版本 + 标准命令”。
-- `VerifyStarted`/`VerifyFinished`/`CriterionResult` 增加可选字段 `contract_version`，`CriterionResult` 增加 `command`（可选字段，旧事件照常读取，不新增事件类型，避免旧二进制读失败）。投影记录 `verified_version`。进度与验收只计入命令与当前标准一致、版本等于当前合同版本的结果。
+设计（ADR-242）：证据键从“pin + 标准编号”扩展为“pin + 合同版本”；标准命令一并记录，只用于展示。
+- `VerifyStarted`/`VerifyFinished`/`CriterionResult` 增加可选字段 `contract_version`，`CriterionResult` 增加 `command`（可选字段，旧事件照常读取，不新增事件类型，避免旧二进制读失败）。投影记录 `verified_version`。进度与验收只计入合同版本等于当前版本的结果（只比命令不成立：setup、网络、范围与 held-out 集合同样影响验证）。
 - 在 InReview/Verifying/Claimed 修订合同：清除已验证状态（验收被拒并提示“再次验证”），不静默保留。
 - 人工勾选记录当时的 pin；pin 变化后勾选失效；运行中不能勾选。
 - 重新验证同一快照时，上一次验证的动态 HIGH（含运行期的 `acp_unauthorized_tool`）不被遗忘：结果只与产生它的那次验证的发现一起计数。

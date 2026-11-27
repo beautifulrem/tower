@@ -943,3 +943,57 @@ true"#,
     }
     sup.shutdown().await;
 }
+
+// ---- 5. F-100's class: what Tower runs on a run's output never holds its standard input --------------------------
+
+/// The refusal check (`confirmed_refusal`, `verify/bench/checks.rs`) reads a path that a failed run's own output says
+/// was refused, under the same sandbox profile, to see whether the refusal is real. That output is the agent's to
+/// write, and the profile lets `/dev/stdin` and `/dev/fd/*` be read; tokio's `output()` leaves a child's standard
+/// input inherited. So the check read Tower's own standard input: your terminal when Tower runs from one, where
+/// verification would wait for a line and take what you typed. The test binary runs this test again with its
+/// standard input a pipe holding one byte and then its end (so nothing can wait on it); after a verification whose
+/// output names `/dev/stdin` as refused, the byte must still be there.
+#[test]
+fn a_refusal_the_output_names_is_checked_without_towers_stdin() {
+    if !tower_supervisor::sandbox::available() {
+        return;
+    }
+    const CHILD: &str = "TOWER_TEST_REFUSAL_STDIN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        use std::io::Write;
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let mut run = Command::new(std::env::current_exe().unwrap())
+            .args(["a_refusal_the_output_names_is_checked_without_towers_stdin", "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut input = run.stdin.take().unwrap();
+        input.write_all(b"Z").unwrap();
+        drop(input);
+        let out = run.wait_with_output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root, &[]);
+    engine(&root, serde_json::json!([{ "when": "*", "write": [["done.txt", "ok\n"]] }]));
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let sup = start(&root).await;
+        let failing = "echo 'head: /dev/stdin: Operation not permitted'; exit 1";
+        let id = create(&sup, &repo, vec![exec("C1", failing)]).await;
+        wait_for(&sup, &id, |g| verifications(&sup, &g.id) >= 1).await;
+        sup.shutdown().await;
+    });
+    rt.shutdown_timeout(Duration::from_secs(10));
+    let mut left = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::stdin(), &mut left).unwrap();
+    assert_eq!(String::from_utf8_lossy(&left), "Z", "something Tower ran read Tower's standard input");
+}

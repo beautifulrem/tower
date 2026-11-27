@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use tower_core::EventKind;
 use tower_core::contract::CriterionKind;
+use tower_core::{EventKind, tr};
 
 use super::Bench;
 use crate::Result;
@@ -37,6 +37,10 @@ impl Bench<'_> {
                 &opts,
             )
             .await;
+            if self.cancel.is_cancelled() {
+                // Cut short: the shot, or its failing, is not evidence (F-093).
+                return Ok(Some(tr!(self.inner.lang(), "验证被取消", "Verification was cancelled")));
+            }
             let (file, error, env, console_errors, mobile_file) = match r {
                 Ok(res) => (
                     Some(res.screenshot.display().to_string()),

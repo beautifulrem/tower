@@ -576,6 +576,37 @@ async fn an_ignored_instruction_file_stops_the_next_run_before_it_starts() {
     assert_eq!(g.state, LifecycleState::InReview, "once you resume, the run goes on");
 }
 
+/// The agent cannot widen its own sandbox by putting a link in place of one
+/// of its directories: it moves its TMPDIR into the workspace, links a
+/// directory of yours in its place and starts a server, so that Tower
+/// rewrites its profile. Tower writes a profile from the real paths, so the
+/// link's target would become the agent's to write; the TMPDIR stays a
+/// directory instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_in_place_of_the_agents_tmpdir_does_not_widen_its_sandbox() {
+    if !sandbox() {
+        return;
+    }
+    let port = free_port(2);
+    let h = harness(&format!("swap_tmp:{port}")).await;
+    let victim = h.root.join("home/victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    let id = create(&h, contract()).await;
+    wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let ws = h.root.join("tower/work").join(&id);
+    let read = |f: &str| std::fs::read_to_string(ws.join(f)).unwrap_or_default().trim().to_string();
+    let profile = std::fs::read_to_string(h.root.join("tower/goals").join(&id).join("agent.sb")).unwrap_or_default();
+    assert!(
+        !victim.join("pwned").exists(),
+        "the agent wrote into a directory of yours (swapped: {}, wrote: {}, the profile names it: {})",
+        read("swapped.txt"),
+        read("escape.txt"),
+        profile.contains(&victim.display().to_string())
+    );
+    assert_eq!(read("swapped.txt"), "no", "the TMPDIR stays where Tower put it");
+    assert!(std::fs::symlink_metadata(h.root.join("tower/tmp").join(&id)).is_ok_and(|m| m.is_dir()));
+}
+
 /// P1.3 dynamic port pool: two goals allocate non-overlapping 10-port blocks
 /// and each goal's generated `agent.sb` loopback allowlist opens its own block
 /// without opening the other goal's block.

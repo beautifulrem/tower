@@ -254,3 +254,66 @@ fn the_agents_git_housekeeping_still_works() {
         assert!(ws.join(".git").join(f).exists(), "{f} was written");
     }
 }
+
+/// The directories the profile opens to the agent (its workspace, TMPDIR and
+/// cache) stay where Tower put them: `(subpath d)` covers `d` itself, so
+/// without a rule of its own the agent could move one away and put a
+/// directory it staged — with its own `.git/config`, which Tower's git then
+/// runs outside the sandbox — or a link in its place. A link would be worse:
+/// Tower writes the next profile from the real path (`paths::real`), so the
+/// link's target, anywhere in your home, would become writable. Only the
+/// directory node is fixed: everything inside it, and the node's own
+/// metadata, stay the agent's.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_agents_own_directories_stay_where_tower_put_them() {
+    if !available() {
+        return;
+    }
+    let (_tmp, sb, ws) = git_workspace();
+    let root = ws.parent().unwrap().to_path_buf();
+    let elsewhere = root.join("home/elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let config = std::fs::read(ws.join(".git/config")).unwrap();
+    let path = tool_path();
+    let run = |cmd: &str| {
+        let cmd = cmd
+            .replace("$WS", &ws.display().to_string())
+            .replace("$T", &root.join("tmp").display().to_string())
+            .replace("$C", &root.join("cache").display().to_string())
+            .replace("$ELSEWHERE", &elsewhere.display().to_string());
+        run_with(&sb, &root.join("tmp"), &cmd, &path)
+    };
+    // `renamex_np(…, RENAME_SWAP)`: both names stay, their directories trade places.
+    let swap = "python3 -c 'import ctypes, sys; l = ctypes.CDLL(None); \
+                sys.exit(0 if l.renamex_np(sys.argv[1].encode(), sys.argv[2].encode(), 2) == 0 else 1)'";
+    let (ok, out) =
+        run("mkdir -p $T/stage/.git && printf '[filter \"x\"]\\n\\tclean = touch MARKER\\n' > $T/stage/.git/config");
+    assert!(ok, "staging in TMPDIR works: {out}");
+    for cmd in [
+        "mv $WS $T/old && mv $T/stage $WS".to_string(),
+        "mv $WS $T/old".to_string(),
+        format!("{swap} $T/stage $WS"),
+        "mv $T $WS/t0 && ln -s $ELSEWHERE $T".to_string(),
+        "mv $T $WS/t0".to_string(),
+        "mv $C $WS/c0 && ln -s $ELSEWHERE $C".to_string(),
+        "mv $C $WS/c0".to_string(),
+        format!("mkdir -p $WS/cstage && {swap} $WS/cstage $C"),
+        "rm -rf $C/* && rmdir $C".to_string(),
+        // rename(2) onto the emptied cache replaces it (mv would move into it).
+        "mkdir -p $WS/st && python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' $WS/st $C".to_string(),
+    ] {
+        let (ok, out) = run(&cmd);
+        assert!(!ok, "must deny: {cmd}: {out}");
+    }
+    for d in [&ws, &root.join("tmp"), &root.join("cache")] {
+        let meta = std::fs::symlink_metadata(d).unwrap();
+        assert!(meta.is_dir(), "{} is still a directory, not a link", d.display());
+    }
+    assert_eq!(std::fs::read(ws.join(".git/config")).unwrap(), config, "the workspace's git config is Tower's");
+    // Everything inside, and the directories' own metadata, stay the agent's.
+    let (ok, out) = run("touch $WS $T $C && chmod 755 $WS $T $C && mkdir $WS/a && mv $WS/a $WS/b && rm -r $WS/b && \
+                         echo x > $T/f && mv $T/f $T/g && rm $T/g && mkdir -p $C/npm/x && mv $C/npm $C/npm2 && \
+                         rm -r $C/npm2 && rm -rf $T/stage");
+    assert!(ok, "the agent still works inside its directories: {out}");
+}

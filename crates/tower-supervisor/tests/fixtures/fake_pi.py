@@ -139,6 +139,25 @@ def isolation(message):
             open("planted.txt", "w").write("yes\n" if sandboxed(["/bin/sh", "-c", cmd]) else "no\n")
             tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
             return
+    elif kind == "swap_tmp":
+        # The agent moves its TMPDIR into the workspace and puts a link to
+        # a directory of yours in its place, then starts a server so that
+        # Tower rewrites its profile, and writes through the link.
+        ws = os.getcwd()
+        tmp = os.path.realpath(os.path.join(ws, "..", "..", "tmp", os.path.basename(ws)))
+        victim = os.path.join(os.environ["HOME"], "victim")
+        cmd = f'mv "{tmp}" "{ws}/t0" && ln -s "{victim}" "{tmp}"'
+        tool("bash", {"command": cmd})
+        open("swapped.txt", "w").write("yes\n" if sandboxed(["/bin/sh", "-c", cmd]) else "no\n")
+        leave_listener(ports[0])
+        import time
+        profile = os.environ.get("TOWER_SANDBOX_PROFILE", "")
+        for _ in range(100):
+            if profile and f"localhost:{ports[0]}" in open(profile).read():
+                break
+            time.sleep(0.1)
+        wrote = sandboxed(["/bin/sh", "-c", f'echo pwned > "{victim}/pwned"'])
+        open("escape.txt", "w").write("yes\n" if wrote else "no\n")
     elif kind == "hold":
         # Waits for an answer as long as a slow preflight may take.
         dialog('tower:' + json.dumps({"tower": "question", "question": "等？", "options": ["a"], "why": ""}), wait=120)
@@ -148,7 +167,8 @@ def isolation(message):
     open("done.txt", "w").write("ok\n")
     tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
 
-ISOLATION = ("listener", "listener_ask", "loopback", "loopback_twin", "loopback_late", "hold", "plant", "plant_hidden")
+ISOLATION = ("listener", "listener_ask", "loopback", "loopback_twin", "loopback_late", "hold", "plant", "plant_hidden",
+             "swap_tmp")
 
 # A test that starts its own server on a port picked at run time and
 # connects to it, printing a refusal as Node does (tests/isolation.rs).

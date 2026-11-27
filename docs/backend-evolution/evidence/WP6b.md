@@ -899,3 +899,9 @@ What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sou
            a_verification_asked_for_while_another_runs_runs_after_it ... ok
   HEAD:    cargo test -p tower-supervisor --test infra: test result: ok. 20 passed; 0 failed (109.88 s)
   ```
+- `9d90135` (after `3b0a67c`): both tests read the events before calling `pause()` / `shutdown()`, not after; the stop
+  cancels the preflight, whose cut-off result can be written before those calls return, which would have failed the
+  precondition on fixed code under load. Rerun at `9d90135`: on HEAD "3 passed" (14.36 s); on `058de75`'s sources
+  "1 passed; 2 failed" at the same asserts as above (`infra.rs:426` left `(Verifying, None)` right
+  `(Paused, Some(Human))`; `infra.rs:661` "nothing verified it after the quit"). Only `tests/infra.rs` and this file
+  changed after the full two-crate run at `3685b35`; the whole infra suite passed at `3b0a67c` (20 passed).

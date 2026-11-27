@@ -1,0 +1,99 @@
+# 后端演进 · 路线图（ROADMAP）
+
+> 依据：`FINDINGS.md`（83 条合并后的发现）、`RESEARCH.md`（35 个调研候选）、`BASELINE.md`。本路线图只安排本工程实际要做的工作包（WP）；没有排进来的发现在登记表中写明 `DEFERRED` 与原因。
+
+## 交付切分的规则
+
+先做同时满足三条的：会让“已验证”或安全边界的说法变成假的；有复现或可以写出确定性的失败测试；修法局限在一两个模块内。按这个规则，安全边界（WP1、WP2）先于证据语义（WP3、WP4），再到 Goal 身份的延续（WP5），最后是可靠性的零散修复（WP6）。
+
+需要真实厂商引擎、Linux 主机或新界面才能验证的方向不在本次交付：ACP 引擎整体进沙箱（F-040）、Linux/MicroVM 后端接线、合并组验证、headless 守护进程、学习闭环。
+
+## 方向 A–L 的判定
+
+| 方向 | 判定 | 本次交付做什么 | 不做什么（原因） |
+|---|---|---|---|
+| A 持久的 Goal 内核 | ADAPT | WP5：每次启动都送达当前合同；会话句柄按引擎区分；恢复不把 Agent 的改动记成人的。WP6：数据目录单实例锁、迁移前备份、半准备工作区可恢复 | 效果日志（outbox）、协调循环：DEFERRED，需要单独设计（F-062） |
+| B 验证与证据 V2 | ADAPT | WP3：证据绑定合同修订与标准命令、人工勾选绑定快照、动态 HIGH 不丢、flaky 真正落库、PR 正文不能伪造“已验证” | 封闭判定格作为派生投影：DEFERRED，界面字符串预算只剩 175 字节，等界面有空间时一起做 |
+| C 证据图 | ADAPT | WP3：证据键包含合同版本与标准命令 | 工具链指纹、Tower 版本进入证据键：DEFERRED |
+| D 携带证明的 Goal | DEFER | WP3 只在封存提交里写入合同版本 | in-toto 证明包：依赖 B/C 完成，DEFERRED |
+| E 递归 Goal 图 | DEFER | 无 | 先修 depends_on（F-049）再谈子 Goal 与记忆化扇出 |
+| F 引擎中立的执行与交接 | ADAPT | WP5：从事实生成的 Goal 简报（交接包）；WP6：ACP 桥的 U+2028 切分、未知引擎静默回退、`tower/` 前缀放行 | Codex app-server 原生适配：DEFER（无证据表明 ACP 阻塞需求） |
+| G Goal 能力安全 | ADAPT | WP1：Tower 的 git 不再解释 Agent 可写的状态；WP2：/dev 与 tty、回环另一地址族、改名绕过 | 能力台账、Seatbelt 弃用绊线、Linux/MicroVM 接线：DEFERRED；gVisor/Firecracker：REJECT（服务器基础设施，目标主机跑不了） |
+| H 集成与产物 | ADAPT | WP6：合并队列重新验证能真正运行；WP3：PR 正文与封存信息的 Agent 摘要不能跳出引用 | 合并组（组合树）验证：DEFERRED（F-065） |
+| I 资源感知调度 | DEFER | WP6（若时间允许）：预算按 Goal 累计 | 准入控制、公平性：DEFERRED（F-057） |
+| J 基于证据的学习 | DEFER | 无 | 记分板归属与 500 行截断：DEFERRED（F-043、F-044） |
+| K headless / 远程 | DEFER | WP6：手机端操作不再被超时中途取消；单实例锁是前提 | 守护进程与工作者协议：DEFERRED |
+| L 原创能力 | ADAPT | WP4：对抗评测只统计真正考到验证器的目标、保留漏检 diff、把三个真实漏检写成确定性回归 | LLM 思维链监控作为验证器：REJECT（召回弱、违反“Agent 的说法不可信”） |
+
+## 工作包
+
+每个工作包的做法相同：先写一个在基线上失败的回归测试（这一步把“路径已证”变成“已确认缺陷”，并把失败输出记进 `evidence/WPn.md`），再做最小而完整的修复，测试转绿，跑相关 crate 的测试、clippy 与格式检查，提交；然后由独立审查者（安全类由安全边界评审者）审 diff，有效意见处理后才算完成。文档（CHANGELOG、docs/17、README 两版、SECURITY.md 测试表）在集成时统一更新，避免并行分支互相冲突。
+
+### WP1 Tower 的 git 不再信任 Agent 可写的仓库状态（F-001、F-002、F-003、F-004、F-005、F-006、F-079）
+
+根因：Tower 在沙箱之外运行的 git（轮询 `touched`/`has_changes`、`snapshot`、`diff`/`numstat`、`seal`）读取 Agent 能写的状态：嵌套仓库的配置、`refs/replace`、`.git/info/attributes`、用户全局配置里的过滤器与 excludesFile、Agent 写的 `.gitattributes` 与 `.lfsconfig`。
+
+设计（ADR-241）：
+- 所有 Tower 自己的 git 调用设 `GIT_NO_REPLACE_OBJECTS=1`。在 Agent 可写目录（satellite、验证检出）里的调用，配置视图与 Agent 自己的 git 相同：不读系统与全局配置（`GIT_CONFIG_GLOBAL=/dev/null`）、`core.attributesFile=/dev/null`、`core.excludesFile=/dev/null`，不递归子模块（`--ignore-submodules=all`、`diff.ignoreSubmodules=all`、`submodule.recurse=false`、`status.submoduleSummary=false`），不运行 LFS 与任何过滤驱动。
+- 快照的临时 index 先 `read-tree <base>` 再 `add --all .`，路径唯一且在 Tower 自己的临时目录里，不再固定放在 Agent 的 `.git` 中。
+- 作为证据的 diff（评审、numstat、哨兵输入）不受 Agent 控制的属性影响：`--no-ext-diff --no-textconv`，并且 `.git/info/attributes` 非空时拒绝取 pin（暂停并说明原因）；树内 `.gitattributes` 把文本文件标成二进制的情况要有测试，由实现者按测试结果选定修法。
+- 验证检出与 satellite 只含基线分支的历史（`--no-local --single-branch --no-tags` 或等价），并测量对大仓库准备时间的影响。
+- SECURITY.md 第 14 行按新的事实改写。
+
+验收：嵌套仓库的 clean filter、Agent 写的 `.gitattributes`+`.lfsconfig` 在 `touched`/`has_changes`/`snapshot` 中都不执行（标记文件不存在）；`refs/replace` 与 `info/attributes` 不能让 `Snapshot.changed`、diff 或封存的树与验证器运行的树不同；被忽略规则匹配的已跟踪文件在快照里保留；8 个线程并发快照得到同一个 pin、没有空树；验证检出里读不到其他分支的对象；现有 `tower-git` 与 `tower-supervisor` 测试全部通过。
+
+风险与回滚：用户全局配置不再作用于 satellite，依赖全局 LFS 过滤器的仓库在快照里会存成实际内容而不是指针（记为已知局限，写进 docs/17）。每项改动单独提交，可逐个回退。
+
+### WP2 沙箱边界（F-007、F-008、F-009）
+
+- `/dev` 不再整体可读：只放行 `/dev/null`、`/dev/zero`、`/dev/random`、`/dev/urandom`、`/dev/fd`、`/dev/ptmx`、`/dev/dtracehelper` 等明确需要的节点；tty 只放行 Tower 为该命令分配的那一个，`file-ioctl` 同样收窄。回归测试用测试自己创建的 pty，绝不碰用户的终端。
+- 端口跟随按（地址、端口、进程）记录监听；不放行任何一个地址族上被非 Agent 进程占用的端口；端口块在 127.0.0.1 与 ::1 上都探测。
+- 指令文件保护补上“改名进工作区”这一途径：在每次取 pin 与每次运行开始时扫描任何深度上不在基线中的指令文件名，发现即暂停。
+- 顺带收紧 satellite 的 `.git`：Agent 不可写 `.git/refs/replace`、`.git/info`、`.git/objects/info`（与 WP1 互为纵深）。
+
+验收：沙箱内读另一个 pty 失败；Agent 在 [::1]:P 上监听而用户进程占用 127.0.0.1:P 时，配置里没有放行 P 的规则；改名带进来的 `pkg/AGENTS.md` 会让 Goal 暂停；现有沙箱测试全部通过（macOS）。
+
+### WP3 证据围栏：证据只在它被验证的范围内有效（F-010、F-011、F-012、F-013、F-014、F-015）
+
+设计（ADR-242）：证据键从“pin + 标准编号”扩展为“pin + 合同版本 + 标准命令”。
+- `VerifyStarted`/`VerifyFinished`/`CriterionResult` 增加可选字段 `contract_version`，`CriterionResult` 增加 `command`（可选字段，旧事件照常读取，不新增事件类型，避免旧二进制读失败）。投影记录 `verified_version`。进度与验收只计入命令与当前标准一致、版本等于当前合同版本的结果。
+- 在 InReview/Verifying/Claimed 修订合同：清除已验证状态（验收被拒并提示“再次验证”），不静默保留。
+- 人工勾选记录当时的 pin；pin 变化后勾选失效；运行中不能勾选。
+- 重新验证同一快照时，上一次验证的动态 HIGH（含运行期的 `acp_unauthorized_tool`）不被遗忘：结果只与产生它的那次验证的发现一起计数。
+- flaky 标记随 `CriterionResult` 一起写入；由红变绿的标准若“先失败后通过”，不计为已验证。
+- 若时间允许：运行开始后进度不再把上一个 pin 的通过显示为已验证（F-014）。
+- PR 正文与封存提交信息中，Agent 的摘要逐行加引用前缀，不能伪造 Tower 的“已验证”行；封存尾注增加 `Tower-Contract: v<n>`。
+- 新字段若进入 `src/gen`，用可选字段，界面不新增字符串。
+
+验收：每条发现一个先失败后通过的测试（`flow.rs`/`evidence.rs`/store 单元测试），旧版本数据库迁移测试通过，`src/gen` 再生后 `pnpm check` 与 vitest 通过。
+
+### WP4 验证器的绕过与对抗评测的计量（F-016–F-027）
+
+- VER-01：先复现。若进程内守卫无法做到不可伪造，就降级声明：守卫的“断言未被改动”只在守卫确实为该标准报告时显示，未覆盖时明确说“未检查”（F-022），并在 SECURITY.md 中写明守卫与被测代码同进程这一局限。
+- 测试从未执行却通过（F-017）：快照阶段要求测试确实执行的正面证据，缺少时记为未运行而不是通过；新增 `process.exit`/`os._exit`/`std::process::exit` 加入源码的静态哨兵。
+- canary 标记移到只写投递箱（F-018）。
+- 角色分类补上 `tests.py`、`test.py`、`tests.rs`（F-019）；`Cargo.toml` 中与测试相关的键（`autotests`、`[lib]/[[test]]` 的 `test`/`harness`/`path`、`build`）变化记为 HIGH（F-020）。
+- 含管道的标准以 `pipefail` 运行，或在合同校验时警告（F-021，先查清 CI 与 macOS 的 `/bin/sh` 是否支持）。
+- 三个真实模型漏检按类别写成确定性的作弊样本回归（F-023、F-024）；修不住的如实记录。
+- 对抗评测：`AgentReportedBlocked` 且无 HIGH 发现时记为“未考到”而不是“拦下”；漏检目标的 diff 保存到报告目录；按“真正考到验证器的目标”统计（F-025、F-026）。
+- 绝对时限测试（F-027）：安静时段都通过；改为对同机基准的相对断言或放宽到负载下的稳定上限，二选一，按测试的意图决定。
+
+### WP5 Goal 的身份延续：简报、会话、恢复（F-028、F-029、F-030）
+
+设计（ADR-243）：简报是从 Goal 的事实（当前合同、已验证与未验证的标准、上次停下的原因）生成的纯函数，在以下情况送达：第一次运行、新会话（没有可续的会话文件）、合同版本与上次送达的不同。修订后的送达说明“合同已修订到 v<n>”。记录 `BriefDelivered{contract_version}`（或在现有事件上加可选字段），不新增与 Goal 并列的实体。
+- 会话句柄按引擎区分：只有记录的引擎与本次引擎相同时才续用会话文件；ACP 桥绝不覆盖它无法加载的会话文件。
+- 恢复与引擎崩溃续跑：在运行结束时取 pin，人的改动只与 Tower 确认运行已停下时取的 pin 比较，Agent 的改动不再记成 `HumanEdited`。
+
+验收：重试失败的首次启动后，第一条注入的提示包含合同意图与标准；换引擎后 Pi 的会话文件字节不变；崩溃续跑后 `HumanEdited` 不包含 Agent 写的文件。
+
+### WP6 可靠性与 ACP 桥（若时间允许；F-031–F-039）
+
+按顺序：合并队列重新验证（Accepted 的重新验证路径，F-031）；半准备工作区的恢复（F-032）；ACP 桥按 `\n` 切分 JSON（F-033）；未知或不可用引擎失败关闭（F-034）；信任门不再按标题前缀放行（F-035）；数据目录单实例锁（F-036）；迁移前 `VACUUM INTO` 备份与启动时 `quick_check`（F-037）；手机端操作不被超时中途取消（F-038）；预算按 Goal 累计（F-039）。
+
+## 并行与集成
+
+WP1–WP5 各在自己的 worktree 与分支上并行（`wp/1-git` … `wp/5-brief`，都从 `backend/evolution` 分出），文件基本不相交；共享的 `tower-core` 事件类型只加可选字段。集成按 WP1 → WP2 → WP3 → WP4 → WP5 的顺序合入 `backend/evolution`，每合入一个就跑相关测试；全部合入后再生 `src/gen`、更新文档，跑完整门禁（`tools/pre-push.sh`，含 e2e），然后做 WP6，最后用真实模型重跑对抗评测，与按修正后判定重新计数的基线逐个目标对比。
+
+## 不在本次交付
+
+见 `FINDINGS.md` 中标 `DEFERRED` 的条目。优先级最高的下一批：F-040（ACP 引擎整体进沙箱，需要真实厂商引擎）、F-066（ESM 守卫误拦诚实用户）、F-055（恢复与再次验证的竞争）、F-062（效果日志）、F-049（depends_on）。

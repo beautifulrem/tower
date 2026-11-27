@@ -74,8 +74,9 @@ impl Supervisor {
         Ok(())
     }
 
-    /// A human's judgement of a criterion on the snapshot in front of them, which it is bound to: it stops counting
-    /// once the snapshot changes (ADR-242). While the agent runs there is no snapshot to judge yet.
+    /// A human's judgement of a criterion on the snapshot in front of them, as the contract words it now, which it
+    /// is bound to: it stops counting once the snapshot or the contract version changes (ADR-242). While the agent
+    /// runs there is no snapshot to judge yet.
     pub fn human_check(&self, id: &str, criterion: &str, checked: bool) -> Result<()> {
         let rec = self.inner.store(|s| s.goal(id))?;
         if rec.state == LifecycleState::Running || self.inner.run_of(id).is_some() {
@@ -85,7 +86,11 @@ impl Supervisor {
                 "The agent is running; pause it first"
             )));
         }
-        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin })?;
+        let contract_version = Some(rec.contract.version);
+        self.inner.append(
+            id,
+            EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin, contract_version },
+        )?;
         self.inner.emit_goal_now(id);
         Ok(())
     }

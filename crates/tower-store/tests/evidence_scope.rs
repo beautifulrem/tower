@@ -118,13 +118,45 @@ fn a_verification_of_the_contract_before_an_amendment_does_not_verify_the_amende
 fn a_human_check_counts_only_on_the_snapshot_it_was_made_on() {
     let (mut s, id, _) = goal();
     pinned(&mut s, &id, "p1");
-    s.append(&id, ev(json!({"kind": "human_check", "criterion": "H1", "checked": true, "pin": "p1"}))).unwrap();
+    s.append(
+        &id,
+        ev(json!({"kind": "human_check", "criterion": "H1", "checked": true, "pin": "p1", "contract_version": 1})),
+    )
+    .unwrap();
     assert_eq!(s.summary(&id).unwrap().progress.human_done, 1);
     assert!(s.detail(&id).unwrap().criteria[1].human_checked);
 
     pinned(&mut s, &id, "p2");
     assert_eq!(s.summary(&id).unwrap().progress.human_done, 0, "checked on p1, not on p2");
     assert!(!s.detail(&id).unwrap().criteria[1].human_checked);
+}
+
+/// Review of F-011: a human's check is a judgement of one criterion as worded in one contract version. Reworded,
+/// or replaced by another criterion that reuses the id (PST-03), on the same snapshot, it has not been judged.
+#[test]
+fn a_human_check_counts_only_for_the_contract_version_it_was_made_on() {
+    let (mut s, id, mut c) = goal();
+    pinned(&mut s, &id, "p1");
+    s.append(
+        &id,
+        ev(json!({"kind": "human_check", "criterion": "H1", "checked": true, "pin": "p1", "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.human_done, 1);
+
+    c.version = 2;
+    c.criteria[1].title = "the page loads in under a second".into();
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.human_done, 0, "H1 at version 2 is another judgement");
+    assert!(!s.detail(&id).unwrap().criteria[1].human_checked);
+
+    // Checked again on the same snapshot, for this version, it counts.
+    s.append(
+        &id,
+        ev(json!({"kind": "human_check", "criterion": "H1", "checked": true, "pin": "p1", "contract_version": 2})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.human_done, 1);
 }
 
 /// F-012 (VER-10): verification A on pin P passed with a high finding, so its pass is not evidence. Verifying the

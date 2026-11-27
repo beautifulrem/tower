@@ -373,15 +373,17 @@ const MIGRATIONS: &[&str] = &[
     "#,
     // 26: evidence keeps the scope it was verified in (ADR-242, backend evolution WP3): the contract version a
     // verification judged (the goal's verified state is of that version), the command a result ran (for the record
-    // only), whether a later verification or run has superseded a result, and the snapshot a human check judged.
-    // Results, verified states and checks written before have none of these, so they count for no contract and no
-    // snapshot: a goal verified by an older Tower is verified (and its human criteria checked) again before accept.
+    // only), whether a later verification or run has superseded a result, and the snapshot and contract version a
+    // human check judged. Results, verified states and checks written before have none of these, so they count for
+    // no contract and no snapshot: a goal verified by an older Tower is verified (and its human criteria checked)
+    // again before accept.
     r#"
     ALTER TABLE goals ADD COLUMN verified_version INTEGER;
     ALTER TABLE criterion_results ADD COLUMN contract_version INTEGER;
     ALTER TABLE criterion_results ADD COLUMN command TEXT;
     ALTER TABLE criterion_results ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE human_checks ADD COLUMN pin TEXT;
+    ALTER TABLE human_checks ADD COLUMN contract_version INTEGER;
     "#,
 ];
 

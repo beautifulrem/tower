@@ -533,24 +533,100 @@ function nonEmptyStr(v: unknown): string | null {
 	return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
 }
 
-function isTowerPrefixedTool(name: string, serverName: string): boolean {
-	for (const prefix of [`mcp__${serverName}__`, `${serverName}__`, `${serverName}/`, `${serverName}:`]) {
+/**
+ * The arguments each of Tower's tools takes, by JSON type, and the ones it
+ * requires: the schemas of `acp_tools.ts` (ACP_TOOLS), which a test keeps
+ * the same.
+ */
+export const TOWER_TOOL_ARGS: Record<string, { required: string[]; types: Record<string, string> }> = {
+	read: { required: ["path"], types: { path: "string", offset: "number", limit: "number" } },
+	write: { required: ["path", "content"], types: { path: "string", content: "string" } },
+	edit: { required: ["path", "edits"], types: { path: "string", edits: "array" } },
+	bash: { required: ["command"], types: { command: "string", timeout: "number" } },
+	ask_user: { required: ["question"], types: { question: "string", options: "array", why: "string" } },
+	log: { required: ["kind", "text"], types: { kind: "string", text: "string" } },
+	submit: {
+		required: ["summary"],
+		types: { outcome: "string", summary: "string", blocker_reason: "string", criteria: "array" },
+	},
+};
+
+/** ACP tool kinds that fit each of Tower's tools; `other` and `think` fit any (they say nothing runs). */
+const TOWER_TOOL_KINDS: Record<string, string[]> = {
+	read: ["read", "search"],
+	write: ["edit"],
+	edit: ["edit"],
+	bash: ["execute"],
+};
+
+/**
+ * Tower's tool an adapter's tool name dispatches to: `mcp__<server>__<tool>`
+ * (Claude Code, OpenCode), `<server>__<tool>` (Codex, Gemini CLI), or the bare
+ * tool with the request's server said to be Tower's. A path (`tower/read`) or
+ * a command name (`tower:bash`) is not a tool name: a shell would run it.
+ */
+function towerToolOf(name: string, serverName: string, explicitServer: string | null): string | null {
+	for (const prefix of [`mcp__${serverName}__`, `${serverName}__`]) {
 		if (name.startsWith(prefix)) {
 			const tool = name.slice(prefix.length);
-			return TOWER_TOOLS.has(tool);
+			return TOWER_TOOLS.has(tool) ? tool : null;
 		}
 	}
-	return false;
+	return explicitServer === serverName && TOWER_TOOLS.has(name) ? name : null;
+}
+
+function isJsonType(v: unknown, type: string): boolean {
+	switch (type) {
+		case "string":
+			return typeof v === "string";
+		case "array":
+			return Array.isArray(v);
+		case "number":
+			return typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)));
+		default:
+			return true;
+	}
+}
+
+/**
+ * Whether `input` is an argument object of Tower's `tool`: every argument the
+ * tool takes that is there has the tool's type (a command is a string, never
+ * an engine shell's argv), and with `complete` every argument it requires is
+ * there. Keys the tool does not take are left alone: with the tool's name
+ * known, they cannot make anything else run.
+ */
+function isTowerArgs(tool: string, input: unknown, complete: boolean): boolean {
+	const spec = TOWER_TOOL_ARGS[tool];
+	if (!spec || typeof input !== "object" || input === null || Array.isArray(input)) return false;
+	const args = input as Record<string, unknown>;
+	const typed = Object.entries(spec.types).every(([k, type]) => !Object.hasOwn(args, k) || isJsonType(args[k], type));
+	return typed && (!complete || spec.required.every((k) => Object.hasOwn(args, k)));
+}
+
+/** Whether a value of `input` is `title` or starts with it as a word: the title then shows the input (the command it runs, the file it reads), not a tool. */
+function showsInput(input: unknown, title: string): boolean {
+	return Object.values(input as Record<string, unknown>).some((v) => {
+		if (typeof v !== "string") return false;
+		const s = v.trimStart();
+		return s === title || (s.startsWith(title) && /\s/.test(s[title.length]));
+	});
 }
 
 /**
  * Engine Onboarding Trust Gate evaluator for ACP `session/request_permission`.
  *
- * Inspects Claude Code, Codex, Gemini CLI, OpenCode, and generic MCP payload
- * fields. Fails closed: every non-Tower tool — including all built-in tools
- * (`read_file`, `bash`, `Bash`, `shell`, `web_fetch`, etc.), unknown MCP
- * servers, spoofed titles, and unrecognized tool names — is rejected (or
- * cancelled when no reject option is offered).
+ * Decides by what will run (F-035). The request must name one of Tower's
+ * tools by the adapter's own tool name (Claude Code, Codex, Gemini CLI,
+ * OpenCode and generic MCP fields; with a server, it must be Tower's), and
+ * nothing in it may say something else runs: its `kind`, when it has one,
+ * fits that tool, and its `rawInput`, when it has one, is that tool's
+ * arguments. An adapter that sends no tool name (Claude Code's) shows the
+ * tool as the title, which is only what the adapter displays (a spec-only
+ * adapter titles a shell request with its command): it counts only as
+ * `mcp__<server>__<tool>` exactly, with that tool's full arguments, none of
+ * which is the title itself. Fails closed: every built-in tool, unknown MCP
+ * server, lookalike or path-shaped name and request without an identity is
+ * rejected (or cancelled when no reject option is offered).
  */
 export function evaluatePermission(
 	params: Record<string, unknown>,
@@ -580,6 +656,8 @@ export function evaluatePermission(
 
 	const title = nonEmptyStr(call.title);
 	const displayName = structuredNames[0] ?? title ?? "<unnamed>";
+	// Absent and null alike: nothing said about the arguments.
+	const input = call.rawInput ?? null;
 
 	const choose = (allowed: boolean, reason: string): PermissionDecision => {
 		const kinds = allowed ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
@@ -587,37 +665,45 @@ export function evaluatePermission(
 		const outcome = pick ? { outcome: "selected", optionId: pick.optionId } : { outcome: "cancelled" };
 		return { allowed, toolName: displayName, reason, outcome };
 	};
+	const notTowers = (name: string) =>
+		KNOWN_BUILTIN_TOOLS.has(name)
+			? choose(false, `built-in tool "${name}" is forbidden by Tower Trust Gate`)
+			: choose(false, `tool "${name}" is not prefixed with mcp__${serverName}__`);
 
 	// When explicit MCP server metadata is present, it MUST match Tower's server name.
 	if (explicitServer !== null && explicitServer !== serverName) {
 		return choose(false, `unauthorized MCP server "${explicitServer}"`);
 	}
 
+	let tool: string;
 	if (structuredNames.length > 0) {
-		// Every structured tool name field must agree it belongs to Tower's registered MCP server.
-		for (const candidate of structuredNames) {
-			if (isTowerPrefixedTool(candidate, serverName)) continue;
-			if (explicitServer === serverName && TOWER_TOOLS.has(candidate)) continue;
-			if (KNOWN_BUILTIN_TOOLS.has(candidate)) {
-				return choose(false, `built-in tool "${candidate}" is forbidden by Tower Trust Gate`);
-			}
-			return choose(false, `tool "${candidate}" is not prefixed with mcp__${serverName}__`);
+		// Every structured tool name field must name the same tool of Tower's.
+		const tools = structuredNames.map((n) => towerToolOf(n, serverName, explicitServer));
+		const stranger = tools.indexOf(null);
+		if (stranger >= 0) return notTowers(structuredNames[stranger]);
+		if (new Set(tools).size > 1) return choose(false, `tool names disagree (${structuredNames.join(", ")})`);
+		tool = tools[0] as string;
+	} else if (title !== null) {
+		const prefix = `mcp__${serverName}__`;
+		const named = title.startsWith(prefix) ? title.slice(prefix.length) : "";
+		if (!TOWER_TOOLS.has(named)) return notTowers(title);
+		if (!isTowerArgs(named, input, true) || showsInput(input, title)) {
+			return choose(false, `"${title}" is only a title: the request does not carry ${named}'s arguments`);
 		}
-		return choose(true, `verified Tower MCP tool "${displayName}"`);
+		tool = named;
+	} else {
+		return choose(false, "permission request omitted tool identity");
 	}
 
-	// Fallback to title only when no structured tool name field was provided.
-	if (title !== null) {
-		if (isTowerPrefixedTool(title, serverName)) {
-			return choose(true, `verified Tower MCP tool "${title}"`);
-		}
-		if (KNOWN_BUILTIN_TOOLS.has(title)) {
-			return choose(false, `built-in tool "${title}" is forbidden by Tower Trust Gate`);
-		}
-		return choose(false, `tool "${title}" is not prefixed with mcp__${serverName}__`);
+	// What will run: an engine's own shell, edit, delete, move or fetch is not Tower's tool.
+	const kind = nonEmptyStr(call.kind);
+	if (kind !== null && kind !== "other" && kind !== "think" && !(TOWER_TOOL_KINDS[tool] ?? []).includes(kind)) {
+		return choose(false, `a "${kind}" request is not Tower's ${tool}`);
 	}
-
-	return choose(false, "permission request omitted tool identity");
+	if (input !== null && !isTowerArgs(tool, input, false)) {
+		return choose(false, `the request's arguments are not those of Tower's ${tool}`);
+	}
+	return choose(true, `verified Tower MCP tool "${displayName}"`);
 }
 
 /**

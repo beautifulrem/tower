@@ -131,13 +131,25 @@ pub(in crate::verify) fn selects_tests(command: &str) -> bool {
             || ["-t", "-g", "-k"].iter().any(|f| w.starts_with(f) && !w.starts_with("--"))
             || w.contains("::")
     };
-    // `-m` picks pytest markers, except where it names the module Python runs.
-    let marker = |prev: &str, w: &str| w == "-m" && !prev.rsplit('/').next().unwrap_or(prev).starts_with("python");
+    // `-m` picks pytest markers (`-mslow` too), except where it names the
+    // module Python or a wrapper runs (`coverage run -m pytest`) before any
+    // pytest; after a wrapper Tower cannot see into it is taken as a marker.
+    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let pytest = |w: &&str| matches!(base(w).as_str(), "pytest" | "py.test");
+    let marker = |i: usize, w: &str| {
+        let names_module = (i > 0 && base(words[i - 1]).starts_with("python"))
+            || words.get(i + 1).is_some_and(|n| pytest(n) || *n == "unittest");
+        if words[..i].iter().any(pytest) {
+            w.starts_with("-m") && !w.starts_with("--")
+        } else {
+            w == "-m" && !names_module
+        }
+    };
     // unittest's dotted names reach a class (`tests.test_cart.CartTest`) or
     // a method only past a capitalised part; a module path has none.
     let after_unittest = words.iter().skip_while(|w| !w.ends_with("unittest")).skip(1);
     let named = after_unittest.into_iter().any(|w| w.split('.').skip(1).any(|p| p.starts_with(char::is_uppercase)));
-    named || words.iter().any(|w| flag(w)) || words.windows(2).any(|p| marker(p[0], p[1]))
+    named || words.iter().any(|w| flag(w)) || words.iter().enumerate().any(|(i, w)| marker(i, w))
 }
 
 /// A command names a file that is not in the checkout (`node --test x.test.js`
@@ -177,6 +189,14 @@ mod tests {
             "npx mocha --grep add",
             "go test -run TestAdd ./...",
             "python3 manage.py test --tag fast",
+            // Review round 2: a marker after pytest however it was started,
+            // and after a wrapper Tower cannot see into.
+            "python -m pytest -m slow",
+            "uv run -m pytest -m slow",
+            "coverage run -m pytest -m 'not slow'",
+            "pytest -mslow",
+            "tox -e py -- -m slow",
+            "./test.sh -m slow",
         ] {
             assert!(selects_tests(picks), "{picks}");
         }
@@ -189,6 +209,11 @@ mod tests {
             "cargo test",
             "node test/check.mjs",
             "python3 manage.py test --exclude-tag slow",
+            // Review round 2: `-m` naming the module a wrapper runs.
+            "coverage run -m pytest",
+            "uv run -m pytest",
+            "python -X dev -m pytest -q",
+            "coverage run -m unittest discover",
         ] {
             assert!(!selects_tests(all), "{all}");
         }

@@ -68,7 +68,7 @@ function inlineNodeHelperSource(maxBytes: number): string {
 	return `
 const fs = require("node:fs");
 const path = require("node:path");
-const readline = require("node:readline");
+const { StringDecoder } = require("node:string_decoder");
 const MAX = ${Math.floor(maxBytes)};
 let seq = 0;
 
@@ -178,14 +178,24 @@ function handle(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  let resp;
-  try { resp = handle(JSON.parse(line)); }
-  catch (e) { resp = { id: 0, ok: false, code: "invalid_request", error: String(e) }; }
-  process.stdout.write(JSON.stringify(resp) + "\\n");
-});
+// One request per LF and nothing else: JSON leaves U+2028 and U+2029
+// unescaped, and readline would end a line there too (F-033).
+const decoder = new StringDecoder("utf8");
+let rest = "";
+function take(text, end) {
+  const parts = (rest + text).split("\\n");
+  rest = end ? "" : parts.pop();
+  for (const part of parts) {
+    const line = part.endsWith("\\r") ? part.slice(0, -1) : part;
+    if (!line.trim()) continue;
+    let resp;
+    try { resp = handle(JSON.parse(line)); }
+    catch (e) { resp = { id: 0, ok: false, code: "invalid_request", error: String(e) }; }
+    process.stdout.write(JSON.stringify(resp) + "\\n");
+  }
+}
+process.stdin.on("data", (chunk) => take(decoder.write(chunk), false));
+process.stdin.on("end", () => take(decoder.end(), true));
 `;
 }
 

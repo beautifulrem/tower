@@ -606,9 +606,12 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
         Outcome::Failed(failures) => {
             inner.append(goal, finished(false, false))?;
             let rec = inner.store(|s| s.goal(goal))?;
-            // Accepted work is never handed back to the agent on Tower's own: you decide, from the card.
-            let can_rework =
-                !reverify && rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
+            // Accepted work is never handed back to the agent on Tower's own: you decide, from the card. A spend not all
+            // measured is never taken as under the cap (F-039): a human decides on more work.
+            let can_rework = !reverify
+                && rec.rework_cycles < rec.contract.max_rework
+                && rec.cost_usd < rec.contract.budget.hard_usd
+                && !rec.cost_unmeasured;
             if can_rework {
                 let note = tr!(lang, "自动返工", "Automatic rework");
                 inner.transition(goal, Transition::VerifyFailed { rework: true }, None, &note)?;

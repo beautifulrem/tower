@@ -211,6 +211,7 @@ impl Store {
             progress,
             diffstat,
             cost_usd: rec.cost_usd,
+            cost_unmeasured: rec.cost_unmeasured.then_some(true),
             budget: rec.contract.budget,
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,

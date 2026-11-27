@@ -328,10 +328,12 @@ async fn acp_harness(mode: &str) -> Option<Harness> {
     }
     let h = harness("pass").await;
     let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    // Priced, as the Claude Code adapter prices what it spends: after spend an engine did not price, a failed
+    // verification waits for the human instead of reworking on its own (F-039, `tests/budget.rs`).
     h.sup
         .save_settings(Settings {
             engine: "claude-code".into(),
-            claude_acp_command: format!("FAKE_ACP_MODE={mode} python3 {}", fake.display()),
+            claude_acp_command: format!("FAKE_ACP_COST=0.01 FAKE_ACP_MODE={mode} python3 {}", fake.display()),
             ..h.sup.settings()
         })
         .unwrap();

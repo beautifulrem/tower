@@ -10,7 +10,17 @@ import type { PrView } from "./PrView";
 import type { Progress } from "./Progress";
 import type { SandboxTier } from "./SandboxTier";
 
-export type GoalSummary = { id: string, project_id: string, project_name: string, title: string, state: LifecycleState, pause_reason: PauseReason | null, mode: Mode, live_line: LiveLine | null, progress: Progress, diffstat: DiffStat | null, cost_usd: number, budget: Budget, run_no: number, rework_cycles: number, max_rework: number, 
+export type GoalSummary = { id: string, project_id: string, project_name: string, title: string, state: LifecycleState, pause_reason: PauseReason | null, mode: Mode, live_line: LiveLine | null, progress: Progress, diffstat: DiffStat | null, 
+/**
+ * The goal's measured spend, all its runs together (F-039).
+ */
+cost_usd: number, 
+/**
+ * A run's engine reported no cost: `cost_usd` is a lower bound, not the
+ * goal's spend, and is never read as being under the cap. Absent while
+ * every run's spend was measured.
+ */
+cost_unmeasured?: boolean, budget: Budget, run_no: number, rework_cycles: number, max_rework: number, 
 /**
  * Open Needs-You items for this goal.
  */

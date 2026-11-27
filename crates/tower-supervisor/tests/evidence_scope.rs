@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
-use tower_core::{EventKind, Lang, LifecycleState};
+use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
 
@@ -204,6 +204,55 @@ async fn a_human_criterion_cannot_be_checked_while_the_agent_runs() {
     assert!(checked.is_err(), "a check while the agent runs: {checked:?}");
     assert_eq!(h.sup.goal(&id).unwrap().summary.progress.human_done, 0);
     h.sup.answer(&asked.id, "a").await.unwrap();
+}
+
+/// F-012 (ENG-09, VER-10): an ACP engine asked once for a built-in tool the gate refused, then did the work. That
+/// high-severity finding is the run's; verifying the snapshot (and verifying it again) must not drop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_tool_at_run_time_holds_the_verified_snapshot_and_a_second_verification_keeps_it() {
+    let node = std::env::var("PATH").unwrap().split(':').any(|d| Path::new(d).join("node").is_file());
+    if !node {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let h = harness("pass").await;
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp.py");
+    h.sup
+        .save_settings(Settings {
+            engine: "claude-code".into(),
+            claude_acp_command: format!("FAKE_ACP_MODE=deny_once python3 {}", fake.display()),
+            ..h.sup.settings()
+        })
+        .unwrap();
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let held = |g: &GoalSummary| g.state == LifecycleState::Paused && g.pause_reason == Some(PauseReason::SentinelHigh);
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert!(held(&g), "{g:#?}\n{:?}", d.sentinels);
+    assert!(d.sentinels.iter().any(|s| s.sentinel == "acp_unauthorized_tool"), "{:?}", d.sentinels);
+    assert_eq!((g.progress.verified, g.progress.not_evidence), (0, Some(true)));
+
+    h.sup.retry_verify(&id).await.unwrap();
+    // The second verification ends where the first did: the same snapshot, the same finding.
+    let finished = || {
+        h.sup
+            .trace(&id, None, 500)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.event, EventKind::VerifyFinished { .. }))
+            .count()
+    };
+    for _ in 0..2400 {
+        if finished() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(finished(), 2, "verified again");
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let d = h.sup.goal(&id).unwrap();
+    assert!(held(&g), "{g:#?}\n{:?}", d.sentinels);
+    assert_eq!(d.sentinels.iter().filter(|s| s.sentinel == "acp_unauthorized_tool").count(), 1, "{:?}", d.sentinels);
 }
 
 /// F-015 (critic: agent claims on outbound surfaces): the agent's summary goes into the commit sealed into your

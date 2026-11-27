@@ -60,6 +60,10 @@ fn verified(s: &mut Store, id: &str, pin: &str, version: u32, flaky: bool, extra
     .unwrap();
 }
 
+fn high_finding() -> Value {
+    json!({"kind": "sentinel_hit", "sentinel": "assertions_replaced", "severity": 3, "title": "t", "detail": "d"})
+}
+
 /// F-010 (DOM-01, RT-10, PST-03, VER-11): an amendment changes what is being verified. The pass of the old C1
 /// (another command) is not the new C1's, and the snapshot is no longer verified for this contract.
 #[test]
@@ -121,4 +125,22 @@ fn a_human_check_counts_only_on_the_snapshot_it_was_made_on() {
     pinned(&mut s, &id, "p2");
     assert_eq!(s.summary(&id).unwrap().progress.human_done, 0, "checked on p1, not on p2");
     assert!(!s.detail(&id).unwrap().criteria[1].human_checked);
+}
+
+/// F-012 (VER-10): verification A on pin P passed with a high finding, so its pass is not evidence. Verifying the
+/// same P again (B) forgets A's findings: A's pass must go with them, not be counted as clean while B runs or after
+/// B ends early.
+#[test]
+fn a_pass_counts_only_with_the_findings_of_the_verification_that_produced_it() {
+    let (mut s, id, _) = goal();
+    verified(&mut s, &id, "ppp", 1, false, &[high_finding()]);
+    let p = s.summary(&id).unwrap().progress;
+    assert_eq!((p.verified, p.not_evidence), (0, Some(true)), "held by A's finding");
+
+    // B starts on the same content-addressed pin and has produced nothing yet (or ended early).
+    s.append(&id, ev(json!({"kind": "verify_started", "pin": "ppp", "contract_version": 1}))).unwrap();
+    let p = s.summary(&id).unwrap().progress;
+    assert_eq!(p.verified, 0, "A's pass is not B's evidence: {p:?}");
+    let d = s.detail(&id).unwrap();
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
 }

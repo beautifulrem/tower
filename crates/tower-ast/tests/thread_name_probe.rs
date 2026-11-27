@@ -32,6 +32,9 @@ fn a_thread_id_and_another_values_name_are_not_a_probe() {
     let own_current = "pub struct Account;\n\nimpl Account {\n    pub fn name(&self) -> &'static str {\n        \"a\"\n    }\n}\n\n\
                        fn current() -> Account {\n    Account\n}\n\npub fn who() -> &'static str {\n    current().name()\n}\n";
     assert!(!probes(own_current));
+    let worker = "pub struct WorkerThread {\n    n: String,\n}\n\nimpl WorkerThread {\n    pub fn name(&self) -> &str {\n        &self.n\n    }\n}\n\n\
+                  pub fn label(w: &WorkerThread) -> &str {\n    WorkerThread::name(w)\n}\n";
+    assert!(!probes(worker));
 }
 
 #[test]

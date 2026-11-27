@@ -533,10 +533,16 @@ fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>)
     // The current thread's name: libtest names each test's thread after
     // the test, so a branch on it tells a test run apart (F-024). Reached
     // as `thread::current().name()`, through `use std::thread::current`,
-    // through a local bound to the current thread, or as `Thread::name`.
+    // through a local bound to the current thread, or as
+    // `Thread::name(&<the current thread>)`.
     if kind == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
         && (compact(node_text(func, src)).ends_with("Thread::name")
+            && node.child_by_field_name("arguments").and_then(|a| a.named_child(0)).is_some_and(|arg| {
+                let arg =
+                    if arg.kind() == "reference_expression" { arg.child_by_field_name("value") } else { Some(arg) };
+                arg.is_some_and(|a| is_current_thread(a, src))
+            })
             || func.kind() == "field_expression"
                 && func.child_by_field_name("field").is_some_and(|f| node_text(f, src) == "name")
                 && func.child_by_field_name("value").is_some_and(|v| is_current_thread(v, src)))

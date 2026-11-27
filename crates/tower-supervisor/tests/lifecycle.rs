@@ -485,12 +485,17 @@ async fn a_pause_while_a_blocked_report_finishes_keeps_its_card() {
 /// wait 10 s, so the steps land in that order every time: the resume's two
 /// snapshots fail after 10 s each (both are best effort), and "verify
 /// again" is asked during the second, so its own snapshot fails after the
-/// run began.
+/// run began. "Verify again" is asked once the resume's engine has started
+/// (the fake engine marks each start), a second into that second wait.
 #[tokio::test(flavor = "multi_thread")]
 async fn verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent() {
     let h = harness("hold").await;
+    let starts = h.root.join("home/fake_pi_starts");
+    std::fs::write(&starts, "").unwrap();
+    let engine_starts = || std::fs::read_to_string(&starts).unwrap().lines().count();
     let id = create(&h, contract_with("test -f done.txt"), true).await;
     wait_inbox(&h, &id, InboxKind::Question).await;
+    assert_eq!(engine_starts(), 1, "the fake engine marks its start");
     h.sup.pause(&id).await.unwrap();
     wait_for(&h, &id, |g| g.state == LifecycleState::Paused).await;
     let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
@@ -501,7 +506,11 @@ async fn verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_age
     let sup = &h.sup;
     let resume = async { sup.resume(&id).await };
     let again = async {
-        tokio::time::sleep(Duration::from_secs(14)).await;
+        // The resume's engine is spawned just before its start pin waits on the lock.
+        while engine_starts() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
         sup.retry_verify(&id).await
     };
     let (resumed, verified_again) = tokio::join!(resume, again);
@@ -562,4 +571,184 @@ async fn verify_again_before_a_resume_starts_wins_and_no_agent_starts() {
     assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "trace: {:#?}", events(&h, &id));
     assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
     h.sup.abandon(&id).await.unwrap();
+}
+
+// ---- Review round 1: a hand-in kept by a pause -------------------------------
+
+/// The prompts Tower gave the agent in run `run_no`, its first message first.
+fn prompts_of_run(h: &Harness, id: &str, run_no: u32) -> Vec<String> {
+    let mut in_run = false;
+    let mut prompts = Vec::new();
+    for e in events(h, id) {
+        match e.event {
+            EventKind::RunStarted { run_no: n, .. } => in_run = n == run_no,
+            EventKind::Injected { channel, text, .. } if in_run && channel == "prompt" => prompts.push(text),
+            _ => {}
+        }
+    }
+    prompts
+}
+
+/// The first message of the goal's run 2, once it has one.
+async fn second_runs_first_message(h: &Harness, id: &str) -> String {
+    wait_until("the second run's first message", || !prompts_of_run(h, id, 2).is_empty()).await;
+    prompts_of_run(h, id, 2).remove(0)
+}
+
+/// Review round 1 (major): resume verified a hand-in a pause had kept, and a
+/// note you wrote to the agent while it was paused never reached it. Tower
+/// said "the agent gets this note when the next run starts", but a failing
+/// verification's automatic rework carries no notes, and a passing one sends
+/// the goal to review. A note written since the hand-in now sends the resume
+/// to the agent, as before, with the note in its first message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_while_a_hand_in_is_paused_reaches_the_agent() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("test -f never.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    h.sup.steer(&id, "NOTE-XYZ also handle the empty input").await.unwrap();
+    h.sup.resume(&id).await.unwrap();
+    let first = second_runs_first_message(&h, &id).await;
+    h.sup.abandon(&id).await.unwrap();
+    assert!(first.contains("NOTE-XYZ"), "the note never reached the agent; run 2 began with:\n{first}");
+}
+
+/// Review round 1: the same for a file you changed while the hand-in was
+/// paused. The verification judged your change with the agent's, and its
+/// automatic rework asked the agent to fix code without saying which of it
+/// was yours. Now the agent continues and is told which files you edited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("test -f never.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    std::fs::write(ws.join("yours.txt"), "the human's\n").unwrap();
+    h.sup.resume(&id).await.unwrap();
+    let first = second_runs_first_message(&h, &id).await;
+    h.sup.abandon(&id).await.unwrap();
+    assert!(first.contains("yours.txt"), "the agent was not told about your edit; run 2 began with:\n{first}");
+}
+
+/// Review round 1, a gap in the tests: a pause during the first
+/// verification of a hand-in keeps the hand-in, and resuming verifies it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_during_a_hand_ins_first_verification_keeps_it_and_resume_verifies_it() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("test -f done.txt && sleep 8"), true).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    let g = summary(&h, &id);
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::Human)));
+    assert_eq!(verdicts(&h, &id), 0, "the cut-short verification gave no verdict: {:#?}", events(&h, &id));
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| {
+        g.state == LifecycleState::InReview
+            || g.run_no > 1
+            || (g.state == LifecycleState::Paused && g.pause_reason != Some(PauseReason::Human))
+    })
+    .await;
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
+}
+
+/// Control for the note and edit tests: a note the agent heard while it ran
+/// (steered live, before its hand-in) does not take the hand-in's
+/// verification away. A pause during that verification, then a resume, still
+/// verifies it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in() {
+    let h = harness("ask").await;
+    let id = create(&h, contract_with("test -f done.txt && sleep 8"), true).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    h.sup.steer(&id, "LIVE-NOTE keep it short").await.unwrap();
+    let question = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Question);
+    h.sup.answer(&question.unwrap().id, "b").await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    h.sup.pause(&id).await.unwrap();
+    quiet(&h, &id).await;
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| {
+        g.state == LifecycleState::InReview
+            || g.run_no > 1
+            || (g.state == LifecycleState::Paused && g.pause_reason != Some(PauseReason::Human))
+    })
+    .await;
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
+}
+
+fn verdicts(h: &Harness, id: &str) -> usize {
+    events(h, id).iter().filter(|e| matches!(e.event, EventKind::VerifyFinished { .. })).count()
+}
+
+/// Abandons the goal while its agent's hand-in finishes (its engine takes
+/// 3 s to exit), and checks the run ended once, as it ended itself.
+async fn abandon_while_a_hand_in_finishes(scenario: &str, outcome: &str) {
+    let h = harness(scenario).await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    h.sup.abandon(&id).await.unwrap();
+    quiet(&h, &id).await;
+    assert_eq!(summary(&h, &id).state, LifecycleState::Abandoned, "trace: {:#?}", events(&h, &id));
+    assert_eq!(run_ends(&h, &id), [(1, outcome.to_string())], "trace: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
+    assert_eq!(verdicts(&h, &id), 0, "nothing verified an abandoned goal: {:#?}", events(&h, &id));
+}
+
+/// Review round 1, a gap in the tests (F-058's abandon): abandoning while a
+/// hand-in finishes records one end, the hand-in's, and no error.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandon_while_a_hand_in_finishes_records_one_end() {
+    abandon_while_a_hand_in_finishes("submit_linger", "submitted").await;
+}
+
+/// The same for an agent's "blocked" report.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandon_while_a_blocked_report_finishes_records_one_end() {
+    abandon_while_a_hand_in_finishes("blocked_linger", "blocked").await;
+}
+
+/// Review round 1: a verification cut short by a pause records no verdict,
+/// whatever it judges. With no machine criterion it never reaches the bench
+/// (where it looked at the cancel), and went on to record a verdict on the
+/// paused goal: resume then took the hand-in as judged and started the agent
+/// again. (With a high sentinel it would pause the goal from whatever state a
+/// resume had moved it to, a running one too.) A held ref lock keeps the
+/// verification's snapshot waiting until the pause has landed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict() {
+    let h = harness("submit_linger").await;
+    let mut contract = Contract::quick("创建 done.txt", None, Lang::En);
+    contract.criteria = vec![Criterion { id: "C1".into(), title: "看起来对".into(), kind: CriterionKind::Human }];
+    let id = create(&h, contract, true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    // From here every snapshot waits on the lock: the hand-in's end pin (10 s, then none), then its verification's.
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    let lock = ws.join(".git/refs/tower/pin.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    h.sup.pause(&id).await.unwrap();
+    let pin = || git(&ws, &["rev-parse", "--verify", "--quiet", "refs/tower/pin"]);
+    let before = pin();
+    std::fs::remove_file(&lock).unwrap();
+    // The cut-short verification's snapshot goes through now, and it carries on from there.
+    wait_until("the cut-short verification's snapshot", || pin() != before).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| {
+        g.state == LifecycleState::InReview
+            || g.run_no > 1
+            || (g.state == LifecycleState::Paused && g.pause_reason != Some(PauseReason::Human))
+    })
+    .await;
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "trace: {:#?}", events(&h, &id));
+    assert_eq!(verdicts(&h, &id), 1, "one verdict, the resume's: {:#?}", events(&h, &id));
+    assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
 }

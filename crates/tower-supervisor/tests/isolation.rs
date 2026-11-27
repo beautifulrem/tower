@@ -293,6 +293,53 @@ async fn other_family_case(open: bool) {
     drop(yours);
 }
 
+/// F-008 (review), the other order: the agent takes [::1]:P first, so
+/// Tower follows it as the agent's own port, and the agent leaves a client
+/// running that knocks on 127.0.0.1:P; only then does your service start
+/// there. A profile is fixed when a process starts, so rewriting it does
+/// not reach that client: once Tower sees someone else on a port the
+/// agent's profile opened, it stops the agent's processes, which carry the
+/// old profile. (Between your service starting and Tower's next look —
+/// two seconds — the client can still connect.)
+#[tokio::test(flavor = "multi_thread")]
+async fn your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it() {
+    if !sandbox() {
+        return;
+    }
+    if TcpListener::bind(("::1", 0)).is_err() {
+        // No IPv6 loopback on this Mac: nothing to test.
+        return;
+    }
+    let port = (17060..17080)
+        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok() && TcpListener::bind(("::1", *p)).is_ok())
+        .expect("a port free on both loopback addresses");
+    let h = harness(&format!("loopback_squat:{port}")).await;
+    let id = create(&h, contract()).await;
+    let q = wait_question(&h, &id).await;
+    let log = h.root.join("tower/work").join(&id).join("squat.log");
+    for _ in 0..200 {
+        if log.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        before.contains("closed") && !before.contains("open"),
+        "the agent's client knocks on nothing yet: {before}"
+    );
+    // Yours, now; Tower looks every two seconds (a loaded machine is slower).
+    let yours = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let seen = std::fs::read_to_string(&log).unwrap_or_default().len();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let later = std::fs::read_to_string(&log).unwrap_or_default()[seen..].to_string();
+    assert!(!later.contains("open"), "the agent's client still reaches your service: {later:?}");
+    h.sup.answer(&q.id, "a").await.unwrap();
+    wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    drop(yours);
+}
+
 /// F-008: a goal's port block is never one a service of yours already
 /// listens on, on either loopback address: the block is opened to the agent
 /// as `localhost:P`, which reaches [::1] as well as 127.0.0.1.

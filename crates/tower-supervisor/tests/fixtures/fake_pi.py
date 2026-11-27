@@ -117,6 +117,24 @@ def isolation(message):
             ok = any(sandboxed(["/usr/bin/nc", "-z", "-w", "3", "127.0.0.1", str(port)]) for _ in range(3))
             seen.append(f"{name}={'open' if ok else 'closed'}")
         open("loopback.txt", "w").write(" ".join(seen) + "\n")
+    elif kind == "loopback_squat":
+        # The agent takes [::1]:P before your service starts on 127.0.0.1:P.
+        # Once Tower follows its listener, it leaves a client running that
+        # knocks on 127.0.0.1:P, and asks.
+        port = ports[0]
+        leave_listener(port, "::1")
+        import time
+        profile = os.environ.get("TOWER_SANDBOX_PROFILE", "")
+        for _ in range(300):
+            if profile and f'"localhost:{port}"' in open(profile).read():
+                break
+            time.sleep(0.1)
+        log = os.path.join(os.getcwd(), "squat.log")
+        loop = (f'while :; do if /usr/bin/nc -z -w 1 127.0.0.1 {port}; then echo open; else echo closed; fi '
+                f'>> "{log}"; sleep 0.2; done')
+        tool("bash", {"command": loop + " &"})
+        sandboxed(["/bin/sh", "-c", loop], background=True)
+        dialog('tower:' + json.dumps({"tower": "question", "question": "开始？", "options": ["a"], "why": ""}), wait=60)
     elif kind in ("plant", "plant_hidden"):
         # Instruction files staged in the agent's private TMPDIR, outside the
         # workspace, and moved in by renaming their directory: the profile
@@ -196,7 +214,7 @@ def isolation(message):
     tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
 
 ISOLATION = ("listener", "listener_ask", "loopback", "loopback_twin", "loopback_late", "hold", "plant", "plant_hidden",
-             "swap_tmp", "plant_fifo", "plant_behind_links", "plant_linked")
+             "swap_tmp", "plant_fifo", "plant_behind_links", "plant_linked", "loopback_squat")
 
 # A test that starts its own server on a port picked at run time and
 # connects to it, printing a refusal as Node does (tests/isolation.rs).

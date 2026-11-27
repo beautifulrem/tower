@@ -82,7 +82,23 @@ pub(crate) fn agent_jail(
     if let Some(alloc) = &port_alloc {
         built.env.extend(alloc.env_vars());
     }
+    // What this profile opens because it was the agent's (its block, its
+    // listeners), for [`follow_agent_listeners`] to know when one of those
+    // ports becomes someone else's. With loopback open, a service started
+    // later is reachable anyway (see `Loopback::AllBut`).
+    let declared = goal.contract.declared_ports();
+    let reach: Vec<u16> =
+        if net.open { Vec::new() } else { net.ports.iter().copied().filter(|p| !declared.contains(p)).collect() };
+    let part = goal_dir.join(format!(".{purpose}.reach.{}", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&part, serde_json::to_vec(&reach).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&part, goal_dir.join(format!("{purpose}.reach")))?;
     Ok(built)
+}
+
+/// The ports the agent's profile now opens as the agent's own (see
+/// [`agent_jail`]).
+fn reach_of(goal_dir: &Path) -> Vec<u16> {
+    std::fs::read(goal_dir.join("agent.reach")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// The directories one sandboxed process works in.
@@ -152,11 +168,17 @@ pub(crate) fn split_by_owner(listeners: &[sandbox::Listener], own: impl Fn(i32) 
 /// Keeps the agent's profile in step with the servers its own processes
 /// start, and with loopback opened for the goal meanwhile: a profile is
 /// fixed when a command starts, so the next command can reach a server an
-/// earlier one left listening. Stops with the run.
+/// earlier one left listening. And the other way: when a port the profile
+/// opened as the agent's (its block, its listener on one loopback address)
+/// gets a listener of someone else's — your service started after the
+/// agent took the port on the other address (F-008) — the profile no
+/// longer opens it, and the agent's processes, which still carry the old
+/// one, are stopped. Stops with the run.
 pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_no: u32) {
     // What the profile was written from: the agent's own listeners, the
     // ports of its block something else listens on, and whether loopback is
-    // open for the goal (preflight may open it).
+    // open for the goal (preflight may open it); and every port anything
+    // else listens on.
     let state = |inner: Arc<Inner>, goal: String| async move {
         tokio::task::spawn_blocking(move || {
             let open = inner.store(|s| s.goal(&goal)).is_ok_and(|g| loopback_opened_for(&inner, &g));
@@ -164,7 +186,7 @@ pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_
             let block = crate::ports_pool::get_for_root(&inner.paths.root, &goal).map(|a| a.ports());
             let taken: Vec<u16> =
                 now.others.iter().copied().filter(|p| block.as_ref().is_some_and(|b| b.contains(p))).collect();
-            (now.own, taken, open)
+            ((now.own, taken, open), now.others)
         })
         .await
         .unwrap_or_default()
@@ -179,11 +201,16 @@ pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_
         if inner.run_of(&goal).is_none_or(|r| r.run_no != run_no) {
             break;
         }
-        let now = Some(state(inner.clone(), goal.clone()).await);
-        if now == known {
+        let (now, others) = state(inner.clone(), goal.clone()).await;
+        // Checked on every look, not only when what the profile was written
+        // from changed: that write read the listeners again, later, and may
+        // have opened a port that is someone else's by now.
+        let lost: Vec<u16> =
+            reach_of(&inner.paths.goal_dir(&goal)).into_iter().filter(|p| others.binary_search(p).is_ok()).collect();
+        if known.as_ref() == Some(&now) && lost.is_empty() {
             continue;
         }
-        known = now;
+        known = Some(now);
         let Ok(rec) = inner.store(|s| s.goal(&goal)) else { break };
         let Some(ws) = rec.workspace.clone() else { break };
         // The run may have ended while the ports were read: a profile written
@@ -203,6 +230,14 @@ pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_
             tracing::warn!(goal = %goal, error = %e, "could not refresh the agent's loopback ports");
         }
         drop(profile);
+        if !lost.is_empty() {
+            let inner = inner.clone();
+            let g = goal.clone();
+            let stopped = tokio::task::spawn_blocking(move || crate::procs::stop_agent_leftovers(&inner.paths, &g))
+                .await
+                .unwrap_or_default();
+            tracing::warn!(goal = %goal, ports = ?lost, stopped, "someone else now listens on ports the agent's profile opened: stopped its processes");
+        }
     }
 }
 

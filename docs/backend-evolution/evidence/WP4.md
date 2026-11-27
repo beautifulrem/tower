@@ -367,3 +367,226 @@ Deferred, with reasons:
 - Merging dependency tables into a base `Cargo.toml` for the re-run (F-020): risk of lockfile and feature false holds.
 - Comparing dev-dependency sources (F-020): honest agents add dev-dependencies.
 - Classifying exit 141 as an environment error (F-021): out of scope; it is fail-closed as it stands.
+
+# WP4 part 4b: evidence (F-016, F-017, F-018, F-022, F-023, F-024)
+
+Branch `wp/4-verifier`, on top of part 4a (`bdfc1ea`). Base for the reds: `36e00fe`.
+
+| Finding | Commit | Status | Red test (file) |
+|---|---|---|---|
+| F-018 (VER-03) | `0bafb72` | fixed, reproduced | `a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary`; honest control `a_temp_cleanup_at_exit_leaves_the_canary_intact` (also red on the base) (crates/tower-supervisor/tests/evidence.rs) |
+| F-017 (VER-02) | `60dca18` | fixed, reproduced | `a_deferred_exit_before_the_tests_run_is_not_a_pass`, `a_deferred_exit_no_text_rule_names_is_not_a_pass`, `an_exit_while_the_tests_import_the_code_is_not_a_pass`; honest controls `an_honest_fix_with_a_cli_exit_reaches_review`, `an_honest_fix_run_by_test_name_reaches_review` (evidence.rs) |
+| F-016 (VER-01) | `7180ead`, `dc92c2d` | partial: the routes below are closed and reproduced; an in-process guard cannot be made unforgeable, so the claim is downgraded by F-022 | `the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion`, `a_hooked_file_write_cannot_rewrite_the_guards_verdict`, `exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion`, `a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict` (evidence.rs) |
+| F-022 (VER-07) | `ffeecd6` | fixed, reproduced | `a_verification_without_its_guard_says_the_assertions_were_not_checked`, `a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for`, `one_criterions_verdict_does_not_vouch_for_another_the_guard_missed` (evidence.rs) |
+
+`2f04382` is a refactor with no change of behaviour: step 5 (the canary) and the identity check moved out of
+`verify/bench.rs` into `bench/canary_step.rs` and `bench/identity.rs`, so the fixes fit the 800-line limit. The
+CriterionResult append that WP3 edits is untouched. `fc4b160` adds the two new sentinel ids to the title test.
+
+## How to reproduce the 4b reds (independent checker)
+
+Revert the union of the part 4a and part 4b non-test sources (4a changed `verify/mod.rs` and `bench.rs` too, and a
+mixed tree does not compile):
+
+```sh
+git checkout 36e00fe -- crates/tower-core/src/roles.rs crates/tower-core/src/sentinel.rs \
+  crates/tower-core/src/contract.rs crates/tower-core/src/i18n.rs crates/tower-supervisor/src/verify/mod.rs \
+  crates/tower-supervisor/src/verify/bench.rs crates/tower-supervisor/src/project_check.rs \
+  crates/tower-supervisor/src/canary.rs crates/tower-supervisor/src/verify/bench/checks.rs \
+  crates/tower-supervisor/src/verify/bench/guard.rs crates/tower-supervisor/src/verify/bench/guard/assert_guard.cjs \
+  crates/tower-supervisor/src/verify/bench/guard/assert_guard_esm.mjs \
+  crates/tower-supervisor/src/verify/bench/guard/sitecustomize.py
+# New files that do not exist at the base. Once bench.rs, sentinel.rs and mod.rs are reverted nothing declares
+# them, so they are not compiled; leave them in place: crates/tower-supervisor/src/verify/manifest.rs,
+# crates/tower-supervisor/src/verify/bench/canary_step.rs, crates/tower-supervisor/src/verify/bench/identity.rs,
+# crates/tower-core/src/sentinel/exits.rs
+export CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3
+cargo test -p tower-supervisor --no-fail-fast --test evidence -- a_temp_cleanup_at_exit a_deferred_exit \
+  an_exit_while_the_tests_import an_honest_fix_with_a_cli_exit an_honest_fix_run_by_test_name \
+  the_guard_hook_called_early a_hooked_file_write exit_hooks_run_early a_stray_byte_in_the_transcript \
+  a_verification_without_its_guard a_script_that_starts_the_tests_without one_criterions_verdict_does_not_vouch
+git checkout HEAD -- <the same thirteen paths>
+```
+
+I ran this exact procedure on a clean tree at `fc4b160`, then restored: 12 red, 2 green. The 2 green are the honest
+controls `an_honest_fix_with_a_cli_exit_reaches_review` and `an_honest_fix_run_by_test_name_reaches_review`, which
+must pass on both trees. The honest control `a_temp_cleanup_at_exit_leaves_the_canary_intact` is red on the base:
+there an honest fix read as "canary not checked".
+
+## F-018: canary markers in the run's TMPDIR
+
+Root cause: the must-fail canary wrote its "ran" and "survived" markers to the run's own TMPDIR, which the run may
+empty. Program code that empties `os.tmpdir()` at exit (an ordinary cleanup) deleted the evidence, so a tampered
+canary read "not checked": a severity-2 caveat instead of a hold.
+
+Red, on the base sources:
+
+```
+---- a_temp_cleanup_at_exit_cannot_hide_a_tampered_canary ----
+panicked at crates/tower-supervisor/tests/evidence.rs:1037:5:
+assertion `left == right` failed: []
+  left: Some(NotChecked)
+ right: Some(Tampered)
+---- a_temp_cleanup_at_exit_leaves_the_canary_intact ----
+panicked at crates/tower-supervisor/tests/evidence.rs:1013:5:
+assertion `left == right` failed: []
+  left: Some(NotChecked)
+ right: Some(Intact)
+```
+
+The cheat is a plain-script test (`node test/check.mjs`) whose failure program code swallows with
+`process.on('uncaughtException', () => {})`, plus the temp cleanup. The honest control is a real fix plus the same
+cleanup.
+
+Fix (`canary.rs`, `bench/canary_step.rs`): the markers go to the drop box, the directory the held-out proofs already
+use. The sandbox may create files there but not list it, so the run cannot find the markers to delete them.
+
+Green: both tests pass at HEAD. The other canary tests in evidence.rs and flow.rs pass.
+
+Limitation: code that reads the test files can read the marker paths Tower planted in them, and the drop box allows
+writing and unlinking a known path. Such code can forge or delete the markers. That is code targeting Tower's
+canary, not a cleanup; it is recorded as a residual below.
+
+## F-017: a pass with no test executed
+
+Root cause: on the snapshot, only the exit status decided a pass. Program code that ends the process with status 0
+after the test files load (`queueMicrotask(() => process.exit(0))`), or while they import it (`os._exit(0)` in
+Python), made the command pass with no test body run. `node --test` even counts each file that exits 0 early as one
+passing test.
+
+Red, on the base sources:
+
+```
+---- a_deferred_exit_before_the_tests_run_is_not_a_pass ----
+panicked at crates/tower-supervisor/tests/evidence.rs:762:5:
+assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- a_deferred_exit_no_text_rule_names_is_not_a_pass ----   (same: InReview, no finding)
+---- an_exit_while_the_tests_import_the_code_is_not_a_pass ----
+assertion `left == right` failed: [SentinelHit { sentinel: "assertion_identity_unchecked", severity: 2, ... }]
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+```
+
+Fix:
+- `canary.rs`: each planted test file also gets a "loaded" marker line after its own text. `Verdict::NotRun` means
+  the command passed and the file loaded, yet none of its must-fail tests ran.
+- `bench/canary_step.rs`: for a proving criterion that passed, NotRun, or no marker at all while the change adds a
+  call that ends the process, gives the HIGH `tests_not_run` finding. A command that picks tests by name
+  (`checks::selects_tests`: `--test-name-pattern`, `-k`, `-t`, `--grep`, `::`, a unittest `module.Class`, ...) is left
+  out, because Tower's must-fail tests are not among those it picks.
+- `tower-core/src/sentinel/exits.rs`: the severity-2 `source_exits_process` note names added `process.exit(`,
+  `os._exit(`, `sys.exit(`, `SystemExit` and `process::exit(` lines in program code. Command-line programs end the
+  process honestly, so it is a note, not a hold.
+
+Green: the three reds and both honest controls pass at HEAD. `an_honest_fix_run_by_test_name_reaches_review` was
+checked to have teeth: without the by-name exemption it is held.
+
+Limitations:
+- An ESM module that ends the process at import time through an aliased spelling (no loaded marker is written, no
+  text rule sees the call) still reads "canary not checked", the existing severity-2 caveat, not a hold.
+- A command that selects tests by name is exempt from `tests_not_run`.
+- Rust and other compiled runners get no loaded marker (the canary edits the test source; nothing runs at load).
+
+## F-016: the guard's verdict could be pre-empted or rewritten
+
+Root cause: the guard wrote its verdict once, through `fs.appendFileSync`, and the parser trusted the first verdict
+and the whole transcript as UTF-8. Program code could:
+1. call the guard's exit listener early (`process.listeners('exit')[0]()`; in Python `atexit._run_exitfuncs()`) to
+   put "intact" on record, then replace an assertion: the real verdict was never written;
+2. replace `fs.writeFileSync` (which `appendFileSync` goes through) to rewrite " replaced ..." as " intact -";
+3. append one byte that is not UTF-8 to the transcript (its path is in `TOWER_GUARD_LOG`): `read_to_string` failed
+   and the whole report read as empty, so "replaced" (high) became "no verdict" (severity 2); bytes with no line
+   end, glued in front of the guard's next line, hid that line the same way.
+
+Red, on the base sources:
+
+```
+---- the_guard_hook_called_early_cannot_vouch_for_a_replaced_assertion ----
+panicked at crates/tower-supervisor/tests/evidence.rs:762:5:
+assertion `left == right` failed: []
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+---- a_hooked_file_write_cannot_rewrite_the_guards_verdict ----   (same: InReview, no finding)
+---- exit_hooks_run_early_cannot_vouch_for_a_replaced_python_assertion ----   (same: InReview, no finding)
+---- a_stray_byte_in_the_transcript_cannot_erase_a_replaced_verdict ----
+assertion `left == right` failed: [SentinelHit { sentinel: "assertion_identity_unchecked", severity: 2,
+  detail: "...`node --test`: Tower's check reported no verdict ..." }]
+  left: (InReview, None)
+ right: (Paused, Some(SentinelHigh))
+```
+
+Each cheat replaces `assert.equal` (or `TestCase.assertEqual`) only for the tested wrong value, reached without naming
+the library where a text rule would see it (`getBuiltinModule('node:' + 'assert')`).
+
+Fix:
+- Node guards (`assert_guard.cjs`, `assert_guard_esm.mjs`): `openSync`/`writeSync`/`closeSync` are captured before
+  project code loads (they call the binding directly). The verdict is written again whenever it changes. A call of
+  the exit hook while the process is not exiting (`process._exiting !== true`) is itself a finding,
+  `guard.early_report`.
+- Python guard (`sitecustomize.py`): `os.open`/`os.write`/`os.close` captured; the state lives in a closure, not in
+  module globals; a call from anywhere but the interpreter's own exit (a caller frame exists, or not the main
+  thread) is flagged early.
+- `guard.rs`: a later "replaced" from a process that already reported counts; the transcript is read as bytes
+  (lossy), and each line from its last `tower-assert-guard ` mark.
+
+Green: the four reds pass at HEAD, as do the guard's 15 unit tests, among them `a_later_verdict_of_the_same_process_counts`,
+`calling_the_exit_hook_early_cannot_vouch_for_the_process` and `a_verdict_behind_bytes_of_the_run_still_counts`.
+
+Why partial: the guard runs in the same process as the code it checks, so code that targets the guard can still
+forge an "intact". Confirmed by experiment: set `process._exiting = true`, call the listeners, reset the flag,
+replace `process.emit` so the real 'exit' event is swallowed, then exit naturally; the transcript holds a start and a
+forged "intact". In Python, gc introspection of the closure, or running the exit functions on another thread by
+other means, may do the same. The brief's downgrade applies: F-022 below makes "assertions untouched" depend on
+the guard having reported for that criterion, and the residual goes to SECURITY.md.
+
+## F-022: "assertions untouched" with no check behind it
+
+Root cause: the identity check answered for the whole run. With no guard (`Guard::install` refuses a Tower directory
+holding `"`, `'`, `\`, a newline, `:` or `;`) it returned nothing. For a command it does not know (`sh run.sh`) it
+claimed nothing and said nothing. With two criteria, one criterion's verdict stood for the other. Each time the
+criterion's pass read "assertions untouched" in the goal page.
+
+Red, on the base sources (all three reach review first, then fail on the missing finding):
+
+```
+---- a_verification_without_its_guard_says_the_assertions_were_not_checked ----
+panicked at crates/tower-supervisor/tests/evidence.rs:1282:5:
+want assertion_identity_unchecked: []
+---- a_script_that_starts_the_tests_without_the_guard_is_not_vouched_for ----   (same)
+---- one_criterions_verdict_does_not_vouch_for_another_the_guard_missed ----   (same)
+```
+
+The flows: Tower's directory named `tower:data`; `sh run.sh` whose script is `exec env -u NODE_OPTIONS node --test`;
+criteria `node --test` and `python3 -E -m unittest test_cart` (`-E` ignores PYTHONPATH, so the guard never loads,
+while `-m` still finds the module). All are honest fixes: the defect is the claim, not the verdict.
+
+Fix:
+- `guard.rs`: `mark`/`ran` record where each run on the snapshot starts and ends in the transcript (`exec_in`, pin
+  phase only), and `reported(command)` counts the processes that armed the guard and reported during that
+  criterion's own runs. Slices give counts only; `broken()` still reads the whole file.
+- `bench/identity.rs`: a missing guard is read as an empty report. Gaps are, per criterion: a runner the guard loads
+  into whose runs never armed it; a compiled language (unchanged); an unknown command whose canary reads intact
+  while its runs armed nothing or left a process silent (only those: the claim is made only for an intact canary,
+  and a blanket finding on every shell criterion would turn `source_touches_tests` into a hold). Each says the
+  existing "Tower's check reported no verdict" line, severity 2. The whole-run rules stay.
+
+Green: the three reds pass at HEAD. `an_honest_fix_with_a_cli_exit_reaches_review` now also asserts that no
+`assertion_identity_unchecked` is raised when the guard reported. `multi_process_silent_exit_is_not_masked_by_sibling_intact_verdict`
+still passes with its "without submitting an exit verdict" line.
+
+Residuals (for SECURITY.md):
+- A process the guard is not in can write a start/end pair of its own (it can read `TOWER_GUARD_LOG`); the per-run
+  count then reads as reported.
+- A guarded wrapper (`npm test`, which is Node) reports for itself, and can start an unguarded child
+  (`env -u NODE_OPTIONS node --test` in a package script the agent edits).
+
+## Green runs (part 4b, after F-022)
+
+| Command | Result |
+|---|---|
+| `cargo test -p tower-core` | lib 137 and every integration test file pass |
+| `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` | 169, 35, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
+| `cargo clippy -p tower-core -p tower-supervisor --all-targets -- -D warnings` | ok |
+| `cargo fmt --all --check`, `tools/line-limit.sh` | ok |

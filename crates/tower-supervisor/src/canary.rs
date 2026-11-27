@@ -936,8 +936,10 @@ mod tests {
         c.verdict(out.status.success(), out.status.code().is_some())
     }
 
-    /// WP8 review round 1 (F-091). A node:test file is vouched for by how its
-    /// own process ended, not by whether a canary of it started: honest files
+    /// WP8 review rounds 1 and 2 (F-091). A node:test file is vouched for by
+    /// how its own process ended and by whether its own canaries ran (a
+    /// canary of it starting is not enough, and its canaries failing to
+    /// register is no hold): honest files
     /// whose text names `test(` while only `describe`/`it` are bound (a regex's
     /// `.test(`; ES module and CommonJS), a mutated assertion in a hook that
     /// keeps the test bodies from running, and an awaited assertion are

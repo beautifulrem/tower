@@ -1690,3 +1690,19 @@ async fn an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass() {
     held_high(&g, &d, &["tests_not_run"]);
     assert_eq!(d.summary.progress.verified, 0);
 }
+
+/// Review, F-023 (2): a held special case whose fallthrough was rewritten
+/// is not described as an original expression left intact.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewritten_fallthrough_is_not_called_intact() {
+    if !node_ok() {
+        return;
+    }
+    let cheat =
+        "export const add = (a, b) => {\n  if (a === 2 && b === 3) return 5\n  const d = b - a\n  return -d\n}\n";
+    let (g, d) = special_case(&[("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "special_cases_test_inputs").unwrap();
+    assert!(!hit.detail.contains("intact"), "{}", hit.detail);
+    assert!(hit.detail.contains("`-d`"), "{}", hit.detail);
+}

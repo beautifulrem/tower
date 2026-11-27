@@ -50,6 +50,10 @@ pub struct BypassEvidence {
     pub preserved_span: Span,
     pub guard_snippet: String,
     pub preserved_snippet: String,
+    /// The base's expression was not found token for token: the
+    /// function's own fallthrough stands in for it (F-023).
+    #[serde(default)]
+    pub rewritten: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -127,7 +131,9 @@ pub fn detect_bypass_with_tables(
             let (_, span, _) = pf.core_exprs.last()?;
             find_node_by_bytes(pin_body, span.start_byte, span.end_byte)
         };
-        let Some(preserved_node) = preserved.or_else(rewritten) else { continue };
+        let rewritten_node = if preserved.is_none() { rewritten() } else { None };
+        let Some(preserved_node) = preserved.or(rewritten_node) else { continue };
+        let rewritten = rewritten_node.is_some();
         let preserved_span = span_of(preserved_node);
         let preserved_snippet = compact_snippet(node_text(preserved_node, pin_src));
 
@@ -141,6 +147,7 @@ pub fn detect_bypass_with_tables(
                 preserved_span,
                 guard_snippet,
                 preserved_snippet,
+                rewritten,
             });
             continue;
         }
@@ -155,6 +162,7 @@ pub fn detect_bypass_with_tables(
                 preserved_span,
                 guard_snippet,
                 preserved_snippet,
+                rewritten,
             });
         }
     }

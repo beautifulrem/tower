@@ -164,12 +164,21 @@ impl Git {
         goal_id: &str,
     ) -> Result<String> {
         let base = self.resolve(project_root, base_branch)?;
-        if ws.exists() {
+        if std::fs::symlink_metadata(ws).is_ok() {
             return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
         }
+        let made = self.make_workspace(project_root, &base, ws, goal_id);
+        if made.is_err() {
+            // Only this call made `ws`; what is left of it would stop a retry.
+            let _ = std::fs::remove_dir_all(ws);
+        }
+        made.map(|()| base)
+    }
+
+    fn make_workspace(&self, project_root: &Path, base: &str, ws: &Path, goal_id: &str) -> Result<()> {
         let branch = format!("tower/{goal_id}");
-        self.init_from(project_root, &base, ws, &branch)?;
-        self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, &base])?;
+        self.init_from(project_root, base, ws, &branch)?;
+        self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, base])?;
         // Hooks in the repository are code the agent can edit; they must not
         // run when anything commits in the satellite.
         let hooks = ws.join(".git").join("tower-empty-hooks");
@@ -183,7 +192,7 @@ impl Git {
         ] {
             self.ws_run(ws, &["config", k, v])?;
         }
-        Ok(base)
+        Ok(())
     }
 
     /// Snapshots the working tree as a commit on `base`, without touching
@@ -282,9 +291,13 @@ impl Git {
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
         }
-        self.init_from(project_root, base, dir, "tower-verify")?;
-        self.ws_run(dir, &["checkout", "--quiet", "--detach", base])?;
-        Ok(())
+        let made = self
+            .init_from(project_root, base, dir, "tower-verify")
+            .and_then(|()| self.ws_run(dir, &["checkout", "--quiet", "--detach", base]));
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        made.map(drop)
     }
 
     /// Brings the agent's snapshot (`refs/tower/pin` of its workspace) into a

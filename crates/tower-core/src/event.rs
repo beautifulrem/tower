@@ -227,6 +227,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         contract_version: Option<u32>,
+        /// The tree the criteria ran on, as the verifier's checkout fetched it from the workspace (every object hashed
+        /// as it arrived). Acceptance seals exactly this tree (F-088). None when no checkout ran (no machine criteria,
+        /// or it stopped before the snapshot) and in events an older Tower wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tree: Option<String>,
     },
     /// The criterion's command run in a clean checkout of the base commit,
     /// before any change. A criterion that already passes there does not

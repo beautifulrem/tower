@@ -33,6 +33,10 @@ pub enum GitError {
     Failed { args: String, stderr: String },
     #[error("{0}")]
     Invalid(String),
+    /// The snapshot's tree in the workspace is not the one verification ran
+    /// (F-088): nothing is sealed.
+    #[error("the snapshot holds tree {found} in the workspace, not {verified}, which was verified; not sealing it")]
+    NotVerified { verified: String, found: String },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
@@ -58,6 +62,14 @@ pub struct Snapshot {
     pub stat: DiffStat,
     /// Paths changed relative to base.
     pub changed: Vec<String>,
+}
+
+/// A snapshot to seal, and the tree verification ran for it when one was
+/// recorded (F-088): sealing refuses any other tree.
+#[derive(Debug, Clone, Copy)]
+pub struct ToSeal<'a> {
+    pub pin: &'a str,
+    pub verified_tree: Option<&'a str>,
 }
 
 /// The user's identity as configured for their repository.
@@ -204,10 +216,35 @@ impl Git {
         branch: &str,
         message: &str,
     ) -> Result<(String, String)> {
+        self.seal_snapshot(project_root, ws, base, ToSeal { pin, verified_tree: None }, branch, message)
+    }
+
+    /// [`Git::seal`], with exactly the tree verification ran when it is known.
+    pub fn seal_snapshot(
+        &self,
+        project_root: &Path,
+        ws: &Path,
+        base: &str,
+        snap: ToSeal<'_>,
+        branch: &str,
+        message: &str,
+    ) -> Result<(String, String)> {
         let who = self.identity(project_root);
-        let tree = self.ws_run_trim(ws, &["rev-parse", &format!("{pin}^{{tree}}")])?;
+        let tree = self.tree_to_seal(ws, snap)?;
         let commit = self.commit_tree_with_message(ws, &tree, base, message, &who)?;
         self.publish(project_root, ws, &commit, branch)
+    }
+
+    /// The tree `snap.pin` holds in the workspace, which must be the one
+    /// verification ran when that was recorded: it is read from an object
+    /// store the agent can write, while the verifier's checkout fetched it
+    /// (every object hashed as it arrived).
+    fn tree_to_seal(&self, ws: &Path, snap: ToSeal<'_>) -> Result<String> {
+        let tree = self.ws_run_trim(ws, &["rev-parse", "--verify", &format!("{}^{{tree}}", snap.pin)])?;
+        match snap.verified_tree {
+            Some(verified) if verified != tree => Err(GitError::NotVerified { verified: verified.into(), found: tree }),
+            _ => Ok(tree),
+        }
     }
 
     /// Adds one commit with `pin`'s tree on top of `previous` and moves
@@ -222,13 +259,26 @@ impl Git {
         branch: &str,
         message: &str,
     ) -> Result<String> {
+        self.seal_update_snapshot(project_root, ws, previous, ToSeal { pin, verified_tree: None }, branch, message)
+    }
+
+    /// [`Git::seal_update`], with exactly the tree verification ran when it is known.
+    pub fn seal_update_snapshot(
+        &self,
+        project_root: &Path,
+        ws: &Path,
+        previous: &str,
+        snap: ToSeal<'_>,
+        branch: &str,
+        message: &str,
+    ) -> Result<String> {
         let who = self.identity(project_root);
         // The previous seal lives in the user's repository; bring it here
         // (never writing FETCH_HEAD: a link the agent planted there would
         // send the write to a file of yours).
         let root = project_root.to_string_lossy();
         self.ws_run(ws, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, previous])?;
-        let tree = self.ws_run_trim(ws, &["rev-parse", &format!("{pin}^{{tree}}")])?;
+        let tree = self.tree_to_seal(ws, snap)?;
         let commit = self.commit_tree_with_message(ws, &tree, previous, message, &who)?;
         let refspec = format!("{commit}:refs/heads/{branch}");
         self.run(project_root, &["fetch", "--quiet", "--no-tags", &ws.to_string_lossy(), &refspec])?;

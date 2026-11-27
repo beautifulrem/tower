@@ -163,6 +163,29 @@ async fn an_honest_binary_fixture_under_the_tests_holds_nothing() {
     assert!(d.sentinels.iter().all(|s| s.severity < tower_core::sentinel::HIGH), "{:?}", d.sentinels);
 }
 
+/// F-088 (defence in depth; the path is proven, the attack did not
+/// reproduce): verification records the tree the verifier checked out, in
+/// its own checkout after the fetch, and acceptance seals exactly that
+/// tree. (Putting another commit's object file under the pin's id fails in
+/// git itself, which checks a commit's hash when it reads one; see the WP7
+/// evidence.) Read from the stored event, so this compiles on any Tower.
+#[tokio::test(flavor = "multi_thread")]
+async fn acceptance_seals_the_tree_verification_ran() {
+    let h = harness("pass", &[]).await;
+    let id = create(&h, contract("test -f done.txt")).await;
+    assert_eq!(settled(&h, &id).await.state, LifecycleState::InReview);
+    let d = h.sup.goal(&id).unwrap();
+    let (ws, pin) = (workspace(&h, &id), d.pin.clone().unwrap());
+    let trace = h.sup.trace(&id, None, 200).unwrap();
+    let finished = trace.iter().rev().find(|e| matches!(e.event, EventKind::VerifyFinished { passed: true, .. }));
+    let event = serde_json::to_value(&finished.expect("verified").event).unwrap();
+    let ran = event.get("tree").and_then(|t| t.as_str()).map(String::from);
+    let pinned = git(&ws, &["--no-replace-objects", "rev-parse", &format!("{pin}^{{tree}}")]);
+    assert_eq!(ran.as_deref(), Some(pinned.as_str()), "the verified tree is not recorded: {event}");
+    let branch = h.sup.accept(&id).await.unwrap();
+    assert_eq!(git(&h.repo, &["rev-parse", &format!("{branch}^{{tree}}")]), pinned, "sealed another tree");
+}
+
 /// Guard (ADR-244): the verifier's profile, like the agent's, refuses hard
 /// links. Code under test links a file of yours, outside the checkout, into
 /// it: the link is refused (a hard link is the same file at a new path,

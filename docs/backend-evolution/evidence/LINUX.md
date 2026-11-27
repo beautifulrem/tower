@@ -45,7 +45,9 @@ Tower 只支持 macOS（CI 只跑 `macos-latest`）。README 写明：只有 mac
 
 结论：本工程在 Linux 上没有引入新的测试失败；它让 Linux 上的 clippy 从失败变为通过，并修了一个 Linux 上的缓存问题。剩下 4 个失败都是 macOS 专用的能力（Seatbelt、`ditto`、写沙箱）或已登记的 Linux 缺口，在基线上同样失败。
 
-WP8 第三轮的 canary 规则依赖 node 的 `beforeExit` 时机（本机只有 node 26）。在同一 Linux 环境、node 24.22.3、非 root 下，`wp/8-verifier-residuals` 的 `2ecb3c1`：`canary::` 单元测试 10 通过；`esm_guard` 4 通过；`evidence` 77 通过、1 失败（`held_out_proofs_come_back_from_inside_the_sandbox`，即上表的 Seatbelt 项）。第三轮新加的流程测试都在 `evidence` 里，都通过。
+WP8 第三轮的 canary 规则依赖 node 的 `beforeExit` 时机（本机只有 node 26）。在同一 Linux 环境、node 24.22.3、非 root 下，`wp/8-verifier-residuals` 的 `b5300bf`：`canary::` 单元测试 10 通过；`esm_guard` 4 通过；`evidence` 77 通过、1 失败（`held_out_proofs_come_back_from_inside_the_sandbox`，即上表的 Seatbelt 项）。第三轮新加的流程测试都在 `evidence` 里，都通过。
+
+第四轮（撤回第三轮对“按测试名取键的钩子”的放行，`380f3cb`）之后在同一环境再跑：`canary::` 10 通过；`esm_guard` 4 通过；`evidence` 77 通过、1 失败（仍是 Seatbelt 项）。第四轮加的三个“按键钩子作弊仍被拦下”的流程（`a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass`、`a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass`、`a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass`）在 node 24 上也通过，所以 SECURITY.md 列出的这几条在 CI 的 node 主版本上成立（CI 在 macOS 上跑；这里是 Linux）。
 
 ## 复现
 

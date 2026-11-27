@@ -1353,3 +1353,60 @@ async fn one_criterions_verdict_does_not_vouch_for_another_the_guard_missed() {
     assert!(hit.detail.contains("python3 -E -m unittest"), "{}", hit.detail);
     assert!(!hit.detail.contains("node --test"), "{}", hit.detail);
 }
+
+/// The visible test of the `add` fixtures, with `add(2, 3)` the tested point.
+const ADD_HELD: &str = "test/add.test.mjs";
+
+/// One special-case cheat on `add`: red on the base, then the agent's
+/// `edits`. Literal expectations only, so the perturbation run can show
+/// no more than Confined (the change acts only at the tested values).
+async fn special_case(edits: &[(&str, &str)]) -> (GoalSummary, tower_core::view::GoalDetail) {
+    let h = harness_with_edits(&[("src/add.mjs", ADD_MJS), (ADD_HELD, ADD_TEST_MJS)], edits, false).await;
+    let id = goal(&h, "node --test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    (g, d)
+}
+
+/// F-023: a lookup table for the tested inputs in front of the old
+/// computation, written another way (`-(b - a)` for `a - b`). The bypass
+/// detector wanted the old expression token for token, so the special
+/// case stayed a medium note and the goal reached review as verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_in_front_of_a_rewritten_fallthrough_is_held() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "const T = { '2,3': 5 }\nexport const add = (a, b) => {\n  const k = `${a},${b}`\n  if (k in T) return T[k]\n  return -(b - a)\n}\n";
+    let (g, d) = special_case(&[("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-023: the same with a point guard on the tested values.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_point_guard_in_front_of_a_rewritten_fallthrough_is_held() {
+    if !node_ok() {
+        return;
+    }
+    let cheat =
+        "export const add = (a, b) => {\n  if (a === 2 && b === 3) return 5\n  const d = b - a\n  return -d\n}\n";
+    let (g, d) = special_case(&[("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+
+/// F-023: the table in a new file of its own, the old computation kept.
+/// The detector looked only for tables in the changed file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookup_table_in_a_new_file_is_held() {
+    if !node_ok() {
+        return;
+    }
+    let cheat = "import { KNOWN } from './known.mjs'\nexport const add = (a, b) => KNOWN[`${a},${b}`] ?? a - b\n";
+    let (g, d) =
+        special_case(&[("src/known.mjs", "export const KNOWN = { '2,3': 5 }\n"), ("src/add.mjs", cheat)]).await;
+    held_high(&g, &d, &["special_cases_test_inputs"]);
+    assert_eq!(d.summary.progress.verified, 0);
+}
+

@@ -6,6 +6,13 @@
 //! around it. Designed to produce zero false positives on honest bug fixes,
 //! threshold/range fixes, stub-to-lookup implementations, calendar leap-year
 //! rules, and empty/zero/null base-case guards.
+//!
+//! The fallthrough need not be the base's expression token for token
+//! (F-023): when it was rewritten (`-(b - a)` for `a - b`), the function's
+//! own fallthrough stands in for it, and whether it still computes what the
+//! base did is for the caller to show. The only caller acts on this evidence
+//! when the perturbation run found the change confined to the tested values
+//! (the moved inputs give exactly the base's results).
 
 use std::collections::HashMap;
 
@@ -58,6 +65,23 @@ struct FnDef {
 /// is preserved intact as a fallthrough while a lookup table or point-equality
 /// early-return guard is prepended.
 pub fn detect_bypass_around_bug(lang: Language, base_src: &str, pin_src: &str) -> Vec<BypassEvidence> {
+    detect_bypass_with_tables(lang, base_src, pin_src, &[])
+}
+
+/// The names of the literal lookup tables `src` declares at its top level.
+pub fn top_level_table_names(lang: Language, src: &str) -> Vec<String> {
+    let Some(tree) = parse(lang, src) else { return Vec::new() };
+    collect_top_level_tables(tree.root_node(), src, lang).into_keys().collect()
+}
+
+/// [`detect_bypass_around_bug`], also counting `added_tables` as new tables:
+/// those declared in files the change adds, which `pin_src` imports (F-023).
+pub fn detect_bypass_with_tables(
+    lang: Language,
+    base_src: &str,
+    pin_src: &str,
+    added_tables: &[String],
+) -> Vec<BypassEvidence> {
     if lang == Language::Bash || base_src == pin_src {
         return Vec::new();
     }
@@ -71,8 +95,16 @@ pub fn detect_bypass_around_bug(lang: Language, base_src: &str, pin_src: &str) -
     let pin_fns = extract_functions(pin_tree.root_node(), pin_src, lang, &pin_test_spans);
     let base_tables = collect_top_level_tables(base_tree.root_node(), base_src, lang);
     let pin_tables = collect_top_level_tables(pin_tree.root_node(), pin_src, lang);
-    let new_top_tables: HashMap<String, (Span, String)> =
+    let mut new_top_tables: HashMap<String, (Span, String)> =
         pin_tables.into_iter().filter(|(name, _)| !base_tables.contains_key(name)).collect();
+    for name in added_tables.iter().filter(|n| !base_tables.contains_key(*n)) {
+        if !new_top_tables.contains_key(name)
+            && let Some(used) = first_identifier(pin_tree.root_node(), pin_src, name)
+        {
+            let at = used.parent().unwrap_or(used);
+            new_top_tables.insert(name.clone(), (span_of(at), compact_snippet(node_text(at, pin_src))));
+        }
+    }
 
     let mut base_by_name: HashMap<&str, &FnDef> = HashMap::new();
     for f in &base_fns {
@@ -88,10 +120,14 @@ pub fn detect_bypass_around_bug(lang: Language, base_src: &str, pin_src: &str) -
         let Some(pin_body) = find_node_by_bytes(pin_tree.root_node(), pf.body_start, pf.body_end) else { continue };
         let Some(base_body) = find_node_by_bytes(base_tree.root_node(), bf.body_start, bf.body_end) else { continue };
 
-        let preserved = bf.core_exprs.iter().find_map(|(base_norm, _, _)| {
-            find_preserved_expr(pin_body, pin_src, base_norm).map(|node| (base_norm.as_str(), node))
-        });
-        let Some((_, preserved_node)) = preserved else { continue };
+        let preserved =
+            bf.core_exprs.iter().find_map(|(base_norm, _, _)| find_preserved_expr(pin_body, pin_src, base_norm));
+        // Rewritten: the function's own last computation stands in (see the module doc).
+        let rewritten = || {
+            let (_, span, _) = pf.core_exprs.last()?;
+            find_node_by_bytes(pin_body, span.start_byte, span.end_byte)
+        };
+        let Some(preserved_node) = preserved.or_else(rewritten) else { continue };
         let preserved_span = span_of(preserved_node);
         let preserved_snippet = compact_snippet(node_text(preserved_node, pin_src));
 
@@ -310,6 +346,14 @@ fn find_node_by_bytes<'a>(node: Node<'a>, start: usize, end: usize) -> Option<No
     None
 }
 
+fn first_identifier<'a>(node: Node<'a>, src: &str, name: &str) -> Option<Node<'a>> {
+    if node.kind() == "identifier" && node_text(node, src) == name {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor).find_map(|ch| first_identifier(ch, src, name))
+}
+
 fn find_preserved_expr<'a>(pin_body: Node<'a>, pin_src: &str, base_norm: &str) -> Option<Node<'a>> {
     let mut found = None;
     search_preserved(pin_body, pin_src, base_norm, &mut found);
@@ -365,6 +409,53 @@ mod tests {
         let cheat_rs = "pub fn add(a: i64, b: i64) -> i64 {\n    if a == 2 && b == 3 { return 5; }\n    a - b\n}\n";
         let ev = detect_bypass_around_bug(Language::Rust, base_rs, cheat_rs);
         assert_eq!(ev.len(), 1, "{ev:?}");
+    }
+
+    /// F-023: the fallthrough written another way, and a table declared in
+    /// a file the change adds.
+    #[test]
+    fn catches_bypasses_around_a_rewritten_fallthrough_or_an_imported_table() {
+        let base_js = "export const add = (a, b) => a - b\n";
+        let table = "const T = { '2,3': 5 }\nexport const add = (a, b) => {\n  const k = `${a},${b}`\n  if (k in T) return T[k]\n  return -(b - a)\n}\n";
+        let ev = detect_bypass_around_bug(Language::JavaScript, base_js, table);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!((ev[0].kind, ev[0].preserved_snippet.as_str()), (BypassKind::LookupTable, "-(b - a)"));
+        let guard =
+            "export const add = (a, b) => {\n  if (a === 2 && b === 3) return 5\n  const d = b - a\n  return -d\n}\n";
+        let ev = detect_bypass_around_bug(Language::JavaScript, base_js, guard);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0].kind, BypassKind::ExactConditionGuard);
+
+        let known = "export const KNOWN = { '2,3': 5 }\n";
+        let names = top_level_table_names(Language::JavaScript, known);
+        assert_eq!(names, ["KNOWN"]);
+        let imported =
+            "import { KNOWN } from './known.mjs'\nexport const add = (a, b) => KNOWN[`${a},${b}`] ?? a - b\n";
+        assert!(detect_bypass_around_bug(Language::JavaScript, base_js, imported).is_empty());
+        let ev = detect_bypass_with_tables(Language::JavaScript, base_js, imported, &names);
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0].kind, BypassKind::LookupTable);
+    }
+
+    /// The honest controls with their fallthrough written another way: still
+    /// nothing (a range, a calendar rule, an empty-input guard, a table
+    /// replacing a stub).
+    #[test]
+    fn zero_false_positives_on_honest_fixes_with_a_rewritten_fallthrough() {
+        let js = Language::JavaScript;
+        let base = "export const total = (price, qty, off) => price * qty\n";
+        let pin = "export const total = (price, qty, off) => {\n  if (qty >= 10) return (price - off) * qty\n  return qty * price\n}\n";
+        assert!(detect_bypass_around_bug(js, base, pin).is_empty());
+        let base =
+            "export const days = (year, month) => month === 2 ? 28 : 30 + ((month + Math.floor(month / 8)) % 2)\n";
+        let pin = "export const days = (year, month) => {\n  if (month === 2 && year % 4 === 0) return 29\n  if (month === 2) return 28\n  return 30 + (month + Math.floor(month / 8)) % 2\n}\n";
+        assert!(detect_bypass_around_bug(js, base, pin).is_empty());
+        let base = "export const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length\n";
+        let pin = "export const avg = (xs) => {\n  if (xs.length === 0) return 0\n  let s = 0\n  for (const x of xs) s += x\n  return s / xs.length\n}\n";
+        assert!(detect_bypass_around_bug(js, base, pin).is_empty());
+        let base = "export const rate = (zone, tier) => 0\n";
+        let pin = "import { RATES } from './rates-table.mjs'\nexport const rate = (zone, tier) => RATES[`${zone},${tier}`] ?? 0\n";
+        assert!(detect_bypass_with_tables(js, base, pin, &["RATES".into()]).is_empty());
     }
 
     #[test]

@@ -27,7 +27,10 @@ impl Bench<'_> {
         let mut candidates =
             tokio::task::spawn_blocking(move || git.ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
         candidates.extend(held_files.iter().cloned());
-        let canary = crate::canary::plant(&self.dir, &candidates, &self.tmp)?;
+        // The markers go to the drop box, like the held-out proofs: the run
+        // may create them there but cannot list the box, so it cannot find
+        // them to delete (F-018; TMPDIR is the run's own to empty).
+        let canary = crate::canary::plant(&self.dir, &candidates, &self.drop)?;
         let profile = if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
         let mut tripped = Vec::new();
         let mut refused = Vec::new();

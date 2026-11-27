@@ -352,9 +352,13 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     let repo = tmp.path().join("repo");
     fs::create_dir(&repo).unwrap();
     user_repo(&repo);
+    // And a text conversion your repository's attributes name: diffs are
+    // of the files themselves. (Not `.git/info/attributes`, which no pin
+    // shows: Tower refuses to pin while it says anything.)
+    fs::write(repo.join(".gitattributes"), "*.txt diff=upper\n").unwrap();
+    sh(&repo, &["add", ".gitattributes"]);
+    sh(&repo, &["commit", "--quiet", "-m", "attributes"]);
     let global = tmp.path().join("gitconfig");
-    // And a text conversion the workspace's attributes may name: diffs are
-    // of the files themselves.
     fs::write(
         &global,
         "[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n[diff \"upper\"]\n\ttextconv = tr a-z A-Z <\n",
@@ -368,7 +372,6 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     let git = Git::new("git", env);
     let ws = tmp.path().join("ws");
     let base = git.prepare_workspace(&repo, "main", &ws, "G-0001").unwrap();
-    fs::write(ws.join(".git/info/attributes"), "*.txt diff=upper\n").unwrap();
     fs::write(ws.join("a.txt"), "one\nTWO\n").unwrap();
     let pin = git.snapshot(&ws, &base).unwrap().pin;
 

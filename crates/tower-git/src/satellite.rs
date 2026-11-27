@@ -1,0 +1,440 @@
+//! git in directories the agent can write (`ADR-241`): its workspace, and a
+//! verification checkout its criteria ran in.
+//!
+//! Tower's git runs outside the sandbox, so nothing there may choose what it
+//! runs or what it shows. It sees configuration as the agent's own git does
+//! in its sandbox (no global or system file, so none of your filters, LFS,
+//! excludes or attributes), never looks inside a nested repository, never
+//! follows a replace ref (`Git::command`), and reads the evidence (a pin's
+//! stats and diff) with no attributes from anywhere the agent can write.
+//! Snapshots use an index of their own in a temporary directory of Tower's.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tower_core::view::{DiffFile, DiffStat};
+
+use crate::{AGENT_EMAIL, AGENT_NAME, Git, GitError, PLAIN_A, PLAIN_B, Result, SNAPSHOT_DATE, Snapshot};
+
+/// How the agent's git sees configuration in its sandbox (`caches::env` in
+/// the supervisor), plus what git would otherwise read from your home
+/// directory without any configuration naming it (`~/.config/git/ignore`
+/// and `attributes`), plus never a look inside a nested repository (git
+/// runs `status` there, under that repository's own configuration). Paths
+/// are printed as they are, not C-quoted, whatever `core.quotePath` the
+/// repository sets (names git must still quote are unquoted when parsed).
+const ISOLATED: &[&str] = &[
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.excludesFile=/dev/null",
+    "-c",
+    "diff.ignoreSubmodules=all",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "status.submoduleSummary=false",
+];
+
+/// The empty tree, in the two object formats git has.
+const EMPTY_TREES: [&str; 2] =
+    ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"];
+
+/// A directory of Tower's own for one call: a snapshot's index, and an empty
+/// directory evidence diffs run in. Removed when dropped.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new().prefix("tower-git-").tempdir()?;
+        std::fs::create_dir(dir.path().join("empty"))?;
+        Ok(Self(dir))
+    }
+
+    fn index(&self) -> PathBuf {
+        self.0.path().join("index")
+    }
+
+    /// An index that does not exist: no paths, and no `.gitattributes` in it.
+    fn no_index(&self) -> PathBuf {
+        self.0.path().join("no-index")
+    }
+
+    fn empty(&self) -> PathBuf {
+        self.0.path().join("empty")
+    }
+}
+
+impl Git {
+    /// git with the agent's view of configuration ([`ISOLATED`]). No
+    /// optional lock either: `status` would otherwise write back the index
+    /// it refreshed, through a link if the agent made `.git/index` one
+    /// (`diff` does so regardless: [`agent_index_copy`]).
+    pub(crate) fn isolated(&self, cwd: &Path) -> Command {
+        let mut c = self.command(cwd);
+        c.args(ISOLATED);
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_ATTR_NOSYSTEM", "1");
+        c.env("GIT_OPTIONAL_LOCKS", "0");
+        c
+    }
+
+    /// git in a directory the agent can write. `.git` must be the
+    /// repository itself (not a `gitdir:` file or a link to one the agent
+    /// made), no hooks run, and only the repository's own configuration
+    /// (which the sandbox keeps read-only) applies.
+    pub(crate) fn satellite(&self, dir: &Path) -> Result<Command> {
+        is_repository_dir(dir)?;
+        let mut c = self.isolated(dir);
+        // This repository and no other: were `.git` broken (its HEAD
+        // deleted), git would otherwise search the directories above.
+        c.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
+        Ok(c)
+    }
+
+    /// git for evidence (a pin's diff and stats) about the repository in
+    /// `ws`: run from an empty directory of Tower's, as its work tree, with
+    /// an index that does not exist, so no `.gitattributes` the agent wrote
+    /// (in its tree, kept out of the pin, or only in its index) can make a
+    /// change show as "Binary files differ" or not at all. The repository's
+    /// `info/attributes` would still apply, so it must say nothing.
+    fn evidence(&self, ws: &Path, scratch: &Scratch) -> Result<Command> {
+        is_repository_dir(ws)?;
+        refuse_hidden_attributes(ws)?;
+        let git_dir = std::path::absolute(ws)?.join(".git");
+        let empty = scratch.empty();
+        let mut c = self.isolated(&empty);
+        c.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", &empty).env("GIT_INDEX_FILE", scratch.no_index());
+        Ok(c)
+    }
+
+    fn evidence_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
+        let scratch = Scratch::new()?;
+        Self::exec(self.evidence(ws, &scratch)?, args, |_| {})
+    }
+
+    /// [`Git::run_with`] in a directory the agent can write ([`Git::satellite`]).
+    pub(crate) fn ws_run_with(&self, ws: &Path, args: &[&str], f: impl FnOnce(&mut Command)) -> Result<String> {
+        Self::exec(self.satellite(ws)?, args, f)
+    }
+
+    pub(crate) fn ws_run(&self, ws: &Path, args: &[&str]) -> Result<String> {
+        self.ws_run_with(ws, args, |_| {})
+    }
+
+    pub(crate) fn ws_run_trim(&self, ws: &Path, args: &[&str]) -> Result<String> {
+        Ok(self.ws_run(ws, args)?.trim().to_string())
+    }
+
+    /// Makes `dir` a new repository holding `rev` of `project_root` and its
+    /// history, and nothing else of that repository: not your other
+    /// branches (one may hold the answer), tags or unreachable objects.
+    fn init_from(&self, project_root: &Path, rev: &str, dir: &Path, initial_branch: &str) -> Result<()> {
+        // In your repository's object format: `init` alone makes a SHA-1 one.
+        let format =
+            format!("--object-format={}", self.run_trim(project_root, &["rev-parse", "--show-object-format"])?);
+        std::fs::create_dir_all(dir)?;
+        let branch = format!("--initial-branch={initial_branch}");
+        Self::exec(self.isolated(dir), &["init", "--quiet", &format, &branch, "."], |_| {})?;
+        // By id, which only protocol v2 serves for a commit that is no
+        // longer a branch tip (your base branch moved on); a shallow clone of
+        // yours keeps its boundary, as cloning it did.
+        let root = project_root.to_string_lossy();
+        let fetch = [
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--update-shallow",
+            &root,
+            rev,
+        ];
+        self.ws_run(dir, &fetch)?;
+        Ok(())
+    }
+
+    /// Creates the goal's satellite at `ws` from `base_branch` of the user's
+    /// repository and returns the base commit.
+    pub fn prepare_workspace(
+        &self,
+        project_root: &Path,
+        base_branch: &str,
+        ws: &Path,
+        goal_id: &str,
+    ) -> Result<String> {
+        let base = self.resolve(project_root, base_branch)?;
+        if std::fs::symlink_metadata(ws).is_ok() {
+            return Err(GitError::Invalid(format!("workspace already exists: {}", ws.display())));
+        }
+        let made = self.make_workspace(project_root, &base, ws, goal_id);
+        if made.is_err() {
+            // Only this call made `ws`; what is left of it would stop a retry.
+            let _ = std::fs::remove_dir_all(ws);
+        }
+        made.map(|()| base)
+    }
+
+    fn make_workspace(&self, project_root: &Path, base: &str, ws: &Path, goal_id: &str) -> Result<()> {
+        let branch = format!("tower/{goal_id}");
+        self.init_from(project_root, base, ws, &branch)?;
+        self.ws_run(ws, &["checkout", "--quiet", "-B", &branch, base])?;
+        // Hooks in the repository are code the agent can edit; they must not
+        // run when anything commits in the satellite.
+        let hooks = ws.join(".git").join("tower-empty-hooks");
+        std::fs::create_dir_all(&hooks)?;
+        for (k, v) in [
+            ("core.hooksPath", hooks.to_string_lossy().as_ref()),
+            ("user.name", AGENT_NAME),
+            ("user.email", AGENT_EMAIL),
+            ("commit.gpgSign", "false"),
+            ("gc.auto", "0"),
+        ] {
+            self.ws_run(ws, &["config", k, v])?;
+        }
+        Ok(())
+    }
+
+    /// Snapshots the working tree as a commit on `base`, without touching
+    /// the agent's index: every file `base` tracks (unless the agent deleted
+    /// it, whatever ignore rules say), plus new files the repository's
+    /// ignore rules do not exclude.
+    pub fn snapshot(&self, ws: &Path, base: &str) -> Result<Snapshot> {
+        refuse_hidden_attributes(ws)?;
+        let scratch = Scratch::new()?;
+        let index = scratch.index();
+        let with_index = |c: &mut Command| {
+            c.env("GIT_INDEX_FILE", &index);
+        };
+        // Tracked files stay tracked: an ignore rule only keeps new files out.
+        self.ws_run_with(ws, &["read-tree", base], with_index)?;
+        self.ws_run_with(ws, &["add", "--all", "."], with_index)?;
+        let tree = self.ws_run_with(ws, &["write-tree"], with_index)?.trim().to_string();
+        if EMPTY_TREES.contains(&tree.as_str())
+            && !EMPTY_TREES.contains(&self.ws_run_trim(ws, &["rev-parse", &format!("{base}^{{tree}}")])?.as_str())
+        {
+            return Err(GitError::Invalid(format!("the snapshot of {} came out empty; not pinning it", ws.display())));
+        }
+        let pin = self
+            .ws_run_with(ws, &["commit-tree", &tree, "-p", base, "-m", "tower snapshot"], |c| {
+                c.env("GIT_AUTHOR_NAME", AGENT_NAME)
+                    .env("GIT_AUTHOR_EMAIL", AGENT_EMAIL)
+                    .env("GIT_COMMITTER_NAME", AGENT_NAME)
+                    .env("GIT_COMMITTER_EMAIL", AGENT_EMAIL)
+                    .env("GIT_AUTHOR_DATE", SNAPSHOT_DATE)
+                    .env("GIT_COMMITTER_DATE", SNAPSHOT_DATE);
+            })?
+            .trim()
+            .to_string();
+        // Another snapshot of this workspace may hold the ref's lock (often
+        // writing this very pin): wait for it rather than fail.
+        self.ws_run(ws, &["-c", "core.filesRefLockTimeout=10000", "update-ref", "refs/tower/pin", &pin])?;
+        let (stat, changed) = self.numstat(ws, base, &pin)?;
+        Ok(Snapshot { pin, stat, changed })
+    }
+
+    fn numstat(&self, ws: &Path, from: &str, to: &str) -> Result<(DiffStat, Vec<String>)> {
+        let out = self
+            .evidence_run(ws, &["diff", "--numstat", "-M", "--no-color", "--no-ext-diff", "--no-textconv", from, to])?;
+        let mut stat = DiffStat::default();
+        let mut changed = Vec::new();
+        for line in out.lines() {
+            let mut parts = line.splitn(3, '\t');
+            let a = parts.next().unwrap_or("-");
+            let d = parts.next().unwrap_or("-");
+            let path = parts.next().unwrap_or_default();
+            stat.files += 1;
+            stat.additions += a.parse::<u32>().unwrap_or(0);
+            stat.deletions += d.parse::<u32>().unwrap_or(0);
+            // Renames are reported as `old => new` or `dir/{old => new}`.
+            changed.push(crate::rename_target(path));
+        }
+        Ok((stat, changed))
+    }
+
+    pub fn diff(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<DiffFile>> {
+        let out = self.evidence_run(
+            ws,
+            &["diff", "-M", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to],
+        )?;
+        Ok(crate::diff::parse(&out))
+    }
+
+    /// Paths that differ between two snapshots.
+    pub fn changed_between(&self, ws: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+        let out = self.evidence_run(ws, &["diff", "--name-only", "-z", "--no-renames", from, to])?;
+        Ok(out.split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
+    }
+
+    /// Whether the workspace has uncommitted or untracked changes.
+    pub fn has_changes(&self, ws: &Path) -> Result<bool> {
+        Ok(!self.ws_run(ws, &["status", "--porcelain", "--ignore-submodules=all"])?.trim().is_empty())
+    }
+
+    /// Files the working tree of `workspace` changes relative to `base`,
+    /// including new untracked files. Cheap enough to poll.
+    pub fn touched(&self, workspace: &Path, base: &str) -> Result<Vec<String>> {
+        let scratch = Scratch::new()?;
+        let index = agent_index_copy(workspace, &scratch)?;
+        let copy = |c: &mut Command| {
+            c.env("GIT_INDEX_FILE", &index);
+        };
+        let diff = ["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", base];
+        let tracked = self.ws_run_with(workspace, &diff, copy)?;
+        let untracked = self.ws_run_with(workspace, &["ls-files", "--others", "--exclude-standard", "-z"], copy)?;
+        let mut files: Vec<String> =
+            tracked.split('\0').chain(untracked.split('\0')).filter(|p| !p.is_empty()).map(String::from).collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// A clean checkout of `base` from the user's own repository, so nothing
+    /// the agent can write (its workspace's object store) shapes it, holding
+    /// only `base`'s history.
+    pub fn trusted_checkout(&self, project_root: &Path, base: &str, dir: &Path) -> Result<()> {
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)?;
+        }
+        let made = self
+            .init_from(project_root, base, dir, "tower-verify")
+            .and_then(|()| self.ws_run(dir, &["checkout", "--quiet", "--detach", base]));
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        made.map(drop)
+    }
+
+    /// Brings the agent's snapshot (`refs/tower/pin` of its workspace) into a
+    /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
+    /// untracked and ignored files (installed dependencies).
+    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<()> {
+        // No FETCH_HEAD: code under test may have planted a link there.
+        let refspec = "+refs/tower/pin:refs/tower/pin";
+        self.ws_run(dir, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &ws.to_string_lossy(), refspec])?;
+        let fetched = self.ws_run_trim(dir, &["rev-parse", "refs/tower/pin"])?;
+        if fetched != pin {
+            return Err(GitError::Invalid(format!("the workspace's snapshot moved ({fetched} is not {pin})")));
+        }
+        self.ws_run(dir, &["checkout", "--quiet", "--force", "--detach", pin])?;
+        Ok(())
+    }
+
+    /// Makes the working tree of `ws` exactly the snapshot `commit`: files
+    /// it does not have are removed, ignored files (e.g. `.env`) are kept.
+    pub fn restore(&self, ws: &Path, commit: &str) -> Result<()> {
+        self.ws_run(ws, &["checkout", "--no-overlay", commit, "--", "."])?;
+        self.ws_run(ws, &["clean", "-fdq"])?;
+        // The index goes back to HEAD; snapshots never use it.
+        self.ws_run(ws, &["reset", "-q"])?;
+        Ok(())
+    }
+
+    /// Undoes hunk number `hunk` (0-based) of `path` in the diff `from → to`
+    /// (as [`Git::diff`] shows it) in the working tree of `ws`, which must
+    /// still hold `to` for that file.
+    pub fn revert_hunk(&self, ws: &Path, from: &str, to: &str, path: &str, hunk: usize) -> Result<()> {
+        let patch = self.evidence_run(
+            ws,
+            &["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", PLAIN_A, PLAIN_B, from, to, "--", path],
+        )?;
+        let mut header = String::new();
+        let mut hunks: Vec<String> = Vec::new();
+        for line in patch.split_inclusive('\n') {
+            if line.starts_with("@@") {
+                hunks.push(line.to_string());
+            } else if let Some(h) = hunks.last_mut() {
+                h.push_str(line);
+            } else {
+                header.push_str(line);
+            }
+        }
+        let Some(chosen) = hunks.get(hunk) else {
+            return Err(GitError::Invalid(format!("{path} has no hunk {hunk}")));
+        };
+        // On standard input, never through a file: anything Tower writes in
+        // the agent's `.git` could be a link it planted, and the patch is its text.
+        let patch = format!("{header}{chosen}");
+        let apply = ["apply", "-R", "--whitespace=nowarn", "-"];
+        Self::exec_input(self.satellite(ws)?, &apply, |_| {}, Some(patch.as_bytes())).map(|_| ())
+    }
+}
+
+/// `dir/.git` is a directory, and not one that redirects git elsewhere.
+fn is_repository_dir(dir: &Path) -> Result<()> {
+    let git = dir.join(".git");
+    if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return Err(GitError::Invalid(format!("{} is not a repository directory", git.display())));
+    }
+    crate::refuse_redirect(dir)
+}
+
+/// A copy of the agent's index in `scratch`, for a command that refreshes
+/// the index it reads and writes it back (`diff` does, whatever
+/// `GIT_OPTIONAL_LOCKS` says): git locks and writes the index through a
+/// link, so with `.git/index` a link the agent made to an index of yours,
+/// Tower's poll would rewrite yours. Opened, never followed; anything but a
+/// regular file there is refused, and none means git reads none either.
+fn agent_index_copy(ws: &Path, scratch: &Scratch) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = ws.join(".git").join("index");
+    let copy = scratch.index();
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let refused = || GitError::Invalid(format!("{} is not a regular file; Tower does not read it", path.display()));
+    let mut file = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(copy),
+        Err(_) => return Err(refused()),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(refused());
+    }
+    std::io::copy(&mut file, &mut std::fs::File::create(&copy)?)?;
+    Ok(copy)
+}
+
+/// Refuses a repository whose `.git/info/attributes` says anything: git
+/// applies it to every command there, and it is in no tree, so no one
+/// reviewing a pin could see that it marked a test as binary or gave it a
+/// filter. Absent, or an empty regular file (or one of comments only), is
+/// fine; anything else, a link included, is refused rather than read.
+pub(crate) fn refuse_hidden_attributes(dir: &Path) -> Result<()> {
+    let path = dir.join(".git").join("info").join("attributes");
+    let says_something = match read_regular(&path) {
+        Ok(None) => false,
+        Ok(Some(text)) => text.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with('#')),
+        Err(()) => true,
+    };
+    if says_something {
+        return Err(GitError::Invalid(format!(
+            "{} gives git attributes no snapshot shows; Tower does not pin this workspace until it is removed",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The text of `path` when it is a small regular file, `None` when there is
+/// nothing there; anything else (a link, a pipe that would block, a large or
+/// unreadable file) is an error. Opened, never followed, then checked.
+pub(crate) fn read_regular(path: &Path) -> std::result::Result<Option<String>, ()> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX: u64 = 64 * 1024;
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(flags.bits()).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX) {
+        return Err(());
+    }
+    let mut text = String::new();
+    file.take(MAX).read_to_string(&mut text).map_err(|_| ())?;
+    Ok(Some(text))
+}

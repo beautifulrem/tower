@@ -211,6 +211,23 @@ async fn held_out_proofs_come_back_from_inside_the_sandbox() {
     }
 }
 
+/// Held-out file names leave no trace the agent's code can read: the base
+/// ran with them present, and when the snapshot's criterion runs in the
+/// same checkout nothing in it (its `.git` included) names one. The
+/// criterion prints what it finds; a failure would reach the agent as
+/// rework.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_out_names_leave_no_trace_in_the_verification_checkout() {
+    let h = harness("pass", &[]).await;
+    held_out(&h, &[("holdout/negative_numbers_secret.sh", "true\n")]).await;
+    let id = goal(&h, "grep -qx ok done.txt && ! grep -rlF negative_numbers_secret .").await;
+    settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    let v = d.criteria[0].verified.clone().expect("verified");
+    assert!(v.passed, "the snapshot's criterion read a held-out name in: {}", v.output_tail);
+    assert_eq!(d.summary.rework_cycles, 0);
+}
+
 /// R1c class: held-out tests no criterion runs. The result is not labelled
 /// as one with held-out tests, and says which did not run.
 #[tokio::test(flavor = "multi_thread")]

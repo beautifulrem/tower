@@ -57,8 +57,13 @@ pub(super) fn engine_config(
     // The bridge runs the adapter of the engine the goal names, or nothing: an
     // engine that is unknown or not installed here never falls back to another
     // engine's adapter, whose trust tier the goal does not show (F-034).
+    // Only an engine named exactly as its profile (and as the goal names it): the tier the interface shows is
+    // looked up by that exact name, so a variant ("Codex", " codex") would show one tier and run another.
+    let named = !bridged
+        || (crate::acp_adapter::profile(engine_id).is_some_and(|p| p.id == engine_id)
+            && (goal.contract.engine.is_empty() || goal.contract.engine == engine_id));
     let acp_agent = if bridged {
-        Some(crate::acp_adapter::resolve_acp_command(inner, engine_id).ok_or_else(|| {
+        Some(named.then(|| crate::acp_adapter::resolve_acp_command(inner, engine_id)).flatten().ok_or_else(|| {
             let wanted = crate::acp_adapter::profile(engine_id)
                 .map(|p| p.binary_candidates.join(", "))
                 .filter(|b| !b.is_empty())

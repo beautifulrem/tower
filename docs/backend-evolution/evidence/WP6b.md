@@ -692,9 +692,11 @@ Checked: `shutdown` drained and cancelled `verifications` but kept `verify_again
 before `verify::spawn`), `shutdown` does not pause the goal, so nothing cleared the queued request.
 
 - Red test: `a_verification_queued_behind_a_preflight_does_not_start_after_quit` (criterion `sleep 20; test -f
-  done.txt`; waits for Claimed, asserts the run ended, quits). It asserts its precondition: the preflight's
-  `baseline_result` comes after the quit (it was still running) and no `pinned` before it (the agent's verification
-  had not begun: it waited behind the preflight).
+  done.txt`; waits for Claimed, asserts the run ended, quits). It asserts its precondition: no `baseline_result` and
+  no `pinned` before the quit (the preflight was still running; the agent's verification waited behind it); it then
+  waits for the preflight's `baseline_result` however it ends, plus 5 s (as first committed it waited a fixed 10 s;
+  changed in `3b0a67c`, see "Base check" below). The red below is from the first form on `ac9c4e9`; the current form
+  fails at the same assert there and on `058de75` (below).
   ```
   ---- a_verification_queued_behind_a_preflight_does_not_start_after_quit ----
   panicked at crates/tower-supervisor/tests/infra.rs:653:5:
@@ -745,10 +747,17 @@ accepted) is in "后果", "Known limitations" and a new `### Changed` CHANGELOG 
 
 ### Issue 6 (minor): the RT-13 test did not assert its precondition — valid, test fixed
 
-`a_pause_drops_the_verification_queued_behind_the_one_it_cancels` now uses a 20 s criterion and asserts that the
-preflight's `baseline_result` came after the pause (it was running) and that no `pinned` came before it (no
-verification had begun, so yours and the agent's waited behind it); a missed precondition now fails the test instead
-of passing it. Passes on `ac9c4e9` (the RT-13 fix is `44b4dc1`) and after this round.
+`a_pause_drops_the_verification_queued_behind_the_one_it_cancels` now uses a 20 s criterion and asserts that no
+`baseline_result` and no `pinned` came before the pause (the preflight was still running, and yours and the agent's
+verification waited behind it); a missed precondition now fails the test instead of passing it. It then waits for the
+preflight to end, however it ends, plus 5 s, and asserts the goal is still paused by you with no `verify_started`.
+Passes on `ac9c4e9` (the RT-13 fix is `44b4dc1`) and after this round; fails on `058de75` at the behaviour assert
+(see "Base check" below).
+
+As first committed in this round (`a79d6db`) the precondition was "the preflight's `baseline_result` came within the
+fixed 10 s wait". The base check showed that with `058de75`'s sources it failed on that precondition, not on what the
+test is about: there a stop sent before the criterion's command starts is lost (fixed in `29ba0a0`), so the preflight
+runs its 20 s out. `3b0a67c` asserts the precondition as the case needs it and waits for the preflight's end instead.
 
 ### Issue 7 (minor): `shutdown` freed the data folder while the process could still write — valid, fixed
 
@@ -837,3 +846,56 @@ refused while any task still holds `Arc<Inner>` (dialog timers and the project c
 
   So an agent left running after Tower ends (it is killed at quit; a crash leaves it to the next start's recovery) does
   not keep the folder taken, and SECURITY row 1 holds as worded.
+
+### Base check: the round's tests with the non-test sources of `058de75`
+
+What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sources this branch modifies>` (the new
+`backup.rs` is left in place, unused by the old `lib.rs`), `cargo test -p tower-supervisor --test infra`, then
+`git checkout HEAD -- <those files>`.
+
+- At `cf41d80` (tests as first committed): "4 passed; 16 failed". Passed: the controls
+  `a_verification_asked_for_while_another_runs_runs_after_it`, `the_data_folder_is_free_again_once_tower_has_quit`,
+  `work_sent_back_after_acceptance_is_reworked_as_before`, and `a_tower_started_while_the_last_one_ends_waits_for_it`
+  (the base has no lock, so nothing to wait for; it is red on `ac9c4e9` only, as recorded above). Failed where each
+  test's subject is missing on the base:
+
+  ```
+  a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing  infra.rs:160 the second Tower must not start on a data folder in use
+  a_tower_that_died_leaves_the_data_folder_free                          infra.rs:226 refused while another process holds the folder
+  a_tower_that_has_quit_keeps_its_folder_until_its_process_ends          infra.rs:695 taken while this process lives
+  a_queued_goal_verified_again_is_ready_to_merge                         infra.rs:321 still retesting (F-031: the re-verify never runs)
+  a_queued_goal_that_fails_again_is_paused_with_the_reason               infra.rs:321 still retesting
+  a_queued_goal_whose_work_changed_goes_back_to_review                   infra.rs:321 still retesting
+  a_queue_entry_a_quit_left_retesting_is_checked_again_at_start          infra.rs:321 still retesting
+  accepted_work_verified_again_from_a_pause_is_never_reworked_on_towers_own  infra.rs:321 still retesting
+  a_goal_sent_back_leaves_the_queue_at_the_next_check                    infra.rs:507 the entry is still in the queue
+  a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting       infra.rs:674 left: Some(Ready) right: Some(Retesting)
+  a_re_verification_a_quit_cut_short_still_judges_accepted_work          infra.rs:112 goal never reached the expected state
+  a_re_verification_cut_off_after_its_record_does_not_carry_changed_work infra.rs:112 goal never reached the expected state
+  an_amendment_while_accepted_work_is_verified_again_sends_it_to_review  infra.rs:112 goal never reached the expected state
+  a_phone_answer_that_outlasts_its_reply_is_carried_out                  infra.rs:112 goal never reached the expected state (F-038)
+  a_pause_drops_the_verification_queued_behind_the_one_it_cancels        infra.rs:413 the preflight ran until the pause
+  a_verification_queued_behind_a_preflight_does_not_start_after_quit     infra.rs:651 the preflight ran until the quit
+  ```
+
+  The tests about accepted work fail on the base at F-031 itself (a re-verification of accepted work cannot run
+  there), before reaching what this round fixed; their round-specific red is the `ac9c4e9` run above. The last two
+  failed on their precondition (the base loses a stop sent before the criterion's command starts, `29ba0a0`), which
+  `3b0a67c` changes.
+- At `3b0a67c`, the two reworked tests and their control, on `058de75`'s sources and on `ac9c4e9`'s:
+
+  ```
+  058de75: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... FAILED
+             infra.rs:426  left: (Verifying, None)  right: (Paused, Some(Human))
+             after the pause: BaselineResult ModeChanged Pinned StateChanged(Paused -> Verifying) VerifyStarted
+           a_verification_queued_behind_a_preflight_does_not_start_after_quit ... FAILED
+             infra.rs:661 nothing verified it after the quit:
+             BaselineResult ModeChanged Pinned StateChanged(Claimed -> Verifying) VerifyStarted
+           a_verification_asked_for_while_another_runs_runs_after_it ... ok
+           test result: FAILED. 1 passed; 2 failed
+  ac9c4e9: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... ok   (RT-13 fixed in 44b4dc1)
+           a_verification_queued_behind_a_preflight_does_not_start_after_quit ... FAILED
+             infra.rs:661 nothing verified it after the quit
+           a_verification_asked_for_while_another_runs_runs_after_it ... ok
+  HEAD:    cargo test -p tower-supervisor --test infra: test result: ok. 20 passed; 0 failed (109.88 s)
+  ```

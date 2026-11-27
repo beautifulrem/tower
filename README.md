@@ -51,11 +51,11 @@ Tower is built around four questions instead: **what was the agent asked to do, 
 When an agent claims it is done, Tower pins a snapshot and checks it on its own in a fresh checkout, with no credentials. It runs six steps:
 
 1. **Base run.** A criterion that already passes on the base commit can't prove anything.
-2. **Visible criteria.** These run under the goal's sandbox, offline unless the contract allows network.
+2. **Visible criteria.** These run under the goal's sandbox, offline unless the contract allows network. A pipe fails when any command in it fails.
 3. **Held-out tests.** The agent never sees them, and Tower confirms that each file actually ran.
-4. **Source-only re-run.** Every non-source edit is reverted (tests, fixtures, config, scripts), and the criteria run again.
-5. **Tamper checks.** A must-fail canary and changed expected values catch a test harness that always passes.
-6. **Perturbation and flaky checks.** Changed inputs catch some hard-coded answers, and one re-run tells a flaky test from a real failure.
+4. **Source-only re-run.** Every non-source edit is reverted (tests, fixtures, config, scripts), and the criteria run again. `Cargo.toml` is kept, so an edit to the settings that decide which tests are built holds the goal for you.
+5. **Tamper checks.** A must-fail canary and changed expected values catch a test harness that always passes. A pass also needs evidence that the tests ran.
+6. **Perturbation and flaky checks.** Changed inputs catch some hard-coded answers, and one re-run tells a flaky test from a real failure. A pass on the re-run counts only if the criterion passed on the base.
 
 For UI work, `look` criteria take before/after screenshots at desktop and phone sizes, with the page's console errors attached.
 
@@ -90,10 +90,10 @@ Agents don't interrupt you with chat. Whatever needs a decision becomes one card
 
 On macOS each goal runs under its own Seatbelt profile, which denies by default:
 
-- **Your secrets stay out of reach.** That covers your home folder, other projects, `~/.ssh`, `~/.aws`, `~/.config/gh` and every `*_API_KEY` variable.
-- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned.
-- **The agent can't rewrite its own instructions.** `AGENTS*.md`, `CLAUDE*.md`, `.pi/` and `.agents/` are read-only at any depth, and so are hard links.
-- **Network is off** unless the contract turns it on. Each goal gets its own 10 loopback ports. Other Unix sockets stay closed, including `docker.sock` and ssh-agent.
+- **Your secrets stay out of reach.** That covers your home folder, other projects, your other terminal windows, `~/.ssh`, `~/.aws`, `~/.config/gh` and every `*_API_KEY` variable. The workspace holds only your base branch's history, not your other branches or tags.
+- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned. The agent can't move or replace those folders.
+- **The agent can't rewrite its own instructions.** `AGENTS*.md`, `CLAUDE*.md`, `.pi/` and `.agents/` are read-only at any depth, and so are hard links. A directory renamed in that brings one along stops the goal, naming the file.
+- **Network is off** unless the contract turns it on. Each goal gets its own 10 loopback ports. Those ports are TCP only, and a service you start later on a port the agent took first is cut off from it within seconds. Other Unix sockets stay closed, including `docker.sock` and ssh-agent.
 - **Clean teardown.** When a run ends, every process the kernel places in that sandbox is stopped, and none of yours.
 
 ### 🔌 Bring your own engine
@@ -114,7 +114,7 @@ Every `bash` command goes through a real POSIX shell parser first. Commands that
 - **Risk first.** Changes come in units of up to 300 lines, riskiest first. Moved code and formatting-only changes are folded away.
 - **A snapshot timeline.** Compare everything, the changes since your last review, the last turn, or any two runs.
 - **Steer in place.** Line comments go back to the agent as one message (`⌘↩`). You can also mark a hunk read (`A`) or revert it.
-- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh, there are no high-severity sentinels, your own checks are done, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch.
+- **The acceptance seal** (`⌘⇧↩`). It checks that the snapshot is fresh and verified under the current contract version, there are no high-severity sentinels, your own checks are done on this snapshot, and the merge is predicted clean. Then it writes one commit, authored by you, to a local `tower/<goal>-<slug>` branch. The commit names the goal, the contract version and any sentinel you overrode.
 - **Push when you decide.** Push sends that branch to `origin` and can open a pull request. Tower then follows the checks, and a failed CI run comes back as a card you can hand to the agent.
 
 ### 🗂️ And the rest of the deck

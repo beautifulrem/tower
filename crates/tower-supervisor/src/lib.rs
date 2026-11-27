@@ -133,6 +133,25 @@ impl std::fmt::Debug for Supervisor {
     }
 }
 
+/// How long a Tower starting waits for its data folder: an update's restart starts the new Tower a moment before the
+/// old one's process has ended, and the folder is free only then (F-036).
+const FOLDER_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the data folder, waiting up to [`FOLDER_WAIT`] for a Tower that is ending; `Error::InUse` if another one
+/// keeps it.
+async fn take_folder(paths: &Paths) -> Result<paths::DataLock> {
+    let until = std::time::Instant::now() + FOLDER_WAIT;
+    loop {
+        if let Some(lock) = paths.lock()? {
+            return Ok(lock);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(Error::InUse(paths.root.clone()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 impl Supervisor {
     /// Opens the store, installs the extension, recovers goals interrupted
     /// by the last exit and starts the background loops.
@@ -140,7 +159,7 @@ impl Supervisor {
         config.paths.ensure()?;
         // One Tower per data folder, before anything in it is touched: a second one would stop the first one's
         // agents, remove its checkouts and recover the goals it is running (F-036).
-        let data_lock = config.paths.lock()?.ok_or_else(|| Error::InUse(config.paths.root.clone()))?;
+        let data_lock = take_folder(&config.paths).await?;
         install_extension(&config.extension_source, &config.paths.extension_dir())?;
         if let Some(src) = config.demo_engine.as_deref().filter(|p| p.is_file()) {
             install_demo_engine(src, &config.paths.demo_engine())?;
@@ -176,7 +195,7 @@ impl Supervisor {
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
-            data_lock: Mutex::new(Some(data_lock)),
+            data_lock,
         });
         let sup = Self { inner };
         sup.spawn_loops();
@@ -273,8 +292,8 @@ impl Supervisor {
         // Nothing an agent or a verification started outlives Tower.
         let paths = self.inner.paths.clone();
         let _ = tokio::task::spawn_blocking(move || procs::stop_all_leftovers(&paths)).await;
-        // The folder is free for the next Tower (the process ending would free it too).
-        self.inner.data_lock.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Not free for another process before this one ends: what is winding down may still write (F-036).
+        self.inner.data_lock.quit();
     }
 
     // ---- reads --------------------------------------------------------------

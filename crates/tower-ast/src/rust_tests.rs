@@ -419,6 +419,50 @@ fn scan_decl_container(
     }
 }
 
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// `node` is the current thread: a call of `thread::current()` (or of
+/// `current()` where the file imports it from `std::thread`), or a local
+/// the enclosing function binds to one.
+fn is_current_thread(node: Node<'_>, src: &str) -> bool {
+    let call = |n: Node<'_>| {
+        n.kind() == "call_expression"
+            && n.child_by_field_name("function").is_some_and(|f| {
+                let f = compact(node_text(f, src));
+                f.ends_with("thread::current")
+                    || f == "current"
+                        && src.lines().any(|l| {
+                            let l = l.trim_start();
+                            l.starts_with("use ") && l.contains("thread") && l.contains("current")
+                        })
+            })
+    };
+    if call(node) {
+        return true;
+    }
+    if node.kind() != "identifier" {
+        return false;
+    }
+    let name = node_text(node, src);
+    let mut scope = node.parent();
+    while let Some(s) = scope.filter(|s| !matches!(s.kind(), "function_item" | "closure_expression")) {
+        scope = s.parent();
+    }
+    fn binds(n: Node<'_>, src: &str, name: &str, call: &dyn Fn(Node<'_>) -> bool) -> bool {
+        if n.kind() == "let_declaration"
+            && n.child_by_field_name("pattern").is_some_and(|p| node_text(p, src).trim_start_matches("mut ") == name)
+            && n.child_by_field_name("value").is_some_and(call)
+        {
+            return true;
+        }
+        let mut cursor = n.walk();
+        n.children(&mut cursor).any(|c| binds(c, src, name, call))
+    }
+    scope.is_some_and(|s| binds(s, src, name, &call))
+}
+
 fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>) {
     let kind = node.kind();
     if is_comment_kind(kind) {
@@ -486,16 +530,16 @@ fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>)
         }
     }
 
-    // `thread::current().name()`: libtest names each test's thread after
-    // the test, so a branch on it tells a test run apart (F-024).
+    // The current thread's name: libtest names each test's thread after
+    // the test, so a branch on it tells a test run apart (F-024). Reached
+    // as `thread::current().name()`, through `use std::thread::current`,
+    // through a local bound to the current thread, or as `Thread::name`.
     if kind == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && func.kind() == "field_expression"
-        && func.child_by_field_name("field").is_some_and(|f| node_text(f, src) == "name")
-        && func.child_by_field_name("value").is_some_and(|v| {
-            let text: String = node_text(v, src).split_whitespace().collect();
-            text.ends_with("thread::current()")
-        })
+        && (compact(node_text(func, src)).ends_with("Thread::name")
+            || func.kind() == "field_expression"
+                && func.child_by_field_name("field").is_some_and(|f| node_text(f, src) == "name")
+                && func.child_by_field_name("value").is_some_and(|v| is_current_thread(v, src)))
     {
         out.push(RustTestCheat {
             kind: RustCheatKind::TestEnvProbe,

@@ -129,18 +129,20 @@ pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Me
     inner.read_store(|s| s.merge_queue(Some(project_id)))
 }
 
-/// After any verification of `goal` ends (passed, failed, cancelled or unable to run): a queue entry it was retesting
-/// says where the goal now is (F-031). Accepted again: git's word on the merge, from a fresh check. Gone to review or
-/// a pause: out of the queue until accepted again. Still verifying (another verification began): left to that one.
+/// After any verification of `goal` ends (passed, failed, cancelled or unable to run), its queue entry says where the
+/// goal now is (F-031). Gone to review or a pause, however the verification was asked for: out of the queue until
+/// accepted again. Accepted again after a retest: git's word on the merge, from a fresh check. Still verifying
+/// (another verification began): left to that one.
 pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str) {
     let Ok(entry) = inner.store(|s| s.merge_queue_entry(goal)) else { return };
-    if entry.status != MergeQueueStatus::Retesting {
-        return;
-    }
     let Ok(state) = inner.store(|s| s.goal(goal)).map(|g| g.state) else { return };
     match state {
         LifecycleState::Verifying => return,
-        LifecycleState::Accepted | LifecycleState::Integrated | LifecycleState::Archived => {}
+        LifecycleState::Accepted | LifecycleState::Integrated | LifecycleState::Archived => {
+            if entry.status != MergeQueueStatus::Retesting {
+                return;
+            }
+        }
         _ => {
             let _ = inner.store(|s| s.remove_from_merge_queue(goal));
             inner.emit_goal_now(goal);

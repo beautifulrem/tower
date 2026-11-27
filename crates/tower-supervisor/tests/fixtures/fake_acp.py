@@ -26,14 +26,21 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     and serde_json do), echoes the prompt, runs Tower's bash with a command
     whose output holds U+2028/U+2029, asks a question holding them, says
     each result back, and submits a summary holding one
+  - crash: logs, then dies in the middle of its prompt
+  - hang: logs, then works until the client cancels the prompt, and ends it
+    `cancelled` (priced, as an adapter that reports a cancelled prompt's cost)
 FAKE_ACP_LOAD says whether it can load a saved session: unset (no), `ok`
 (session/load works), `fail` (it says it can, and session/load errors).
 Each prompt costs FAKE_ACP_COST dollars (default 0.01), reported as the
 `usage_update` the Claude Code adapter sends: the cost so far in this
-process. FAKE_ACP_COST=none reports no cost at all, like an engine that
-cannot price what it spends. FAKE_ACP_RESTORE=<usd>: a loaded session
-restores that much spent so far and reports it while it loads, as an
-adapter whose count is the session's.
+process. FAKE_ACP_COST_AT says when: `end` (default, as the Claude Code
+adapter, which prices a prompt when it ends) or `start` (an adapter that
+reports its count while the prompt is still going). FAKE_ACP_COST=none
+reports no cost at all, like an engine that cannot price what it spends.
+FAKE_ACP_RESTORE=<usd>: a loaded session restores that much spent so far
+and reports it while it loads, as an adapter whose count is the session's;
+with FAKE_ACP_LOAD=fail it reports that much, then fails to load, and the
+new session starts from nothing.
 """
 import json
 import os
@@ -46,6 +53,7 @@ client_req_id = [9000]
 MODE = os.environ.get("FAKE_ACP_MODE", "normal")
 LOAD = os.environ.get("FAKE_ACP_LOAD", "")
 COST = os.environ.get("FAKE_ACP_COST", "0.01")
+COST_AT = os.environ.get("FAKE_ACP_COST_AT", "end")
 RESTORE = os.environ.get("FAKE_ACP_RESTORE")
 spent = [0.0]
 # JSON as Node and serde_json write it: non-ASCII left as it is (U+2028 too).
@@ -176,6 +184,10 @@ for line in sys.stdin:
         )
     elif method in ("session/new", "session/load"):
         if method == "session/load" and LOAD != "ok":
+            if RESTORE is not None:
+                # What the saved session spent, reported before the load fails: not the new session's.
+                update = {"sessionUpdate": "usage_update", "used": 0, "size": 0, "cost": {"amount": float(RESTORE), "currency": "USD"}}
+                out({"method": "session/update", "params": {"sessionId": params["sessionId"], "update": update}})
             out({"id": rid, "error": {"code": -32000, "message": "no such session"}})
             continue
         s = params["mcpServers"][0]
@@ -198,7 +210,9 @@ for line in sys.stdin:
         out({"id": rid, "result": {} if method == "session/load" else {"sessionId": "fake-session"}})
     elif method == "session/prompt":
         sid = params["sessionId"]
-        report_cost(sid)
+        stop_reason = "end_turn"
+        if COST_AT == "start":
+            report_cost(sid)
         if MODE == "probe_builtins":
             run_probe_builtins(sid)
         elif MODE == "probe_spoofs":
@@ -241,6 +255,20 @@ for line in sys.stdin:
             )
         elif MODE == "idle":
             say(sid, "Thinking it over. ")
+        elif MODE == "crash":
+            tool("log", {"kind": "cause", "text": "about to fall over"})
+            sys.stdout.flush()
+            os._exit(3)
+        elif MODE == "hang":
+            tool("log", {"kind": "cause", "text": "working on it"})
+            # Still at work until the client cancels the prompt.
+            while True:
+                waiting = sys.stdin.readline()
+                if not waiting:
+                    raise SystemExit("client closed")
+                if json.loads(waiting).get("method") == "session/cancel":
+                    break
+            stop_reason = "cancelled"
         elif MODE == "fail_then_fix":
             text = "\n".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
             if "did not pass" in text:
@@ -286,7 +314,9 @@ for line in sys.stdin:
                     "criteria": [{"id": "C1", "met": True, "evidence": "wrote it"}],
                 },
             )
-        out({"id": rid, "result": {"stopReason": "end_turn"}})
+        if COST_AT != "start":
+            report_cost(sid)
+        out({"id": rid, "result": {"stopReason": stop_reason}})
     elif method == "session/cancel":
         pass
     elif rid is not None:

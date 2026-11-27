@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{GoalSummary, Settings};
+use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
@@ -29,10 +29,8 @@ struct Harness {
     sup: Supervisor,
 }
 
-/// A supervisor on a fresh repository whose engine is the scripted Pi in `scenario`, with `env` added.
-async fn harness(scenario: &str, env: &[(&str, &str)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+/// A fresh repository in `root`.
+fn new_repo(root: &Path) -> PathBuf {
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "--quiet", "--initial-branch=main"]);
@@ -41,6 +39,11 @@ async fn harness(scenario: &str, env: &[(&str, &str)]) -> Harness {
     std::fs::write(repo.join("README.md"), "hello\n").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "--quiet", "-m", "init"]);
+    repo
+}
+
+/// A supervisor whose home is in `root`, whose engine is the scripted Pi in `scenario`, with `env` added.
+async fn start(root: &Path, scenario: &str, env: &[(&str, &str)]) -> Supervisor {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let mut pairs = vec![
@@ -64,6 +67,15 @@ async fn harness(scenario: &str, env: &[(&str, &str)]) -> Harness {
     let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
     sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
         .unwrap();
+    sup
+}
+
+/// A supervisor on a fresh repository whose engine is the scripted Pi in `scenario`, with `env` added.
+async fn harness(scenario: &str, env: &[(&str, &str)]) -> Harness {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root);
+    let sup = start(&root, scenario, env).await;
     Harness { _tmp: tmp, repo, sup }
 }
 
@@ -107,19 +119,26 @@ fn contract(soft_usd: f64, hard_usd: f64) -> Contract {
 }
 
 async fn create(h: &Harness, contract: Contract) -> String {
-    let p = match h.sup.projects().unwrap().into_iter().next() {
+    create_in(&h.sup, &h.repo, contract).await
+}
+
+async fn create_in(sup: &Supervisor, repo: &Path, contract: Contract) -> String {
+    let p = match sup.projects().unwrap().into_iter().next() {
         Some(p) => p,
-        None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap(),
+        None => sup.add_project(repo.to_str().unwrap()).await.unwrap(),
     };
-    h.sup
-        .create_goal(NewGoalInput { project_id: p.id, title: "创建文件".into(), contract, ratify: true })
+    sup.create_goal(NewGoalInput { project_id: p.id, title: "创建文件".into(), contract, ratify: true })
         .await
         .unwrap()
         .id
 }
 
 fn summary(h: &Harness, id: &str) -> GoalSummary {
-    h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
+    summary_of(&h.sup, id)
+}
+
+fn summary_of(sup: &Supervisor, id: &str) -> GoalSummary {
+    sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
 }
 
 /// Waits up to `limit` for `pred`; returns the goal as it then is, whether or not it got there.
@@ -302,4 +321,159 @@ async fn a_resume_does_not_reset_the_wall_clock() {
         wait_for(&h, &id, paused).await;
     }
     assert!(n >= 1, "run 3's opening message was sent: {:#?}", summary(&h, &id));
+}
+
+/// Waits until the goal's agent has asked its question: its run is then in the middle of a prompt (ACP) or between
+/// two calls to the model (Pi).
+async fn wait_question(h: &Harness, id: &str) {
+    for _ in 0..1800 {
+        if h.sup.inbox().unwrap().into_iter().any(|i| i.goal_id == id && i.kind == InboxKind::Question) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the agent never asked: {:#?}", summary(h, id));
+}
+
+fn in_review_or_paused(g: &GoalSummary) -> bool {
+    matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)
+}
+
+/// F-039 (review round 1): the Claude Code adapter prices a prompt when the prompt ends. A run paused while its
+/// prompt waits on a question never has that prompt priced: what it spent is unknown, and the goal's spend is not
+/// shown as measured (it was a measured $0). The mark stays after the next run's spend adds up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_paused_in_the_middle_of_its_prompt_is_not_shown_as_measured() {
+    let Some(h) = acp_harness("deny_then_ask", "0.6").await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    wait_question(&h, &id).await;
+    h.sup.pause(&id).await.unwrap();
+    let g = wait_for(&h, &id, paused).await;
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::json!(true), "{g:#?}");
+
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.run_no >= 2 && in_review_or_paused(g)).await;
+    assert!((g.cost_usd - 0.6).abs() < 1e-6, "run 2's prompt: {g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::json!(true), "{g:#?}");
+}
+
+/// F-039 (review round 1): an adapter that reports its count while a prompt goes on had reported $0.60 when the
+/// human paused the run. That count is kept (it was lost: the goal read $0), and the rest of the cut prompt is
+/// unknown. The resumed run's $0.60 adds to it: $1.20.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_engine_counted_before_a_pause_is_kept() {
+    let Some(h) = acp_harness_env("deny_then_ask", "FAKE_ACP_COST=0.6 FAKE_ACP_COST_AT=start").await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    wait_question(&h, &id).await;
+    h.sup.pause(&id).await.unwrap();
+    let g = wait_for(&h, &id, paused).await;
+    assert!((g.cost_usd - 0.6).abs() < 1e-6, "what the engine had counted: {g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::json!(true), "{g:#?}");
+
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.run_no >= 2 && in_review_or_paused(g)).await;
+    assert!((g.cost_usd - 1.2).abs() < 1e-6, "both runs: {g:#?}");
+}
+
+/// F-039 (review round 1): the engine dies in the middle of its prompt. It never priced what it spent there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_dies_in_the_middle_of_a_prompt_leaves_the_spend_unmeasured() {
+    let Some(h) = acp_harness("crash", "0.5").await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    let g = wait_for(&h, &id, paused).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::EngineCrash), "{g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::json!(true), "{g:#?}");
+}
+
+/// Control for the above: an adapter that ends a cancelled prompt with its price. The pause waits for that end, and
+/// the goal's spend stays measured.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_prompt_the_engine_priced_stays_measured() {
+    let Some(h) = acp_harness("hang", "0.3").await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    let logged = |h: &Harness| {
+        h.sup
+            .trace(&id, None, 200)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(&e.event, EventKind::ToolEnded { tool, .. } if tool == "log"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !logged(&h) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(logged(&h), "the agent is at work: {:#?}", summary(&h, &id));
+    h.sup.pause(&id).await.unwrap();
+    let g = wait_for(&h, &id, paused).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::Human), "{g:#?}");
+    assert!((g.cost_usd - 0.3).abs() < 1e-6, "{g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::Value::Null, "{g:#?}");
+}
+
+/// Control, the Pi path: Pi prices a call to the model when its message ends. A run paused while the question it
+/// asked after that waits on you spent nothing unpriced: the goal stays measured, and a failed verification after
+/// the resume still reworks on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_run_paused_on_its_question_stays_measured() {
+    let h = harness("ask_then_fail", &[]).await;
+    let id = create(&h, contract(5.0, 8.0)).await;
+    wait_question(&h, &id).await;
+    h.sup.pause(&id).await.unwrap();
+    wait_for(&h, &id, paused).await;
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.run_no >= 3 && in_review_or_paused(g)).await;
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 3), "an automatic rework: {g:#?}");
+    assert_eq!(field(&g, "cost_unmeasured"), serde_json::Value::Null, "{g:#?}");
+}
+
+/// F-039 (review round 1): a saved session the agent cannot load, after it reported what that session had spent.
+/// That figure is not the new session's: run 2's new session spends $1.20 (two prompts) and all of it counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_session_that_does_not_load_does_not_hide_the_new_sessions_spend() {
+    let env = "FAKE_ACP_COST=0.6 FAKE_ACP_LOAD=fail FAKE_ACP_RESTORE=1.2";
+    let Some(h) = acp_harness_env("idle", env).await else { return };
+    let id = create(&h, contract(5.0, 8.0)).await;
+    let g = wait_for(&h, &id, paused).await;
+    assert!((g.cost_usd - 1.2).abs() < 1e-6, "run 1: {g:#?}");
+    h.sup.resume(&id).await.unwrap();
+    let g = wait_for(&h, &id, |g| g.run_no >= 2 && paused(g)).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::IdleWithoutSubmit), "{g:#?}");
+    assert!((g.cost_usd - 2.4).abs() < 1e-6, "run 2's new session counts: {g:#?}");
+}
+
+/// F-039 (review round 1): Tower is killed (no shutdown) while a run goes on. Nothing read what the run spent after
+/// the last count; the next Tower recovers the goal with its spend not shown as measured.
+#[test]
+fn a_run_cut_short_by_a_forced_quit_is_not_shown_as_measured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let repo = new_repo(&root);
+    let root1 = root.clone();
+    let id = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let id = rt.block_on(async move {
+            let sup = start(&root1, "hold", &[]).await;
+            let id = create_in(&sup, &repo, contract(5.0, 8.0)).await;
+            let deadline = Instant::now() + Duration::from_secs(90);
+            while !(summary_of(&sup, &id).state == LifecycleState::Running && summary_of(&sup, &id).needs_you > 0) {
+                assert!(Instant::now() < deadline, "the run never asked: {:#?}", summary_of(&sup, &id));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            id
+            // Dropped without `shutdown`: nothing is paused or read.
+        });
+        // Every task stops where it is and the engine is killed with it.
+        rt.shutdown_timeout(Duration::from_secs(10));
+        id
+    })
+    .join()
+    .unwrap();
+
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let sup = start(&root, "hold", &[]).await;
+        let g = summary_of(&sup, &id);
+        assert_eq!(field(&g, "cost_unmeasured"), serde_json::json!(true), "{g:#?}");
+        sup.shutdown().await;
+    });
 }

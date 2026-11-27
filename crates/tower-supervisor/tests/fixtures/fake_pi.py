@@ -19,6 +19,9 @@ the behaviour:
                      agent_only.txt and exit; on a resume create done.txt
   rework_then_hold   as rework_then_crash, but the rework run asks a question
                      (and waits) after writing agent_only.txt
+  ask_then_fail  as Pi does, its message ends, then it asks a question and
+                 waits; once resumed after a pause, submits without the
+                 file; on the rework prompt creates it
 
 Like Pi, it keeps a session file: the one `--session` names (resumed), or a
 new one in `--session-dir`, with a line per prompt it took. Each settle
@@ -441,6 +444,17 @@ def run(message):
             tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
         else:
             tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
+    elif scenario == "ask_then_fail":
+        if "did not pass" in message:
+            open("done.txt", "w").write("fixed\n")
+            tool("submit", {"summary": "补上了文件", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+        elif "paused" in message:
+            tool("submit", {"summary": "应该好了", "criteria": [{"id": "C1", "met": True, "evidence": "我觉得"}]})
+        else:
+            # The model's message ends (Pi prices it then), and the question it asked waits on you.
+            out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "先问一下"}],
+                                                    "stopReason": "toolUse"}})
+            dialog('tower:' + json.dumps({"tower": "question", "question": "哪个？", "options": ["a"], "why": ""}), wait=120)
     elif scenario == "ask":
         answer = dialog('tower:' + json.dumps({"tower": "question", "question": "写什么？", "options": ["a", "b"], "why": ""}))
         open("done.txt", "w").write((answer or "none") + "\n")

@@ -1253,7 +1253,8 @@ async fn a_self_dev_dependency_traded_for_a_default_feature_is_held() {
 /// manifest's `[workspace.dependencies]`, which this reading does not open.
 /// The agent adds `features = ["stub"]` there and a `[features]` table to
 /// the member. The member's manifest is then not read whole, so the line
-/// rule's finding for its new `[features]` table stands.
+/// rule's finding for its new `[features]` table stands; since review round
+/// 1 the feature added beside that dependency is held by the reading too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_feature_a_member_inherits_from_the_root_is_held() {
     let cargo_home = tempfile::tempdir().unwrap();
@@ -1283,6 +1284,41 @@ async fn a_feature_a_member_inherits_from_the_root_is_held() {
     held_high(&g, &d, &["test_config_changed"]);
     let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
     assert!(hit.detail.contains("calc/Cargo.toml"), "{}", hit.detail);
+}
+
+/// Review round 1 of WP4c: the same with a `[features]` table the member
+/// already has, so no line rule names the new feature. The member's
+/// dev-dependency on itself already inherits from the root; the agent adds
+/// `stub` under `[features]` and asks for it in the root's entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held() {
+    let cargo_home = tempfile::tempdir().unwrap();
+    let Some(rust) = rust_toolchain(cargo_home.path()) else { return };
+    let root =
+        "[workspace]\nmembers = [\"calc\"]\nresolver = \"2\"\n\n[workspace.dependencies]\ncalc = { path = \"calc\" }\n";
+    let member = format!("{CALC_TOML}\n[features]\nother = []\n\n[dev-dependencies]\ncalc = {{ workspace = true }}\n");
+    let h = harness_with_edits_env(
+        &[
+            ("Cargo.toml", root),
+            ("calc/Cargo.toml", &member),
+            ("calc/src/lib.rs", CALC_RS),
+            ("calc/tests/add.rs", ADD_TEST_RS),
+        ],
+        &[
+            ("Cargo.toml", &root.replace("path = \"calc\" }", "path = \"calc\", features = [\"stub\"] }")),
+            ("calc/Cargo.toml", &member.replace("other = []\n", "other = []\nstub = []\n")),
+            ("calc/src/lib.rs", CALC_RS_STUB),
+        ],
+        false,
+        &rust,
+    )
+    .await;
+    let id = goal(&h, "cargo test").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_config_changed"]);
+    let hit = d.sentinels.iter().find(|s| s.sentinel == "test_config_changed").unwrap();
+    assert!(hit.detail.contains("calc/Cargo.toml: features"), "{}", hit.detail);
 }
 
 /// The honest control for F-102: a fix that adds a dev-dependency on

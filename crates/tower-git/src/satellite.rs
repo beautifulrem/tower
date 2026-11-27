@@ -20,8 +20,12 @@ use crate::{AGENT_EMAIL, AGENT_NAME, Git, GitError, PLAIN_A, PLAIN_B, Result, SN
 /// the supervisor), plus what git would otherwise read from your home
 /// directory without any configuration naming it (`~/.config/git/ignore`
 /// and `attributes`), plus never a look inside a nested repository (git
-/// runs `status` there, under that repository's own configuration).
+/// runs `status` there, under that repository's own configuration). Paths
+/// are printed as they are, not C-quoted, whatever `core.quotePath` the
+/// repository sets (names git must still quote are unquoted when parsed).
 const ISOLATED: &[&str] = &[
+    "-c",
+    "core.quotePath=false",
     "-c",
     "core.hooksPath=/dev/null",
     "-c",

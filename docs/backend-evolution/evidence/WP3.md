@@ -1,6 +1,6 @@
 # WP3 证据围栏：证据只在它被验证的范围内有效
 
-分支 `wp/3-evidence`，基线 `36e00fe`，设计 ADR-242。发现 F-010、F-011、F-012、F-013、F-014、F-015 全部修复，没有延期的发现。
+分支 `wp/3-evidence`，基线 `36e00fe`，设计 ADR-242。发现 F-010、F-011、F-012、F-013、F-014、F-015 全部修复，没有延期的发现。独立评审之后又修了 4 条评审意见，另有 3 条评审意见延期或不改，见文末“评审轮”。
 
 ## 提交
 
@@ -22,6 +22,7 @@ ALTER TABLE criterion_results ADD COLUMN contract_version INTEGER;
 ALTER TABLE criterion_results ADD COLUMN command TEXT;
 ALTER TABLE criterion_results ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE human_checks ADD COLUMN pin TEXT;
+ALTER TABLE human_checks ADD COLUMN contract_version INTEGER;  -- 评审轮加入
 ```
 
 WP5 并行也加迁移；集成时若两边都占了 26，把后合入的一方顺延为 27（两条都只有 `ALTER TABLE ... ADD COLUMN`，与顺序无关）。
@@ -30,7 +31,7 @@ WP5 并行也加迁移；集成时若两边都占了 26，把后合入的一方�
 
 - `VerifyStarted.contract_version`、`VerifyFinished.contract_version`
 - `CriterionResult.contract_version`、`CriterionResult.command`（只记录与展示，不参与计数）、`CriterionResult.flaky`
-- `HumanCheck.pin`
+- `HumanCheck.pin`、`HumanCheck.contract_version`（后者为评审轮加入）
 
 ## 复现方法
 
@@ -56,6 +57,14 @@ git checkout HEAD -- "${SRC[@]}"
 tower-store --test evidence_scope:  test result: FAILED. 0 passed; 6 failed
 tower-supervisor --test evidence:   test result: FAILED. 11 passed; 2 failed
 tower-supervisor --test evidence_scope: test result: FAILED. 0 passed; 6 failed
+```
+
+评审轮之后同样回退、不加过滤重跑这三个测试文件（已含评审轮的测试，以及本轮改动过的两个首轮测试）：
+
+```
+tower-store --test evidence_scope:  test result: FAILED. 0 passed; 7 failed
+tower-supervisor --test evidence:   test result: FAILED. 11 passed; 2 failed
+tower-supervisor --test evidence_scope: test result: FAILED. 0 passed; 10 failed
 ```
 
 ## F-010（DOM-01、RT-10、PST-03、VER-11）修订合同后沿用已验证状态
@@ -274,7 +283,7 @@ assertion `left == right` failed: "create a file\n\ncreate done.txt\n\nAgent's s
 
 ## 延期
 
-无。ROADMAP 中 WP3 一行列出的“封闭判定格”“工具链指纹进入证据键”“in-toto 证明包”本来就不在本工作包范围。
+发现层面无。评审轮有 3 条评审意见延期或不改（评审 3、6、7），见“评审轮”。ROADMAP 中 WP3 一行列出的“封闭判定格”“工具链指纹进入证据键”“in-toto 证明包”本来就不在本工作包范围。
 
 ## 评审轮（独立评审之后）
 
@@ -458,7 +467,7 @@ SECURITY.md 建议新增的行（测试 | 性质）：
 |---|---|
 | 运行期被拒的工具一直拦住此后每次验证，经过自动返工或暂停后继续也一样，直到人覆盖；人覆盖之后再验证同一快照不再拦 | flow（`tests/evidence_scope.rs`）`a_refused_tool_still_holds_the_snapshot_after_an_automatic_rework`、`a_refused_tool_still_holds_the_snapshot_after_a_pause_and_resume`；store（`src/events.rs`）`a_runs_own_findings_follow_its_work_until_the_goal_goes_to_review` |
 | 人工勾选只对勾选时的合同版本有效；改写或换用同一编号的人工标准需要重新勾选 | store（`tests/evidence_scope.rs`）`a_human_check_counts_only_for_the_contract_version_it_was_made_on`；flow `rewording_a_human_criterion_needs_checking_it_again` |
-| 人覆盖哨兵后验收，封存提交用 `Tower-Override` 写明被覆盖的哨兵 | flow `the_seal_names_the_findings_a_human_overrode` |
+| 人覆盖了被验收那次验证的哨兵 HIGH 后验收，封存提交用 `Tower-Override` 写明被覆盖的哨兵 | flow `the_seal_names_the_findings_a_human_overrode` |
 
 前文表中 “人工勾选只在勾选时的快照上有效” 一行改为 “只在勾选时的快照与合同版本上有效”。
 
@@ -483,3 +492,5 @@ README 两版：如果写到了封存尾注，补上 `Tower-Override`；没写�
 4. 运行期命中如果晚于验证的 `verify_started` 才写入（引擎在交付后仍在发事件的竞态），会被当成那次验证自己的命中：在那次验证里显示，但不带到下一次验证。正常流程里交付会先关停引擎，再开始验证。
 5. `Tower-Override` 只写检测器名，不绑定路径与对象哈希（`docs/10` 的完整格式要求路径类哨兵，本代码里还没有）。
 6. 前文局限 8 仍适用于升级前已验收、后来归档的 Goal。
+7. 评审 1 与评审 4 的交互：人覆盖运行期 HIGH 之后，后面的验证不再带它（以进入评审为界）。所以覆盖之后只要再验证一次，那次验证就是干净的：进度变绿，验收时封存信息不会有 `Tower-Override`。修订合同后 ADR-242 要求的重新验证，以及覆盖后人手动重新验证，都会这样（评审 1 的流程测试断言了前一半：覆盖后再验证为 InReview、已验证 1）。覆盖记录仍在轨迹里（Tower 的备注与状态变化），但封存提交只反映被验收的那次验证。要在封存里保留，需要一个覆盖事件或证据键里的覆盖记录（DOM-01 提议的 `AcceptanceBasis`），本轮不做。
+8. PR 正文是另一个出站位置，没有标出覆盖：覆盖后，通过的标准在 PR 正文里仍写 “✅ verified by Tower in a clean checkout”（`pr.rs` 只看 `passed && !stale`）。这句本身属实（标准确实在干净环境里通过），但没有说明这些通过曾被哨兵拦住、由人放行。要改就得给 PR 正文加新的文字，本工作包不加，交集成者（可以在 PR 正文里加一行列出被覆盖的哨兵编号，与封存尾注一致）。

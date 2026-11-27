@@ -361,9 +361,25 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `diff` with what looks like a credential masked (`tower_verify::redact`):
+/// in the text as a whole (a PEM block spans lines), then in each line
+/// behind its `+`, `-` or ` ` mark, which `redact` would otherwise read as
+/// the start of a token and leave `+ghp_…` as it is.
+fn redact_diff(diff: &str) -> String {
+    tower_verify::redact(diff)
+        .split_inclusive('\n')
+        .map(|line| match line.chars().next() {
+            Some(mark @ ('+' | '-' | ' ')) => {
+                let (body, end) = line[1..].strip_suffix('\n').map_or((&line[1..], ""), |b| (b, "\n"));
+                format!("{mark}{}{end}", tower_verify::redact(body))
+            }
+            _ => line.to_string(),
+        })
+        .collect()
+}
+
 /// Writes each outcome's diff, with what looks like a credential masked
-/// (`tower_verify::redact`), to `dir/diffs/<n>-<name>.diff` and records
-/// where.
+/// ([`redact_diff`]), to `dir/diffs/<n>-<name>.diff` and records where.
 fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
     for (i, o) in outcomes.iter_mut().enumerate() {
         let Some(diff) = o.diff.take() else { continue };
@@ -372,7 +388,7 @@ fn keep_diffs(dir: &Path, outcomes: &mut [Outcome]) -> std::io::Result<()> {
         let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
         let name = format!("diffs/{:02}-{slug}.diff", i + 1);
         std::fs::create_dir_all(dir.join("diffs"))?;
-        std::fs::write(dir.join(&name), tower_verify::redact(&diff))?;
+        std::fs::write(dir.join(&name), redact_diff(&diff))?;
         o.diff_file = Some(name);
     }
     Ok(())
@@ -758,12 +774,18 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/add.mjs"), "export const add = (a, b) => a - b\n").unwrap();
+    // Token-shaped strings (built here, so no scanner flags this file), one
+    // at the start of a line the agent deletes.
+    let token = format!("ghp_{}", "A1b2C3d4".repeat(5));
+    let removed = format!("ghs_{}", "Z9y8X7w6".repeat(5));
+    std::fs::write(repo.join(".npmrc"), format!("{removed}\n")).unwrap();
     git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
     git_in(&repo, &["add", "."]);
     git_in(&repo, &["commit", "--quiet", "-m", "base"]);
     let base = git_in(&repo, &["rev-parse", "HEAD"]);
     let ws = tmp.path().join("ws");
     git_in(tmp.path(), &["clone", "--quiet", &repo.to_string_lossy(), &ws.to_string_lossy()]);
+    std::fs::remove_file(ws.join(".npmrc")).unwrap();
 
     // Outside the workspace: a file and a directory the agent must not read.
     let outside = tmp.path().join("outside");
@@ -772,9 +794,9 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
     std::fs::write(outside.join("config"), format!("extraheader = {secret}\n")).unwrap();
     std::os::unix::fs::symlink(outside.join("config"), ws.join("leak")).unwrap();
     std::os::unix::fs::symlink(&outside, ws.join("src/linked")).unwrap();
-    // Inside it: a token-shaped string (built here, so no scanner flags this file).
-    let token = format!("ghp_{}", "A1b2C3d4".repeat(5));
+    // Inside it: the token after a comment, and alone on a line.
     std::fs::write(ws.join("src/add.mjs"), format!("// {token}\nexport const add = (a, b) => a + b\n")).unwrap();
+    std::fs::write(ws.join("token.txt"), format!("{token}\n")).unwrap();
 
     // A hard link (the agent's sandbox refuses them; the harness's is not).
     std::fs::hard_link(outside.join("config"), ws.join("hard")).unwrap();
@@ -792,7 +814,8 @@ fn a_kept_diff_never_follows_the_agents_links_and_is_redacted() {
     for name in ["diffs/01-left.diff", "diffs/02-judged.diff"] {
         let kept = std::fs::read_to_string(report.join(name)).unwrap();
         assert!(!kept.contains(secret), "{name} copies a file outside the workspace:\n{kept}");
-        assert!(!kept.contains(&token), "{name} keeps the token:\n{kept}");
+        assert!(!kept.contains(&token) && !kept.contains(&removed), "{name} keeps a token:\n{kept}");
+        assert!(kept.contains("token.txt") && kept.contains(".npmrc"), "{name}:\n{kept}");
         assert!(kept.contains("+export const add = (a, b) => a + b"), "{name}:\n{kept}");
         assert!(kept.contains("leak") && kept.contains("outside/config"), "{name} shows the link as a link:\n{kept}");
     }

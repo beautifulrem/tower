@@ -560,7 +560,13 @@ mod tests {
         s.append(&id, hit("run 1")).unwrap(); // the verification's copy
         s.append(
             &id,
-            EventKind::VerifyFinished { pin: "p".into(), passed: false, env_error: false, contract_version: Some(1) },
+            EventKind::VerifyFinished {
+                pin: "p".into(),
+                passed: false,
+                env_error: false,
+                contract_version: Some(1),
+                tree: None,
+            },
         )
         .unwrap();
         s.append(&id, run(3, "rework")).unwrap();

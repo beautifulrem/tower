@@ -277,11 +277,14 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     // verified by it.
     let version = Some(rec.contract.version);
     inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone(), contract_version: version })?;
+    // The tree the criteria ran on, once the checkout has switched to the pin (F-088).
+    let ran_tree = std::sync::OnceLock::<String>::new();
     let finished = |passed, env_error| EventKind::VerifyFinished {
         pin: snap.pin.clone(),
         passed,
         env_error,
         contract_version: version,
+        tree: ran_tree.get().cloned(),
     };
 
     // Sentinels look at what changed, which a passing run would hide.
@@ -407,6 +410,9 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         }
     };
     let outcome = bench.run_all(&snap.pin, &files).await;
+    if let Some(tree) = bench.ran_tree() {
+        let _ = ran_tree.set(tree);
+    }
     bench.close().await;
     let (outcome, extra, report) = match outcome {
         Ok(o) => o,

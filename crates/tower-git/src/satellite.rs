@@ -348,8 +348,10 @@ impl Git {
 
     /// Brings the agent's snapshot (`refs/tower/pin` of its workspace) into a
     /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
-    /// untracked and ignored files (installed dependencies).
-    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<()> {
+    /// untracked and ignored files (installed dependencies). Returns the tree
+    /// checked out, as this checkout's own objects (each hashed as the fetch
+    /// brought it) say: the tree verification runs (F-088).
+    pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<String> {
         // No FETCH_HEAD: code under test may have planted a link there.
         let refspec = "+refs/tower/pin:refs/tower/pin";
         self.ws_run(dir, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &ws.to_string_lossy(), refspec])?;
@@ -358,7 +360,7 @@ impl Git {
             return Err(GitError::Invalid(format!("the workspace's snapshot moved ({fetched} is not {pin})")));
         }
         self.ws_run(dir, &["checkout", "--quiet", "--force", "--detach", pin])?;
-        Ok(())
+        self.ws_run_trim(dir, &["rev-parse", "--verify", "HEAD^{tree}"])
     }
 
     /// Makes the working tree of `ws` exactly the snapshot `commit`: files

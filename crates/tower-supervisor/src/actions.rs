@@ -404,13 +404,23 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     let now = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws2), &base2))
         .await
         .map_err(|e| invalid(e.to_string()))??;
-    if now.pin != pin {
-        return Err(invalid(tr!(
+    let changed = || {
+        invalid(tr!(
             lang,
             "工作区在验证之后发生了变化，请重新验证",
             "The workspace changed after verification; verify again"
-        )));
+        ))
+    };
+    if now.pin != pin {
+        return Err(changed());
     }
+    // The tree verification ran, as its checkout fetched it: what is sealed must be that tree, not whatever the
+    // workspace's object store (which the agent can write) says the pin holds (F-088). A verification an older Tower
+    // recorded, or one with no machine criteria (no checkout), has none and seals as before.
+    let verified_tree = match inner.store(|s| s.last_event(goal, "verify_finished"))?.map(|e| e.event) {
+        Some(EventKind::VerifyFinished { pin: p, passed: true, tree, .. }) if p == pin => tree,
+        _ => None,
+    };
 
     // The commit carries your name, or none is written: never a stand-in.
     let git = inner.git.clone();
@@ -441,14 +451,24 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         Some(EventKind::BranchWritten { branch, commit }) => Some((branch, commit)),
         _ => None,
     };
-    let (written, commit) = tokio::task::spawn_blocking(move || match previous {
-        Some((branch, previous)) => {
-            git.seal_update(&root, Path::new(&ws), &previous, &pin, &branch, &message).map(|commit| (branch, commit))
+    let sealed = tokio::task::spawn_blocking(move || {
+        let snap = tower_git::ToSeal { pin: &pin, verified_tree: verified_tree.as_deref() };
+        match previous {
+            Some((branch, previous)) => git
+                .seal_update_snapshot(&root, Path::new(&ws), &previous, snap, &branch, &message)
+                .map(|commit| (branch, commit)),
+            None => git.seal_snapshot(&root, Path::new(&ws), &base, snap, &branch, &message),
         }
-        None => git.seal(&root, Path::new(&ws), &base, &pin, &branch, &message),
     })
     .await
-    .map_err(|e| invalid(e.to_string()))??;
+    .map_err(|e| invalid(e.to_string()))?;
+    let (written, commit) = match sealed {
+        Err(tower_git::GitError::NotVerified { verified, found }) => {
+            tracing::warn!(goal, %verified, %found, "the pin's tree in the workspace is not the one verified");
+            return Err(changed());
+        }
+        r => r?,
+    };
     inner.append(goal, EventKind::BranchWritten { branch: written.clone(), commit })?;
     // Say what acceptance leaves unresolved instead of dropping it silently.
     let open: Vec<&str> = detail

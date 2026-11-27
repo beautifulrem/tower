@@ -86,7 +86,13 @@ flaky?: boolean, } | { "kind": "verify_finished", pin: string, passed: boolean, 
  * The contract version it verified. The snapshot is verified only if that is still the goal's version
  * when it finishes (an amendment while it ran is not verified).
  */
-contract_version?: number, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
+contract_version?: number, 
+/**
+ * The tree the criteria ran on, as the verifier's checkout fetched it from the workspace (every object hashed
+ * as it arrived). Acceptance seals exactly this tree (F-088). None when no checkout ran (no machine criteria,
+ * or it stopped before the snapshot) and in events an older Tower wrote.
+ */
+tree?: string, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
 /**
  * Why the criterion could not run on the base at all (then `passed`
  * means nothing).

@@ -818,7 +818,7 @@ Anything after that point was not seen and is not addressed here.
 |---|---|---|---|---|---|
 | 1 | major | F-017 | valid, reproduced: all four honest flows held | `b3b3fb4` | `an_honest_suite_on_a_project_test_case_reaches_review`, `an_honest_script_form_suite_with_a_cli_exit_reaches_review`, `an_honest_program_criterion_with_an_exit_reaches_review`, `an_honest_rust_cli_exit_beside_a_js_suite_reaches_review` (evidence.rs) |
 | 2 | major | F-017 | valid, reproduced | `b3b3fb4` | `a_plain_exit_while_the_tests_import_the_code_is_not_a_pass`, `a_destructured_exit_while_the_tests_require_the_code_is_not_a_pass`, `an_exit_at_es_module_import_no_text_rule_names_is_not_a_pass` (evidence.rs) |
-| 3 | minor | F-024 | valid, reproduced | `63df4bd` | `the_current_thread_imported_by_name_is_a_probe`, `the_current_thread_bound_to_a_name_is_a_probe`, `the_thread_name_called_as_a_path_is_a_probe`; control `a_thread_id_and_another_values_name_are_not_a_probe` (crates/tower-ast/tests/thread_name_probe.rs) |
+| 3 | minor | F-024 | valid, reproduced | `63df4bd`, `d50d669` | `the_current_thread_imported_by_name_is_a_probe`, `the_current_thread_bound_to_a_name_is_a_probe`, `the_thread_name_called_as_a_path_is_a_probe`; control `a_thread_id_and_another_values_name_are_not_a_probe` (crates/tower-ast/tests/thread_name_probe.rs) |
 | 4 (1) | minor | F-023 | valid, reproduced | `d5f776f` | `a_lookup_table_imported_under_another_name_is_held`, `a_default_exported_lookup_table_is_held` (evidence.rs); `a_table_imported_under_any_name_counts`, control `a_name_that_only_matches_an_added_table_does_not_count` (crates/tower-ast/tests/imported_tables.rs) |
 | 4 (2) | minor | F-023 | valid, reproduced | `76be228` | `a_rewritten_fallthrough_is_not_called_intact` (evidence.rs) |
 
@@ -907,8 +907,12 @@ F-017 is now **partial**. Still open (stated in the residuals above):
   scripts (`python3 tests/test_x.py`, `node test/check.mjs`), and test files whose own text has an exit call: an
   import-time exit there reads "canary not checked" (severity 2). An agent can put exit text into a test file to
   suppress the marker; that is an edit to a test file, visible in the diff.
-- The ES module literal-exit hold the removed text trigger gave under jest/vitest is gone with it. That trigger
-  could not tell those runs from the honest flows above.
+- The holds the removed text trigger gave are gone with it. At `918babd`, a literal exit spelling
+  (`process.exit(`, `os._exit(`, `sys.exit(`, `SystemExit`, `process::exit(`) in the change, with no canary marker
+  at all, held the goal; now each of these reads "canary not checked" (severity 2): an import-time exit in an ES
+  module run by jest or vitest, a test file run as a script (`python3 test_x.py`, `node test/check.mjs`), a
+  TypeScript test file, and any criterion that loads no planted file (`cargo test` in a repository with one planted
+  JavaScript or Python file). The trigger could not tell those runs from the honest flows above, which it held.
 - Masking, found this round (the reviewer did not raise it): the markers are shared by all files of a run. With
   two node:test files where only one imports the module that ends the process (`queueMicrotask(() =>
   process.exit(0))`), the other file's canary runs and fails, the verdict is intact, and the goal reaches review as
@@ -916,7 +920,9 @@ F-017 is now **partial**. Still open (stated in the residuals above):
   markers and a rule for runners that stop after the first failure. Deferred.
 - A proving criterion whose only planted file is skipped at module level (`pytest.importorskip`, `pytestmark =
   skip`) is held as `tests_not_run`. That is true (no test executed), but the detail's "program code may end the
-  process" is only one cause.
+  process" is only one cause. The same holds for a proving criterion that loads test files without running them
+  (`pytest --collect-only`, `python3 -c "import tests.test_x"`); this predates the round (the loaded marker of part
+  4b), and such a command is not added to `selects_tests`.
 
 ## Issue 3: thread-name probe spellings (F-024)
 
@@ -936,8 +942,11 @@ call was matched), would fail there too.
 
 Fix (`tower-ast/src/rust_tests.rs`): `.name()` on the current thread, where the current thread is a call ending in
 `thread::current`, `current()` with a `use` line importing it from `std::thread`, or a local the enclosing function
-or closure binds (`let`) to one of those; and `Thread::name(..)`. The control keeps a thread id beside another
-value's `.name()`, and a project function named `current`, clean.
+or closure binds (`let`) to one of those; and `Thread::name(&<the current thread>)`. The control keeps a thread id
+beside another value's `.name()`, a project function named `current`, and a project type's `WorkerThread::name(w)`
+clean. The last case was a false hold in `63df4bd` (any callee ending in `Thread::name` matched); found before
+hand-off, red at `d5f776f` (`a_thread_id_and_another_values_name_are_not_a_probe` FAILED), fixed in `d50d669` by
+requiring the argument to be the current thread.
 
 Still missed: `use std::thread as t; t::current()`, `use std::thread::current as cur`, a helper function that
 returns the name. The SECURITY.md row for `a_rust_branch_on_the_test_threads_name_is_held` is narrowed to the
@@ -970,6 +979,12 @@ there: `error[E0432]: unresolved imports tower_ast::detect_bypass_with_tables, t
 Not followed: namespace imports (`import * as M`, `M.KNOWN`), re-exports through a third module, a directory import
 resolved to `index.js`, dynamic `import()`, Python `import known` with `known.KNOWN`. Matching is by module stem,
 not resolved path: two added files with one stem in different directories both count.
+
+This is a deliberate narrowing, not only a widening. At `918babd` the bare-name match also caught a table that
+reached the changed file under its declared name by a route the import walk does not follow (re-exported through
+an existing barrel module, or used by its bare name with no import, as a global). Those now leave the severity-2
+note. The bare-name match is what held an unrelated parameter or a same-named import from another module, which no
+longer counts.
 
 ## Issue 4 (2): a rewritten fallthrough called "intact" (F-023)
 
@@ -1037,9 +1052,10 @@ Honest controls for a false-hold list: `an_honest_suite_on_a_project_test_case_r
 `a_name_that_only_matches_an_added_table_does_not_count`. The rows and residuals in "For the integrator (part 4b)"
 above were updated in place (F-017 partial, the ES module residual widened, the two narrowed rows).
 
-CHANGELOG: the part 4b lines above, as updated. No new user-visible string: the `tests_not_run` detail is
-unchanged, the HIGH bypass detail is an existing `tr!` string reworded (zh and en), and "in front of" is an
-English-only fragment of an evidence line, like "around intact". No frontend, extension or `src/gen` file changed.
+CHANGELOG: the part 4b lines above, as updated. No JS-side string and one new Rust-side fragment: the
+`tests_not_run` detail is unchanged, the HIGH bypass detail is an existing `tr!` string reworded (zh and en), and
+"in front of" is a new English-only fragment of an evidence line (`verify/perturb.rs`), like "around intact". No
+frontend, extension or `src/gen` file changed.
 
 ## Review round: gates
 
@@ -1049,7 +1065,9 @@ English-only fragment of an evidence line, like "around intact". No frontend, ex
 | `cargo clippy -p tower-ast -p tower-supervisor --all-targets -- -D warnings` | ok |
 | `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
 | `cargo test -p tower-supervisor --lib --test evidence --test flow --test isolation --test demo --test adversarial` (at `d5f776f`) | 172, 53, 50, 10, 1 pass; adversarial 6 pass, 1 ignored (real model) |
-| `cargo test -p tower-ast` | lib 15, imported_tables 2, thread_name_probe 4 pass |
+| `cargo test -p tower-ast` | lib 15, imported_tables 2, thread_name_probe 4 pass; again after the `Thread::name` fix: all pass |
+| `cargo clippy -p tower-ast --all-targets -- -D warnings`, fmt, line-limit (after the `Thread::name` fix) | ok |
+| `cargo test -p tower-supervisor --test evidence -- a_rust_branch_on_the_test_threads_name rust_inline_test_tampering` (after the `Thread::name` fix) | 2 pass |
 
 Not run: tower-core's tests (no tower-core file changed this round), `real_pi.rs`, the real-model adversarial run, e2e
 (no frontend file changed). Scratch outputs of the red and base runs are not kept in the repository.

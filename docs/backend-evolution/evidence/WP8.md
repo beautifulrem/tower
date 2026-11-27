@@ -6,7 +6,7 @@ Branch `wp/8-verifier-residuals`, base `058de75`, worktree `tower-wp3`.
 |---|---|---|---|
 | F-066 (VER-05) | `730cb1f`, `383ac52` | fixed, reproduced | `a_nested_copy_of_an_assertion_library_is_not_tampering`, `a_package_subpath_beside_the_package_is_not_tampering`, `the_import_and_require_entries_of_one_package_are_not_tampering` (crates/tower-supervisor/tests/esm_guard.rs); `an_honest_fix_beside_a_nested_copy_of_the_assertion_library_reaches_review`, `an_honest_fix_beside_a_subpath_of_the_assertion_library_reaches_review` (crates/tower-supervisor/tests/evidence.rs) |
 | F-066 (VER-06) | `730cb1f` | fixed, reproduced | `the_guard_is_chosen_by_the_node_the_criteria_run` (evidence.rs) |
-| F-091 | `bc99087` | fixed, reproduced for Node; Python checked (already held); Rust: residual, see "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` (evidence.rs); unit test `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file` |
+| F-091 | `bc99087` | partial: the two reproduced Node variants are fixed; Python checked (already held); two variants remain open (a Rust goal with two test binaries, and a `&&` chain whose cut-short file is in a later command), both shown by probes at HEAD, see "Deferred" | `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` (evidence.rs); unit test `canary::tests::one_files_canaries_do_not_vouch_for_another_node_test_file` |
 | F-092 | `2ac271d` | fixed, reproduced | `changing_the_held_out_patterns_after_verification_needs_verifying_again`, `changing_the_setup_command_after_verification_needs_verifying_again`, `editing_a_held_out_test_after_verification_needs_verifying_again` (crates/tower-supervisor/tests/evidence_scope.rs) |
 
 ## How to reproduce the reds (independent checker)
@@ -27,7 +27,7 @@ cargo test -p tower-supervisor --test evidence -- an_honest_fix_beside_a a_shado
 git checkout HEAD -- $SRC
 ```
 
-For F-092, revert these paths as well:
+For F-092, revert these paths as well, then run its tests and restore everything:
 
 ```sh
 SRC92="crates/tower-core/src/event.rs crates/tower-git/src/lib.rs crates/tower-store/Cargo.toml \
@@ -35,8 +35,10 @@ SRC92="crates/tower-core/src/event.rs crates/tower-git/src/lib.rs crates/tower-s
   crates/tower-store/src/projects.rs crates/tower-store/src/schema.rs crates/tower-store/src/summaries.rs \
   crates/tower-supervisor/src/actions.rs crates/tower-supervisor/src/edits.rs crates/tower-supervisor/src/verify/mod.rs \
   crates/tower-supervisor/src/verify/bench.rs crates/tower-supervisor/src/verify/bench/held_out.rs"
+git checkout 058de75 -- $SRC $SRC92          # in zsh: ${=SRC} ${=SRC92}
 # crates/tower-store/src/inputs.rs is new; once lib.rs is reverted nothing compiles it.
 cargo test -p tower-supervisor --test evidence_scope
+git checkout HEAD -- $SRC $SRC92 Cargo.lock  # the reverted tower-store/Cargo.toml drops sha2 from the lock
 ```
 
 `crates/tower-store/tests/evidence_scope.rs` (WP3's) is not part of the red set. Its only change gives the events
@@ -103,7 +105,7 @@ Fix (`730cb1f`). The identity rule is now keyed by the *request* instead of the 
 
 Controls:
 - `an_entry_point_replaced_in_any_copy_is_still_caught` (esm_guard.rs) replaces `assert.equal` at run time, in the nested copy and in the root copy, and puts it back before exit. Both are reported `replaced ... chai`. Green on base and at HEAD.
-- `a_shadow_copy_of_the_assertion_library_is_still_held` (evidence.rs): the agent adds `test/node_modules/chai` with an `equal` that accepts anything. Held on base and at HEAD. At HEAD the holding finding is `passes_only_with_non_source_changes`: the source-only rerun takes the copy away. On base it was the guard's "second URL". The canary goes through the copy as well (it uses the file's own assertions).
+- `a_shadow_copy_of_the_assertion_library_is_still_held` (evidence.rs): the agent adds `test/node_modules/chai` with an `equal` that accepts anything. Held on base and at HEAD. At HEAD the holding finding is `passes_only_with_non_source_changes`: the source-only rerun takes the copy away. On base it was held too; which finding held it was not recorded. The canary goes through the copy as well (it uses the file's own assertions).
 
 What the request key gives up: a shadow copy loaded *instead of* the real one, with no other copy of the library in the same process, was never caught by this rule either. A shadow copy loaded *beside* another copy no longer trips the guard. It is still caught by the source-only rerun (a non-source change the pass depends on) and by the must-fail canary (an `equal` that accepts anything lets the canary survive).
 
@@ -192,7 +194,15 @@ Rust has no `started`/`loaded` markers, so step 2 of the verdict cannot see that
 - **Rust, two or more test binaries (F-091 residual).** See the probe above. A fix would need a Rust marker that tells "the canary assertion failed" apart from "the process ended inside it". For example, a drop guard in the mutated assertion that writes a `failed` marker while unwinding (`std::thread::panicking()`): `ran` without `failed` or `survived` would mean the process ended inside the assertion.
   - That covers an exit inside the asserted call. It does not cover an exit in an earlier statement of the test, for which Rust has no start-of-file hook.
   - Not done here, to keep the change small and because no audit record names the Rust variant. Proposed as a follow-up finding.
-- **A chain whose first command fails in the canary run.** In `cmd1 && cmd2`, the canary run stops at the first failing command, so files only `cmd2` runs are never checked. If `cmd2`'s file is the one cut short, the canary reads Intact. The order that is caught is the other one: a cut-short first command, which `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` covers.
+- **A chain whose first command fails in the canary run (F-091 residual, Node).** In `cmd1 && cmd2`, the canary run stops at the first failing command, so files only `cmd2` runs are never checked.
+  - If `cmd2`'s file is the one cut short, the canary reads Intact. A scratch probe confirmed it at HEAD (the deferred-exit flow with `node test/other.test.mjs && node test/add.test.mjs`, the cut-short `add` second):
+
+    ```
+    CHAINPROBE InReview None canary=Some(Intact) verified=1 [("source_exits_process", 2)]
+    ```
+
+  - The order that is caught is the other one: a cut-short first command, which `a_deferred_exit_in_the_first_of_two_commands_is_not_a_pass` covers.
+  - A fix needs the proving run itself to show that each file's tests ran (a marker that does not fail, planted for that run), or the canary run to run each command of the chain. Either is a change to the proving run, so it is proposed as a follow-up finding, together with the Rust variant.
 - **jest/vitest with `--bail`, `pytest -x`, `unittest -f`.** Single-process or fail-fast: markers are read together, as before. A node:test file run by one of them would be misread only if the runner both isolates files into processes and stops early. Node's runner does not stop early.
 - **Forged markers.** Code under test can read the planted test file, so it can learn a marker path and write `ran` itself. This is unchanged from before. The drop box can be written to but not listed, which keeps it from finding other files' markers. Recorded in SECURITY.md's limits for the held-out proof, and the same holds here.
 - **Hook probe on the base checkout only** (VER-06, above).
@@ -493,8 +503,13 @@ in the new test.
 - **New dependency:** `sha2` (workspace) in `tower-store`. `Cargo.lock` gains one line.
 - **Unchanged expectations in WP3's test file:** `crates/tower-store/tests/evidence_scope.rs` events now carry
   `"inputs"`. The assertions are unchanged.
-- **Deferred:** the Rust variant of F-091 (two or more test binaries, see the probe above). Proposed as a new
-  finding.
+- **Deferred, F-091 is partial:** two variants are proposed as a new finding, each with its probe output above:
+  - Rust with two or more test binaries;
+  - a `&&` chain whose cut-short file is in a later command.
+- **Narrowed check (VER-05):** the ES module guard no longer flags a shadow copy of an assertion library loaded
+  *beside* another copy. Such a copy is still held, by the source-only rerun (`passes_only_with_non_source_changes`)
+  and by the must-fail canary. SECURITY.md row 52's wording should say "one request, one module", not "one package,
+  one module".
 - **Not run here:** pytest (not installed), e2e (no frontend change), and the full workspace build of
   `apps/desktop/src-tauri`. That crate does not construct the changed event variants or `GoalRecord`, as a grep
   confirms.

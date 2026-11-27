@@ -1,0 +1,509 @@
+# WP9 — Run lifecycle: half-prepared workspaces, unknown engines, resume/verify race, preflight race, a pause while a hand-in finishes
+
+Branch `wp/9-run-lifecycle`, base `058de75`. Findings F-032, F-034, F-055, F-093, F-094, plus one found while
+implementing F-094 (here called WP9-impl-1: a verification's cancel was dropped when no command was running).
+
+## Commits
+
+| Commit | Subject |
+|---|---|
+| `769538a` | test: red tests for the run lifecycle under interruption and races (WP9) |
+| `ad53936` | fix: an engine that is unknown or not installed never runs Claude Code's adapter (F-034) |
+| `713db46` | fix: an interrupted workspace preparation never stops the goal for ever (F-032) |
+| `dd9dca8` | fix: a preflight cut short by a pause records nothing about your code (F-093) |
+| `5efbd55` | fix: a verification's cancel holds even when no command is running (WP9-impl-1) |
+| `8c52a25` | fix: an engine named otherwise than its profile runs no adapter (F-034, the trust tier) |
+| `65db42c` | fix: a pause, a resume and "verify again" end consistent around a hand-in (F-094, F-055) |
+| `39e084d` | test: the second order of F-055, an engine named as no profile, any error |
+
+F-055 and F-094 share one commit because they share one mechanism: a verification now takes the goal into
+`verifying` first thing, in one store step with its checks (`verify::claim`). Without it neither fix holds.
+
+## How red was checked
+
+Every new test uses only public APIs (`Supervisor`, `tower_git::Git`, `tower_verify::Cancel`) and the test fixtures,
+so it compiles against the base sources. The exception is `crates/tower-git/tests/prepare_recovery.rs`, which calls the
+new `Git::clear_unrecorded_workspace` (see F-032). Procedure, run in the worktree with everything committed:
+
+```sh
+cd tower-wp5
+git checkout 058de75 -- crates/tower-supervisor/src crates/tower-git/src crates/tower-verify/src
+export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
+cargo test -p tower-supervisor --test lifecycle
+cargo test -p tower-verify --test cancel
+git checkout HEAD -- crates/tower-supervisor/src crates/tower-git/src crates/tower-verify/src
+git status --short   # clean
+```
+
+The fixture changes (`fake_pi.py`: scenarios `submit_linger` and `blocked_linger`) stay in place. They only add
+scenarios; no existing scenario changes.
+
+Result on base (final tests, HEAD `39e084d`): `lifecycle` 2 passed, 10 failed. The two that pass are the
+controls (`a_recorded_workspace_keeps_the_agents_work_across_a_pause`, `an_installed_engine_still_runs_on_its_own_adapter`).
+`tower-verify --test cancel`: 0 passed, 1 failed. `git status --short` afterwards showed only this file (then uncommitted).
+Full output was saved outside the repository; the excerpts below are trimmed (traces cut, temp paths shortened).
+
+## F-032 — an interrupted workspace preparation stops the goal for ever
+
+**Red tests** (`crates/tower-supervisor/tests/lifecycle.rs`):
+
+- `a_workspace_preparation_cut_short_does_not_stop_the_goal_for_ever`: a draft goal; `work/<id>` holds what a
+  preparation Tower did not finish left (`git init` and a half-written file); ratify.
+- `a_workspace_prepared_but_never_recorded_is_prepared_again`: `work/<id>` is a whole clone whose
+  `WorkspacePrepared` was never recorded (Tower quit in between); ratify.
+- Control, green on base and on the fix: `a_recorded_workspace_keeps_the_agents_work_across_a_pause`. A recorded
+  workspace keeps the agent's file across pause and resume, and is prepared once.
+
+Interruption seam: none was needed in shipped code. A preparation cut short leaves exactly a directory at
+`work/<id>` and no `WorkspacePrepared` event, which the test builds by hand before the goal's first start.
+
+Red on base:
+
+```
+---- a_workspace_preparation_cut_short_does_not_stop_the_goal_for_ever stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:168:5:
+            message: "Could not prepare the workspace: workspace already exists: …/T/.tmpDgg6vv/tower/work/G-0001",
+  left: Paused
+ right: InReview
+
+---- a_workspace_prepared_but_never_recorded_is_prepared_again stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:184:5:
+            message: "Could not prepare the workspace: workspace already exists: …/T/.tmp54hqkh/tower/work/G-0001",
+  left: Paused
+ right: InReview
+```
+
+**Fix** (`713db46`):
+
+- `Git::prepare_workspace` builds the satellite in a sibling `work/.<id>.preparing-<pid>-<nanos>` (made with
+  `create_dir`, so the umask applies as before), then renames it into place. `core.hooksPath` names the final path.
+  So `work/<id>` either does not exist or is a finished satellite. A failure removes the sibling; `work/<id>` is never
+  touched. Each preparation first removes the `.<id>.preparing-*` siblings that another process left (a Tower that
+  was killed). It leaves its own process's alone, in case one is still under way.
+- New `Git::clear_unrecorded_workspace(ws)`. `start_run_inner` calls it before preparing when the goal has no
+  recorded workspace. No event recorded the workspace, so no agent of this goal ever ran there. It removes a plain
+  directory there, unless it holds Tower's refs: `.git/refs/tower/*`, `.git/logs/refs/tower/*`, or a
+  `refs/tower/` line in `packed-refs`, read from the files and not through git. Every run keeps `refs/tower/runs/<n>`
+  at its start and every snapshot writes `refs/tower/pin`, so those refs mark an agent's work. It never removes:
+  - a directory that holds Tower's refs;
+  - a symlink;
+  - anything that is not a directory;
+  - a directory whose `.git` is not a plain directory;
+  - a directory whose refs cannot be read.
+
+  In those cases the start fails as before ("workspace already exists") and the goal pauses with its card.
+- `project_check.rs` also uses `prepare_workspace`, for `checks/<project>/repo`. It removes `checks/<project>` first
+  and gets the same atomic preparation. `tests/demo.rs`, which runs a project check, passes.
+
+Supporting tests (`crates/tower-git/tests/prepare_recovery.rs`; new API, so they do not compile on base):
+
+- `a_prepared_workspace_names_its_own_path_and_leaves_nothing_beside_it`: hooksPath, branch, a clean status after
+  the move, and a snapshot that works.
+- `a_failed_preparation_leaves_neither_the_workspace_nor_its_build`.
+- `what_an_unfinished_preparation_left_is_cleared_by_the_next`: another goal's leftover stays.
+- `an_unrecorded_workspace_without_towers_refs_is_cleared`.
+- `a_workspace_holding_towers_refs_is_never_cleared`: a loose ref, then a packed one.
+- `only_a_plain_directory_is_ever_cleared`: a symlink, and a `gitdir:` file.
+
+## F-034 — an unknown or unavailable ACP engine falls back to Claude Code's adapter
+
+**Red tests** (`lifecycle.rs`). Each sets `claude_acp_command` to a command that leaves a marker, then runs Tower's
+scripted ACP agent; node is required, and without it the test prints a skip:
+
+- `an_unknown_engine_never_starts_claude_codes_adapter`: engine `no-such-engine`.
+- `a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter`: engine `codex`, with every PATH
+  directory that has a `codex-acp` filtered out of the PATH Tower reads.
+- `an_engine_named_otherwise_than_its_profile_runs_no_adapter` (added in `39e084d`): engine `Codex`, with a
+  `codex-acp` on the PATH that leaves its own marker. The desk looks the tier up by the exact id
+  (`labels.ts` `engineTrustTier`) and shows `experimental`; base matched the profile without case and ran Codex's
+  adapter at Codex's tier (`restricted_s2`).
+- Control, green on base and on the fix: `an_installed_engine_still_runs_on_its_own_adapter`. A `codex-acp` on the
+  PATH that is the scripted agent; the goal reaches review and Claude Code's adapter never runs.
+
+Red on base:
+
+```
+---- an_unknown_engine_never_starts_claude_codes_adapter stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:232:5:
+Claude Code's adapter ran for engine `no-such-engine`: [ …trace… ]
+
+---- a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:256:5:
+Claude Code's adapter ran for engine `codex`: [ …trace… ]
+
+---- an_engine_named_otherwise_than_its_profile_runs_no_adapter stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:309:5:
+Codex's adapter ran for engine `Codex`: [ …trace… ]
+```
+
+**Fix** (`ad53936`, `8c52a25`, `run/config.rs` `engine_config`):
+
+- A goal that runs behind the ACP bridge (`is_acp` and not a demo project) gets `TOWER_ACP_AGENT` only from its own
+  engine, via `resolve_acp_command`. The Claude Code fallback is gone.
+- The id must be exactly a profile's id, and exactly what the goal's contract names (when it names one). Otherwise
+  the start fails like an unknown engine.
+- Failure goes through the existing `fail_to_start`: an `EngineError` and `Paused(PrepareFailed)` with its card,
+  worded with the existing string "启动引擎失败：{e}" / "Could not start the engine: {e}". `{e}` is the engine id plus the
+  adapter binaries Tower looked for, e.g. "Could not start the engine: codex (codex-acp)". It names no path and
+  needs no new UI string.
+- Pi and demo goals no longer get `TOWER_ACP_AGENT` at all (they never read it).
+
+**Ideal string for the integrator** (not added: no new UI strings in this WP):
+"这台 Mac 上没有安装 {label} 引擎（找过 {binaries}）。安装后点“重试”，或在设置里换一个引擎。" / "The {label} engine is not installed
+on this Mac (looked for {binaries}). Install it and retry, or choose another engine in Settings." For an id no
+profile knows: "Tower 不认识引擎“{id}”" / "Tower does not know the engine “{id}”".
+
+Finding while writing the control: `resolve_acp_command`'s `TOWER_ACP_COMMAND_<ID>` override can never fire.
+`ShellEnv::from_pairs` keeps only the variables `passes()` allows, and these are not among them. The override is dead
+code (see Known limitations). Before this fix, the override was the only way an unknown id could get an adapter.
+
+## F-093 — a preflight cut short by a pause leaks into the next run's preflight
+
+**Red test** (`lifecycle.rs`): `a_preflight_cut_short_by_a_pause_records_nothing_about_your_code`. Setup:
+
+- C1 is `test -f done.txt || { if test -f .hold; then touch started; sleep 30; fi; exit 1; }`.
+- `.hold` is a project local file (ignored by git), so the base phase of the first run's preflight blocks.
+
+Steps and assertions:
+
+1. Pause while that command runs, and wait until the checkout is gone.
+2. Assert that no `BaselineResult` was recorded.
+3. Remove `.hold`, resume, and assert the next preflight records C1 red on base with no error.
+
+Red on base:
+
+```
+---- a_preflight_cut_short_by_a_pause_records_nothing_about_your_code stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:376:5:
+assertion `left == right` failed: a stopped command is no fact about your code
+  left: [(false, Some("\u{1d}could_not_run -\n"))]
+ right: []
+```
+
+The base recorded the killed command as C1's baseline: `could_not_run`, no exit code, empty tail. A criterion with a
+baseline is never run on the base again, so the next run's preflight skipped it, and the goal carried a verdict about
+the cut rather than about your code. This is the WP5 flake (evidence/WP5.md, "A flake found while running").
+
+**Fix** (`dd9dca8`, `verify/bench.rs`, `bench/loopback.rs`, `bench/looks.rs`):
+
+- In the base phase, a criterion's command that returns after a cancel records nothing. The base phase ends as a
+  cancelled verification (`Bench::cancelled()`).
+- So does the loopback reopening: no `LoopbackOpened`, and the project's loopback setting is unchanged.
+- So does a look's capture: no `LookCaptured` (a cancel can kill the browser mid-shot).
+
+## WP9-impl-1 (new) — a verification's cancel was dropped while no command ran
+
+Found implementing F-094. `tower_verify::Cancel::cancel` used `watch::Sender::send`. That returns an error and keeps
+the old value when no receiver exists, and only a command in progress subscribes. A pause or abandon between two
+criteria, or before the first, was therefore lost. The verification went on to judge, and transition, a goal the
+pause had taken out of its hands: on the F-094 path the trace showed "Verification could not finish: transition
+VerifyPassed is not allowed from Paused".
+
+**Red test** (`crates/tower-verify/tests/cancel.rs`): `a_cancel_while_no_command_runs_still_holds`.
+
+```
+---- a_cancel_while_no_command_runs_still_holds stdout ----
+panicked at crates/tower-verify/tests/cancel.rs:14:5:
+the cancel was dropped: no command was running to hear it
+test result: FAILED. 0 passed; 1 failed
+```
+
+**Fix** (`5efbd55`): `send_replace(true)`. It always stores the value, so every later `is_cancelled()` sees it. The
+only callers of `cancel()` are pause, abandon, Tower's shutdown, `stop_verification` (terminal goals) and one unit
+test. Nothing cancels a `Cancel` and expects to reuse it.
+
+## F-094 — a pause while a hand-in finishes
+
+**Red tests** (`lifecycle.rs`). Two fake-engine scenarios hand in, then take 3 s to exit, so a pause always lands
+while Tower shuts the engine down:
+
+- `submit_linger`: writes `done.txt` and submits.
+- `blocked_linger`: reports blocked.
+
+The tests:
+
+- `a_pause_while_a_hand_in_finishes_keeps_the_submission_and_resume_verifies_it`. Wait for mode `Settled`, then
+  pause. Assert:
+  - no error of any kind in the trace;
+  - exactly one `RunEnded` (`submitted`);
+  - `Paused(Human)`.
+
+  Then resume and assert the goal reaches review with `run_no == 1` and no error.
+- `a_pause_while_a_blocked_report_finishes_keeps_its_card`: the same pause. Assert one `RunEnded` (`blocked`), no
+  error, `Paused(AgentReportedBlocked)`, and the Paused card.
+
+Red on base:
+
+```
+---- a_pause_while_a_hand_in_finishes_keeps_the_submission_and_resume_verifies_it stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:444:5:
+            message: "Tower internal error: transition Submitted is not allowed from Paused",
+  left: ["Tower internal error: transition Submitted is not allowed from Paused"]
+ right: []
+
+---- a_pause_while_a_blocked_report_finishes_keeps_its_card stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:472:5:
+  left: [(1, "blocked"), (1, "paused")]
+ right: [(1, "blocked")]
+```
+
+**Fix** (`65db42c`):
+
+- **The first stop owns a run's end** (`run/events.rs`). `stop_engine` marks `stopping` under the mode lock only if
+  no stop is under way. A later stop waits until the first has recorded the run's end, and records none of its own.
+  The later stop is a pause while a hand-in finishes, a pause beside another pause, an abandon, or a quit. The wait
+  is on a `watch` (`Flags.ended`), set by an `EndOwner` guard when dropped, so every path sets it, a failing or
+  panicking one included. `settle_on` likewise returns whether it took the stop. `on_settled` starts the hand-in's
+  finishing only if it did.
+- **A hand-in's run stays the goal's until its end is recorded.** `finish_submitted` and `finish_blocked`:
+  1. stop the agent's leftovers before the end snapshot, as before;
+  2. record `RunEnded`;
+  3. change the goal's state: Running→Claimed only if still Running, in one store step, or the blocked pause with
+     its card;
+  4. only then take the run out of `runs` (`forget_run`);
+  5. for a hand-in, then spawn its verification.
+
+  So a pause either finds the run and waits for that end, or finds the goal already claimed or paused. On failure the
+  wrapper (`ended`) lets the run go and marks the end before reporting, because the report's pause would wait on it.
+- **Pause and abandon cancel the verification and transition under the verifications' lock** (`control.rs`). Without
+  this, a verification queued behind a preflight could start between the cancel and the transition and judge the
+  paused goal. A preflight that was cancelled no longer starts the verification queued behind it. `pause()` also
+  stops a run it finds on a goal that is already paused, instead of returning early.
+- **A verification takes the goal first** (`verify::claim`), in one store step:
+  - It bails quietly if it was cancelled, a run or a start holds the goal, the goal is terminal, or the goal is paused
+    and nobody asked for this verification.
+  - Otherwise it transitions to `verifying` (unless already there) and sets the mode with it.
+
+  Snapshotting, `Pinned` and `VerifyStarted` follow. The base transitioned after the snapshot, so a pause in between
+  was undone (Paused→Verifying).
+- **Resume verifies a kept submission** (`control::resume`, `kept_submission`). Kept means the last `RunEnded` is
+  `submitted` and no `VerifyFinished` came after it: the pause landed while the hand-in finished, or during its
+  verification. In that case resume records what you changed meanwhile (`HumanEdited`, as for any resume) and
+  verifies, instead of starting the agent again. This is docs/03 §3.2.1: a pause from `claimed`/`verifying` has the
+  continuation `verify{pin}`, and `resume` "若暂停于验证：继续目标 verify 以同一 pin 重新验证". See Known limitations on "the
+  same pin".
+
+This also covers F-058 (DEFERRED in FINDINGS: a pause or abandon within the submit grace period gives two
+`RunEnded` and a lost submission). The integrator may mark it fixed by WP9, with these two tests as its evidence.
+
+## F-055 — "verify again" races a resume
+
+**Red test** (`lifecycle.rs`): `verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent`.
+
+1. A `hold` goal asks a question, and you pause it.
+2. A held `refs/tower/pin.lock` makes every workspace snapshot wait 10 s, so the steps land in one order every run.
+   The resume's two snapshots fail after 10 s each; both are best effort.
+3. At 14 s, while the resume is starting the run and the goal is still paused, call `retry_verify`.
+
+Asserts:
+
+- never paused with a live agent; the probe is `human_check`, refused while a run exists;
+- the resume succeeded;
+- "verify again" was refused;
+- the goal is running run 2.
+
+Red on base:
+
+```
+---- verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:514:5:
+paused with the agent still running (resume: Ok(()), verify again: Ok(())): [ …
+        event: RunStarted { run_no: 2, … }
+            message: "Verification could not finish: git -c core.filesRefLockTimeout=10000 update-ref refs/tower/pin 7709b0e… failed: fatal: update_ref failed for ref 'refs/tower/pin': cannot lock ref …",
+        event: StateChanged { from: Running, to: Paused, reason: Some(VerifyEnvError), … }
+```
+
+On base, the verification's snapshot failed on the lock after the run began. Its error path paused the running goal
+(Running→Paused) with the agent still alive: pause, the watchdog and the budget caps did nothing from then on.
+
+Second order (added in `39e084d`): `verify_again_before_a_resume_starts_wins_and_no_agent_starts`.
+
+1. You make the criterion pass while paused.
+2. "Verify again" lands at 2 s, before the resume claims its start, while the resume's `human_edits` snapshot waits.
+3. The lock goes at 4 s.
+
+Asserts: both calls succeed, the goal reaches review with `run_no == 1`, and no error is recorded.
+
+Red on base:
+
+```
+---- verify_again_before_a_resume_starts_wins_and_no_agent_starts stdout ----
+panicked at crates/tower-supervisor/tests/lifecycle.rs:560:5:
+Err(Store(Conflict("transition RunStarted is not allowed from Verifying")))
+```
+
+The resume's start read `verifying` (the verification had taken the goal), spawned an engine anyway, and failed in
+`begin`.
+
+**Fix** (`65db42c`, the same mechanism as F-094):
+
+- `retry_verify` is refused while a start of the goal is under way, with the existing "这个目标正在启动" / "This goal is
+  already starting".
+- `verify::claim` never takes a goal that has a run or a start, nor a paused goal nobody asked it to verify. It
+  checks under the store lock, and `begin` takes the store lock too.
+- `start_run_inner` returns before any engine work when the goal is no longer Ready, Paused or Running. Before, a
+  start that read `verifying` spawned an engine, and `begin` then failed on `RunStarted`; the `?` dropped the engine
+  without shutting it down.
+
+## Green runs
+
+HEAD `39e084d`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3` (another worktree's tests ran on the machine at the same time):
+
+| Command | Result |
+|---|---|
+| `cargo test -p tower-supervisor --test lifecycle` | 12 passed (61 s) |
+| `cargo test -p tower-supervisor --lib` | 191 passed |
+| `cargo test -p tower-supervisor --test flow` | 50 passed |
+| `cargo test -p tower-supervisor --test identity` | 12 passed |
+| `cargo test -p tower-supervisor --test evidence_scope` | 10 passed |
+| `cargo test -p tower-supervisor --test adversarial` | 8 passed, 1 ignored (the real-model run, as on base) |
+| `cargo test -p tower-supervisor --test demo` | 1 passed (runs a project check: `prepare_workspace`'s other caller) |
+| `cargo test -p tower-supervisor --test evidence --test loopback_protocols --test isolation` | 84 passed (after F-093, before the F-094/F-055 commit; they touch the verifier's base phase and loopback) |
+| `cargo test -p tower-git` | 41 passed, incl. `prepare_recovery` 6/6 |
+| `cargo test -p tower-verify` | 16 + 1 passed |
+| `cargo fmt --all --check` | clean |
+| `cargo clippy -p tower-supervisor -p tower-git -p tower-verify --all-targets -- -D warnings` | clean |
+| `tools/line-limit.sh` | ok (touched files: `run/events.rs` 783, `verify/mod.rs` 762, `run/mod.rs` 709 lines before their tests) |
+| `node tools/security-tests.mjs` | "all 118 tests SECURITY.md names exist and CI runs them"; with the four rows below appended to a temporary copy: "all 128 tests …" |
+
+## Measurements
+
+None of the races needed statistics. Every red test is deterministic:
+
+- F-094: the fake engine lingers 3 s after its hand-in, and the pause comes after mode `Settled`.
+- F-055: the held ref lock makes each snapshot wait 10 s.
+- F-093: the base command blocks until the pause.
+- F-032: the leftover directory is built by hand.
+
+The new lifecycle suite takes about 60 s on this machine. The F-055 tests are the longest (about 30 s and 15 s),
+because of the lock waits.
+
+## Generated bindings and frontend
+
+No ts-rs type changed (`src/gen` untouched), no event or API type changed, no migration, no frontend or extension file
+changed, and no UI string was added. `pnpm --dir apps/desktop check` was not needed.
+
+## SECURITY.md rows to add
+
+Checked by running `tools/security-tests.mjs` against a temporary copy of SECURITY.md with these rows appended
+(result under Green runs).
+
+| Property | Test |
+|---|---|
+| A goal runs only the adapter of the engine it names, exactly as the desk names it: an unknown, uninstalled or differently written engine id runs no adapter (never Claude Code's as a fallback) and the goal pauses for its environment, so the trust tier shown is always the tier that runs | `an_unknown_engine_never_starts_claude_codes_adapter`, `a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter`, `an_engine_named_otherwise_than_its_profile_runs_no_adapter`, `an_installed_engine_still_runs_on_its_own_adapter` |
+| A goal is never paused while its agent runs: "verify again" and a resume never both proceed, and a verification never takes a goal with a run or a start | `verify_again_during_a_resume_never_leaves_a_paused_goal_with_a_live_agent`, `verify_again_before_a_resume_starts_wins_and_no_agent_starts` |
+| A workspace holding an agent's work (Tower's refs) is never removed to recover a preparation; anything but a plain directory is never removed | `a_workspace_holding_towers_refs_is_never_cleared`, `only_a_plain_directory_is_ever_cleared` |
+| A pause or abandon stops a verification whenever it lands, between commands too | `a_cancel_while_no_command_runs_still_holds`, `a_pause_while_a_hand_in_finishes_keeps_the_submission_and_resume_verifies_it` |
+
+The second and fourth rows are human-control properties more than security ones; the integrator may keep them in
+docs/17 only.
+
+## CHANGELOG `[Unreleased]` lines
+
+Under `### Fixed`:
+
+- A goal whose workspace preparation was interrupted (Tower quit or crashed while cloning) starts again instead of
+  failing for ever with "workspace already exists". Workspaces are now prepared whole or not at all, and a workspace
+  holding an agent's work is never removed for this.
+- A goal set to an engine that is not installed, that Tower does not know, or that is written differently from its
+  name in Settings ("Codex") no longer runs on Claude Code's adapter or on an adapter whose trust tier the desk does
+  not show. It pauses with "Could not start the engine" and names what Tower looked for.
+- Pausing a goal while its agent is handing in its work no longer shows "Tower internal error" or loses the
+  submission. The goal pauses with the submission kept, and continuing it verifies that submission instead of
+  starting the agent again. The same applies to a pause during verification, and to an agent's "blocked" report,
+  whose card is kept.
+- "Verify again" while a resume is starting the agent is refused ("This goal is already starting"). A goal can no
+  longer end up paused with its agent still running, where pause and the budget caps had no effect.
+- Pausing during the first checks of your own code no longer leaves a "could not run on the base" result behind that
+  paused the next run.
+- Pausing or abandoning a goal stops its verification at once, even between two criteria. Before, it could finish
+  and report on the paused goal.
+
+## What docs/17 and README must say differently
+
+- **docs/17 §17.3, the step that prepares the workspace**: add that the workspace is built beside its final path
+  and moved into place when whole. A directory left at that path without a recorded preparation (Tower quit) is
+  removed and prepared again, unless it holds Tower's refs (an agent's work), which is never removed.
+- **docs/17, the engine row of the table** (and wherever ACP engines are described): "an engine that is unknown, not
+  installed, or written otherwise than its id runs no adapter; the goal pauses with '启动引擎失败' and names what Tower
+  looked for. Claude Code's adapter is never a fallback." The tier the desk shows is the tier of the adapter that runs.
+- **docs/17, the paragraph on pausing** (step 6, "声称"; and line 67 on quitting):
+  - Add that a pause while the agent hands in, or during verification, keeps the submission, and continuing verifies
+    it, in place of a new run.
+  - Add that a pause waits for a hand-in's end that is already under way.
+  - Replace the claim that the agent is resumed after a pause in verification, if docs/17 makes it anywhere.
+- **docs/17, "再次验证"**: refused while the goal is starting ("这个目标正在启动").
+- **docs/17 code map**: `tower-git` `prepare_workspace` / `clear_unrecorded_workspace` (satellite.rs);
+  `verify::claim`; `run::EndOwner` / `Flags.ended`.
+- **README / README.zh-CN**: no current sentence is wrong. If the features list mentions pause and resume, add to
+  both: "pausing while a goal is verified keeps its submission; continuing verifies it."
+
+## ADR text (proposal; the integrator decides whether it is needed)
+
+docs/03 already specifies the resume behaviour (ADR-176, `verify{pin}`), so the resume change needs no ADR. One
+mechanism is new and may deserve one:
+
+**ADR-2xx 一次运行的结束只有一个主人：先到的停止记录结束，后到的等它 — Accepted（后端演进 WP9）**
+
+- **背景**：Agent 交卷后，Tower 关引擎（至多 5 s）、取结束快照、转入 claimed。这段时间里的暂停会以“暂停”再结束一次
+  这次运行：两条 RunEnded、交卷的转移被生命周期拒绝、界面报内部错误、提交不被验证（F-094）。拥有结束的一方原来是最后
+  写 `stopping` 的人。
+- **决定**：
+  - 在模式锁下第一个写 `stopping` 的停止（交卷、阻塞上报、暂停、放弃、退出）拥有这次运行的结束：由它记录
+    `RunEnded`、改变 Goal 的状态，然后才把运行移出 `runs`。
+  - 之后到的停止等结束记录完（`Flags.ended`），自己不再结束这次运行，然后按 Goal 那时的状态行事：claimed 就取消
+    待开始的验证并暂停，提交保留；已暂停就保持。
+  - 恢复一个“最后一次运行交了卷、此后没有验证结果”的 Goal 时，验证这份提交，而不是重启 Agent（docs/03 §3.2.1，
+    ADR-176）。
+- **备选**：
+  - 后到的暂停覆盖交卷（base 的做法）：交卷丢失，界面报错。
+  - 交卷先转移、再关引擎：验证会在一个被暂停接手的 Goal 上开始（WP5 证据里已排除）。
+  - 交卷期间拒绝暂停：你按了暂停却没有效果，降低了人的控制。
+- **后果**：
+  - 交卷与暂停相遇时，暂停最多多等一次引擎关闭（≤ 5 s）加一次快照。
+  - 一次运行只有一条 RunEnded。
+  - 退出应用时同样等交卷完成。
+
+## Known limitations
+
+- **"The same pin"**: docs/03 says a resume after a pause during verification re-verifies the same pin. Tower's
+  verification always snapshots the workspace as it is now, so if you edited files while the goal was paused, the
+  resume verifies the agent's work plus yours. Your edits are recorded as `HumanEdited` first, as on any resume.
+  Verifying an exact earlier pin needs a checkout of that pin instead of a snapshot (outside this WP).
+- **`TOWER_ACP_COMMAND_<ID>` is dead code.** `ShellEnv::from_pairs` filters it out, so `resolve_acp_command` never
+  sees it. It was left as is: making it reachable would add a way to run an arbitrary command as an engine's adapter,
+  which is a decision for its own WP. The integrator may delete the branch.
+- **Pi under a variant id** ("Pi") still runs Pi, while the desk shows `experimental` for it. Pi is not an ACP adapter
+  and reads no trust tier, so the tier shown does not change what runs. Not changed.
+- **A pause at the very end of a verification**: the verification decided its outcome before the cancel and
+  transitions to review a moment before the pause's own transition. That pause then fails with the lifecycle's
+  refusal. This was on base too; it is narrower now that a cancel is never dropped.
+- **A crash during a stop** (`on_exit` with no stop under way, racing a pause) can still record two `RunEnded`, as on
+  base. `on_exit` does not take part in the first-stop rule, because a crash is not a stop.
+- **DOM-08**, the rest of it: rebuilding a lost workspace from its pins (mirrored refs, a shadow gitdir) is not part of
+  F-032 and is not done here. Only a preparation that never got recorded is recovered.
+- **Leftover temp siblings**: a `.<id>.preparing-*` directory left by a killed Tower is removed only when that goal's
+  workspace is prepared again. Until then the storage view lists it as an orphan of id `.<id>.preparing-…`, which you
+  can reclaim from there.
+
+## Deferred
+
+- The ideal "engine not installed" string (above) needs the i18n budget.
+- Removing the dead `TOWER_ACP_COMMAND_*` override, or deciding to support it.
+- Verifying the exact pin on resume (see Known limitations).
+
+## For the integrator
+
+- FINDINGS: set F-032, F-034, F-055, F-093 and F-094 to fixed (WP9), with the commits above. Consider F-058 fixed by
+  `65db42c` (its two tests are the F-094 ones). Add WP9-impl-1 (dropped cancel) as a new finding fixed by `5efbd55`.
+- SECURITY.md: the four rows above.
+- CHANGELOG, docs/17 and README: as above. Optionally the ADR.
+- Behaviour change to call out in review: resuming a goal paused during verification, or while it handed in, now
+  verifies instead of resuming the agent. This follows docs/03, but base did otherwise. No existing test encoded the
+  old behaviour: `flow`, `identity`, `evidence_scope`, `adversarial` (its non-model tests) and the unit tests pass
+  unchanged, and no existing test was edited. The `run/asks.rs` unit tests call `settle_on`, whose return type is now
+  `Result<bool>`; they compile and pass unchanged.
+- `Flags` gained a private field (`ended`); `Run` and its test constructors are unchanged.
+- WP5's open issue ("A flake found while running": a cut-short preflight recording "could not run") is F-093 and is
+  fixed here. WP5's known limitation on `finish_submitted` is F-094 and is fixed here.
+- `tests/lifecycle.rs` adds about 60 s to `cargo test -p tower-supervisor`.

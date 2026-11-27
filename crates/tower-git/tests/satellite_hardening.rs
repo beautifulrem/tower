@@ -730,6 +730,20 @@ fn a_commit_graph_cannot_hide_the_pins_tree_from_the_evidence() {
     fs::write(&graph, bytes).unwrap();
     assert_eq!(plain(&ws, &["log", "-1", "--format=%T", &snap.pin]), decoy, "git reads the planted graph");
 
+    // The verification checkout fetches the pin from the workspace, where
+    // git's upload-pack runs with the agent's graph (the fetch's own `-c`
+    // settings do not reach that child): the checkout must hold the pin's
+    // real tree, or the switch must fail. Before the seal, so your
+    // repository holds no copy of the real tree to borrow.
+    let vdir = lab.path("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    let switched = git.switch_to_pin(&vdir, &ws, &snap.pin).map(|_| ());
+    eprintln!("switch_to_pin with the planted graph: {switched:?}");
+    if switched.is_ok() {
+        assert_eq!(plain(&vdir, &["rev-parse", "HEAD^{tree}"]), real, "the checkout took the graph's tree");
+        assert_eq!(fs::read_to_string(vdir.join("t.js")).unwrap(), TEST_AFTER);
+    }
+
     let again = git.snapshot(&ws, &base).unwrap();
     let files = git.diff(&ws, &base, &snap.pin).unwrap();
     let (branch, _) = git.seal(&repo, &ws, &base, &snap.pin, "tower/g-1", "g-1").unwrap();

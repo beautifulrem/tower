@@ -260,6 +260,9 @@ async fn a_lost_session_is_briefed_again() {
     let second = prompt_of_start(&h.sup, &id, 1).await;
     assert!(second.contains("## Intent\n创建 done.txt"), "{second}");
     assert!(second.contains("C1 done.txt 存在"), "{second}");
+    // What Tower recorded, not what the agent said: the pause it is leaving.
+    assert!(second.contains("## Where the goal stands (recorded by Tower)\n"), "{second}");
+    assert!(second.contains("- Last stop: paused ("), "{second}");
     h.sup.abandon(&id).await.unwrap();
 }
 

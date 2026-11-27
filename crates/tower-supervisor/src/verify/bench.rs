@@ -306,7 +306,7 @@ impl<'a> Bench<'a> {
         let git = self.inner.git.clone();
         let (root, dest, patterns) =
             (std::path::PathBuf::from(&self.rec.project_root), self.dir.clone(), self.holdout.clone());
-        let held = tokio::task::spawn_blocking(move || git.copy_local_files(&root, &dest, &patterns))
+        let held = tokio::task::spawn_blocking(move || git.copy_held_out_files(&root, &dest, &patterns))
             .await
             .map_err(|e| invalid(e.to_string()))??;
         Ok(held)

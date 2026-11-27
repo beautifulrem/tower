@@ -41,10 +41,15 @@ pub fn parse(text: &str) -> Vec<DiffFile> {
                 f.path = unquote(p);
             } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 f.binary = true;
+            } else if let Some(p) = line.strip_prefix("--- ")
+                && p != "/dev/null"
+                && f.status == FileStatus::Deleted
+            {
+                f.path = strip(unquote(p), "a/");
             } else if let Some(p) = line.strip_prefix("+++ ")
                 && p != "/dev/null"
             {
-                f.path = unquote(p.strip_prefix("b/").unwrap_or(p));
+                f.path = strip(unquote(p), "b/");
             }
         }
 
@@ -102,14 +107,38 @@ fn parse_hunk_header(h: &str) -> (u32, u32) {
 }
 
 fn split_git_paths(rest: &str) -> (String, String) {
-    // `a/x b/x`, possibly quoted. Paths with spaces are ambiguous here; the
-    // `+++`/`rename to` lines that follow fix the new path up.
-    if let Some(idx) = rest.find(" b/") {
-        let a = rest[..idx].trim_start_matches("a/");
-        let b = &rest[idx + 3..];
-        (unquote(a), unquote(b))
+    // `a/x b/x`, each name C-quoted (prefix included) when it needs it: the
+    // prefix is stripped after unquoting. Unquoted names holding ` b/` are
+    // ambiguous here; the `---`/`+++`/`rename` lines that follow fix them up.
+    let split = if rest.starts_with('"') {
+        quoted_end(rest).map(|end| (&rest[..end], rest[end..].trim_start()))
     } else {
-        (rest.to_string(), rest.to_string())
+        rest.find(" b/").or_else(|| rest.find(" \"b/")).map(|idx| (&rest[..idx], &rest[idx + 1..]))
+    };
+    match split {
+        Some((a, b)) => (strip(unquote(a), "a/"), strip(unquote(b), "b/")),
+        None => (rest.to_string(), rest.to_string()),
+    }
+}
+
+/// Where the C-quoted name `s` begins with ends (just past its closing quote).
+fn quoted_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn strip(path: String, prefix: &str) -> String {
+    match path.strip_prefix(prefix) {
+        Some(rest) => rest.to_string(),
+        None => path,
     }
 }
 
@@ -135,6 +164,11 @@ fn unquote(p: &str) -> String {
                 out.push(match c {
                     b'n' => b'\n',
                     b't' => b'\t',
+                    b'r' => b'\r',
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    b'f' => 0x0c,
+                    b'v' => 0x0b,
                     other => other,
                 });
                 i += 2;

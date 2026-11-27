@@ -44,6 +44,9 @@ FAKE_ACP_RESTORE=<usd>: a loaded session restores that much spent so far
 and reports it while it loads, as an adapter whose count is the session's;
 with FAKE_ACP_LOAD=fail it reports that much, then fails to load, and the
 new session starts from nothing.
+FAKE_ACP_LINGER=<seconds>: once the client ends it (SIGTERM, which the bridge
+sends when Tower closes its input, or its own input closing), it takes that
+long to exit, as an agent whose shutdown is slow (unset: it exits at once).
 """
 import json
 import os
@@ -60,6 +63,15 @@ COST = os.environ.get("FAKE_ACP_COST", "0.01")
 COST_AT = os.environ.get("FAKE_ACP_COST_AT", "end")
 RESTORE = os.environ.get("FAKE_ACP_RESTORE")
 GATE = os.environ.get("FAKE_ACP_GATE", "")
+LINGER = float(os.environ.get("FAKE_ACP_LINGER") or 0)
+if LINGER:
+    import signal
+
+    def linger(*_):
+        time.sleep(LINGER)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, linger)
 spent = [0.0]
 prompts = [0]
 # JSON as Node and serde_json write it: non-ASCII left as it is (U+2028 too).
@@ -342,3 +354,6 @@ for line in sys.stdin:
         pass
     elif rid is not None:
         out({"id": rid, "error": {"code": -32601, "message": "unknown"}})
+
+if LINGER:
+    time.sleep(LINGER)

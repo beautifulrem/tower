@@ -19,6 +19,7 @@ mod desk;
 mod edits;
 mod environment;
 pub mod fs_helper;
+mod goal_contract;
 mod inner;
 mod jail;
 mod learning;
@@ -31,6 +32,7 @@ mod pr;
 mod procs;
 mod project_check;
 pub mod prompts;
+mod recovery;
 mod remote;
 mod run;
 pub mod sandbox;
@@ -54,7 +56,7 @@ use tower_core::view::{
     EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, InboxKind, ModelInfo, ProjectView, ReviewView, Settings,
     SnapshotPoint, TraceEntry,
 };
-use tower_core::{EventKind, LifecycleState, PauseReason, tr};
+use tower_core::{EventKind, PauseReason, tr};
 use tower_git::{Git, GitError};
 use tower_pi::EngineError;
 use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError};
@@ -239,46 +241,6 @@ impl Supervisor {
         });
         // Scheduled goals watcher (`docs/18` P2.2).
         schedule::spawn_scheduler(self.inner.clone());
-    }
-
-    /// Brings goals left mid-flight by the previous exit back to a defined
-    /// state (`docs/06` §6.1.6).
-    async fn recover(&self) {
-        let inner = &self.inner;
-        let running = inner.store(|s| s.goals_in_state(LifecycleState::Running)).unwrap_or_default();
-        let lang = inner.lang();
-        for g in running {
-            // The process that ran it is gone (crash or forced quit): close the run.
-            let _ = inner.append(&g.id, EventKind::RunEnded { run_no: g.run_no, outcome: "interrupted".into() });
-            // Cards, mode and the pause in one write: a refused transition
-            // leaves the goal as it was, for the next start to recover.
-            let cards: &[InboxKind] = &[InboxKind::Question, InboxKind::Approval];
-            let why = tr!(lang, "Tower 重新启动", "Tower restarted");
-            let note = tr!(lang, "上次退出时仍在运行", "Still running when Tower last quit");
-            let pause = Transition::Pause { reason: PauseReason::AppQuit };
-            if let Err(e) = control::settle(inner, &g.id, &[(cards, why)], pause, &note, None) {
-                tracing::warn!(goal = %g.id, "could not pause a goal left running: {e}");
-            }
-        }
-        // What verifications cut short by the last quit left: their guard
-        // transcripts stay undeletable until their flag is cleared.
-        verify::remove_guard_leftovers(&inner.paths.root);
-        for state in [LifecycleState::Claimed, LifecycleState::Verifying] {
-            for g in inner.store(|s| s.goals_in_state(state)).unwrap_or_default() {
-                verify::spawn(inner.clone(), g.id);
-            }
-        }
-        let quit: Vec<_> = inner
-            .store(|s| s.goals_in_state(LifecycleState::Paused))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|g| g.pause_reason == Some(PauseReason::AppQuit))
-            .collect();
-        for g in quit {
-            let r = run::resume(inner, &g.id).await;
-            run::report(inner, &g.id, r).await;
-        }
-        run::schedule(inner).await;
     }
 
     /// Pauses every running goal so it resumes on next launch (`ADR-017`).
@@ -590,53 +552,6 @@ impl Supervisor {
         self.create_goal(NewGoalInput { project_id: project_id.into(), title, contract, ratify: true }).await
     }
 
-    pub fn update_draft(&self, id: &str, title: &str, contract: &Contract) -> Result<()> {
-        self.inner.store(|s| s.update_draft(id, title, contract))?;
-        self.inner.emit_goal_now(id);
-        Ok(())
-    }
-
-    pub async fn ratify(&self, id: &str) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        let lang = self.inner.lang();
-        if rec.state != LifecycleState::Draft {
-            return Err(invalid(tr!(lang, "只有草稿可以批准", "Only a draft can be ratified")));
-        }
-        let issues = rec.contract.validate(lang);
-        if let Some(ContractIssue::Error { message, .. }) =
-            issues.iter().find(|i| matches!(i, ContractIssue::Error { .. }))
-        {
-            return Err(invalid(tr!(
-                lang,
-                "合同还不能批准：{message}",
-                "The contract cannot be ratified yet: {message}"
-            )));
-        }
-        self.inner.append(id, EventKind::ContractRatified { contract: rec.contract })?;
-        self.inner.transition(id, Transition::Ratify, None, "")?;
-        run::schedule(&self.inner).await;
-        Ok(())
-    }
-
-    /// Amends a ratified contract (new version). Takes effect on the next run.
-    pub fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        if rec.state == LifecycleState::Draft {
-            return self.update_draft(id, &rec.title, &contract);
-        }
-        let lang = self.inner.lang();
-        if rec.state.is_terminal() {
-            return Err(invalid(tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended")));
-        }
-        if !contract.is_ratifiable() {
-            return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
-        }
-        contract.version = rec.contract.version + 1;
-        self.inner.append(id, EventKind::ContractRatified { contract })?;
-        self.inner.emit_goal_now(id);
-        Ok(())
-    }
-
     pub async fn pause(&self, id: &str) -> Result<()> {
         let note = tr!(self.inner.lang(), "你暂停了它", "You paused it");
         run::pause(&self.inner, id, PauseReason::Human, &note).await
@@ -695,24 +610,6 @@ impl Supervisor {
 
     pub async fn answer_assumption(&self, inbox_id: &str, approved: bool, note: &str) -> Result<()> {
         actions::answer_assumption(&self.inner, inbox_id, approved, note).await
-    }
-
-    pub async fn retry_verify(&self, id: &str) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        let lang = self.inner.lang();
-        if !matches!(rec.state, LifecycleState::InReview | LifecycleState::Paused | LifecycleState::Claimed) {
-            return Err(invalid(tr!(lang, "现在不能重新验证", "This goal cannot be verified again right now")));
-        }
-        if self.inner.run_of(id).is_some() {
-            return Err(invalid(tr!(lang, "Agent 正在运行，先暂停", "The agent is running; pause it first")));
-        }
-        self.inner.withdraw(
-            id,
-            &[InboxKind::Paused, InboxKind::ReviewReady],
-            &tr!(lang, "重新验证", "Verifying again"),
-        );
-        verify::spawn_asked(self.inner.clone(), id.to_string());
-        Ok(())
     }
 
     pub async fn request_changes(&self, id: &str, summary: &str, comments: Vec<ReviewComment>) -> Result<()> {
@@ -775,12 +672,6 @@ impl Supervisor {
     /// request with the GitHub CLI. Returns the PR URL when one was opened.
     pub async fn push(&self, id: &str, open_pr: bool) -> Result<Option<String>> {
         pr::push(&self.inner, id, open_pr).await
-    }
-
-    pub fn human_check(&self, id: &str, criterion: &str, checked: bool) -> Result<()> {
-        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
-        self.inner.emit_goal_now(id);
-        Ok(())
     }
 
     pub async fn review_claim(&self, id: &str, claim_id: &str, approved: bool, note: &str) -> Result<()> {

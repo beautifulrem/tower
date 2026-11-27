@@ -424,3 +424,43 @@ async fn a_verification_asked_for_while_another_runs_runs_after_it() {
     assert_eq!(g.progress.verified, 1);
     assert!(count(&h, &id, "verify_started") >= 1);
 }
+
+/// A quit can cut a re-verification off before it began, leaving its entry retesting with nothing running: the next
+/// start checks it again, so it is never stuck there (F-031).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    h.sup.shutdown().await;
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+    tower_store::Store::open(&root.join("tower/tower.db"))
+        .unwrap()
+        .update_merge_queue_status(&id, MergeQueueStatus::Retesting, &[])
+        .unwrap();
+
+    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let h = Harness { _tmp, root, repo, sup };
+
+    assert_eq!(queue_entry(&h, &id).map(|e| e.status), Some(MergeQueueStatus::Ready));
+    assert_eq!(summary(&h, &id).state, LifecycleState::Accepted);
+    h.sup.shutdown().await;
+}
+
+/// The queue holds accepted work only: a goal sent back to the agent after it was queued leaves the queue at the next
+/// check instead of showing as ready to merge while the agent changes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_sent_back_leaves_the_queue_at_the_next_check() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let project = summary(&h, &id).project_id;
+
+    h.sup.request_changes(&id, "One more thing", Vec::new()).await.unwrap();
+    // Reworked and back in review: not accepted until you accept it again.
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no >= 2).await;
+    let queue = h.sup.check_merge_queue(&project).await.unwrap();
+
+    h.sup.shutdown().await;
+    assert!(queue.iter().all(|e| e.goal_id != id), "{queue:?}");
+    assert!(queue_entry(&h, &id).is_none());
+}

@@ -15,6 +15,7 @@ fn spec(root: &Path, home: &Path, network: bool) -> Spec {
         drop: None,
         network,
         loopback: Loopback::Only(vec![]),
+        tcp_only: vec![],
         proxy_ports: COMMON_PROXY_PORTS.to_vec(),
     }
 }

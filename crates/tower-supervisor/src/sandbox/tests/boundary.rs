@@ -317,3 +317,75 @@ fn the_agents_own_directories_stay_where_tower_put_them() {
                          rm -r $C/npm2 && rm -rf $T/stage");
     assert!(ok, "the agent still works inside its directories: {out}");
 }
+
+/// A UDP socket of yours that answers every datagram with `yours` until the
+/// returned flag is set.
+fn udp_service(socket: std::net::UdpSocket) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    socket.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((_, from)) = socket.recv_from(&mut buf) {
+                let _ = socket.send_to(b"yours", from);
+            }
+        }
+    });
+    stop
+}
+
+/// The agent's own ports (`tcp_only`: its block, its listeners) are reached
+/// over TCP only: a datagram to the same number — your UDP service's — is
+/// refused, while its own server answers. A port the contract declares is
+/// open to both.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_agents_own_ports_are_reached_over_tcp_only() {
+    if !available() {
+        return;
+    }
+    let (own, yours, port) = (0..20)
+        .find_map(|_| {
+            let t = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+            let p = t.local_addr().ok()?.port();
+            Some((t, std::net::UdpSocket::bind(("127.0.0.1", p)).ok()?, p))
+        })
+        .expect("a port free over TCP and UDP");
+    let declared = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let declared_port = declared.local_addr().unwrap().port();
+    let stops = [udp_service(yours), udp_service(declared)];
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = crate::paths::real(tmp.path());
+    for d in ["ws", "tmp", "cache", "home"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let mut sp = spec(&root, &root.join("home"), false);
+    sp.loopback = Loopback::Only(vec![declared_port]);
+    sp.tcp_only = vec![port];
+    let text = profile(&sp);
+    assert!(text.contains(&format!("(remote tcp \"localhost:{port}\")")), "the agent's own port, over TCP");
+    assert!(!text.contains(&format!("(remote ip \"localhost:{port}\")")), "and no other protocol");
+    let sb = root.join("agent.sb");
+    std::fs::write(&sb, text).unwrap();
+    let ask = |p: u16| {
+        format!(
+            "/usr/bin/perl -e 'use IO::Socket::INET; my $s = IO::Socket::INET->new(PeerAddr => \"127.0.0.1\", \
+             PeerPort => $ARGV[0], Proto => \"udp\") or die \"socket: $!\"; $s->send(\"q\") or die \"send: $!\"; \
+             my $r = \"\"; eval {{ local $SIG{{ALRM}} = sub {{ die }}; alarm 2; $s->recv($r, 100); alarm 0; }}; \
+             exit($r eq \"yours\" ? 0 : 1)' {p}"
+        )
+    };
+    let path = tool_path();
+    let run = |cmd: &str| run_with(&sb, &root.join("ws"), cmd, &path);
+    let (ok, out) = run(&ask(port));
+    assert!(!ok, "your UDP service on the agent's port number stays closed: {out}");
+    let (ok, out) = run(&ask(declared_port));
+    assert!(ok, "a declared port takes UDP: {out}");
+    let (ok, out) = run(&format!("/usr/bin/nc -z -w 3 127.0.0.1 {port}"));
+    assert!(ok, "the agent's own server answers over TCP: {out}");
+    for s in stops {
+        s.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    drop(own);
+}

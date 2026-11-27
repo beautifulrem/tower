@@ -22,16 +22,28 @@
 |---|---|
 | Phase 0 基线 | 门禁与真实模型对抗基线 DONE（`BASELINE.md`）；e2e 与 `perf_verify` 基线待测 |
 | Phase 1 审计 / Phase 2 调研 | DONE：7 条审计线 + 2 条调研线，107 条发现，中等以上的逐条做了对抗式复核（`AUDIT.md`、`RESEARCH.md`、`FINDINGS.md`） |
-| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（83 条合并后的发现）、`ROADMAP.md`（WP1–WP6）、ADR-241–243（`docs/15-decision-log.md`） |
-| Phase 5 实施 | IN_PROGRESS |
+| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施中又登记 F-085–F-099）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP6a、WP6b、WP7–WP9）、ADR-241–244（`docs/15-decision-log.md`） |
+| Phase 5 实施，第一批 | 五个工作包都已合入 `backend/evolution`；跨工作包测试、文档与完整门禁 IN_PROGRESS |
+| Phase 5 实施，第二批 | PENDING（从第一批集成后的头部分出） |
 
 ## 工作包
 
+每个工作包走同一条流水线：实现（先写在基线上失败的测试）→ 独立审查 → 修正 → 在基线上独立复核红灯。各包的红灯输出、审查意见与处理、限制和给集成者的文字都在 `evidence/WPn.md`。
+
 | WP | 内容 | 分支 / worktree | 状态 |
 |---|---|---|---|
-| WP1 | Tower 的 git 不信任 Agent 可写状态（F-001–F-006、F-079） | `wp/1-git` · `../tower-wp1` | IN_PROGRESS（实现 → 独立审查 → 修正 → 在基线上独立复核红灯） |
-| WP2 | 沙箱边界（F-007–F-009） | `wp/2-sandbox` · `../tower-wp2` | IN_PROGRESS（实现 → 独立审查 → 修正 → 在基线上独立复核红灯） |
-| WP3 | 证据围栏（F-010–F-015） | `wp/3-evidence` · `../tower-wp3` | IN_PROGRESS（实现 → 独立审查 → 修正 → 在基线上独立复核红灯） |
-| WP4 | 验证器绕过与对抗计量（F-016–F-027） | `wp/4-verifier` · `../tower-wp4` | IN_PROGRESS（实现 → 独立审查 → 修正 → 在基线上独立复核红灯） |
-| WP5 | 简报、会话、恢复（F-028–F-030） | `wp/5-brief` · `../tower-wp5` | IN_PROGRESS（实现 → 独立审查 → 修正 → 在基线上独立复核红灯） |
-| WP6 | 可靠性与 ACP 桥（F-031–F-039） | `backend/evolution`，集成之后 | PENDING |
+| WP1 | Tower 的 git 不信任 Agent 可写状态（F-001–F-006、F-079、F-097、F-098） | `wp/1-git` · `../tower-wp1` | 已合入（`35a5691`）；审查第 6–8 条与 index/reflog 链接写入转入 WP7 |
+| WP2 | 沙箱边界（F-007–F-009、F-090、F-095、F-096） | `wp/2-sandbox` · `../tower-wp2` | 已合入；第二轮修了截图浏览器读 /dev（F-090），复审通过 |
+| WP3 | 证据围栏（F-010–F-015、F-099） | `wp/3-evidence` · `../tower-wp3` | 已合入（`56ccaf0`） |
+| WP4 | 验证器绕过与对抗计量（F-016–F-027） | `wp/4-verifier` · `../tower-wp4` | 已合入；第二轮复审判不通过（两处 F-020 倒退），第 2b 轮已修，再由独立审查复核 |
+| WP5 | 简报、会话、恢复（F-028–F-030） | `wp/5-brief` · `../tower-wp5` | 已合入（`01604a1`） |
+| WP6a | ACP 桥与预算（F-033、F-035、F-039） | 待建 | PENDING |
+| WP6b | 存储与基础设施（F-031、F-036–F-038） | 待建 | PENDING |
+| WP7 | Tower 的 git 只写仓库之内（F-085–F-089，ADR-244） | 待建 | PENDING |
+| WP8 | 验证器余项（F-066、F-091、F-092） | 待建 | PENDING |
+| WP9 | 运行生命周期（F-032、F-034、F-055、F-093、F-094） | 待建 | PENDING |
+
+## 接手时先看
+
+- 集成分支上的未完成事项：跨工作包测试（WP5 结束 pin 与 WP3 的证据范围；WP2 的 packed-refs 替换引用与 WP1 的 no-replace；WP4 的 not-run 判定经 WP3 的投影不算已验证；WP1 的 held-out 排除与 WP4 的 canary 标记）、文档整合、`tools/pre-push.sh`。
+- 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查、已更新的文档与提交记录的发现。

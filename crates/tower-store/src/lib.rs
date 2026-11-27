@@ -25,6 +25,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use tower_core::Millis;
 
+pub use events::AcceptedWork;
 pub use goals::{GoalRecord, NewGoal};
 pub use inbox::NewInboxItem;
 pub use learning::{CALIBRATION_MIN_SAMPLES, CalibrationFactInput, NewMemoryProposal};

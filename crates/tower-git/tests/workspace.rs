@@ -350,7 +350,9 @@ fn a_redirected_workspace_config_runs_nothing_for_tower() {
 /// it; the agent's sandbox keeps it read-only). Each is first shown to
 /// change git's output without Tower's options, so dropping `--src-prefix`,
 /// `--dst-prefix` or `--no-textconv` from the evidence diff, or either
-/// prefix from the patch a hunk is reverted with, turns this red.
+/// prefix from the patch a hunk is reverted with, turns this red. The
+/// first half needs git 2.45 or later; with an older git it fails in CI
+/// (`CI` set) rather than check less.
 #[test]
 fn diffs_read_the_same_whatever_your_prefix_settings() {
     let tmp = tempfile::tempdir().unwrap();
@@ -412,6 +414,8 @@ fn diffs_read_the_same_whatever_your_prefix_settings() {
     if bare.starts_with("diff --git x/a.txt y/a.txt") {
         let converted = plain_diff(&["diff", "--src-prefix=a/", "--dst-prefix=b/", &base, &pin, "--", "a.txt"]);
         assert_eq!(converted, "", "the textconv driver does not reach the evidence");
+    } else if std::env::var_os("CI").is_some() {
+        panic!("this git reads no diff.srcPrefix or attr.tree (2.45+ needed), so the evidence diff is not checked");
     } else {
         eprintln!("this git reads no diff.srcPrefix or attr.tree; the evidence diff is checked against less");
     }

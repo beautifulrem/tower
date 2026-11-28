@@ -25,6 +25,7 @@ mod loopback;
 mod perturb_run;
 mod processes;
 mod source_only;
+mod trust;
 // For the verify module's tests.
 #[allow(unused_imports)]
 pub(super) use checks::paths_gone;
@@ -72,7 +73,8 @@ struct Ran {
 /// Every tracked file is reset to the snapshot between steps (and before the
 /// canary), and must then hold what git checked out there before any code
 /// ran, or verification ends as an environment problem: code under test can
-/// write the checkout's index and objects, which a reset reads (FR-02). The
+/// write the checkout's index and objects, which a reset reads, and whatever
+/// it left running is stopped before each reset (FR-02, `trust`). The
 /// paths are new for every verification, and whatever it started is stopped
 /// when it ends, so nothing from one run reaches the next. Nothing the agent wrote
 /// influences step 1. Local files such as `.env` are present only while
@@ -357,28 +359,6 @@ impl<'a> Bench<'a> {
         }
     }
 
-    /// Puts every tracked file back to `rev` (the base or the snapshot) as
-    /// git checked it out here before any code ran, or fails: code under
-    /// test may have changed the checkout's index or objects (FR-02).
-    async fn reset(&self, rev: &str) -> Result<()> {
-        let recorded = if rev == self.base { Some(&self.base_files) } else { self.pin_files.get() };
-        let recorded = recorded
-            .filter(|r| r.rev() == rev)
-            .cloned()
-            .ok_or_else(|| invalid(format!("{rev} was never checked out in the verification checkout")))?;
-        let git = self.inner.git.clone();
-        let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || git.reset_to(&dir, &recorded))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
-        Ok(())
-    }
-
-    /// The snapshot's tracked files, as git checked it out here (FR-02).
-    fn pin_paths(&self) -> Result<Vec<String>> {
-        self.pin_files.get().map(|f| f.paths()).ok_or_else(|| invalid("the snapshot was never checked out"))
-    }
-
     fn criteria_list(&self) -> Vec<Exec> {
         self.rec
             .contract
@@ -512,40 +492,16 @@ impl<'a> Bench<'a> {
         Ok((!problems.is_empty()).then_some(Preflight { setup: None, criteria: problems }))
     }
 
-    /// Every step on the snapshot ([`Bench::run_steps`]). A tracked file a
-    /// reset did not bring back as git checked it out ends verification as
-    /// an environment problem: what ran there is not evidence (FR-02).
+    /// Every step on the snapshot ([`Bench::run_steps`]). Tracked files Tower
+    /// cannot vouch for after a reset (or right after the switch to the
+    /// snapshot) end verification as an environment problem: what ran there
+    /// is not evidence (FR-02, `trust`).
     pub(super) async fn run_all(&self, pin: &str, files: &[tower_core::view::DiffFile]) -> Result<RunAll> {
         match self.run_steps(pin, files).await {
-            Err(crate::Error::Git(tower_git::GitError::NotAsCheckedOut { rev, path, more })) => {
-                let lang = self.inner.lang();
-                let side = if rev == self.base {
-                    lang.pick("基线", "the base")
-                } else {
-                    lang.pick("快照", "the snapshot")
-                };
-                let total = more + 1;
-                let others = if more > 0 {
-                    tr!(lang, " 等 {total} 个文件", " and {more} other file(s)")
-                } else {
-                    String::new()
-                };
-                let detail = tr!(
-                    lang,
-                    "Tower 把验证检出重置回{side}后，{path}{others}不是{side}检出时的内容：在检出里运行过的被测代码（准备命令或标准）改了它的 git 索引或对象。这次验证不算证据。请查看{side}的准备命令会运行什么（例如 package.json 里的 postinstall）。",
-                    "Tower reset the verification checkout to {side}, but {path}{others} did not come back as {side} checked it out: code under test that ran there (setup or a criterion) changed the checkout's git index or objects. This verification is not evidence. Look at what setup runs in {side} (a postinstall script in package.json, for example)."
-                );
-                Ok((Outcome::EnvError(detail), Vec::new(), None))
-            }
-            // The base's are refused when it is checked out (`Bench::open`).
-            Err(crate::Error::Git(tower_git::GitError::OneFile { first, second, .. })) => {
-                let detail = tr!(
-                    self.inner.lang(),
-                    "快照同时跟踪 {first} 和 {second}，它们在验证检出所在的文件系统上是同一个文件（不区分大小写或 Unicode 规范化）：检出只放得下其中一个，无法确定标准运行的是哪一个。这次验证不算证据。请让快照只保留其中一个路径。",
-                    "The snapshot tracks both {first} and {second}, which are one file on the verification checkout's file system (it ignores case or Unicode normalization): the checkout holds only one of them, so which one the criteria ran cannot be told. This verification is not evidence. Keep only one of the two paths in the snapshot."
-                );
-                Ok((Outcome::EnvError(detail), Vec::new(), None))
-            }
+            Err(crate::Error::Git(e)) => match self.untrusted_checkout(&e) {
+                Some(outcome) => Ok((outcome, Vec::new(), None)),
+                None => Err(crate::Error::Git(e)),
+            },
             r => r,
         }
     }

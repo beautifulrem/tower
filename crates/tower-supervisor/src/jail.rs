@@ -59,7 +59,15 @@ pub(crate) fn agent_jail(
 ) -> Result<Jail> {
     let goal_dir = inner.paths.goal_dir(&goal.id);
     std::fs::create_dir_all(&goal_dir)?;
-    let cache = crate::caches::prepare(&goal_dir.join("cache"), &home_of(inner), dir)?;
+    // The agent can make preparing its cache fail (a cache it made
+    // unreadable; once seeded, a cargo config to filter in a `cargo` it made
+    // read-only). The profile and the ports it opens as the agent's are
+    // written all the same: [`follow_agent_listeners`] relies on this write
+    // to close a port that became someone else's. The error comes back
+    // after, so a run does not start on a cache Tower could not prepare.
+    let cache_dir = goal_dir.join("cache");
+    let prepared = crate::caches::prepare(&cache_dir, &home_of(inner), dir);
+    let cache = prepared.as_ref().map_or_else(|_| real(&cache_dir), Clone::clone);
     let mut net = Net::new(&goal.contract, network);
     let now = listening(inner, &goal.id);
     // Reserve a non-overlapping 10-port block for this goal and open those
@@ -94,6 +102,7 @@ pub(crate) fn agent_jail(
     let part = goal_dir.join(format!(".{purpose}.reach.{}", uuid::Uuid::new_v4().simple()));
     std::fs::write(&part, serde_json::to_vec(&reach).map_err(std::io::Error::other)?)?;
     std::fs::rename(&part, goal_dir.join(format!("{purpose}.reach")))?;
+    prepared?;
     Ok(built)
 }
 
@@ -228,8 +237,10 @@ pub(crate) async fn follow_agent_listeners(inner: Arc<Inner>, goal: String, run_
             break;
         }
         let tmp = inner.paths.tmp(&goal);
+        // An error preparing the goal's cache comes after the profile and
+        // its ports are written (see [`agent_jail`]).
         if let Err(e) = agent_jail(&inner, &rec, Path::new(&ws), &tmp, "agent", rec.contract.network) {
-            tracing::warn!(goal = %goal, error = %e, "could not refresh the agent's loopback ports");
+            tracing::warn!(goal = %goal, error = %e, "error refreshing the agent's jail");
         }
         drop(profile);
         if !lost.is_empty() {
@@ -370,5 +381,74 @@ mod tests {
         let (own, others) = split_by_owner(&found, |pid| pid == 700 || pid == 701);
         assert_eq!(own, [3000]);
         assert_eq!(others, [5432, 8080, 47555]);
+    }
+
+    /// The agent can make preparing its cache fail: it can make the cache
+    /// unreadable to Tower, or, once seeded, leave a cargo config Tower must
+    /// filter in a `cargo` it made read-only. The agent's profile and the
+    /// ports it opens as the agent's are written all the same, since the
+    /// listener tick relies on that write to close a port that became
+    /// someone else's (F-008): a stale profile kept that port open to every
+    /// command the agent starts next. The error still comes back, so a run
+    /// does not start on a cache Tower could not prepare.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cache_the_agent_broke_does_not_keep_an_old_profile() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let st = std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@tower.local"]);
+        git(&["config", "user.name", "Tower Test"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = crate::Config {
+            paths: crate::Paths::new(tmp.path().join("tower")),
+            extension_source: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
+            env: Some(crate::shell_env::ShellEnv::from_pairs(vec![
+                ("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())),
+                ("HOME".into(), home.display().to_string()),
+            ])),
+            demo_engine: None,
+        };
+        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let project = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        let contract = tower_core::Contract::quick("Do task", Some("true".into()), tower_core::Lang::En);
+        let input = crate::NewGoalInput { project_id: project.id, title: "Goal".into(), contract, ratify: false };
+        let id = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+        let rec = inner.store(|s| s.goal(&id)).unwrap();
+        let goal_dir = inner.paths.goal_dir(&id);
+        let cache = goal_dir.join("cache");
+        for broken in ["an unreadable cache", "a read-only cargo holding a config to filter"] {
+            std::fs::create_dir_all(cache.join("cargo")).unwrap();
+            // What the tick finds: a profile and its ports from before.
+            std::fs::write(goal_dir.join("agent.sb"), "(stale profile)").unwrap();
+            std::fs::write(goal_dir.join("agent.reach"), "[1]").unwrap();
+            let locked = if broken == "an unreadable cache" {
+                (cache.clone(), 0o000)
+            } else {
+                std::fs::write(cache.join(".seeded"), "").unwrap();
+                std::fs::write(cache.join("cargo/config.toml"), "[registry]\ntoken = \"old copy\"\n").unwrap();
+                (cache.join("cargo"), 0o555)
+            };
+            std::fs::set_permissions(&locked.0, std::fs::Permissions::from_mode(locked.1)).unwrap();
+            let got = agent_jail(inner, &rec, &repo, &inner.paths.tmp(&id), "agent", false).map(|_| ());
+            std::fs::set_permissions(&locked.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let reach = std::fs::read_to_string(goal_dir.join("agent.reach")).unwrap();
+            assert_ne!(reach, "[1]", "{broken}: the ports from before are kept");
+            if sandbox::available() {
+                let profile = std::fs::read_to_string(goal_dir.join("agent.sb")).unwrap();
+                assert_ne!(profile, "(stale profile)", "{broken}: the profile from before is kept");
+            }
+            assert!(got.is_err(), "{broken}: the cache could not be prepared, and that is not hidden");
+        }
     }
 }

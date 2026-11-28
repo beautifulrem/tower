@@ -219,9 +219,10 @@ fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std
     } else if let Some(cargo) = root.subdir("cargo", false)
         && let Some(text) = cargo.read_file("config.toml", MAX_CARGO_CONFIG)
     {
-        // Seeded before copies were filtered. One too long to read whole is
-        // no copy Tower made, and goes like one that does not parse. An old
-        // copy that cannot be replaced stops the jail, as before.
+        // Seeded before copies were filtered. One too long to read whole, or
+        // a hard link, is no copy Tower made, and goes unread like one that
+        // does not parse. An old copy that cannot be replaced is an error,
+        // as before (the jail still writes its profile: `agent_jail`).
         let clean = text.as_deref().map(without_credentials).unwrap_or_default();
         if text.is_none_or(|text| clean.trim_end() != text.trim_end()) {
             cargo.replace("config.toml", &clean)?;
@@ -314,13 +315,19 @@ impl Dir {
     }
 
     /// The text of `name` when it is a regular file (bytes that are not
-    /// UTF-8 replaced), `Some(None)` when it is longer than `max` bytes: no
-    /// more than `max + 1` are read.
+    /// UTF-8 replaced), `Some(None)` when it is none Tower made: longer than
+    /// `max` bytes (no more than `max + 1` are read), or a file with another
+    /// name too (a hard link, whose text may be a file of yours: not read).
     fn read_file(&self, name: &str, max: u64) -> Option<Option<String>> {
+        use std::os::unix::fs::MetadataExt;
         let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
         let file = std::fs::File::from(openat(&self.0, name, flags, Mode::empty()).ok()?);
-        if !file.metadata().ok()?.is_file() {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
             return None;
+        }
+        if meta.nlink() > 1 {
+            return Some(None);
         }
         let mut bytes = Vec::new();
         (&file).take(max.saturating_add(1)).read_to_end(&mut bytes).ok()?;

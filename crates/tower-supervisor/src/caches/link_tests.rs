@@ -162,6 +162,32 @@ fn the_cargo_config_is_never_read_through_a_link() {
     }
 }
 
+/// The same through a hard link at `cargo/config.toml` to a file of yours.
+/// The sandbox refuses the agent hard links (`(deny file-link)`); this does
+/// not rely on that. Tower never reads the file through it, so nothing of it
+/// reaches the cache, and never writes through it: the link is replaced
+/// unread.
+#[test]
+fn the_cargo_config_is_never_read_through_a_hard_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let target = victim(&tmp.path().join("victim"), &[]);
+    std::fs::write(target.join("config.toml"), "[net]\nretry = 7\n\n[registry]\ntoken = \"the user's own\"\n").unwrap();
+    let before = tree(&target);
+    for seeded in [false, true] {
+        let cache = tmp.path().join(format!("cache-{seeded}"));
+        std::fs::create_dir_all(cache.join("cargo")).unwrap();
+        std::fs::hard_link(target.join("config.toml"), cache.join("cargo/config.toml")).unwrap();
+        if seeded {
+            std::fs::write(cache.join(".seeded"), "").unwrap();
+        }
+        prepare(&cache, &home, &repo).unwrap();
+        assert_eq!(tree(&target), before, "written through a hard link (seeded: {seeded})");
+        let read: Vec<_> = tree(&cache).into_iter().filter(|(_, what)| what.contains("retry = 7")).collect();
+        assert!(read.is_empty(), "read through a hard link (seeded: {seeded}): {read:?}");
+    }
+}
+
 /// A cargo configuration in the cache longer than any copy Tower makes
 /// (over 1 MiB) is the agent's: Tower reads it at every `prepare`, every 2 s
 /// while the agent's processes listen, so it does not read it whole into

@@ -473,3 +473,37 @@ async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
         .collect();
     assert_eq!(canaries, [CanaryState::Intact], "planted into the snapshot's test: {:?}", g);
 }
+
+/// Every reset of the verification checkout goes through `Bench::reset`, which stops what code under test left
+/// running and checks the files afterwards (FR-02): nothing in the supervisor calls git's reset on its own, and nothing
+/// in the verifier runs `git reset` itself. A reset added later that bypasses the check (in the perturbation step, say,
+/// which has no flow test of its own here) fails this. At `2acbf06` the verifier reset with `reset_tracked`.
+#[test]
+fn the_verifier_resets_its_checkout_only_through_the_check() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 20, "found the supervisor's sources: {files:?}");
+    let (call, arg) = (format!("reset{}tracked(", '_'), format!("{q}reset{q}", q = '"'));
+    let mut found = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        let verifier = f.starts_with(src.join("verify"));
+        for (i, line) in text.lines().enumerate() {
+            if line.contains(&call) || (verifier && line.contains(&arg)) {
+                found.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "a reset that bypasses Bench::reset: {found:#?}");
+}

@@ -21,7 +21,7 @@ pub(crate) use crate::control::{
     abandon, answer_dialog, end_run, pause, pause_after_stop, pause_failed_start, paused_item, repin, report, resume,
     steer,
 };
-pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, verifier_jail};
+pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, checkout_jail, verifier_jail};
 pub(crate) use budget::ran_ms_from_trace;
 
 /// The same failing call this many times in one run raises a stall (S1).

@@ -8,6 +8,7 @@
 //! Only accepting a goal writes to the user's repository, and then only a new
 //! local branch (`ADR-133`: Tower never pushes in M1).
 
+mod checked_out;
 mod confine;
 pub mod diff;
 mod hashed;
@@ -17,6 +18,7 @@ mod satellite;
 mod seal_tests;
 pub mod timeline;
 
+pub use checked_out::CheckedOut;
 pub use timeline::MergeQueueCheckItem;
 
 use std::collections::BTreeSet;
@@ -40,9 +42,60 @@ pub enum GitError {
     /// (F-088): nothing is sealed.
     #[error("the snapshot holds tree {found} in the workspace, not {verified}, which was verified; not sealing it")]
     NotVerified { verified: String, found: String },
+    /// After a reset, a tracked file of a verification checkout does not hold
+    /// what it held when `rev` was checked out there (FR-02): code under test
+    /// changed the checkout's git index or objects.
+    #[error(
+        "{path}{} is not as {rev} checked it out, after a reset: the checkout's git index or objects were changed",
+        others(*.more)
+    )]
+    NotAsCheckedOut { rev: String, path: String, more: usize },
+    /// Two paths `rev` tracks are one file in a verification checkout (the
+    /// file system ignores case or Unicode normalization, FR-02): it holds
+    /// whichever git wrote last, so neither can be checked.
+    #[error(
+        "{first} and {second}, both tracked by {rev}, are one file in this checkout (the file system ignores case or Unicode normalization): Tower cannot check what either holds"
+    )]
+    OneFile { rev: String, first: String, second: String },
+    /// A path `rev` tracks is not there as it tracks it (a file, a link)
+    /// right after git checked `rev` out in a verification checkout, before
+    /// any code ran there (FR-02): a file system that ignores case can put a
+    /// directory, or a link to elsewhere, at a tracked file's path.
+    #[error(
+        "{path}, tracked by {rev}, is not there as {rev} tracks it right after git checked it out (the file system may ignore case or Unicode normalization): Tower cannot check what it holds"
+    )]
+    NotAsTracked { rev: String, path: String },
+    /// git's own view of a verification checkout's tracked files is not
+    /// `rev`'s (FR-02): its index lists `path` otherwise than `rev` tracks it
+    /// (missing, extra, another object, mode or stage, marked skip-worktree,
+    /// assume-unchanged or intent-to-add), or HEAD (named as the path) is not
+    /// `rev`. The files may hold `rev`'s bytes, but git in a criterion
+    /// (`git ls-files`, `git diff`) would not see `rev`'s tracked files. Found
+    /// after a reset (code under test changed the index), or right after git
+    /// checked `rev` out (`at_checkout`: what ran there before did).
+    #[error(
+        "git's index (or HEAD) in the verification checkout does not list {path}{} as {rev} tracks it{}",
+        others(*.more),
+        when(*.at_checkout)
+    )]
+    IndexNotAsCheckedOut { rev: String, path: String, more: usize, at_checkout: bool },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
+
+/// " and N other tracked file(s)", or nothing.
+fn others(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" (and {n} other tracked file(s))") }
+}
+
+/// When [`GitError::IndexNotAsCheckedOut`] was found.
+fn when(at_checkout: bool) -> &'static str {
+    if at_checkout {
+        " right after git checked it out"
+    } else {
+        ", after a reset: the checkout's git index was changed"
+    }
+}
 
 /// Fixed date for snapshot commits so pins are content addressed.
 const SNAPSHOT_DATE: &str = "@0 +0000";

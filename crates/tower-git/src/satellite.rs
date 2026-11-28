@@ -401,7 +401,11 @@ impl Git {
     /// checkout made by [`Git::trusted_checkout`] and switches to it, keeping
     /// untracked and ignored files (installed dependencies). Returns the tree
     /// checked out, as this checkout's own objects (each hashed as the fetch
-    /// brought it) say: the tree verification runs (F-088).
+    /// brought it) say: the tree verification runs (F-088), once each reset
+    /// after code ran there is checked against what this checkout held
+    /// ([`Git::checked_out`], FR-02). Objects the snapshot shares with the
+    /// base were already there, written by the base's checkout and read since
+    /// by the base phase's code (your setup and criteria), which is trusted.
     pub fn switch_to_pin(&self, dir: &Path, ws: &Path, pin: &str) -> Result<String> {
         // No FETCH_HEAD: code under test may have planted a link there.
         let refspec = "+refs/tower/pin:refs/tower/pin";

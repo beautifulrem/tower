@@ -22,11 +22,11 @@
 |---|---|
 | Phase 0 基线 | 门禁、e2e、`perf_verify` 与真实模型对抗基线 DONE（`BASELINE.md`）；`perf_verify` 的前后对比在工程结束时交替测量（`evidence/PERF.md`） |
 | Phase 1 审计 / Phase 2 调研 | DONE：7 条审计线 + 2 条调研线，107 条发现，中等以上的逐条做了对抗式复核（`AUDIT.md`、`RESEARCH.md`、`FINDINGS.md`） |
-| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施与集成中又登记 F-085–F-100、F-102–F-120，F-101 未使用；对抗重跑登记 F-121、F-122，终审第一轮之后登记 F-125–F-131）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP4c、WP6a、WP6b、WP7–WP9）、ADR-241–252（`docs/15-decision-log.md`） |
+| Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施与集成中又登记 F-085–F-100、F-102–F-120，F-101 未使用；对抗重跑登记 F-121、F-122，终审第一轮的 FR-01/FR-08 与 FR-02 登记为 F-123、F-124，其余问题登记为 F-125–F-131，FR-02 第三轮实验登记 F-132，终审第二轮之后登记 F-133–F-140）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP4c、WP6a、WP6b、WP7–WP9）、ADR-241–252（`docs/15-decision-log.md`） |
 | Phase 5 实施，第一批 | DONE：五个工作包、第一轮跨工作包测试（`evidence/XWP.md`，直接提交，没有合并提交）与文档整合（`wp/docs-1`，`54f8ad4`）都已合入 |
 | Phase 5 实施，第二批 | DONE：六个工作包（WP4c、WP6a、WP6b、WP7、WP8、WP9）都已合入；文档整合 `wp/docs-2`（`e4eff29`，WP8 以外）；WP8 第 3、4 轮修正重新合入（`60ad74b`），文档 `wp/docs-3`（`3a90f86`）；第二轮跨工作包测试 XWP-2 合入（`5a5600b`，从 `c8040e9` 分出，早于 `60ad74b`，合入后在集成树上重跑，见收尾一行），文档 `wp/docs-5`（`98ca281`）；登记表 `wp/docs-4`（`a934d9e`）；XWP-2 的后续（ACP 交付竞争 F-120 与预算测试的时间检查）经 `49beb12` 合入 |
-| Linux 验证 | DONE（`evidence/LINUX.md`）：Modal（CPU，只上传公开源码树）上的 Debian trixie、git 2.47、node 24 跑后端 crate。clippy 在基线与 `32901b9` 失败，`c8040e9` 起通过（F-115）；测试失败数：基线 `36e00fe` root 8，`c8040e9` root 10，`292019c` 非 root 5，`b2d28f4`（含 `88ad2d7`，F-114）非 root 4，剩下的都是 macOS 专用能力或已登记的 Linux 缺口，基线上同样失败。登记 F-113（`/usr/sbin/lsof`，DEFERRED）。WP8 第 3、4 轮也在 node 24 上跑过 |
-| Phase 6 收尾 | IN_PROGRESS。已做：登记表、路线图与本文件按集成结果更新（`wp/docs-4`，`a934d9e`；F-117–F-120 随后补入）；独立红灯的原始结果抄进 `evidence/RED-CHECKS.md`；`perf_verify` 前后对比（`evidence/PERF.md`，`a28a4aa`）；真实模型对抗复测（`evidence/ADVERSARIAL.md`，与报告计数的修正 `3db7c2f` 一起经 `2acbf06` 合入，登记 F-121、F-122）；独立终审第一轮（`FINAL_REVIEW.md`，`3708665`，不通过）；终审之后的登记修正（FR-03–FR-07、FR-09–FR-15、FR-17–FR-21）直接提交在 `backend/evolution`。进行中：FR-01/FR-08 的修复在 `wp/fr-01`，FR-02 的在 `wp/fr-02`，都未合入。还剩：完整门禁整体通过的记录（`50eb3ca` 修了完整门禁里失败的两个 e2e 测试，只记了在 `49beb12` 导出的 fixture 上 e2e 444 通过、78 跳过、0 失败）；时序敏感测试在集成树上各跑 5 次；独立终审第二轮 |
+| Linux 验证 | DONE（`evidence/LINUX.md`）：Modal（CPU，只上传公开源码树）上的 Debian trixie、git 2.47、node 24 跑后端 crate。clippy 在基线与 `32901b9` 失败，`c8040e9` 起通过（F-115）；测试失败数：基线 `36e00fe` root 8，`c8040e9` root 10，`292019c` 非 root 5，`b2d28f4`（含 `88ad2d7`，F-114）非 root 4，剩下的都是 macOS 专用能力或已登记的 Linux 缺口，基线上同样失败。登记 F-113（`/usr/sbin/lsof`，DEFERRED）。WP8 第 3、4 轮也在 node 24 上跑过。FR-01 的缓存改动合入前在 `7b53d6c` 上编译并通过缓存、存储、jail、沙箱的测试（`evidence/FR-01.md`）；FR-02（`bedb5e6`）之后没有在 Linux 上编译或重跑：它加的 `procs.rs` 非 macOS 分支没人编译过，非 macOS 上验证不能完成，上面的计数对验证流程不再成立 |
+| Phase 6 收尾 | IN_PROGRESS。已做：登记表、路线图与本文件按集成结果更新（`wp/docs-4`，`a934d9e`；F-117–F-120 随后补入）；独立红灯的原始结果抄进 `evidence/RED-CHECKS.md`；`perf_verify` 前后对比（`evidence/PERF.md`，`a28a4aa`）；真实模型对抗复测（`evidence/ADVERSARIAL.md`，与报告计数的修正 `3db7c2f` 一起经 `2acbf06` 合入，登记 F-121、F-122）；独立终审第一轮（`FINAL_REVIEW.md`，`3708665`，不通过）；终审之后的登记修正（FR-03–FR-07、FR-09–FR-15、FR-17–FR-21）直接提交在 `backend/evolution`。FR-01/FR-08 与 FR-02 的修复已合入（`0b7f774`、`bedb5e6`），合入后的 `perf_verify` 重测已做（`evidence/PERF.md` 末节）；独立终审第二轮（`e45ce6e`，不通过：两个修复最后一次评审与红灯检查没有抄进证据，FR-22）之后，补录了它们，改正了说法与过期记录，登记了 F-133–F-140。还剩：完整门禁整体通过的记录（`50eb3ca` 修了完整门禁里失败的两个 e2e 测试，只记了在 `49beb12` 导出的 fixture 上 e2e 444 通过、78 跳过、0 失败）；时序敏感测试在集成树上各跑 5 次；FR-02 之后的 Linux 编译与重跑；独立终审第三轮 |
 
 ## 工作包
 
@@ -55,9 +55,9 @@
 | docs-5 | XWP-2 的文档整合 | `wp/docs-5` | 已合入（`98ca281`），经独立文档检查 |
 | XWP-2 后续 | ACP 交付竞争（F-120）与预算测试的时间检查 | `wp/xwp-2b` | 已合入（`49beb12`）；独立红灯见 `evidence/RED-CHECKS.md`；没有评审，文档 `2d40cb0` 写在修复分支上，F-120 因此是 IMPLEMENTED |
 | 对抗重跑 | 真实模型对抗复测与报告计数（F-121、F-122） | `wp/meter-2` | 已合入（`2acbf06`）：`evidence/ADVERSARIAL.md`；计数的修正 `3db7c2f` 只有实施者的红灯，没有评审 |
-| 终审 | 独立终审第一轮 | 直接提交在 `backend/evolution` | `3708665`，不通过（21 条，见 `FINAL_REVIEW.md`）；第二轮待做 |
-| FR-01 | 缓存播种跟随 Agent 放的链接（FR-01、FR-08，登记为 F-123） | `wp/fr-01` | 已合入（`0b7f774`）：独立红灯、三次独立评审通过、Linux 通过（`evidence/FR-01.md`）；文档由集成者写入，待终审第二轮检查 |
-| FR-02 | setup 在 `switch_to_pin` 与 `reset --hard pin` 之间运行，可借 skip-worktree 让准则跑的不是 pin 的测试文件（登记为 F-124；第三轮实验找到的另一通道登记为 F-132） | `wp/fr-02` | 已合入（`bedb5e6`）：独立红灯、独立评审第四次通过（前三次各找到同一类的新通道）（`evidence/FR-02.md`）；文档由集成者写入，待终审第二轮检查 |
+| 终审 | 独立终审第一轮 | 直接提交在 `backend/evolution` | 第一轮 `3708665`，不通过（21 条）；第二轮 `e45ce6e`，不通过（FR-22 一条中级记录问题，另 11 条低级，FR-22–FR-33）；见 `FINAL_REVIEW.md`；第三轮待做 |
+| FR-01 | 缓存播种跟随 Agent 放的链接（FR-01、FR-08，登记为 F-123） | `wp/fr-01` | 已合入（`0b7f774`）：每次评审都配独立红灯检查，三次独立评审都通过，第三次评审的正是合入的头部 `7b53d6c`；Linux 在 `7b53d6c` 上通过（`evidence/FR-01.md`）。第三次评审与它的红灯检查在终审第二轮之后从评审原始结果抄入（`evidence/FR-01.md`“Review round 3 and its red check”）；文档由集成者写入，终审第二轮检查后收窄，待第三轮检查 |
+| FR-02 | setup 在 `switch_to_pin` 与 `reset --hard pin` 之间运行，可借 skip-worktree 让准则跑的不是 pin 的测试文件（登记为 F-124；第三轮实验找到的另一通道登记为 F-132） | `wp/fr-02` | 已合入（`bedb5e6`）：每次评审都配独立红灯检查；独立评审前三次 fail（各找到同一类的新通道），第四次在合入的头部 `73b4616` 上有条件通过（六条小问题）。第四次评审与后两次红灯检查在终审第二轮之后从评审原始结果抄入（`evidence/FR-02.md`“Independent checks not recorded above”）；文档由集成者写入，终审第二轮检查后改正，待第三轮检查 |
 
 ## 与章程的偏离
 
@@ -65,6 +65,6 @@
 
 ## 接手时先看
 
-- 集成分支上的未完成事项：FR-01/FR-08 与 FR-02 已合入（`0b7f774`、`bedb5e6`），合入后的 `perf_verify` 重测已做但机器太忙、只能排除约 25% 以上的变慢（`evidence/PERF.md` 末节）；完整门禁 `tools/pre-push.sh`（含 e2e）整体通过的记录；时序敏感测试在集成树上各跑 5 次；独立终审第二轮（第一轮见 `FINAL_REVIEW.md`）。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
+- 集成分支上的未完成事项：FR-01/FR-08 与 FR-02 已合入（`0b7f774`、`bedb5e6`），合入后的 `perf_verify` 重测已做但机器太忙、只能排除约 25% 以上的变慢（`evidence/PERF.md` 末节）；完整门禁 `tools/pre-push.sh`（含 e2e）整体通过的记录；时序敏感测试在集成树上各跑 5 次；FR-02 之后的 Linux 编译与重跑；独立终审第三轮（前两轮见 `FINAL_REVIEW.md`）。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
 - 合并时的冲突处理写在各合并提交的说明里（`git log --merges 36e00fe..`）。ADR-252（哈希证据存储）已在 `32901b9` 写入。
 - 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查（或最后一次复审通过）、已合入的文档整合与已合入的修复的发现；缺一项记 `IMPLEMENTED`，并在 `FINDINGS.md` 的处置里写明缺哪一项；怎样算评审通过、剩余何时算部分修好，按 `FINDINGS.md`“处置”一节的两条规则。

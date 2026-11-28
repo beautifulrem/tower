@@ -203,7 +203,7 @@ pi            # then /login
 **Being honest about where it stops:**
 
 - The verification steps raise the cost of cheating. They don't rule it out. The real-model anti-cheat regression doesn't pass yet, and [`docs/17-implementation.md`](docs/17-implementation.md) §17.7 lists what it still misses.
-- Only macOS Seatbelt sandboxes a goal today. A Linux backend (`bubblewrap`, Landlock, cgroups v2) and an Apple Containerization MicroVM backend (macOS 26+, Apple Silicon) are written and unit-tested, but no run uses them yet. On Linux and Windows the agent's commands are fenced by path only, and Tower's environment check says so.
+- Only macOS Seatbelt sandboxes a goal today. A Linux backend (`bubblewrap`, Landlock, cgroups v2) and an Apple Containerization MicroVM backend (macOS 26+, Apple Silicon) are written and unit-tested, but no run uses them yet. On Linux and Windows the agent's commands are fenced by path only, and Tower's environment check says so. Verification does not finish there: without the sandbox Tower cannot tell a verification's processes apart.
 
 ## 🏗️ Architecture
 

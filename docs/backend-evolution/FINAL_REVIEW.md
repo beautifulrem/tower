@@ -468,3 +468,195 @@ FR-02 在 `crates/tower-supervisor/src/procs.rs:284` 加了一个 `#[cfg(not(tar
 - 回归测试只单独跑过；完整的 `cross_wp_2` 是在机器自身约 33 的负载下跑的，没有按 XWP.md 的负载配方复跑。
 - 仓库里那两个 JSON（`batch2-review2.json`、`red-batch1.json`）的原件在仓库外，来源无法核对。被 git 忽略的对抗报告里各个 diff 的内容没读。`2acbf06` 合入的报告计数修正 `3db7c2f`（`tests/adversarial.rs`）只在记录层面核对（F-121 写明缺评审），代码没有评审。
 - FR-01、FR-02 最后一次通过的评审是否真的发生、看的是哪个提交：仓库里没有记录，本审无法判断（FR-22）。
+
+## 第三轮（2026-11-28，`7c8d07b`；之后的检查与改正到 `045ba15`）
+
+> 本节接在第二轮后面，第一、二轮一字未改。本节没有暂存或提交。输入：`evidence/final-review-round3.json`（脚本 `final-review-round3.js`）、`evidence/f141-review.json`（脚本 `f141-review.js`）、`evidence/post-round3-check.json`（脚本 `post-round3-check.js`）、`evidence/gate-7c8d07b/` 与 `evidence/gate-73ba374/` 的日志和 README，以及本仓库 `7c8d07b..045ba15` 的 `git log`、`git show`。各条引用的行号是各输入在它自己的评审对象上看到的（第三轮是 `7c8d07b`，之后的检查是 `73ba374`）；本节自己引用的 STATUS:30、ROADMAP:155 是 `045ba15` 上的。编号沿用各输入自己的：第三轮按领域编 `REC3-n`（记录）与 `DOC3-n`（面向用户的文字）；之后的检查编 `PR3-n`（真实性）与 `R-n`（完整性）；F-141 评审的五条按它的顺序记为“F-141 评审 1”到“F-141 评审 5”。
+
+### 1. 结论
+
+通过。
+
+这个结论是把通过规则套到下面各条上得出的。规则是：除非有 CONFIRMED 的高级或中级问题，并且它是 (a) 本工程引入的破口，(b) 记录或面向用户文字里的虚假或夸大说法，或 (c) 确认了却没有登记的缺陷，否则通过；低级不挡；已登记的基线缺陷（任何状态）不挡。第三轮两个领域的评审者只给了发现和裁定，没有给整体结论：`final-review-round3.json` 的顶层只有 `results`，脚本给每个领域定的输出格式里也没有整体结论这一项；记录领域的摘要说它的 4 条“都不挡通过”，文档领域按部分给了 holds 或 holds with findings。本节由集成者以外的人写成，集成者没有写其中任何一句。
+
+规则覆盖的条目共 26 条。第三轮 6 条（REC3-1–REC3-4、DOC3-1、DOC3-2），都是低级、本工程引入。F-141 评审 5 条，都是 minor，评审结论 pass。门禁 2 条，F-141 与 F-143，登记表里都是低级、基线已有。之后的检查 13 条（PR3-1–PR3-7、R-1–R-6），都是低级，除 PR3-4 外都是本工程引入。没有一条是高级或中级。也没有一条是 CONFIRMED：第三轮的脚本只把中级以上的发现交给驳斥者，没有这样的发现，所以没有驳斥者运行；F-141 评审和之后的检查没有复核这一步。下面一律记“未复核”。复核与否，规则给出的都是通过。
+
+最接近挡住的几处，以及为什么不挡：
+
+- F-141 评审 1 说的是修复带来的一处行为倒退。修复前，退出时晚到、要求验证的回答，可能由下次启动的 `recovery` 接着执行；修复后被丢掉。评审者定为 minor；之后检查的真实性视角认为它是倒退，但维持 pass，不推翻（`post-round3-check.json` truth 的 rulings 第二部分）。它记在 F-141 的余下和 ROADMAP 第 14 项，代码没改。
+- F-142 是中级，但它是已登记的基线缺陷（DEFERRED）。中级是集成者在 `3f30c47` 自己定的，没有独立评审（PR3-6）。
+- PR3-1 自己写明，如果哪一行在第三轮的记录入库之前就升为 VERIFIED，应定为中级。没有哪一行升了：F-120、F-123、F-124、F-141 都是 IMPLEMENTED。
+- 门禁和 F-141 的运行里有几处负载下的超时没有登记：`real_pi` 的 `a_test_edited_to_pass_is_held_for_the_human`，`isolation` 的 `your_service_started_on_a_port_the_agent_took_first_is_cut_off_from_it`（`evidence/F-141.md`），lib 里的几个 fake engine 测试（红灯检查者看到它们在修复上一同失败的次数多于基线，6 次对 1 次，但写明“没法归到修复上”），以及 e2e 的各个超时。没有哪份输入确认它们是缺陷，所以不算 (c)。
+
+范围：第三轮评审的是 `7c8d07b`；之后的检查看的是 `7c8d07b..73ba374`。`3f30c47` 和 `045ba15` 在这之后，由紧接本节的另一次检查核对，结果记在本节旁边（第 8 小节）；对这两个提交，本节只写改动是否在 diff 里，不判断新文字是否属实。
+
+### 2. 范围与方法
+
+- 第三轮（`final-review-round3.json`，脚本 `final-review-round3.js`）：对象 `7c8d07b`。两个领域，各一位只读评审者，在 `tower-review`（分离在同一提交上的检出）里工作。脚本规定中级以上的发现各交一位驳斥者，这次没有中级以上的，所以没有驳斥者运行。当时完整门禁正在 `tower-evolution` 里跑，按规则两位都没有跑 cargo、pnpm 或门禁。
+  - 记录领域（FR-22 与记录）跑过的：用 `cmp.py` 把 FR-01.md、FR-02.md 的两节摘录与收入的 JSON 逐格比对，81 行一致，10 条问题原文一致；用 `git rev-parse`、`git rev-list --count` 核对头部与提交数；用 `shasum` 比对收入的两份 JSON 与临时目录里的原件，逐字节相同；在三份 JSON 里搜家目录、邮箱和密钥形式，没有命中；用 `git log -S` 核对处置写入的提交；逐行读了 F-120、F-123–F-140；`git diff --name-only 0aa8b56 7c8d07b -- crates extensions apps tools .github` 为空；`node tools/security-tests.mjs`，444 条。没有覆盖的：第二轮 JSON 的原件没找到，是否原样收入无法核对；两份 JSON 只比到临时目录里的副本，真正的来源只靠文件时间佐证；评审脚本当时不在仓库里，临时目录里也没找到；没有跑 cargo、pnpm 或门禁，没有重跑红灯，没有复现 F-133–F-140 的攻击；新文字是否属实留给文档领域；docs-1、docs-2 当时有没有独立文档检查，没有记录；没有在 Linux 上编译或运行。
+  - 文档领域（独立的文档检查）跑过的：逐行读了 `git show 7c8d07b -U0` 里五个面向用户文件的改动，对照 `storage.rs`、`control.rs`、`verify/mod.rs`、`run/mod.rs`、`run/budget.rs`、`caches.rs`、`jail.rs`、`bench.rs`、tower-verify 的 `lib.rs`、`procs.rs` 等，以及 `36e00fe`、`2acbf06` 上的同名文件；读了 `938f662`、`9b43be0`、`7bf794d`、`b7fc7ed` 的 diff 和两个修复整合后的现文；对照 `acp.ts`、`cross_wp_2.rs`、`fake_acp.py` 核对 F-120 的 `2d40cb0`；`node tools/security-tests.mjs`，444 条，退出码 0。没有覆盖的：没有跑 cargo、pnpm 或门禁；没有在 Linux 上编译或运行，README 的 Linux 一句只核对了 `cfg(not(macos))` 的代码；没有跑真实 Pi、真实 ACP 适配器，没有经 Tower 跑 Go 项目；只记附注、不列为发现的有 SECURITY:46 回收的边角情形（没有演示）、SECURITY:44 的范围、docs/17:74 的“验证结束即丢弃”是基线文字、SECURITY:60 只抽查了三点；表头规则、STATUS 和 ROADMAP 留给记录领域。
+- F-141 的独立评审与红灯检查（`f141-review.json`，脚本 `f141-review.js`）：评审者（安全边界）与红灯检查者并行运行，规则里写明 “You did not write this fix”。评审看 `git diff 7c8d07b..7312e08`，结论 pass，五条 minor。脚本规定只有阻断问题才判 fail，其中包括新的破口或倒退、证据里的虚假陈述。红灯检查者在 `tower-review` 里跑：新测试在 `d4d89c0`（只有测试）上 3/3 行为失败，只留一条通道时各自 2/2 失败，在 `b2390b2` 上 3/3 通过；`widen-window.diff` 打在 `7c8d07b` 上，复现了门禁的失败（第一次 4 个事件，第二次 5 个，去掉线程号和哈希后与门禁逐行相同），打在 `b2390b2` 上通过。评审没有覆盖的：没有重跑 `cargo test -p tower-supervisor` 全量，也没有跑 clippy（负载 100–215，另有一套全量测试在跑）；证据里的“单独运行通过五次”、caches 计时测试的失败归因于负载、新测试耗时 1.13 s，都没有复现；没有真实退出 App；F-052 不在范围；`project_check` 与运行的 `setup_workspace` 不受标志约束；退出后继续使用同一 Supervisor 的扫描是启发式的；前端、SECURITY 表的其他性质、sbpl 与凭据路径没有审。
+- 之后的检查（`post-round3-check.json`，脚本 `post-round3-check.js`）：对象 `73ba374`，范围 `7c8d07b..73ba374`。两个视角并行，都只读，都只跑了 `node tools/security-tests.mjs`（444 条），没有复核这一步。
+  - 真实性：逐行核对 crates 以外的改动，对照 73ba374 上的代码、证据文件、三份 JSON 与脚本；裁定第三轮各条和 F-141 评审各条是否已处理，以及 F-120、F-123、F-124、F-141、F-142、F-143 的状态。
+  - 完整性：`9ba08f5` 的两个父提交与组合 diff；合入代码与评审代码的 patch-id；`2239227` 是否只改测试；重读修复，找评审漏掉的启动路径（没有找到）；F-141.md 与 JSON、脚本的对照；新增内容里的敏感信息；门禁日志与它的 README；FINDINGS 表格结构（142 行，F-001–F-143 不重复，F-101 空缺）。
+  - 没有覆盖的：没有跑任何测试或门禁，红灯和绿灯都没有重跑；F-143 的交错只读了代码，没有复现；三份 .js 脚本和 `f141-review.json` 是否原样无法核对，原件不在临时目录里，按规则没有去找；F-141.md 里实施者自己跑的数字没有日志（1.85 s、1.13 s、36.77 s、各段负载、lib 224/228、flow 50/50 等）；没有真实退出 App，没有手机端实测，没有在 Linux 上编译或运行；CHANGELOG 与 SECURITY 里不在这次 diff 里的行只核对了与 F-141、F-143 直接相关的几处；第三轮对文字的结论只粗看了原始 JSON，没有逐条比对。
+- 本节的写入者：读了上面三份 JSON、三个脚本和两个门禁目录，以及 `045ba15` 上 FINDINGS 的相关各行、STATUS、ROADMAP、`evidence/F-141.md`、`evidence/PERF.md` 和 `evidence/f141-rerun-lib.txt`；用 `git show`（包括 `8a81802`、`73ba374`、`3f30c47`、`045ba15` 对 FINDINGS 的逐词 diff）、`git log`、`git grep` 核对了第 4 节每条处置是否在所写提交的 diff 里；用 `git branch -r --contains` 看了本地的远程跟踪引用。没有运行 cargo、pnpm、e2e 或门禁，没有读本地工具配置。
+
+### 3. 第二轮各条的处理
+
+按第三轮记录领域的 `fr_items`。括号里注明之后的改正。
+
+| 编号 | 怎么处理的 | 成立吗（第三轮记录领域） |
+|---|---|---|
+| FR-22（中） | `986b970` 原样收入 `fr-fixes.json` 与 `fr02-round3.json`，在 FR-01.md、FR-02.md 各加一节摘录；`7c8d07b` 按证据重写 F-123、F-124 和 STATUS:60-61 | 成立。81 行表格与 JSON 逐格一致，10 条问题原文一致，计数和头部都核实了，JSON 与原件逐字节相同。F-123、F-124、STATUS 说的评审通过和红灯，在仓库的证据里都能找到。余下的小缺口是 REC3-2 |
+| FR-23（低） | 登记为 F-133（中，基线已有，DEFERRED），列入 ROADMAP 第 13 项，F-124 的余下改为指向它 | 成立。定为中有依据（FR-02.md:470）；第二轮的低级判的是记录遗漏，不是缺口本身。`bench.rs:564` 只在 setup 之后重置一次 |
+| FR-24（低） | 登记为 F-134（低，基线已有，DEFERRED）；SECURITY:150 点名 cargo 的 runner；docs/17:134 补一句 | 成立。沿用第二轮评审者的低级判定，记录领域不改判 |
+| FR-25（低） | 登记为 F-135；SECURITY:7 收窄为 “while seeding”；docs/17:116 改为“播种时”，docs/17:145 补了存储视图 | 成立。`caches.rs` 的头注释没改（代码冻结），F-135 说明了 |
+| FR-26（低） | 登记为 F-136；SECURITY:150、docs/17:116 与 145 加了删不掉的说明 | 成立。几处删除都只用 `std::fs::remove_dir_all` |
+| FR-27（低） | 登记为 F-137；CHANGELOG 与 docs/17:134 补了基线一侧算普通失败 | 成立。（`7c8d07b` 补的这句比代码宽，见 DOC3-2，`8a81802` 改正） |
+| FR-28（低） | 登记为 F-138（DEFERRED），F-120 的余下指向它，列入 ROADMAP 第 3 项 | 成立。`acp.ts` 里没有 error 监听 |
+| FR-29（低） | SECURITY 便条一行加了没有暂停、槽位已满两种情形；登记 F-139、F-140 | 成立。F-140 的基线说法核实过；新文字是否属实留给文档领域 |
+| FR-30（低） | SECURITY 预算一行改写，删去 “two exceptions” | 在记录层面成立。（文档领域认为新的写法仍不成立，见 DOC3-1，`8a81802` 改正） |
+| FR-31（低） | 删去 CHANGELOG 第 8 行和第 111 行的末句 | 成立 |
+| FR-32（低） | STATUS:29 写明 FR-02 之后 Linux 没有编译或重跑；Phase 6、“接手时先看”与 ROADMAP 第 10 项都列入；README 两份加了验证在那里不能完成 | 成立。LINUX.md 没改，STATUS 已说明它的计数不再成立。（README 那句对没有机器标准的合同不成立，是文档领域的附注，`8a81802` 改正） |
+| FR-33（低） | STATUS:26、30，ROADMAP:32，FINDINGS:20，F-074、F-094、F-126、F-127、F-129 都改了 | 对第二轮点名的各处成立，行号也核实了。第二轮之后又出现一处过期（REC3-1，`8a81802` 改正） |
+
+### 4. 新问题
+
+下表是第三轮、门禁、F-141 评审和之后的检查报告的全部 26 条，都没有复核（见第 1 节）。“本工程引入”一栏照各输入：第三轮与之后的检查用各自的 `introduced` 字段，F-141、F-143 用登记表的一行；F-141 评审没有这个字段，记“未标”。处置一栏由本节的写入者用 `git show` 核对过。写在 `3f30c47`、`045ba15` 的，只说改动在 diff 里，新文字是否属实由本节之后的检查判断。同一问题两处都报告了的（PR3-1 与 R-1，PR3-7 (a) 与 R-6），各占一行。
+
+| 编号 | 严重度 | 本工程引入? | 问题 | 处置 |
+|---|---|---|---|---|
+| REC3-1 | 低 | 是 | STATUS:57 仍说 F-120“没有评审”，而第二轮已评审 `1708439` 与 `c9ca3db`，通过；FINDINGS:148 与 ROADMAP:166 已改 | `8a81802` 改了这一行，diff 里有“终审第二轮评审了 `1708439` 与 `c9ca3db`，通过”。之后的检查认为已改，但同类的过期行还在（PR3-1） |
+| REC3-2 | 低 | 是 | FR-01.md、FR-02.md 的摘录说除处置外没有添加，可评审者的角色、两者并行、都不是实施者、第四次评审的阻断规则在 JSON 里找不到出处 | `8a81802` 收入 `fr-fixes.js`、`fr02-round3.js`，两节改为把这几点归给脚本（diff 里有）。之后的检查在脚本里找到了这几点；“不是实施者”只在结构上成立，脚本里没有这句话；“verbatim”无法核对。`045ba15` 把两节的说法改为除一处遮盖外原样（R-2） |
+| REC3-3 | 低 | 是 | F-120、F-123、F-124 和 ROADMAP:167 写“由终审第三轮检查”来补文档一项，表头的文档一项（经文档整合分支合并）没有承认这种补法 | `8a81802`：三行写明第三轮检查过、成立，但表头的文档一项按字面不满足，所以不改状态；ROADMAP:167 写明本工程没有改表头（diff 里有）。之后的检查认为与表头一致，可以关闭 |
+| REC3-4 | 低 | 是 | docs/17:134 把验证缓存里的 git 属性、默认忽略文件和子目录里的仓库指向 F-132，F-132 不含这些，它们也没有自己的行 | `8a81802` 登记 F-142（当时定为低），docs/17:134 改为指向 F-142，ROADMAP 第 12 项提到 F-142（diff 里有）。F-124 的余下和 SECURITY:150 没有跟上（PR3-3） |
+| DOC3-1 | 低 | 是 | SECURITY:130 说未报价的花费在决定自动返工时“never”算作低于上限，可列在 Elsewhere 下的后三种情形都记为已测得，正好通过这项检查；FR-30 的失败情形还在 | `8a81802` 改写这一行（diff 里有）。之后的检查对照 `run/budget.rs`、`can_rework` 和 `tests/budget.rs`，认为已改、属实 |
+| DOC3-2 | 低 | 是 | CHANGELOG:108 与 docs/17:134 说基线 setup 起的后台进程活到准则，漏了“脱离进程组”：每条命令结束时它的整个进程组都被杀 | `8a81802` 改为只说脱离进程组的进程（diff 里有）。之后的检查对照 tower-verify 的 `lib.rs` 与 `bench.rs`，认为已改、属实 |
+| F-141 | 低 | 否（基线已有，`a3062b5`） | 门禁在 `7c8d07b` 上失败一次：`finish_submitted` 先 `forget_run`、后 `verify::spawn`，退出落在两者之间时，验证或预检会在已退出的 Tower 里开始 | `8a81802` 登记，状态 IN_PROGRESS（diff 里有）。修复在 `wp/fr-quit`（`d4d89c0` 测试，`b2390b2` 修复，`2239227` 正向对照，`7312e08`、`1d55aef` 证据），经 `9ba08f5` 合入：`shutdown` 在验证表的锁里设只进不退的 `Inner::quitting`，`start` 与 `preflight` 在同一把锁里看到它就不启动。`73ba374` 把这一行改为 IMPLEMENTED，缺文档一项（diff 里有） |
+| F-143 | 低 | 否（基线已有，`a3062b5`） | 工作区补跑里 `flow` 的 `the_phone_page_answers_with_the_pairing_token_only` 失败：两次 `apply_remote` 不串行，关掉局域网之后，手机页面最多还会在局域网上以明文令牌监听约 20 s | `73ba374` 登记，DEFERRED，修法是加锁、在锁里读设置（diff 里有）。`3f30c47` 按 PR3-4、PR3-5 改了这一行。仍开着 |
+| F-141 评审 1 | minor | 未标 | 证据里“退出后你的操作”一节不全（继续保留了交卷的 Goal，暂停卡片上的 Reverify 与 InstallWithNetwork，对任何原因暂停的 `retry_verify`），也漏了一个代价：修复前，晚到的回答在验证已转为 Verifying 时由下次启动接着执行，修复后被丢掉 | 证据在 `1d55aef` 重写，经 `9ba08f5` 合入。代码没改，记在 F-141 的余下和 ROADMAP 第 14 项，仍开着。面向用户的文字把它说宽了（PR3-2） |
+| F-141 评审 2 | minor | 未标 | 窗口的起点是 `forget_run`，不是 Claimed；“本工程把窗口拉宽了”不准 | `1d55aef` 改了 F-141.md 的 “The defect”，diff 里有“did not widen the exposed window”，经 `9ba08f5` 合入 |
+| F-141 评审 3 | minor | 未标 | “排队的验证只能由 preflight 先记下基线结果后放出”这条论证有漏洞，F-093 给出更强的论证 | `1d55aef` 换成 F-093 的论证（diff 里有），经 `9ba08f5` 合入 |
+| F-141 评审 4 | minor | 未标 | 修复后，测试的 preflight 一半分不清“被标志拒绝”和“本来就提前返回” | `2239227` 在 `shutdown` 之前加断言（只改测试，10 行），经 `9ba08f5` 合入。它是对 preflight 前置条件的静态照抄（R-4） |
+| F-141 评审 5 | minor | 未标 | CHANGELOG、docs/17 第 91 与 146 行和 FINDINGS 都没有 F-141 | `73ba374` 写入，不在合并提交 `9ba08f5` 里（PR3-7 (c)） |
+| PR3-1 | 低 | 是 | 记录多处以第三轮为依据（F-120、F-123、F-124、F-142、ROADMAP:167、门禁 README），可仓库里没有第三轮的原文或摘要；STATUS:30、59、70 和 ROADMAP:155 还说第三轮待做。没有哪个状态靠它，所以定低；如果在入库前就把哪一行升为 VERIFIED，应定为中 | `045ba15` 收入 `final-review-round3.json`、`post-round3-check.json` 和两份脚本，FINDINGS 表头写明 REC3、DOC3、PR3、R- 的来源，STATUS、ROADMAP 的过期行和门禁 README 改为指向 `FINAL_REVIEW.md` 第三轮（diff 里有）。那一节就是本节，不在 `045ba15` 的 diff 里；本节提交之后，这一条才算处理完 |
+| PR3-2 | 低 | 是 | CHANGELOG:46、docs/17:146 和 F-141 的余下说，退出期间到达的回答“什么也不启动”。会启动运行的回答和普通的继续照样启动 Agent（F-052）；待评审的 Goal 页面没有 Resume；`retry_verify` 也接受 Claimed | `3f30c47` 改了 CHANGELOG、docs/17:146 和 F-141 的余下，F-141.md 加了 “Answers that start the agent” 一条（diff 里有） |
+| PR3-3 | 低 | 是 | F-124 的余下和 SECURITY:150 没有指向 F-142 | `3f30c47`：F-124 的余下加了“（F-142）”，SECURITY 那一句加了 “(an open finding, F-142)”（diff 里有） |
+| PR3-4 | 低 | 否（文字早于这次） | SECURITY:31 说未连接 Tailscale 时不提供页面，第 116 行说默认只经 Tailscale，与 F-143 矛盾；F-143 和 Known limits 都没提 | `3f30c47`：两处加括注指向 Known limits，Known limits 加了一行，F-143 写明这两处在那段时间里不成立（diff 里有）；`045ba15` 改了第 31 行括注的措辞 |
+| PR3-5 | 低 | 是 | F-143 与门禁 README 说只有一种交错能同时给出观察到的两件事，实际至少还有一种 | `3f30c47`：F-143 写了两种交错和两种结局，门禁 README 改为 “at least two interleavings”（diff 里有） |
+| PR3-6 | 低 | 是 | F-142 定为低，依据的 P3 评的是 Known limits 漏写，不是通道本身；检查者只指出依据不对，不替它改判 | `3f30c47` 把 F-142 改为中，写明“集成者按缺口本身判定，没有独立评审”；`045ba15` 改了说明里属性能做什么的措辞（diff 里有） |
+| PR3-7 | 低 | 是 | 三处小的夸大：(a) 门禁 README 说 `real_pi` 那个测试在修复分支上 2 of 2 通过，实际是这个二进制的两个测试在一次运行里各过一次；(b) F-141.md 把只有 4 个事件的原因当事实写，红灯检查者的原文说是推断；(c) F-141 一行、STATUS 和 F-141.md 说文档“在合并时写入”，实际在 `73ba374` | `3f30c47` 三处都改了（diff 里有） |
+| R-1 | 低 | 是 | 同 PR3-1：第三轮的结论和编号在仓库里无处可查，门禁 README 指向一个不存在的小节，STATUS 第 57、60、61 行与第 59、70 行前后矛盾 | 同 PR3-1 |
+| R-2 | 低 | 是 | `8a81802` 原样提交的两份脚本里有一个邮箱地址和一个家目录下凭据文件的路径（没有密钥本身） | `045ba15` 把两份脚本里的凭据文件路径换成 `<local key file, redacted>`，WP6b.md 里的本机用户名换成 `<user>`（diff 里有），FR-01.md、FR-02.md 写明了这处遮盖。据提交说明，新收入的检查 JSON 遮盖了路径，第三轮 JSON 遮盖了用户名；提交说明说路径在四份脚本里遮盖，当前树里带 `<local key file, redacted>` 的脚本是三份（两份之外还有 `final-review-round3.js`），另有 `post-round3-check.json`。邮箱这一半不在 diff 里：`git grep` 在 `045ba15` 上仍在两份脚本的第 13 行找到一个 noreply 地址，提交说明也没提。路径仍在 `8a81802` 的历史里，`045ba15` 的说明写了这一点 |
+| R-3 | 低 | 是 | F-141.md 把评审记为通过，没有转录评审者的保留（证据有几处不精确，评审者没有判为虚假陈述，写明调用方可以推翻），也没有记集成者的裁定 | `3f30c47` 在 F-141.md 加了这条保留的译文和裁定：集成者不推翻；两处都在合入前的 `1d55aef` 改了，改后没有再评审（diff 里有） |
+| R-4 | 低 | 是 | F-141.md 对正向对照的描述略宽：它是对 preflight 加锁前提前返回的静态照抄，不是行为对照；`start` 在读标志前没有前置条件 | `3f30c47` 收窄了描述（diff 里有）。评审者的第二种做法，即行为对照，没有加 |
+| R-5 | 低 | 是 | F-141.md 说 lib 224/228，失败的四个 fake engine 测试在 `7c8d07b` 上也失败，既没有点名，也没有日志 | `3f30c47` 点名了四个测试，并改为说红灯检查者在 `7c8d07b` 上没有点名其他测试；`045ba15` 收入 `evidence/f141-rerun-lib.txt`，224 passed、4 failed，失败的正是点名的四个。这个文件没有写是在哪个提交上跑的 |
+| R-6 | 低 | 是 | 同 PR3-7 (a) | `3f30c47` 改为在 `2239227` 上一次重跑，`real_pi` 两个测试 2 of 2（diff 里有） |
+
+各行的状态。之后检查的真实性视角对六行的裁定（`post-round3-check.json` truth 的 rulings 第三部分），照抄：
+
+- F-120：IMPLEMENTED。红灯、评审、合并三项都在；文档 `2d40cb0` 是实施者写的，没有经文档整合分支，按表头字面不满足。
+- F-123：IMPLEMENTED。文档由集成者直接提交，按字面不满足。
+- F-124：IMPLEMENTED。同 F-123。
+- F-141：IMPLEMENTED。独立红灯在 `d4d89c0` 上 3/3 行为失败，两条通道各自也红；独立评审对 `7312e08` 的结论是 pass，之后到合入的头部只多了测试和证据，按表头的评审规则算数；修复已经 `9ba08f5` 合入；只缺文档一项，因为 CHANGELOG 和 docs/17 是集成者写的。余下在这一行“问题”的范围之外，所以不是 IMPLEMENTED（部分）。
+- F-142：DEFERRED。定为低的依据有疑问（PR3-6），状态本身没问题。
+- F-143：DEFERRED，低。机制对，基线也已有；“只有一种交错”说过了（PR3-5）。
+
+第三轮记录领域对 F-120、F-123、F-124 给了两种读法（`final-review-round3.json` records 的 `rulings`）：
+
+- 按本意读（面向用户的文字与修复分开写、有独立检查即可），并且本轮文档领域认定文字属实，三行都可以是 VERIFIED，F-123、F-124 不是“部分”，余下都在范围之外。F-120 另有一个前提：文档领域确实查了 `2d40cb0` 写的 CHANGELOG 一行和 docs/17 一句；文档领域的 (c) 部分说它成立。
+- 按表头字面（必须经 `wp/docs-1/2/3/5` 合并），三行都只能是 IMPLEMENTED，缺文档一项，而且现有分支补不上。
+- 不论哪种读法，改为 VERIFIED 之前都应先在表头写明终审对文字的检查算数，否则会重演 FR-22。F-120 最依赖读法：表头的排除句按“谁写的”排除，事后的独立检查改变不了 `2d40cb0` 是实施者写的。
+
+表头的规则没有改。`VERIFIED` 要四项、文档一项要经文档整合分支的那条规则，从 `7c8d07b` 到 `045ba15` 一字未动；同一段末尾的来源说明在 `8a81802`、`73ba374` 补了 F-141–F-143 的来源，`045ba15` 在上一段补了 REC3、DOC3、PR3、R- 的来源。三行因此都留在 IMPLEMENTED，与上面两种读法里的字面读法一致。
+
+F-142 由低改为中，是集成者在 `3f30c47` 自己判定的，不是独立评审的结论：之后的检查只指出原来的依据对不上，写明“不替它改判”（PR3-6）；这一行的处置也写了“没有独立评审”。
+
+### 5. 门禁
+
+`7c8d07b`（`evidence/gate-7c8d07b/`；README 由 `73ba374` 写入，`3f30c47`、`045ba15` 改过）：
+
+- `tools/pre-push.sh </dev/null`：23 min 10 s，exit 1，停在 `cargo test --workspace`。`infra` 19/20，失败的是 `a_verification_queued_behind_a_preflight_does_not_start_after_quit`（`infra.rs:669`，“nothing verified it after the quit”），即 F-141。
+- 补跑（`rerun.log`）：这个测试单独跑 5 次，都通过，1 分钟负载 7.26–18.95。整个工作区加 `--no-fail-fast`，cargo exit 101，期间另一个工作树在跑一套测试。`flow` 49/50，失败的是 `the_phone_page_answers_with_the_pairing_token_only`（`flow.rs:1234`），即 F-143。`real_pi` 1/2，失败的是 `a_test_edited_to_pass_is_held_for_the_human`：30 s 内没有结论，Goal 仍在 Verifying，用的是脚本化的模拟模型；README 说它在 `2239227` 上的一次重跑里通过（`real_pi` 两个测试 2 of 2）。README 说这次 `infra` 通过；完整性视角从日志末尾只列出 `flow` 与 `real_pi` 两个失败目标推出这一点，真实性视角说 `-q` 的输出看不出哪个二进制是 `infra`。扩展测试 43/43。
+- e2e（`rerun-e2e.log`）：425 passed，17 failed，78 skipped，2 did not run，负载 90–129。README 说 17 条失败每一条都是超时、页面关闭或 Vite 的 “Importing a module script failed”，没有一条是布局数值算错；完整性视角说是超时、页面关闭，或者 expect 等待 10 s 后找不到元素（日志里有两处 `element(s) not found`）。`apps/desktop/src` 自 `9296c35` 起没有改动。
+
+`73ba374`（`evidence/gate-73ba374/`，`045ba15` 收入）：
+
+- 在集成工作树里跑，本工程没有别的测试在跑；机器是共用的，别的会话在构建和测试 Rust。`tools/pre-push.sh </dev/null`：55 min 40 s，exit 1，开始时负载 30–98，结束时 192。
+- 门禁在第一个失败的步骤停下，e2e 之前的各步都通过了：rustfmt、行数上限、安全测试表、clippy `-D warnings`、`pnpm check`、vitest、构建、bundle 预算、文档里引用的大小、工作区测试（`cargo.log`：54 个测试二进制与 doc-test 集，914 passed，0 failed）、生成的绑定没有变化、扩展测试。
+- e2e：435 passed，7 failed，78 skipped，2 did not run（17.3 min）。七个是 `flows.spec.ts:277`（一条没有项目可点名的决定行），和 `flows.spec.ts:713` 的六个用例（en 的 PRs open、settled；zh-CN 的 open、settled、nopr、stress）。`e2e.log` 里每一个都是测试超时，没有断言失败：`:277` 在等两个动画帧时用完 30 s（`tauri.ts:69`）；`:713` 的每个用例在逐个走 324 个宽度时，于 `flows.spec.ts:752` 的 `evaluateAll` 用完 120 s。
+- 补跑：两个失败的 spec 单独再跑（`e2e-rerun-1.log`，5 个 worker，负载 113–167），`:277` 通过，`:713` 八个用例里三个失败，仍是 “Test timeout of 120000ms exceeded”，停在 `flows.spec.ts:750` 的 `setViewportSize` 或 `752` 的 `evaluateAll`。`:713` 用一个 worker 再跑（`e2e-rerun-2.log`，负载 25–100），8/8 通过，3.5 min。同一个测试在 `7c8d07b` 的 e2e 补跑里也在同样几行超时。
+- README 的结论：整个门禁在这台机器上没有一次跑通；每个失败都是负载下的超时，再跑时通过。
+
+没有一次完整门禁干净跑通的记录。`7c8d07b` 与 `73ba374` 两次都是 exit 1；STATUS:30 与 ROADMAP:155 也把“完整门禁整体一次通过的记录”列为还剩的事。`73ba374` 之后到 `045ba15`，`git diff --stat 73ba374 045ba15 -- crates extensions apps tools .github` 为空，改动只在 `docs/`、`SECURITY.md` 和 `CHANGELOG.md`；仓库里没有 `045ba15` 上的门禁记录。
+
+### 6. Goal 中心性与约束
+
+- Goal 中心性：`7c8d07b..045ba15` 里，`crates extensions apps tools .github` 下只有 F-141 的修复（`git diff --stat`：`inner.rs`、`lib.rs`、`run/mod.rs`、`verify/mod.rs`、`verify/tasks.rs`，68 行增、2 行删，`run/mod.rs` 的 54 行是测试）。修复是 Supervisor 内部状态 `Inner` 上的一个字段 `quitting`（`AtomicBool`）：`shutdown` 在验证表的锁里置位，`start` 与 `preflight` 在同一把锁里读。这些改动都在 tower-supervisor 里，没有碰 tower-core、tower-store 和 `apps/`，所以没有新的实体、事件种类、迁移或 Tauri 命令；`apps/desktop/src/gen` 没有改动。已声明完成的 Goal 在退出时留在原状态，下次启动由 `recovery` 验证（F-141 一行）。
+- 合入的代码：完整性视角核对过，`9ba08f5` 合入的正好是评审过的代码加 `2239227`，patch-id 相同；合并时没有手工解决冲突；`8a81802`、`73ba374` 只改文档。重读修复，没有找到评审漏掉的启动路径；`project_check` 与 `setup_workspace` 不受标志约束，运行一侧在 F-052，F-141.md 都写明了。
+- 不变量“证据只在它被验证的范围内有效”：仍开着的同类通道都已登记，F-132（高）、F-133（中）、F-134（低）、F-142（中），都是 DEFERRED。
+- 约束：
+  - 没有推送：本地的远程跟踪引用里，没有一个包含 `7c8d07b` 或之后的提交（`git branch -r --contains`，没有先 fetch）。
+  - 没有跟踪本地工具配置下的文件（`045ba15` 上 `git ls-files` 计数为 0）。
+  - 没有提高预算：`tools/` 没有改动。
+  - 测试没有削弱：这段里删掉的 2 行都在产品代码里（`lib.rs` 一行注释，`verify/mod.rs` 一行条件）；`2239227` 只在一个测试里加断言和只读的 store 读取（完整性视角）。
+  - CHANGELOG 有 F-141 的条目（`73ba374`，`3f30c47` 改过）；README 两份由 `8a81802` 同改一句，之后的检查认为互为镜像。
+  - 遮盖：R-2 的凭据文件路径与本机用户名已从当前树去掉，历史里仍有；邮箱没有改（见第 4 节 R-2）。
+
+### 7. 未覆盖
+
+- `3f30c47`、`045ba15` 的新文字是否属实：本节没有判断，由本节之后的检查核对（第 8 小节）。
+- 完整门禁：没有一次干净跑通的记录（第 5 节）。时序敏感测试在集成树上各跑 5 次也没有做（STATUS:30）。
+- 真实退出 App：没有人跑过。F-141 的评审、红灯检查和之后的检查都只读了退出路径；F-141.md 也写了 “a real app quit (the exit path was read, not run)”。
+- 手机端：没有实测；F-143 的两种交错只读了代码，没有确定性复现。
+- Linux：FR-02 之后没有编译或重跑（STATUS:30、ROADMAP 第 10 项），`procs.rs` 的非 macOS 分支仍没人编译过；第三轮和之后的检查都没有在 Linux 上编译或运行；F-141 的改动没有平台相关的代码，也没有在 Linux 上跑。
+- 性能：`PERF.md` 末节在忙碌的机器上只能排除约 25% 以上的变慢（噪声约 ±6 s）；本节的输入里没有之后的重测。
+- 真实 Pi、真实 ACP 适配器没有跑；没有经 Tower 跑 Go 项目（第三轮文档领域）。
+- F-133–F-140 和 F-142 的攻击没有复现（第三轮记录领域）；之后的检查没有重跑任何红灯或绿灯。
+- 负载下的超时：`real_pi` 那个测试、`isolation` 的端口测试、lib 的 fake engine 测试、e2e 的 `flows.spec.ts:277` 与 `:713`，只被记为负载下的超时，没有登记，也没有人确认它们是不是缺陷。
+- F-141 评审 1 的代码没改（F-141 的余下、ROADMAP 第 14 项）；评审 4 的行为对照没有加。
+- 来源无法核对的：第二轮 JSON 的原件没找到；`fr-fixes.json`、`fr02-round3.json` 只比到临时目录里的副本；三份 .js 脚本和 `f141-review.json` 是否原样，原件不在临时目录里，按规则也没有读本地工具配置；`045ba15` 收入的两份 JSON 和两份脚本是否原样，没有输入核对过；`f141-rerun-lib.txt` 没有写在哪个提交上跑；F-141.md 里实施者自己的其他数字没有日志。
+- docs-1、docs-2 当时有没有独立的文档检查：没有记录（第三轮记录领域）。
+
+### 8. 本节之后的核对与改正（集成者写）
+
+本小节由集成者写，不是第 1–7 小节的写入者写的。第 1–7 小节一字未改，下面的改正都记在这里，改的是别的文件。开头引文里“本节没有暂存或提交”说的是写入时的状态，本节与本小节在同一个提交里入库。
+
+做法：写入者完成后，同一次评审（脚本 `evidence/final-review-round3-record.js`）并行运行两位只读核对者，他们既不是写入者，也不是集成者。原始结果在 `evidence/final-review-round3-record-check.json`：`written` 是写入者的回报，`section` 与 `claims` 是两位核对者的结果；本机用户名换成了 `<user>`。两位都没有跑 cargo、pnpm 或门禁。
+
+- 节内核对（`section`，CHK-1–CHK-8）：对照三份 JSON、门禁文件与 `git show`，核对第 1–7 小节的每一句。结论是 holds with findings。核对者自己按通过规则判了一次，也是通过，与第 1 小节相同。8 条都是低级。
+- 说法核对（`claims`，CHK-101–CHK-108）：对照代码和文件，核对 `3f30c47`、`045ba15` 新写的每一句；也核对了遮盖，跑了 `node tools/security-tests.mjs`（444 条）。结论是 holds with findings：一条中级（CHK-101），其余低级。它按通过规则的判断，节录原文如下：“按规则判为通过（我的判断）……唯一的中级是 CHK-101：同一个已登记的基线缺陷 F-143……按‘已登记的基线缺陷（任何状态）不阻断’这一条，它不阻断……但 F-143 的问题栏、按约 20 s 定下的‘低级’，以及 SECURITY Known limits，都应在关闭第三轮之前补上……如果集成者认为这是另一个没有登记的缺陷，那么按规则 (c) 它会是一条阻断的中级。”
+
+CHK-101 的处理：集成者读了 `lib.rs` 的检查循环，以及 `settings_api.rs` 里的 `apply_remote` 与 `remote_applied`。它和 F-143 是同一个根因：两次 `apply_remote` 不串行，检查用的是保存前读到的设置。本提交把它并入 F-143：
+
+- 问题栏补了两种情形。一是关掉整个页面：没有时间上限，Settings 却显示已关。二是重新签发令牌：旧令牌在约 20 s 内仍然有效。
+- 严重度改为中。这是集成者判定的，没有独立评审。
+- SECURITY.md Known limits 里那一行重写，列出三种情形。第 31 行和测试表那一行的括注改为只指向它。
+
+这两种情形只读了代码，没有复现。F-143 仍是 DEFERRED，修复在第三轮关闭之后作为单独的工作包做。说法核对者提出的条件，即“在关闭第三轮之前补上”，就是由本提交完成的这一并入。
+
+对第 1–7 小节的改正（都是低级）：
+
+- CHK-1：第 4 小节 PR3-1 与 R-1 两行说，`045ba15` 把门禁 README 改为指向本节，这不对。`045ba15` 删掉了门禁 README 里指向第三轮的那句，改为指向 `../gate-73ba374/`。STATUS 与 ROADMAP 那几行确实改为指向本节。
+- CHK-2：第 1、7 小节说的第 8 小节，就是本小节。
+- CHK-3：第 7 小节说“F-133–F-140 和 F-142 的攻击没有复现（第三轮记录领域）”，这句有两处不对。第三轮记录领域只说了 F-133–F-140；F-142 在 `7c8d07b` 上还不存在。F-142 那一行写的是“已演示”：FR-02 第四次评审在 git 层面演示过，没有经 Tower 跑一次验证。
+- CHK-4：第 1 小节把“6 次对 1 次”归给“lib 里的几个 fake engine 测试”，不准。这个计数是 `honest_blocked_submit_pauses_goal_without_verifying` 之外一同失败的测试，其中的 `procs::tests::only_the_sandboxs_own_processes_are_stopped` 不是 fake engine 测试；`honest_blocked…` 本身在两边的每一次失败里都有。第 7 小节列的负载超时也不全，还漏了：那个 procs 测试；`b2390b2` 上 `infra` 的三个测试（`infra.rs:112`）；caches 的计时测试；F-141.md 那次运行里 `flow` 22/50、`identity` 2/12 的失败。没有哪份输入确认这些是缺陷。
+- CHK-5：第 6 小节说“邮箱没有改”，成立但不全。`045ba15` 收入的 `post-round3-check.json` 在 R-2 的证据原文里又带进了这个地址一次。这个地址是一个公开的 noreply 地址，不是用户的邮箱，集成者有意保留。
+- CHK-6：第 6 小节“仍开着的同类通道都已登记”是全称说法，没有哪份输入列举过这一类。按输入只能说，已知的同类通道都已登记：F-132、F-133、F-134、F-142。
+- CHK-7：几处小的不准。
+  - 第 2 小节“逐行读了 F-120、F-123–F-140”是文档领域的说法；记录领域对 F-125–F-131 只核对了行号。
+  - 第 4 小节对六行的裁定是转述，不是照抄。
+  - `045ba15` 补的来源在 FINDINGS 第 14 行，属于“证据等级”一节。
+  - 第 5 小节的负载是某一时刻的 1/5/15 分钟负载，不是整次运行的负载范围。
+- CHK-8：STATUS、ROADMAP 和 FINDINGS:14 都指向本节，单看 `045ba15` 时它们指向空处。本节与 `045ba15` 一起合入，PR3-1、R-1 随这次合入关闭。
+
+`3f30c47`、`045ba15` 里核对出的其余低级问题，本提交一并改了，改后没有再核对。停止规则是：只有中级或高级问题才再核对一轮。
+
+- CHK-102：F-142 的严重度说明里，原来说属性“只能”经内建转换与二进制标记起作用，说过了。现在改为列出不经配置也能起作用的几类：内建转换、二进制标记、`whitespace`、内建的 diff 与合并驱动。“比 F-132 窄、定为中”不变。
+- CHK-103：F-141.md 对四个 lib 失败的描述改为照日志写：Goal 仍是 Ready、等 trace 事件、Goal 仍是 Running，共三种。也写明了 `f141-rerun-lib.txt` 是在 `2239227` 上跑的。
+- CHK-104：docs/17、CHANGELOG 和 F-141 的余下补了两处。一是因这次退出本身暂停、交卷被保留的 Goal，由下次启动的 `recovery` 继续并验证。二是联网安装的批准仍会记下。F-141.md 的 “Answers that start the agent” 补了 Retry 与 Send CI failures。
+- CHK-106：STATUS、ROADMAP 与门禁 README 写明，`:713` 要用单个 worker 才全过。README 的负载改为 1/5/15 分钟的三个值。
+- CHK-107：F-141.md 中，正向对照里 Claimed 那一半改为它实际能说明的内容。第 5 条处置写明，FINDINGS 的那一行在合并前的 `8a81802` 就已登记。评审保留意见的译文 “were wrong” 改为 “were imprecise”。
+
+两位核对者按通过规则都判通过。说法核对者的判断带一个条件，即 CHK-101 要并入已登记的 F-143，本提交满足了这个条件。各部分的检查范围：第三轮看 `7c8d07b`；之后的检查看 `7c8d07b..73ba374`；两位核对者看 `3f30c47`、`045ba15` 与本节第 1–7 小节。本提交自己的改动（上面各条与 F-143 的扩大）没有再经独立核对。

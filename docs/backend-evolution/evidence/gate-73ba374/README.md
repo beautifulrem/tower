@@ -7,7 +7,7 @@ and `CHANGELOG.md` (`git diff --stat 73ba374 -- crates extensions apps tools .gi
 
 | File | What |
 |---|---|
-| `pre-push.log` | `tools/pre-push.sh </dev/null`, condensed: 55 min 40 s, exit 1, load average 30–98 at the start and 192 at the end |
+| `pre-push.log` | `tools/pre-push.sh </dev/null`, condensed: 55 min 40 s, exit 1, 1/5/15-minute load averages 30/72/97 at the start and 192/161/123 at the end |
 | `e2e.log` | the e2e part of that run (`/tmp/tower-pre-push-e2e.log`), with every failure's error |
 | `cargo.log` | the `cargo test --workspace` part of that run: 54 test binaries and doc-test sets, 914 passed, 0 failed |
 | `e2e-rerun-1.log` | the two failing specs again, alone, on the fixtures the gate dumped, 5 workers, load 113–167 |
@@ -31,4 +31,4 @@ rerun on `7c8d07b` (`../gate-7c8d07b/rerun-e2e.log`). `apps/desktop/src` has not
 are this head's.
 
 So the gate as a whole did not pass in one run on this machine. Every failure was a timeout under load that passed
-when run again; a single clean run of the whole gate is still not on record.
+when run again (`:713` only with one worker); a single clean run of the whole gate is still not on record.

@@ -19,7 +19,10 @@
 //! link and never past the recorded size; and git's own view (what a
 //! criterion that runs `git ls-files` or `git diff` sees) must be the
 //! revision's: the index lists exactly the recorded entries, unmarked, and
-//! HEAD is the recorded commit, whose tree git finds listing the same ids.
+//! HEAD is the recorded commit with the recorded tree. (The index's cache
+//! tree, which `reset --hard` and `status` trust to skip a directory, is
+//! written by code under test too: a commit forged under the revision's id
+//! can name another tree there and neither looks, so the tree's id is read.)
 //! What git reads from the object store besides (a blob's or a subtree's
 //! content through `git show` or `git archive`, history, the commit graph, a
 //! replacement written into `packed-refs`) is not checked.
@@ -78,8 +81,9 @@ struct Tracked {
 #[derive(Debug, Clone)]
 pub struct CheckedOut {
     rev: String,
-    /// The commit `rev` names, as git read it when recorded.
+    /// The commit `rev` names, and its tree, as git read them when recorded.
     commit: String,
+    tree: String,
     files: Vec<Tracked>,
 }
 
@@ -117,14 +121,14 @@ impl CheckedOut {
     /// What git (any git: the one a criterion runs) sees of the tracked
     /// files is the revision's: the index lists exactly the recorded entries,
     /// each at stage 0 with the recorded mode and object, none marked
-    /// skip-worktree or assume-unchanged (`ls-files -v` tags those); and
-    /// `status` finds HEAD at the recorded commit, its tree listing what the
-    /// index lists (git compares their ids), and no intent-to-add entry
-    /// (listed as any other by `ls-files`; only a comparison with the work
-    /// tree shows it). Where only the work tree differs from the index, the
+    /// skip-worktree or assume-unchanged (`ls-files -v` tags those); HEAD is
+    /// the recorded commit and its tree the recorded tree; and `status` finds
+    /// no intent-to-add entry (listed as any other by `ls-files`; only a
+    /// comparison with the work tree shows it) and nothing else between HEAD
+    /// and the index. Where only the work tree differs from the index, the
     /// bytes checked before decide (a conversion the revision's attributes ask
     /// for can show there). Read with Tower's confined git while nothing else
-    /// runs in the checkout: two git processes.
+    /// runs in the checkout: three git processes.
     fn check_index(&self, git: &Git, dir: &Path, at_checkout: bool) -> Result<()> {
         let mut differ = BTreeSet::new();
         let listed = git.ws_run(dir, &["ls-files", "--stage", "-v", "-z"])?;
@@ -146,18 +150,19 @@ impl CheckedOut {
         }
         // Entries the revision does not track.
         differ.extend(index.into_keys().map(str::to_string));
-        let status = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no", "--ignore-submodules=all"];
+        // Both read from the commit object, not through the cache tree; git
+        // refuses one whose bytes are not what its id says (`hash mismatch`).
+        let head = match git.ws_run(dir, &["rev-parse", "HEAD", "HEAD^{tree}"]) {
+            Err(GitError::Failed { .. }) => String::new(),
+            other => other?,
+        };
+        if head.split_whitespace().ne([self.commit.as_str(), self.tree.as_str()]) {
+            differ.insert("HEAD".to_string());
+        }
+        let status = ["status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=all"];
         let status = git.ws_run(dir, &status)?;
-        let mut head = None;
         let mut records = status.split('\0').filter(|r| !r.is_empty());
         while let Some(r) = records.next() {
-            if let Some(oid) = r.strip_prefix("# branch.oid ") {
-                head = Some(oid);
-                continue;
-            }
-            if r.starts_with('#') {
-                continue;
-            }
             // `<type> <XY> ...` with the path last: a field more for a rename
             // (`2`, followed by the path it came from), two more if unmerged (`u`).
             let fields = match r.as_bytes().first() {
@@ -172,9 +177,6 @@ impl CheckedOut {
             if !r.starts_with("1 .M ") {
                 differ.insert(r.splitn(fields, ' ').last().unwrap_or(r).to_string());
             }
-        }
-        if head != Some(self.commit.as_str()) {
-            differ.insert("HEAD".to_string());
         }
         let mut differ = differ.into_iter();
         match differ.next() {
@@ -196,8 +198,13 @@ impl Git {
     /// [`GitError::NotAsTracked`]), and so is an index that does not list the
     /// revision's entries unmarked ([`GitError::IndexNotAsCheckedOut`]).
     pub fn checked_out(&self, dir: &Path, rev: &str) -> Result<CheckedOut> {
-        let commit = self.ws_run_trim(dir, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
-        let commit = commit.as_str();
+        let ids = self.ws_run(dir, &["rev-parse", &format!("{rev}^{{commit}}"), &format!("{rev}^{{tree}}")])?;
+        let [commit, tree] = ids.split_whitespace().collect::<Vec<_>>()[..] else {
+            return Err(GitError::Invalid(format!("unexpected rev-parse output for {rev}: {ids}")));
+        };
+        if ![commit, tree].iter().all(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err(GitError::Invalid(format!("unexpected rev-parse output for {rev}: {ids}")));
+        }
         let out = self.ws_run(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
         // Read lossily: a path that is not UTF-8 would be recorded as missing, and never compared.
         if out.contains(char::REPLACEMENT_CHARACTER) {
@@ -240,7 +247,7 @@ impl Git {
             }
             files.push(Tracked { path: path.to_string(), mode: mode.to_string(), id: id.to_string(), held });
         }
-        let recorded = CheckedOut { rev: rev.to_string(), commit: commit.to_string(), files };
+        let recorded = CheckedOut { rev: rev.to_string(), commit: commit.to_string(), tree: tree.to_string(), files };
         // An index entry marked before the snapshot's code ran (by the base
         // phase) would otherwise be refused at the first reset, blamed on it.
         recorded.check_index(self, dir, true)?;

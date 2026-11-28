@@ -1,0 +1,91 @@
+start 00:55:34 load: 166.92 157.15 122.55
+
+Running 9 tests using 5 workers
+
+[1/9] [webkit] › e2e/flows.spec.ts:277:1 › a decision line with no project to name gives its question the identity column and ends on its age; naming one, it keeps the board's columns
+[2/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled)
+[3/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open)
+[4/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs nopr)
+[5/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs stress)
+[webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs nopr)
+settled: still drawing after 5000 ms on overview: 20 request(s): http://127.0.0.1:1431/src/views/goal/ContractRail.tsx, http://127.0.0.1:1431/src/views/goal/GoalActions.tsx, http://127.0.0.1:1431/src/views/goal/GoalBlocks.tsx, http://127.0.0.1:1431/src/views/goal/ext.ts, http://127.0.0.1:1431/@id/__x00__locale-keys-later, http://127.0.0.1:1431/src/components/Console.tsx, http://127.0.0.1:1431/src/views/Operations.tsx, http://127.0.0.1:1431/src/views/Welcome.tsx, http://127.0.0.1:1431/src/views/Review.tsx, http://127.0.0.1:1431/src/views/Settings.tsx, http://127.0.0.1:1431/src/views/ContractEditor.tsx, http://127.0.0.1:1431/src/components/PeekDrawer.tsx, http://127.0.0.1:1431/src/components/Palette.tsx, http://127.0.0.1:1431/src/components/ShortcutSheet.tsx, http://127.0.0.1:1431/src/components/Activity.tsx, http://127.0.0.1:1431/src/components/Trace.tsx, http://127.0.0.1:1431/src/components/Look.tsx, http://127.0.0.1:1431/src/views/goal/SteerBox.tsx, http://127.0.0.1:1431/src/lib/highlight.ts, http://127.0.0.1:1431/node_modules/.vite/deps/@tauri-apps_plugin-dialog.js?v=994a868e
+
+[webkit] › e2e/flows.spec.ts:277:1 › a decision line with no project to name gives its question the identity column and ends on its age; naming one, it keeps the board's columns
+settled: still drawing after 5000 ms on overview: 20 request(s): http://127.0.0.1:1431/src/views/goal/ContractRail.tsx, http://127.0.0.1:1431/src/views/goal/GoalActions.tsx, http://127.0.0.1:1431/src/views/goal/GoalBlocks.tsx, http://127.0.0.1:1431/src/views/goal/ext.ts, http://127.0.0.1:1431/@id/__x00__locale-keys-later, http://127.0.0.1:1431/src/components/Console.tsx, http://127.0.0.1:1431/src/views/Operations.tsx, http://127.0.0.1:1431/src/views/Welcome.tsx, http://127.0.0.1:1431/src/views/Review.tsx, http://127.0.0.1:1431/src/views/Settings.tsx, http://127.0.0.1:1431/src/views/ContractEditor.tsx, http://127.0.0.1:1431/src/components/PeekDrawer.tsx, http://127.0.0.1:1431/src/components/Palette.tsx, http://127.0.0.1:1431/src/components/ShortcutSheet.tsx, http://127.0.0.1:1431/src/components/Activity.tsx, http://127.0.0.1:1431/src/components/Trace.tsx, http://127.0.0.1:1431/src/components/Look.tsx, http://127.0.0.1:1431/src/views/goal/SteerBox.tsx, http://127.0.0.1:1431/src/lib/highlight.ts, http://127.0.0.1:1431/node_modules/.vite/deps/@tauri-apps_plugin-dialog.js?v=994a868e
+
+[webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open)
+settled: still drawing after 5000 ms on overview: 20 request(s): http://127.0.0.1:1431/src/views/goal/ContractRail.tsx, http://127.0.0.1:1431/src/views/goal/GoalActions.tsx, http://127.0.0.1:1431/src/views/goal/GoalBlocks.tsx, http://127.0.0.1:1431/src/views/goal/ext.ts, http://127.0.0.1:1431/@id/__x00__locale-keys-later, http://127.0.0.1:1431/src/components/Console.tsx, http://127.0.0.1:1431/src/views/Operations.tsx, http://127.0.0.1:1431/src/views/Welcome.tsx, http://127.0.0.1:1431/src/views/Review.tsx, http://127.0.0.1:1431/src/views/Settings.tsx, http://127.0.0.1:1431/src/views/ContractEditor.tsx, http://127.0.0.1:1431/src/components/PeekDrawer.tsx, http://127.0.0.1:1431/src/components/Palette.tsx, http://127.0.0.1:1431/src/components/ShortcutSheet.tsx, http://127.0.0.1:1431/src/components/Activity.tsx, http://127.0.0.1:1431/src/components/Trace.tsx, http://127.0.0.1:1431/src/components/Look.tsx, http://127.0.0.1:1431/src/views/goal/SteerBox.tsx, http://127.0.0.1:1431/src/lib/highlight.ts, http://127.0.0.1:1431/node_modules/.vite/deps/@tauri-apps_plugin-dialog.js?v=994a868e
+
+[webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled)
+settled: still drawing after 5000 ms on overview: 20 request(s): http://127.0.0.1:1431/src/views/goal/ContractRail.tsx, http://127.0.0.1:1431/src/views/goal/GoalActions.tsx, http://127.0.0.1:1431/src/views/goal/GoalBlocks.tsx, http://127.0.0.1:1431/src/views/goal/ext.ts, http://127.0.0.1:1431/@id/__x00__locale-keys-later, http://127.0.0.1:1431/src/components/Console.tsx, http://127.0.0.1:1431/src/views/Operations.tsx, http://127.0.0.1:1431/src/views/Welcome.tsx, http://127.0.0.1:1431/src/views/Review.tsx, http://127.0.0.1:1431/src/views/Settings.tsx, http://127.0.0.1:1431/src/views/ContractEditor.tsx, http://127.0.0.1:1431/src/components/PeekDrawer.tsx, http://127.0.0.1:1431/src/components/Palette.tsx, http://127.0.0.1:1431/src/components/ShortcutSheet.tsx, http://127.0.0.1:1431/src/components/Activity.tsx, http://127.0.0.1:1431/src/components/Trace.tsx, http://127.0.0.1:1431/src/components/Look.tsx, http://127.0.0.1:1431/src/views/goal/SteerBox.tsx, http://127.0.0.1:1431/src/lib/highlight.ts, http://127.0.0.1:1431/node_modules/.vite/deps/@tauri-apps_plugin-dialog.js?v=994a868e
+
+[webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs stress)
+settled: still drawing after 5000 ms on overview: 20 request(s): http://127.0.0.1:1431/src/views/goal/ContractRail.tsx, http://127.0.0.1:1431/src/views/goal/GoalActions.tsx, http://127.0.0.1:1431/src/views/goal/GoalBlocks.tsx, http://127.0.0.1:1431/src/views/goal/ext.ts, http://127.0.0.1:1431/@id/__x00__locale-keys-later, http://127.0.0.1:1431/src/components/Console.tsx, http://127.0.0.1:1431/src/views/Operations.tsx, http://127.0.0.1:1431/src/views/Welcome.tsx, http://127.0.0.1:1431/src/views/Review.tsx, http://127.0.0.1:1431/src/views/Settings.tsx, http://127.0.0.1:1431/src/views/ContractEditor.tsx, http://127.0.0.1:1431/src/components/PeekDrawer.tsx, http://127.0.0.1:1431/src/components/Palette.tsx, http://127.0.0.1:1431/src/components/ShortcutSheet.tsx, http://127.0.0.1:1431/src/components/Activity.tsx, http://127.0.0.1:1431/src/components/Trace.tsx, http://127.0.0.1:1431/src/components/Look.tsx, http://127.0.0.1:1431/src/views/goal/SteerBox.tsx, http://127.0.0.1:1431/src/lib/highlight.ts, http://127.0.0.1:1431/node_modules/.vite/deps/@tauri-apps_plugin-dialog.js?v=994a868e
+
+[WebServer] 12:56:00 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[6/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open)
+[7/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs settled)
+[8/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs nopr)
+  1) [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open) 
+
+    Test timeout of 120000ms exceeded.
+
+    Error: locator.evaluateAll: Test timeout of 120000ms exceeded.
+
+      750 |         await page.setViewportSize({ width, height: 900 });
+      751 |         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    > 752 |         const rows = await page.locator(".board-rows .g-row[data-goal]").evaluateAll((rows) =>
+          |                                                                          ^
+      753 |           rows.map((r) => {
+      754 |             const id = r.querySelector<HTMLElement>(".g-id")!;
+      755 |             // Cut means any overflow the browser would end in an ellipsis or clip: the measure GoalRow itself uses (half a pixel).
+        at /Volumes/Remi/Tower/tower-evolution/apps/desktop/e2e/flows.spec.ts:752:74
+
+    Error Context: test-results/flows-the-live-and-identit-3415c-nd-cut-nothing-en-PRs-open--webkit/error-context.md
+
+
+  2) [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled) 
+
+    Test timeout of 120000ms exceeded.
+
+    Error: locator.evaluateAll: Test timeout of 120000ms exceeded.
+
+      750 |         await page.setViewportSize({ width, height: 900 });
+      751 |         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    > 752 |         const rows = await page.locator(".board-rows .g-row[data-goal]").evaluateAll((rows) =>
+          |                                                                          ^
+      753 |           rows.map((r) => {
+      754 |             const id = r.querySelector<HTMLElement>(".g-id")!;
+      755 |             // Cut means any overflow the browser would end in an ellipsis or clip: the measure GoalRow itself uses (half a pixel).
+        at /Volumes/Remi/Tower/tower-evolution/apps/desktop/e2e/flows.spec.ts:752:74
+
+    Error Context: test-results/flows-the-live-and-identit-ea147-cut-nothing-en-PRs-settled--webkit/error-context.md
+
+
+[9/9] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs stress)
+  3) [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open) 
+
+    Test timeout of 120000ms exceeded.
+
+    Error: page.setViewportSize: Test timeout of 120000ms exceeded.
+
+      748 |       const lastStep: Record<string, number> = {};
+      749 |       for (const width of [...Array.from({ length: 1561 - 1241 + 1 }, (_, i) => 1241 + i), 1600, 1728, 1800]) {
+    > 750 |         await page.setViewportSize({ width, height: 900 });
+          |                    ^
+      751 |         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      752 |         const rows = await page.locator(".board-rows .g-row[data-goal]").evaluateAll((rows) =>
+      753 |           rows.map((r) => {
+        at /Volumes/Remi/Tower/tower-evolution/apps/desktop/e2e/flows.spec.ts:750:20
+
+    Error Context: test-results/flows-the-live-and-identit-7bbe5-cut-nothing-zh-CN-PRs-open--webkit/error-context.md
+
+
+  3 failed
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open) 
+  6 passed (3.5m)
+exit=1 end 00:59:06 load: 112.95 141.64 124.00

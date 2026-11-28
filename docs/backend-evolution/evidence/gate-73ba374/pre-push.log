@@ -1,0 +1,42 @@
+start 23:59:31 head 73ba374 load: 30.28 72.27 97.41
+pre-push: rustfmt, clippy, types, unit, flow and end-to-end tests
+[33m[PLUGIN_TIMINGS] [0mJavaScript callbacks ran for 3.0s of this 3.2s build (95%).
+The slowest callbacks, timed inside each callback (the wait before a callback starts is excluded, the time it awaits is included):
+  - plugin solid transform (78%, 2.5s, 107 calls)
+Additional callback time came from the callbacks below and from callbacks under 1s.
+1 callback is listed without a time. Its calls overlapped, so the time inside one call includes work from other calls. To find its cost, profile the build with `node --cpu-prof`:
+  - plugin vite:css transform (7 calls)
+See https://rolldown.rs/reference/InputOptions.checks#bundlertimings for more details.
+
+settled: still drawing after 5000 ms on overview: 4 worker answer(s)
+
+[507/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1440, en)
+[webkit] › e2e/verdict.spec.ts:630:5 › populated, the accept sheet keeps the middle dot to the two scales (en)
+settled: still drawing after 5000 ms on review/G-0001: 3 worker answer(s)
+
+[508/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1440, zh-CN)
+[509/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1100, en)
+[510/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1100, zh-CN)
+[511/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with the dumped views (en)
+[512/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with no CI card (en)
+[513/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with a CI card (en)
+[514/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with the dumped views (zh-CN)
+[515/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with no CI card (zh-CN)
+[516/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with a CI card (zh-CN)
+[517/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent run leaves its state to Now (en)
+[518/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent and waiting for your answer run leaves its state to Now (en)
+[519/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent run leaves its state to Now (zh-CN)
+[520/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent and waiting for your answer run leaves its state to Now (zh-CN)
+  7 failed
+    [webkit] › e2e/flows.spec.ts:277:1 › a decision line with no project to name gives its question the identity column and ends on its age; naming one, it keeps the board's columns 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs settled) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs nopr) 
+    [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs stress) 
+  78 skipped
+  2 did not run
+  435 passed (17.3m)
+tools/pre-push.sh < /dev/null  3022.71s user 1822.91s system 145% cpu 55:39.99 total
+exit=1 end 00:55:11 load: 192.44 161.04 123.07

@@ -5,6 +5,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 ## [Unreleased]
 
 ### Fixed
+- A half-made copy of your package caches that Tower left beside a goal's cache (because Tower quit while seeding it, or the copy could not be put in place) is removed the next time that cache is prepared, or when the goal is reclaimed, read-only Go module folders included; before, it stayed once the cache counted as seeded, and made reclaiming the goal fail.
 - The Verify sheet of a goal that has machine criteria but no verified snapshot (after your edit in review, or a contract change) says it is not machine-verified, instead of saying it has no machine criteria.
 - The packaged app ships the Claude Code adapter's lockfile, so the Claude Code engine installs outside development builds.
 - A scheduled goal whose launch never finished no longer stops its schedule; Run now pressed twice in a minute creates one goal; the cron field and column say UTC (cron is evaluated in UTC) and the next run shows its date.
@@ -64,6 +65,9 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - With `node --test`, one test file's must-fail canary no longer stands for another node:test file that program code ended with success before that file's tests ran (also when it set the status back to 0 from an exit listener of its own), or with a plain exit while they ran. With test commands chained by `&&`, the same holds for a file in the first command that program code ends before its tests run. The goal is held with "tests did not run".
 
 ### Security
+- A link the agent put in its own package cache made Tower, which seeds that cache outside the sandbox, write copies of your cargo caches and configuration into any folder of yours, and a link at the cargo configuration had Tower overwrite the file it named. Tower now seeds a goal's cache through directory handles that never follow links, copying in a folder of its own beside the cache first.
+- A FIFO in a goal's package cache no longer stalls the start of a run, and Tower reads no more than 1 MiB of a cargo configuration the agent writes there.
+- When the agent made its package cache impossible for Tower to prepare, Tower stopped updating the agent's sandbox profile while the run went on, so a port that had become one of your services' could stay reachable to the agent's next commands. The profile is now rewritten in any case.
 - The phone page is sent with a Content-Security-Policy and `X-Frame-Options: DENY`: it loads nothing from elsewhere, allows no plug-ins, no base and no form posts, and never opens inside another site's frame.
 - With the contract's network switch on, the agent's sandbox (and the screenshot browser's) reached every Unix socket on the Mac — including ssh-agent, and with it your SSH keys. It now reaches the internet by address and the system resolver only.
 - The agent's git reads no system git configuration and never prompts. Its copy of your Cargo configuration keeps only mirrors, registry indexes and `[net]` retry settings (the allowlist the design specifies), read from a parse of the file: no tokens, credential providers, proxy passwords or `[env]` variables, and no `[build]`, `[target]`, `[patch]` or `[alias]` either.

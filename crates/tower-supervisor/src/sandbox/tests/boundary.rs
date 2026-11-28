@@ -459,3 +459,106 @@ fn the_screenshot_browser_still_reads_the_dev_nodes_it_needs() {
         assert!(ok, "{cmd}: {out}");
     }
 }
+
+/// FR-02, review round 3: under a verification checkout's profile (here with
+/// the drop box and an append-only file set, as the criteria's have them)
+/// nothing under `.git` can be created, written, renamed, removed or have its
+/// mode or times changed, in any letter case, and `.git` itself cannot be
+/// moved or removed; git still reads there and the rest of the checkout stays
+/// writable. The same writes the agent's own commits need are refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_verification_checkouts_git_is_read_only() {
+    if !available() {
+        return;
+    }
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = crate::paths::real(tmp.path());
+    for d in ["ws/src", "tmp", "cache", "home", "drop"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::write(root.join("log"), "").unwrap();
+    let ws = root.join("ws");
+    let host_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&ws)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    host_git(&["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(ws.join("src/a.txt"), "a\n").unwrap();
+    host_git(&["add", "."]);
+    host_git(&["-c", "user.name=a", "-c", "user.email=a@b", "commit", "--quiet", "-m", "a"]);
+    let before = (host_git(&["rev-parse", "HEAD"]), std::fs::read(ws.join(".git/index")).unwrap());
+    let checkout = Spec {
+        git_read_only: true,
+        append: vec![root.join("log")],
+        drop: Some(root.join("drop")),
+        ..spec(&root, &root.join("home"), false)
+    };
+    let sb = root.join("verify.sb");
+    std::fs::write(&sb, profile(&checkout)).unwrap();
+    let run = |cmd: &str| {
+        let out = std::process::Command::new("/usr/bin/sandbox-exec")
+            .arg("-f")
+            .arg(&sb)
+            .args(["/bin/sh", "-c", cmd])
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", developer_bin().map(|d| d.display().to_string()).unwrap_or_default()),
+            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&ws)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    // A file whose stat data no longer matches the index: a refresh would want to write it.
+    std::fs::write(ws.join("src/a.txt"), "a\n").unwrap();
+    for cmd in [
+        "git status --porcelain",
+        "git diff --exit-code",
+        "git ls-files --error-unmatch src/a.txt",
+        "git describe --dirty --always",
+        "git rev-parse HEAD HEAD^{tree}",
+        "echo b > src/b.txt && rm src/b.txt",
+        "echo proof > ../drop/p && echo line >> ../log",
+    ] {
+        let (ok, out) = run(cmd);
+        assert!(ok, "must work: {cmd}: {out}");
+    }
+    for cmd in [
+        "echo x > src/a.txt && git add src/a.txt",
+        "git -c user.name=a -c user.email=a@b commit --quiet --allow-empty -m x",
+        "echo x >> .git/packed-refs",
+        "echo x > .GIT/Packed-Refs",
+        "echo x > .Git/index",
+        "rm -f .git/index",
+        "mkdir .git/objects/zz",
+        "echo x > .git/objects/info/packs",
+        "echo x > .git/refs/heads/other",
+        "ln -s /tmp .git/evil",
+        "touch .git/HEAD",
+        "chmod 600 .git/HEAD",
+        "mv src/a.txt .git/a.txt",
+        "mv .git .git2",
+        "rm -rf .git",
+    ] {
+        assert!(!run(cmd).0, "must deny: {cmd}");
+    }
+    assert!(ws.join(".git").is_dir() && !ws.join(".git2").exists(), ".git stays the repository");
+    let index = std::fs::read(ws.join(".git/index")).unwrap();
+    assert!(index == before.1, "the index is as it was");
+    assert_eq!(host_git(&["rev-parse", "HEAD"]), before.0, "HEAD is as it was");
+    assert!(!ws.join(".git/packed-refs").exists() && !ws.join(".git/evil").exists());
+    assert_eq!(host_git(&["for-each-ref", "refs/heads"]).lines().count(), 1, "no ref was added");
+}

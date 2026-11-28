@@ -8,8 +8,8 @@ use tower_core::{EventKind, tr};
 
 use super::checks::{paths_gone, selects_tests, sentinel_hit};
 use super::{Bench, Exec, Found};
+use crate::Result;
 use crate::verify::{append_hit, names_held_out};
-use crate::{Result, invalid};
 
 impl Bench<'_> {
     /// Plants the canaries, runs each proving criterion once more on the
@@ -37,10 +37,9 @@ impl Bench<'_> {
         found: &mut Found,
     ) -> Result<()> {
         let (inner, goal, lang) = (self.inner, self.goal, self.inner.lang());
-        let git = inner.git.clone();
-        let dir = self.dir.clone();
-        let mut candidates =
-            tokio::task::spawn_blocking(move || git.ws_ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
+        // The snapshot's files as Tower recorded them, not as the checkout's index lists them: code under test can
+        // write that (FR-02).
+        let mut candidates = self.pin_paths()?;
         candidates.extend(held_files.iter().cloned());
         // The markers go to the drop box, like the held-out proofs: the run
         // may create them there but cannot list the box, so it cannot find

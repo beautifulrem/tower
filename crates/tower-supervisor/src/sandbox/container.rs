@@ -333,6 +333,7 @@ mod tests {
             network: false,
             loopback: Loopback::Only(vec![]),
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+            git_read_only: false,
         }
     }
 

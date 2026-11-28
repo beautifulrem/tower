@@ -12,7 +12,8 @@
 //! - **network**: none beyond this machine unless the contract allows it;
 //!   and on this machine, closed by default too (see [`Loopback`]);
 //! - **git**: the satellite's configuration and hooks are read-only, because
-//!   Tower itself runs git there outside the sandbox.
+//!   Tower itself runs git there outside the sandbox; in a verification
+//!   checkout the whole `.git` is (see [`Spec::git_read_only`]).
 //!
 //! The keychain service is never reachable. With the network allowed, TLS
 //! trust evaluation goes through `trustd`, `ocspd` and `TrustEvaluationAgent` only.
@@ -261,6 +262,15 @@ pub struct Spec {
     /// proxy settings plus common proxy apps). Denied when the network is
     /// off, whatever else says, or loopback would be a way out.
     pub proxy_ports: Vec<u16>,
+    /// The workspace is a verification checkout: nothing may be written to
+    /// its `.git` or anything under it, and `.git` itself may not be
+    /// replaced (FR-02). Code under test runs there (the snapshot's setup,
+    /// the criteria), and whatever it leaves in `.git` (an index mark, an
+    /// object under another's id, a replacement in `packed-refs`) is what
+    /// git in a later criterion reads. Off for the agent's workspace, where
+    /// the agent's own commits write there. Seatbelt only: the Linux and
+    /// MicroVM backends do not read it.
+    pub git_read_only: bool,
 }
 
 fn q(p: &Path) -> String {
@@ -328,15 +338,6 @@ fn write_hardening_rules(s: &mut String, workspace: &Path) {
 /// the commit graph and `info/refs`.
 fn git_rules(s: &mut String, workspace: &Path) {
     let ws = regex_escape(workspace.to_string_lossy().trim_end_matches('/'));
-    let ci = |name: &str| -> String {
-        name.chars()
-            .map(|c| match c {
-                c if c.is_ascii_alphabetic() => format!("[{}{}]", c.to_ascii_uppercase(), c.to_ascii_lowercase()),
-                '.' => "\\.".to_string(),
-                c => c.to_string(),
-            })
-            .collect()
-    };
     let git = ci(".git");
     let files = [
         "config",
@@ -359,6 +360,32 @@ fn git_rules(s: &mut String, workspace: &Path) {
         "(deny file-write*\n  (regex #\"^{ws}/{git}$\")\n  (regex #\"^{ws}/{git}/({files})$\")\n  \
          (regex #\"^{ws}/{git}/({dirs})(/|$)\"))\n"
     ));
+}
+
+/// A name as a regex that matches it in any letter case, as the disk does.
+fn ci(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphabetic() => format!("[{}{}]", c.to_ascii_uppercase(), c.to_ascii_lowercase()),
+            '.' => "\\.".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// A verification checkout's `.git`, the directory and everything under it,
+/// in any letter case: no write of any kind (creating, writing, renaming,
+/// removing, changing a mode or a time). Reading git still works (`status`,
+/// `diff`, `ls-files`, `describe --dirty`, `rev-parse`); `add`, `commit`,
+/// `stash` and `fetch` fail. So code under test cannot change what git in a
+/// later command reads from `.git` (an index mark, an object under another's
+/// id, a ref, a replacement in `packed-refs`): that stays what Tower's own
+/// git left there (FR-02, review round 3). What reaches git from outside
+/// `.git` (the `PATH` it is found on, attribute files, untracked files) is
+/// not covered.
+fn read_only_git(s: &mut String, workspace: &Path) {
+    let ws = regex_escape(workspace.to_string_lossy().trim_end_matches('/'));
+    s.push_str(&format!("(deny file-write*\n  (regex #\"^{ws}/{}(/|$)\"))\n", ci(".git")));
 }
 
 pub fn profile(spec: &Spec) -> String {
@@ -466,6 +493,9 @@ pub fn profile(spec: &Spec) -> String {
         "  (literal \"/dev/null\")\n  (literal \"/dev/zero\")\n  (literal \"/dev/tty\")\n  (regex #\"^/dev/fd/\"))\n",
     );
     git_rules(&mut s, &spec.workspace);
+    if spec.git_read_only {
+        read_only_git(&mut s, &spec.workspace);
+    }
     // Tower's own transcript: data may be added and nothing else — no
     // truncation, no unlink, no change of the append-only flag. What the
     // command reports about itself can therefore grow, never shrink.

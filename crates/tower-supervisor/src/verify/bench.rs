@@ -25,6 +25,7 @@ mod loopback;
 mod perturb_run;
 mod processes;
 mod source_only;
+mod trust;
 // For the verify module's tests.
 #[allow(unused_imports)]
 pub(super) use checks::paths_gone;
@@ -69,9 +70,15 @@ struct Ran {
 /// 6. the base's own test files with their inputs moved, on the base and on
 ///    the snapshot: is the pass general or fitted to those inputs.
 ///
-/// Every tracked file is reset to the snapshot between steps. The paths are
-/// new for every verification, and whatever it started is stopped when it
-/// ends, so nothing from one run reaches the next. Nothing the agent wrote
+/// Every command here runs with the checkout's `.git` read-only, so code under
+/// test cannot write its index, objects or refs, which a reset and git in a
+/// later criterion read. Every tracked file is reset to the snapshot between
+/// steps (and before the canary), and must then hold what git checked out
+/// there before any code ran, with git's index and HEAD as that checkout left
+/// them, or verification ends as an environment problem; whatever code under
+/// test left running is stopped before each reset (FR-02, `trust`). The
+/// paths are new for every verification, and whatever it started is stopped
+/// when it ends, so nothing from one run reaches the next. Nothing the agent wrote
 /// influences step 1. Local files such as `.env` are present only while
 /// criteria run, never during setup.
 pub(super) struct Bench<'a> {
@@ -105,6 +112,11 @@ pub(super) struct Bench<'a> {
     /// The tree the checkout switched to for the agent's snapshot, as its
     /// own fetch hashed it (F-088).
     ran_tree: std::sync::OnceLock<String>,
+    /// The base's and the snapshot's tracked files as git checked each out
+    /// here, before any code ran there: every reset must bring them back
+    /// (FR-02).
+    base_files: Arc<tower_git::CheckedOut>,
+    pin_files: std::sync::OnceLock<Arc<tower_git::CheckedOut>>,
     _cache: RemoveOnDrop,
     _guard_dir: GuardDir,
 }
@@ -161,9 +173,12 @@ impl<'a> Bench<'a> {
         let drop = crate::paths::real(&drop);
         let git = inner.git.clone();
         let (root1, base1, dir1) = (rec.project_root.clone(), base.to_string(), dir.clone());
-        tokio::task::spawn_blocking(move || git.trusted_checkout(Path::new(&root1), &base1, &dir1))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let base_files = tokio::task::spawn_blocking(move || {
+            git.trusted_checkout(Path::new(&root1), &base1, &dir1)?;
+            git.checked_out(&dir1, &base1)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         let cleanup = RemoveOnDrop(cache.clone());
         // Tower's own: the guard the runners load before any project code,
         // and the transcripts it reports to. Outside every directory the
@@ -181,9 +196,10 @@ impl<'a> Bench<'a> {
         // The criteria's profiles (and their twins) may also create files
         // in the drop box; setup's may not.
         let with_drop = run::TowerFiles { drop: Some(drop.clone()), ..tower_files.clone() };
+        // Every profile of the checkout keeps its `.git` read-only (FR-02).
         let jail = |purpose: &str, network: bool, files: &run::TowerFiles| {
             let net = run::Net::new(&rec.contract, network);
-            run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, files)
+            run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, files)
         };
         let online = jail("verify-setup", true, &tower_files)?;
         let offline = jail("verify-setup-offline", false, &tower_files)?;
@@ -196,7 +212,7 @@ impl<'a> Bench<'a> {
                 return Ok(None);
             }
             let net = run::Net { open: true, ..run::Net::new(&rec.contract, false) };
-            Ok(run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
+            Ok(run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
         };
         let loopback =
             loopback::OpenLoopback::new(inner, goal, rec, twin("verify-loopback")?, twin("verify-held-out-loopback")?)?;
@@ -238,6 +254,8 @@ impl<'a> Bench<'a> {
             cancel,
             loopback,
             ran_tree: std::sync::OnceLock::new(),
+            base_files: Arc::new(base_files),
+            pin_files: std::sync::OnceLock::new(),
             _cache: cleanup,
             _guard_dir: guard_cleanup,
         })
@@ -342,16 +360,6 @@ impl<'a> Bench<'a> {
         for f in files {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
-    }
-
-    /// Puts every tracked file back to `rev`.
-    async fn reset(&self, rev: &str) -> Result<()> {
-        let git = self.inner.git.clone();
-        let (dir, rev) = (self.dir.clone(), rev.to_string());
-        tokio::task::spawn_blocking(move || git.reset_tracked(&dir, &rev))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
-        Ok(())
     }
 
     fn criteria_list(&self) -> Vec<Exec> {
@@ -487,7 +495,21 @@ impl<'a> Bench<'a> {
         Ok((!problems.is_empty()).then_some(Preflight { setup: None, criteria: problems }))
     }
 
+    /// Every step on the snapshot ([`Bench::run_steps`]). Tracked files Tower
+    /// cannot vouch for after a reset (or right after the switch to the
+    /// snapshot) end verification as an environment problem: what ran there
+    /// is not evidence (FR-02, `trust`).
     pub(super) async fn run_all(&self, pin: &str, files: &[tower_core::view::DiffFile]) -> Result<RunAll> {
+        match self.run_steps(pin, files).await {
+            Err(crate::Error::Git(e)) => match self.untrusted_checkout(&e) {
+                Some(outcome) => Ok((outcome, Vec::new(), None)),
+                None => Err(crate::Error::Git(e)),
+            },
+            r => r,
+        }
+    }
+
+    async fn run_steps(&self, pin: &str, files: &[tower_core::view::DiffFile]) -> Result<RunAll> {
         let (inner, goal) = (self.inner, self.goal);
         let lang = inner.lang();
         let criteria = self.criteria_list();
@@ -501,10 +523,14 @@ impl<'a> Bench<'a> {
         // 2. The agent's snapshot.
         let git = inner.git.clone();
         let (dir, ws, p) = (self.dir.clone(), self.ws.clone(), pin.to_string());
-        let tree = tokio::task::spawn_blocking(move || git.switch_to_pin(&dir, Path::new(&ws), &p))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let (tree, pin_files) = tokio::task::spawn_blocking(move || {
+            let tree = git.switch_to_pin(&dir, Path::new(&ws), &p)?;
+            git.checked_out(&dir, &p).map(|files| (tree, files))
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         let _ = self.ran_tree.set(tree);
+        let _ = self.pin_files.set(Arc::new(pin_files));
         // Leftovers of the base phase that git does not track (outputs of the
         // base's criteria) must not leak into the agent's verdict; ignored
         // files such as installed dependencies stay.
@@ -533,7 +559,8 @@ impl<'a> Bench<'a> {
                 return Ok((Outcome::EnvError(detail), Vec::new(), None));
             }
         }
-        // What is verified is the snapshot, not what setup made of it.
+        // What is verified is the snapshot, not what setup made of it (the
+        // reset is checked against the record above: FR-02).
         self.reset(pin).await?;
         let copied = self.local_files(false).await?;
         if !copied.is_empty() {
@@ -642,6 +669,11 @@ impl<'a> Bench<'a> {
             })
             .collect();
         if !proving.is_empty() {
+            // Into the snapshot's files, whatever the runs before left (FR-02).
+            self.reset(pin).await?;
+            if !held_files.is_empty() {
+                held_files = self.copy_held_out().await?;
+            }
             self.canary_step(pin, &proving, &held_files, &mut found).await?;
         }
 

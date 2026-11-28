@@ -44,7 +44,7 @@ const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const SSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Keepalive comment interval so mobile Safari and Tailscale NAT keep the stream open.
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-/// How long the page started again waits for an address it has just released (F-144).
+/// How long after the page stops it still waits, starting again, for an address it released (F-144).
 const REBIND_WAIT: Duration = Duration::from_secs(2);
 
 /// The running server, kept so it can be stopped, with the address it
@@ -52,8 +52,8 @@ const REBIND_WAIT: Duration = Duration::from_secs(2);
 /// that wakes connected SSE phone clients immediately on state changes.
 pub struct Remote {
     servers: Mutex<Vec<Arc<tiny_http::Server>>>,
-    /// Where the servers last stopped listened (see `bind`).
-    released: Mutex<Vec<SocketAddr>>,
+    /// When the servers last stopped, and where they listened (see `bind`).
+    released: Mutex<Option<(Instant, Vec<SocketAddr>)>>,
     hosts: Mutex<Vec<String>>,
     problem: Mutex<Option<String>>,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
@@ -181,7 +181,7 @@ impl Remote {
                 s.unblock();
                 released.extend(s.server_addr().to_ip());
             }
-            *self.released.lock().unwrap_or_else(PoisonError::into_inner) = released;
+            *self.released.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), released));
         }
         drop(servers);
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -205,10 +205,14 @@ impl Remote {
     /// running servers.
     pub fn start(&self, inner: &Arc<Inner>, hosts: &[String], port: u16, token: String) -> io::Result<()> {
         self.stop();
-        let released = self.released.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // One deadline for every host, counted from the stop that released them.
+        let (released, until) = match self.released.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            Some((at, released)) => (released, at + REBIND_WAIT),
+            None => (Vec::new(), Instant::now()),
+        };
         let mut servers = Vec::new();
         for host in hosts {
-            match bind(host, port, &released) {
+            match bind(host, port, &released, until) {
                 Ok(s) => servers.push(Arc::new(s)),
                 Err(e) => {
                     for s in &servers {
@@ -496,21 +500,22 @@ fn acted(lang: tower_core::Lang, r: Option<crate::Result<()>>) -> Response {
 }
 
 /// Binds the page at `host:port`. tiny_http closes a stopped server's listener on its own thread a moment after the
-/// server is dropped, so an address the page has just released can still be taken when it starts again on the same
-/// port (a new token, the local network turned on or off): "address in use" there is tried again for up to
-/// `REBIND_WAIT` (F-144). Any other failure, and an address the page did not just release, fails at once.
+/// server is dropped, so an address the page released when it last stopped can still be taken when it starts again
+/// on the same port (a new token, the local network turned on or off, the page turned off and on): "address in use"
+/// there is tried again until `until`, `REBIND_WAIT` after that stop (F-144). Any other failure, an address that stop
+/// did not release, and one released longer ago, fails at once.
 fn bind(
     host: &str,
     port: u16,
     released: &[SocketAddr],
+    until: Instant,
 ) -> Result<tiny_http::Server, Box<dyn std::error::Error + Send + Sync>> {
     let mine = host.parse::<IpAddr>().is_ok_and(|ip| released.contains(&SocketAddr::new(ip, port)));
-    let end = Instant::now() + REBIND_WAIT;
     loop {
         match tiny_http::Server::http((host, port)) {
             Err(e)
                 if mine
-                    && Instant::now() < end
+                    && Instant::now() < until
                     && e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse) =>
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -905,6 +910,17 @@ mod tests {
         std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
     }
 
+    /// Saves on a blocking thread for at most 10 seconds: a save that waited for the held check would fail the test
+    /// instead of hanging it (the check is let go as the failing test unwinds).
+    async fn save_within(sup: &crate::Supervisor, settings: tower_core::view::Settings) {
+        let saver = crate::Supervisor { inner: sup.inner.clone() };
+        let saving = tokio::task::spawn_blocking(move || saver.save_settings(settings));
+        let Ok(saved) = tokio::time::timeout(Duration::from_secs(10), saving).await else {
+            panic!("the save waited for the check's look at Tailscale");
+        };
+        saved.unwrap().unwrap();
+    }
+
     /// Lets a held check go on when dropped, so a failing assertion does not leave the runtime waiting for it.
     struct Release(std::path::PathBuf);
 
@@ -961,6 +977,39 @@ mod tests {
         wait_until("the page still holds its old port", || port_free(port));
     }
 
+    /// An address the page released longer than `REBIND_WAIT` ago, and another program holds now, is not waited for
+    /// when the page is turned on again (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_port_taken_after_the_page_stopped_fails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
+        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        wait_until("the page still holds its port", || port_free(port));
+        std::thread::sleep(REBIND_WAIT);
+        let _taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+
+        let started = Instant::now();
+        sup.save_settings(tower_core::view::Settings { remote_enabled: true, ..sup.settings() }).unwrap();
+        assert!(started.elapsed() < REBIND_WAIT, "waited {:?} for a port another program holds", started.elapsed());
+        let problem = sup.inner.remote.problem().unwrap_or_default();
+        assert!(problem.contains(&port.to_string()), "{problem}");
+        assert!(sup.inner.remote.hosts().is_empty());
+    }
+
+    /// The page turned off and at once on again comes back on its port with its token (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_page_turned_off_and_on_again_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, token) = phone_page_on(tmp.path()).await;
+        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        sup.save_settings(tower_core::view::Settings { remote_enabled: true, ..sup.settings() }).unwrap();
+
+        assert_eq!(sup.inner.remote.problem(), None);
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        let answer = api_state_says(port, &token, " 200");
+        assert!(answer.contains(" 200"), "{answer}");
+    }
+
     /// Turning the phone page off while the 20-second check is working out where to listen leaves it off: the
     /// check does not start it again with the settings it read before you saved, which the loop, once the page is
     /// off, would never correct (F-143).
@@ -970,7 +1019,7 @@ mod tests {
         let (sup, bin, port, token) = phone_page_on(tmp.path()).await;
         let (check, release) = held_check(&sup, &bin);
 
-        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        save_within(&sup, tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).await;
         // The listener the save stopped is gone before the check goes on, so the check could bind the port again.
         wait_until("the page the save stopped still holds its port", || port_free(port));
         drop(release);
@@ -994,7 +1043,7 @@ mod tests {
         // The check is past its look at `hold`: the save's own look at Tailscale is not held.
         std::fs::remove_file(bin.join("hold")).unwrap();
         let new = new_token();
-        sup.save_settings(tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).unwrap();
+        save_within(&sup, tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).await;
         let saved = api_state_says(port, &new, " 200");
         assert!(saved.contains(" 200"), "the save started the page with the new token: {saved:?}");
         drop(release);

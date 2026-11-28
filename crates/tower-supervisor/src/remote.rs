@@ -20,9 +20,10 @@
 //! - Privilege-widening decisions (`answerable_away == false`) are strictly refused.
 
 use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -43,12 +44,16 @@ const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const SSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Keepalive comment interval so mobile Safari and Tailscale NAT keep the stream open.
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// How long the page started again waits for an address it has just released (F-144).
+const REBIND_WAIT: Duration = Duration::from_secs(2);
 
 /// The running server, kept so it can be stopped, with the address it
 /// listens on, why it is not running when it should be, and an event bus
 /// that wakes connected SSE phone clients immediately on state changes.
 pub struct Remote {
     servers: Mutex<Vec<Arc<tiny_http::Server>>>,
+    /// Where the servers last stopped listened (see `bind`).
+    released: Mutex<Vec<SocketAddr>>,
     hosts: Mutex<Vec<String>>,
     problem: Mutex<Option<String>>,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
@@ -61,6 +66,7 @@ impl Default for Remote {
         let (events_tx, _) = broadcast::channel(32);
         Self {
             servers: Mutex::default(),
+            released: Mutex::default(),
             hosts: Mutex::default(),
             problem: Mutex::default(),
             shutdown: Mutex::default(),
@@ -168,9 +174,16 @@ impl Remote {
         if let Some(tx) = self.shutdown.lock().unwrap_or_else(PoisonError::into_inner).take() {
             let _ = tx.send(true);
         }
-        for s in self.servers.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-            s.unblock();
+        let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !servers.is_empty() {
+            let mut released = Vec::new();
+            for s in servers.drain(..) {
+                s.unblock();
+                released.extend(s.server_addr().to_ip());
+            }
+            *self.released.lock().unwrap_or_else(PoisonError::into_inner) = released;
         }
+        drop(servers);
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
@@ -192,9 +205,10 @@ impl Remote {
     /// running servers.
     pub fn start(&self, inner: &Arc<Inner>, hosts: &[String], port: u16, token: String) -> io::Result<()> {
         self.stop();
+        let released = self.released.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut servers = Vec::new();
         for host in hosts {
-            match tiny_http::Server::http((host.as_str(), port)) {
+            match bind(host, port, &released) {
                 Ok(s) => servers.push(Arc::new(s)),
                 Err(e) => {
                     for s in &servers {
@@ -481,6 +495,31 @@ fn acted(lang: tower_core::Lang, r: Option<crate::Result<()>>) -> Response {
     }
 }
 
+/// Binds the page at `host:port`. tiny_http closes a stopped server's listener on its own thread a moment after the
+/// server is dropped, so an address the page has just released can still be taken when it starts again on the same
+/// port (a new token, the local network turned on or off): "address in use" there is tried again for up to
+/// `REBIND_WAIT` (F-144). Any other failure, and an address the page did not just release, fails at once.
+fn bind(
+    host: &str,
+    port: u16,
+    released: &[SocketAddr],
+) -> Result<tiny_http::Server, Box<dyn std::error::Error + Send + Sync>> {
+    let mine = host.parse::<IpAddr>().is_ok_and(|ip| released.contains(&SocketAddr::new(ip, port)));
+    let end = Instant::now() + REBIND_WAIT;
+    loop {
+        match tiny_http::Server::http((host, port)) {
+            Err(e)
+                if mine
+                    && Instant::now() < end
+                    && e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            bound => return bound,
+        }
+    }
+}
+
 const SSE_RESPONSE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
 Content-Type: text/event-stream; charset=utf-8\r\n\
 Cache-Control: no-cache, no-store\r\n\
@@ -613,11 +652,11 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tower_core::view::{InboxItem, InboxKind};
 
-    use super::{Remote, answerable_away, new_token, same};
+    use super::{REBIND_WAIT, Remote, answerable_away, new_token, same};
 
     fn item(kind: InboxKind) -> InboxItem {
         InboxItem {
@@ -903,6 +942,23 @@ mod tests {
         assert!(with_new.contains(" 200"), "the new token: {with_new:?}");
         let with_old = api_state_says(port, &old, " 401");
         assert!(with_old.contains(" 401"), "the old token: {with_old:?}");
+    }
+
+    /// A port another program holds is not waited for: only an address the page itself just released is (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_port_another_program_holds_fails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = taken.local_addr().unwrap().port();
+        let started = Instant::now();
+        let saved = sup.save_settings(tower_core::view::Settings { remote_port: other, ..sup.settings() });
+        assert!(saved.is_ok(), "saved either way: {saved:?}");
+        assert!(started.elapsed() < REBIND_WAIT, "waited {:?} for a port the page never had", started.elapsed());
+        let problem = sup.inner.remote.problem().unwrap_or_default();
+        assert!(problem.contains(&other.to_string()), "{problem}");
+        assert!(sup.inner.remote.hosts().is_empty());
+        wait_until("the page still holds its old port", || port_free(port));
     }
 
     /// Turning the phone page off while the 20-second check is working out where to listen leaves it off: the

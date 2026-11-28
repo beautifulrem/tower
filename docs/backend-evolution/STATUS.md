@@ -20,7 +20,7 @@
 
 | 阶段 | 状态 |
 |---|---|
-| Phase 0 基线 | 门禁、e2e 与真实模型对抗基线 DONE（`BASELINE.md`）；`perf_verify` 的基线在工程结束时与头部交替测量（`evidence/PERF.md`） |
+| Phase 0 基线 | 门禁、e2e、`perf_verify` 与真实模型对抗基线 DONE（`BASELINE.md`）；`perf_verify` 的前后对比在工程结束时交替测量（`evidence/PERF.md`） |
 | Phase 1 审计 / Phase 2 调研 | DONE：7 条审计线 + 2 条调研线，107 条发现，中等以上的逐条做了对抗式复核（`AUDIT.md`、`RESEARCH.md`、`FINDINGS.md`） |
 | Phase 4 Findings 与路线图 | DONE：`FINDINGS.md`（合并后 83 条，实施与集成中又登记 F-085–F-100、F-102–F-120，F-101 未使用；对抗重跑登记 F-121、F-122，终审第一轮之后登记 F-125–F-131）、`ROADMAP.md`（第一批 WP1–WP5，第二批 WP4c、WP6a、WP6b、WP7–WP9）、ADR-241–252（`docs/15-decision-log.md`） |
 | Phase 5 实施，第一批 | DONE：五个工作包、第一轮跨工作包测试（`evidence/XWP.md`，直接提交，没有合并提交）与文档整合（`wp/docs-1`，`54f8ad4`）都已合入 |

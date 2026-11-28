@@ -72,9 +72,10 @@ struct Ran {
 ///
 /// Every tracked file is reset to the snapshot between steps (and before the
 /// canary), and must then hold what git checked out there before any code
-/// ran, or verification ends as an environment problem: code under test can
-/// write the checkout's index and objects, which a reset reads, and whatever
-/// it left running is stopped before each reset (FR-02, `trust`). The
+/// ran, with git's index and HEAD as that checkout left them, or verification
+/// ends as an environment problem: code under test can write the checkout's
+/// index and objects, which a reset reads, and whatever it left running is
+/// stopped before each reset (FR-02, `trust`). The
 /// paths are new for every verification, and whatever it started is stopped
 /// when it ends, so nothing from one run reaches the next. Nothing the agent wrote
 /// influences step 1. Local files such as `.env` are present only while

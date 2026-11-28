@@ -65,6 +65,20 @@ pub enum GitError {
         "{path}, tracked by {rev}, is not there as {rev} tracks it right after git checked it out (the file system may ignore case or Unicode normalization): Tower cannot check what it holds"
     )]
     NotAsTracked { rev: String, path: String },
+    /// git's own view of a verification checkout's tracked files is not
+    /// `rev`'s (FR-02): its index lists `path` otherwise than `rev` tracks it
+    /// (missing, extra, another object, mode or stage, marked skip-worktree,
+    /// assume-unchanged or intent-to-add), or HEAD (named as the path) is not
+    /// `rev`. The files may hold `rev`'s bytes, but git in a criterion
+    /// (`git ls-files`, `git diff`) would not see `rev`'s tracked files. Found
+    /// after a reset (code under test changed the index), or right after git
+    /// checked `rev` out (`at_checkout`: what ran there before did).
+    #[error(
+        "git's index (or HEAD) in the verification checkout does not list {path}{} as {rev} tracks it{}",
+        others(*.more),
+        when(*.at_checkout)
+    )]
+    IndexNotAsCheckedOut { rev: String, path: String, more: usize, at_checkout: bool },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
@@ -72,6 +86,15 @@ pub type Result<T> = std::result::Result<T, GitError>;
 /// " and N other tracked file(s)", or nothing.
 fn others(n: usize) -> String {
     if n == 0 { String::new() } else { format!(" (and {n} other tracked file(s))") }
+}
+
+/// When [`GitError::IndexNotAsCheckedOut`] was found.
+fn when(at_checkout: bool) -> &'static str {
+    if at_checkout {
+        " right after git checked it out"
+    } else {
+        ", after a reset: the checkout's git index was changed"
+    }
 }
 
 /// Fixed date for snapshot commits so pins are content addressed.

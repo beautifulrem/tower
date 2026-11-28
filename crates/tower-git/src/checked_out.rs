@@ -1,20 +1,26 @@
 //! What a verification checkout's tracked files hold right after git checked
-//! a revision out there, before any code ran in it, and the check that a
-//! reset brought them back (FR-02).
+//! a revision out there, before any code under test ran in it, and the check
+//! that a reset brought them back (FR-02).
 //!
 //! Code under test (the snapshot's setup, the criteria) runs in the checkout
 //! and can write its `.git/index` and `.git/objects`. A file whose index entry
-//! is marked skip-worktree (or assume-unchanged) keeps what it holds through
-//! `reset --hard`, and git checks no blob's, subtree's or commit's hash when a
-//! reset checks it out, so an object written under another's id is what the
-//! reset writes (`docs/backend-evolution/evidence/FR-02.md`). git sees nothing
-//! wrong afterwards, so Tower does not ask it. What Tower knows of the revision
-//! is recorded first, before any code under test ran in the checkout: every
-//! path `ls-tree` lists, and each file's size, its owner's executable bit and
-//! a digest of its bytes as git wrote them (after any conversion the
+//! is marked skip-worktree keeps what it holds through `reset --hard`, an
+//! entry's skip-worktree, assume-unchanged or intent-to-add mark survives it
+//! whatever the file holds, an entry removed under a tree written in the real
+//! one's place stays removed, and git checks no blob's, subtree's or commit's
+//! hash when a reset checks it out, so an object written under another's id
+//! is what the reset writes (`docs/backend-evolution/evidence/FR-02.md`).
+//! What Tower knows of the revision is recorded first, before any code under
+//! test ran in the checkout: its commit and tree, every path `ls-tree` lists
+//! with its mode and object id, and each file's size, its owner's executable
+//! bit and a digest of its bytes as git wrote them (after any conversion the
 //! revision's own attributes ask for, which a reset repeats). After a reset
 //! every recorded path must hold the same again, read without following a
-//! link and never past the recorded size.
+//! link and never past the recorded size; and git's own view (what a
+//! criterion that runs `git ls-files` or `git diff` sees) must be the
+//! revision's: the index lists exactly the recorded entries, unmarked, and
+//! HEAD is the recorded commit and tree. What git reads from the object
+//! store besides (`git show`, `git archive`, history) is not checked.
 //!
 //! What "before any code under test ran" means: the base is recorded right
 //! after git checked it out from your repository. The snapshot is recorded
@@ -24,9 +30,10 @@
 //! objects are each hashed as its fetch brought them, but an object it shares
 //! with the base (and the commit's own tree, read through them) was already
 //! there; code of the base phase that forged one would be recorded as the
-//! snapshot's.
+//! snapshot's. An index entry the base phase marked is refused when the
+//! snapshot is recorded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -54,12 +61,25 @@ enum Held {
     Other,
 }
 
+/// One path a revision tracks: as `ls-tree` lists it (the mode and object id
+/// the checkout's index must list again) and what the checkout held there.
+#[derive(Debug, Clone)]
+struct Tracked {
+    path: String,
+    mode: String,
+    id: String,
+    held: Held,
+}
+
 /// A revision's tracked files as a verification checkout held them right
 /// after git checked it out ([`Git::checked_out`]).
 #[derive(Debug, Clone)]
 pub struct CheckedOut {
     rev: String,
-    files: Vec<(String, Held)>,
+    /// The commit `rev` names and its tree, as git read them when recorded.
+    commit: String,
+    tree: String,
+    files: Vec<Tracked>,
 }
 
 impl CheckedOut {
@@ -71,19 +91,67 @@ impl CheckedOut {
     /// Every path the revision tracks (what `ls-files` lists in a clean
     /// checkout of it), whatever the checkout's index says now.
     pub fn paths(&self) -> Vec<String> {
-        self.files.iter().map(|(p, _)| p.clone()).collect()
+        self.files.iter().map(|t| t.path.clone()).collect()
     }
 
-    /// Every recorded path holds what it held when recorded, or the error
-    /// names the first that does not.
-    fn check(&self, dir: &Path) -> Result<()> {
+    /// Every recorded path holds what it held when recorded, and git's own
+    /// view of the tracked files is the revision's ([`CheckedOut::check_index`]);
+    /// or the error names the first path that is not.
+    fn check(&self, git: &Git, dir: &Path) -> Result<()> {
         let mut dirs = HashSet::new();
-        let mut differ =
-            self.files.iter().filter(|(p, was)| *was != Held::Gitlink && held(dir, p, &mut dirs, Some(was)) != *was);
+        let mut differ = self
+            .files
+            .iter()
+            .filter(|t| t.held != Held::Gitlink && held(dir, &t.path, &mut dirs, Some(&t.held)) != t.held);
+        if let Some(t) = differ.next() {
+            return Err(GitError::NotAsCheckedOut {
+                rev: self.rev.clone(),
+                path: t.path.clone(),
+                more: differ.count(),
+            });
+        }
+        self.check_index(git, dir, false)
+    }
+
+    /// What git (any git: the one a criterion runs) sees of the tracked
+    /// files is the revision's: the index lists exactly the recorded entries,
+    /// each at stage 0 with the recorded mode and object, none marked
+    /// skip-worktree or assume-unchanged (`ls-files -v` tags those) or
+    /// intent-to-add (listed as any other entry; only a comparison with the
+    /// work tree shows it), and HEAD is the recorded commit and tree. Read
+    /// with Tower's confined git while nothing else runs in the checkout.
+    fn check_index(&self, git: &Git, dir: &Path, at_checkout: bool) -> Result<()> {
+        let mut differ = BTreeSet::new();
+        let listed = git.ws_run(dir, &["ls-files", "--stage", "-v", "-z"])?;
+        // `<tag> <mode> <id> <stage>\t<path>`, each ended by a NUL.
+        let mut index: HashMap<&str, &str> = HashMap::new();
+        for entry in listed.split('\0').filter(|e| !e.is_empty()) {
+            let (meta, path) = entry
+                .split_once('\t')
+                .ok_or_else(|| GitError::Invalid(format!("unexpected ls-files output: {entry}")))?;
+            // A path listed twice: entries at two stages.
+            if index.insert(path, meta).is_some() {
+                differ.insert(path.to_string());
+            }
+        }
+        for t in &self.files {
+            if index.remove(t.path.as_str()) != Some(format!("H {} {} 0", t.mode, t.id).as_str()) {
+                differ.insert(t.path.clone());
+            }
+        }
+        // Entries the revision does not track.
+        differ.extend(index.into_keys().map(str::to_string));
+        let added = git.ws_run(dir, &["diff-files", "--name-only", "--diff-filter=A", "-z"])?;
+        differ.extend(added.split('\0').filter(|p| !p.is_empty()).map(str::to_string));
+        let head = git.ws_run(dir, &["rev-parse", "HEAD", "HEAD^{tree}"])?;
+        if head.split_whitespace().ne([self.commit.as_str(), self.tree.as_str()]) {
+            differ.insert("HEAD".to_string());
+        }
+        let mut differ = differ.into_iter();
         match differ.next() {
             None => Ok(()),
-            Some((path, _)) => {
-                Err(GitError::NotAsCheckedOut { rev: self.rev.clone(), path: path.clone(), more: differ.count() })
+            Some(path) => {
+                Err(GitError::IndexNotAsCheckedOut { rev: self.rev.clone(), path, more: differ.count(), at_checkout })
             }
         }
     }
@@ -94,11 +162,16 @@ impl Git {
     /// `rev` out in, holds of `rev`'s tracked files. Only right after that
     /// checkout and before any code runs there: `ls-tree` reads the
     /// checkout's objects, which code under test can rewrite. Two tracked
-    /// paths that are one file there are an error ([`GitError::OneFile`]), and
-    /// so is a path that is not there as the revision tracks it (a file, a
-    /// link: [`GitError::NotAsTracked`]).
+    /// paths that are one file there are an error ([`GitError::OneFile`]), so
+    /// is a path that is not there as the revision tracks it (a file, a link:
+    /// [`GitError::NotAsTracked`]), and so is an index that does not list the
+    /// revision's entries unmarked ([`GitError::IndexNotAsCheckedOut`]).
     pub fn checked_out(&self, dir: &Path, rev: &str) -> Result<CheckedOut> {
-        let out = self.ws_run(dir, &["ls-tree", "-r", "-z", "--full-tree", rev])?;
+        let ids = self.ws_run(dir, &["rev-parse", &format!("{rev}^{{commit}}"), &format!("{rev}^{{tree}}")])?;
+        let [commit, tree] = ids.split_whitespace().collect::<Vec<_>>()[..] else {
+            return Err(GitError::Invalid(format!("{rev} does not read as a commit and its tree: {ids}")));
+        };
+        let out = self.ws_run(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
         // Read lossily: a path that is not UTF-8 would be recorded as missing, and never compared.
         if out.contains(char::REPLACEMENT_CHARACTER) {
             return Err(GitError::Invalid(format!("{rev} tracks a path that is not UTF-8; Tower cannot check it")));
@@ -114,14 +187,17 @@ impl Git {
             let (meta, path) = entry
                 .split_once('\t')
                 .ok_or_else(|| GitError::Invalid(format!("unexpected ls-tree output: {entry}")))?;
-            let held = if meta.starts_with("160000 ") { Held::Gitlink } else { held(dir, path, &mut dirs, None) };
+            let [mode, _, id] = meta.split(' ').collect::<Vec<_>>()[..] else {
+                return Err(GitError::Invalid(format!("unexpected ls-tree output: {entry}")));
+            };
+            let held = if mode == "160000" { Held::Gitlink } else { held(dir, path, &mut dirs, None) };
             // As tracked: a file where the revision has one, a link where it
             // has a link. Anything else (a case-insensitive file system can put
             // a directory, or a link to elsewhere, at a tracked file's path
             // before any code ran) is no file Tower can check.
             let as_tracked = match held {
-                Held::File { .. } => meta.starts_with("100"),
-                Held::Link(_) => meta.starts_with("120000 "),
+                Held::File { .. } => mode.starts_with("100"),
+                Held::Link(_) => mode == "120000",
                 Held::Gitlink => true,
                 Held::Missing | Held::Other => false,
             };
@@ -135,19 +211,25 @@ impl Git {
                     return Err(GitError::OneFile { rev: rev.to_string(), first, second: path.to_string() });
                 }
             }
-            files.push((path.to_string(), held));
+            files.push(Tracked { path: path.to_string(), mode: mode.to_string(), id: id.to_string(), held });
         }
-        Ok(CheckedOut { rev: rev.to_string(), files })
+        let recorded = CheckedOut { rev: rev.to_string(), commit: commit.to_string(), tree: tree.to_string(), files };
+        // An index entry marked before the snapshot's code ran (by the base
+        // phase) would otherwise be refused at the first reset, blamed on it.
+        recorded.check_index(self, dir, true)?;
+        Ok(recorded)
     }
 
     /// Puts every tracked file of a verification checkout back to the
     /// revision `c` recorded ([`Git::reset_tracked`]), then checks that each
-    /// holds what it held when recorded: whatever code under test did to
-    /// the checkout's index or objects, the files are the revision's or this
-    /// is an error ([`GitError::NotAsCheckedOut`]).
+    /// holds what it held when recorded and that git's index and HEAD are the
+    /// revision's: whatever code under test did to the checkout's index or
+    /// objects, the files and git's view of them are the revision's or this is
+    /// an error ([`GitError::NotAsCheckedOut`], then
+    /// [`GitError::IndexNotAsCheckedOut`]). Only while nothing else runs there.
     pub fn reset_to(&self, dir: &Path, c: &CheckedOut) -> Result<()> {
         self.reset_tracked(dir, &c.rev)?;
-        c.check(dir)
+        c.check(self, dir)
     }
 }
 

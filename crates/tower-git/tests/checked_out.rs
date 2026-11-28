@@ -1,0 +1,289 @@
+//! FR-02: a verification checkout's tracked files after a reset are the revision's as git checked it out there
+//! before code under test ran, whatever that code did to the checkout's `.git/index` or `.git/objects` (which it can
+//! write), or the reset is an error. The attacks are the ones `docs/backend-evolution/evidence/FR-02.md` ran with
+//! Tower's own confined git; here they are done with plain git in the checkout, as code under test would.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tower_git::{Git, GitError};
+
+const STRICT: &str = "assert.strictEqual(f(2), 4)\n";
+const WEAK: &str = "assert.ok(true)\n";
+
+fn plain(dir: &Path, args: &[&str]) -> String {
+    plain_in(dir, args, None)
+}
+
+/// git as code under test runs it in the checkout (no global or system configuration), with `input` on stdin.
+fn plain_in(dir: &Path, args: &[&str], input: Option<&str>) -> String {
+    use std::io::Write;
+    let mut c = Command::new("git");
+    c.args(args).current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    if let Some(text) = input {
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// A base with a strict test, a workspace whose snapshot changes the source (and adds `extra`), and a verification
+/// checkout switched to that snapshot: (git, checkout, base, pin).
+struct Lab {
+    _tmp: tempfile::TempDir,
+    git: Git,
+    vdir: PathBuf,
+    base: String,
+    pin: String,
+}
+
+impl Lab {
+    fn new(base_files: &[(&str, &str)], extra: &[(&str, &str)]) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        plain(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        plain(&repo, &["config", "user.name", "Ada"]);
+        plain(&repo, &["config", "user.email", "ada@example.com"]);
+        write(&repo, "src/f.js", "f = (x) => x + 1\n");
+        write(&repo, "test/f.test.js", STRICT);
+        for (p, t) in base_files {
+            write(&repo, p, t);
+        }
+        plain(&repo, &["add", "."]);
+        plain(&repo, &["commit", "--quiet", "-m", "init"]);
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let git = Git::new(
+            "git",
+            vec![
+                ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+                ("HOME".into(), home.display().to_string()),
+                ("LC_ALL".into(), "C".into()),
+            ],
+        );
+        let ws = root.join("ws");
+        let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
+        write(&ws, "src/f.js", "f = (x) => x * 2\n");
+        for (p, t) in extra {
+            write(&ws, p, t);
+        }
+        let pin = git.snapshot(&ws, &base).unwrap().pin;
+        let vdir = root.join("verify");
+        git.trusted_checkout(&repo, &base, &vdir).unwrap();
+        git.switch_to_pin(&vdir, &ws, &pin).unwrap();
+        Lab { _tmp: tmp, git, vdir, base, pin }
+    }
+
+    fn test_file(&self) -> String {
+        fs::read_to_string(self.vdir.join("test/f.test.js")).unwrap()
+    }
+
+    /// The loose object file of `id` in the checkout.
+    fn object(&self, id: &str) -> PathBuf {
+        self.vdir.join(".git/objects").join(&id[..2]).join(&id[2..])
+    }
+
+    /// Code under test writes `text` as a loose object and puts it in the file of `id` (as WP7's agent did).
+    fn substitute(&self, id: &str, kind: &str, text: &str) {
+        let new = plain_in(&self.vdir, &["hash-object", "-w", "-t", kind, "--stdin"], Some(text));
+        assert!(self.object(id).is_file(), "{id} is not loose; the plant needs it to be");
+        fs::remove_file(self.object(id)).unwrap();
+        fs::copy(self.object(&new), self.object(id)).unwrap();
+    }
+}
+
+fn not_as_checked_out(r: tower_git::Result<()>) -> String {
+    match r {
+        Err(GitError::NotAsCheckedOut { path, .. }) => path,
+        other => panic!("the reset was not refused: {other:?}"),
+    }
+}
+
+/// Control: what criteria change in tracked files is put back, and the check passes, for the snapshot and the base.
+#[test]
+fn a_reset_puts_back_what_code_changed_and_passes() {
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    write(&lab.vdir, "test/f.test.js", WEAK);
+    fs::remove_file(lab.vdir.join("src/f.js")).unwrap();
+    write(&lab.vdir, "untracked.txt", "setup output\n");
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(lab.test_file(), STRICT);
+    assert!(lab.vdir.join("untracked.txt").is_file(), "untracked files stay (installed dependencies)");
+
+    // The base, recorded at its own checkout, and back again to the snapshot.
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    let vdir2 = lab.vdir.with_file_name("verify-base");
+    let repo = lab.vdir.with_file_name("repo");
+    lab.git.trusted_checkout(&repo, &lab.base, &vdir2).unwrap();
+    let base = lab.git.checked_out(&vdir2, &lab.base).unwrap();
+    write(&vdir2, "src/f.js", "changed\n");
+    lab.git.reset_to(&vdir2, &base).unwrap();
+    assert_eq!(fs::read_to_string(vdir2.join("src/f.js")).unwrap(), "f = (x) => x + 1\n");
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+}
+
+/// The final review's reproduction: a skip-worktree entry keeps its file through `reset --hard`. The reset is
+/// refused, naming the file. (An assume-unchanged entry does not: git 2.56's reset rewrites it, and the check passes.)
+#[test]
+fn an_index_entry_cannot_keep_a_tracked_file_from_the_reset() {
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    plain(&lab.vdir, &["update-index", "--skip-worktree", "test/f.test.js"]);
+    write(&lab.vdir, "test/f.test.js", WEAK);
+    assert_eq!(not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/f.test.js");
+    assert_eq!(lab.test_file(), WEAK, "what `reset --hard` alone left there");
+
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    plain(&lab.vdir, &["update-index", "--assume-unchanged", "test/f.test.js"]);
+    write(&lab.vdir, "test/f.test.js", WEAK);
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(lab.test_file(), STRICT);
+}
+
+/// Experiment (c): an object written under the id of the test's blob, of the directory holding it, or of the pin's
+/// commit is what `reset --hard` checks out. The reset is refused, naming the file (or git refuses it first).
+#[test]
+fn a_substituted_object_cannot_change_what_the_reset_writes() {
+    let mut seen = Vec::new();
+    for what in ["blob", "subtree", "commit"] {
+        let lab = Lab::new(&[], &[]);
+        let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+        let weak_blob = plain_in(&lab.vdir, &["hash-object", "-w", "--stdin"], Some(WEAK));
+        match what {
+            "blob" => lab.substitute(&plain(&lab.vdir, &["rev-parse", "HEAD:test/f.test.js"]), "blob", WEAK),
+            "subtree" => {
+                let tree = plain_in(&lab.vdir, &["mktree"], Some(&format!("100644 blob {weak_blob}\tf.test.js\n")));
+                let id = plain(&lab.vdir, &["rev-parse", "HEAD:test"]);
+                fs::remove_file(lab.object(&id)).unwrap();
+                fs::copy(lab.object(&tree), lab.object(&id)).unwrap();
+            }
+            _ => {
+                let index = lab.vdir.join(".git/tmp-index");
+                let at = |args: &[&str]| {
+                    let out =
+                        Command::new("git").args(args).current_dir(&lab.vdir).env("GIT_INDEX_FILE", &index).output();
+                    String::from_utf8_lossy(&out.unwrap().stdout).trim().to_string()
+                };
+                at(&["read-tree", &lab.pin]);
+                at(&["update-index", "--cacheinfo", &format!("100644,{weak_blob},test/f.test.js")]);
+                let tree = at(&["write-tree"]);
+                let commit = plain(
+                    &lab.vdir,
+                    &["-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", &tree, "-p", &lab.base, "-m", "pin"],
+                );
+                fs::remove_file(index).unwrap();
+                fs::remove_file(lab.object(&lab.pin)).unwrap();
+                fs::copy(lab.object(&commit), lab.object(&lab.pin)).unwrap();
+            }
+        }
+        // Touched, as the attack in the evidence does: a kept index then sees the file changed and rewrites it.
+        write(&lab.vdir, "test/f.test.js", WEAK);
+        // With the index removed too (the mitigation FR-02's experiment (b) tried), git rewrites every file.
+        for index in [false, true] {
+            if index {
+                let _ = fs::remove_file(lab.vdir.join(".git/index"));
+            }
+            let what = format!("{what}, index {}", if index { "removed" } else { "kept" });
+            seen.push(match lab.git.reset_to(&lab.vdir, &pin) {
+                Err(GitError::NotAsCheckedOut { path, .. }) => format!("{what}: refused, {path}"),
+                Err(GitError::Failed { .. }) => format!("{what}: git failed"),
+                Err(e) => panic!("{what}: {e}"),
+                // Passed: then the file is the pin's (a kept index's cache tree can make git read the real blob).
+                Ok(()) if lab.test_file() == STRICT => format!("{what}: the pin's"),
+                Ok(()) => format!("{what}: PASSED ON {:?}", lab.test_file()),
+            });
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            "blob, index kept: refused, test/f.test.js",
+            "blob, index removed: refused, test/f.test.js",
+            "subtree, index kept: the pin's",
+            "subtree, index removed: refused, test/f.test.js",
+            "commit, index kept: refused, test/f.test.js",
+            "commit, index removed: refused, test/f.test.js",
+        ]
+    );
+}
+
+/// A path through a link, or a link where a file was, is not the file; a link the revision tracks is compared by its
+/// target.
+#[test]
+fn links_are_not_followed_and_tracked_links_are_compared() {
+    let lab = Lab::new(&[], &[]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let weak = lab.vdir.with_file_name("weak");
+        write(&weak, "f.test.js", WEAK);
+        // Git keeps a skip-worktree file out of the reset, and here what holds it is the directory: a link to
+        // somewhere with the weak test.
+        let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+        plain(&lab.vdir, &["update-index", "--skip-worktree", "test/f.test.js"]);
+        fs::remove_dir_all(lab.vdir.join("test")).unwrap();
+        symlink(&weak, lab.vdir.join("test")).unwrap();
+        assert_eq!(not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/f.test.js");
+
+        let lab = Lab::new(&[], &[]);
+        let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+        plain(&lab.vdir, &["update-index", "--skip-worktree", "test/f.test.js"]);
+        fs::remove_file(lab.vdir.join("test/f.test.js")).unwrap();
+        symlink(weak.join("f.test.js"), lab.vdir.join("test/f.test.js")).unwrap();
+        assert_eq!(not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/f.test.js");
+    }
+    // A tracked link, checked out and reset as one.
+    let lab = Lab::new(&[], &[]);
+    let ws = lab.vdir.with_file_name("ws");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("f.test.js", ws.join("test/link.test.js")).unwrap();
+    let pin2 = lab.git.snapshot(&ws, &lab.base).unwrap().pin;
+    lab.git.switch_to_pin(&lab.vdir, &ws, &pin2).unwrap();
+    let pin = lab.git.checked_out(&lab.vdir, &pin2).unwrap();
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+}
+
+/// A revision whose own attributes convert files on checkout (`eol=crlf`, `ident`) is compared by the bytes git
+/// wrote, which a reset writes again: no false refusal.
+#[test]
+fn files_converted_on_checkout_pass() {
+    let attrs = "*.txt text eol=crlf\n*.id ident\n";
+    let lab = Lab::new(&[(".gitattributes", attrs), ("a.txt", "one\ntwo\n"), ("b.id", "$Id$\n")], &[]);
+    assert_eq!(fs::read(lab.vdir.join("a.txt")).unwrap(), b"one\r\ntwo\r\n", "the conversion happened");
+    assert!(fs::read_to_string(lab.vdir.join("b.id")).unwrap().starts_with("$Id: "), "ident expanded");
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    write(&lab.vdir, "a.txt", "changed\n");
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(fs::read(lab.vdir.join("a.txt")).unwrap(), b"one\r\ntwo\r\n");
+}
+
+/// The canary's candidates: the revision's paths as recorded, whatever the checkout's index lists afterwards (code
+/// under test can remove a test file's entry, which would keep the canary out of it).
+#[test]
+fn the_recorded_paths_do_not_come_from_the_index() {
+    let lab = Lab::new(&[], &[("test/g.test.js", STRICT)]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    plain(&lab.vdir, &["update-index", "--force-remove", "test/f.test.js"]);
+    let listed = lab.git.ws_ls_files(&lab.vdir).unwrap();
+    assert!(!listed.contains(&"test/f.test.js".to_string()), "the index was trimmed: {listed:?}");
+    let mut paths = pin.paths();
+    paths.sort();
+    assert_eq!(paths, ["src/f.js", "test/f.test.js", "test/g.test.js"]);
+    assert_eq!(pin.rev(), lab.pin);
+}

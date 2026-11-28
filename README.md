@@ -198,7 +198,7 @@ pi            # then /login
 
 ## 🔐 Security
 
-[`SECURITY.md`](SECURITY.md) holds the threat model and **367 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
+[`SECURITY.md`](SECURITY.md) holds the threat model and **444 security tests**, which CI runs on every push against the real `sandbox-exec` and real git. It also lists the known limits. Please report vulnerabilities privately, as it describes.
 
 **Being honest about where it stops:**
 

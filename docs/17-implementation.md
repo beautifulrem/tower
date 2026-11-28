@@ -54,7 +54,7 @@ crates/tower-supervisor  Supervisor：生命周期、沙箱后端、常驻 FS �
   verify/bench/identity.rs     断言入口身份检查在快照上报告了什么，按每条标准自己的运行计
   verify/bench/guard.rs        断言入口身份检查的安装：每次验证问一次标准会找到的 node（choose_node），决定用 ES 模块检查（--import，guard/assert_guard_esm.mjs，按请求判定身份）还是 CommonJS 检查（--require）
   verify/bench/held_out.rs     保留测试的复制与逐文件运行证明；read_held_out_digest 在验证开始与验收时从你的仓库读保留测试，记下内容摘要（F-092）
-  remote.rs / remote.html  手机页面：单文件，随 CSP 与禁止嵌入的响应头发出；刷新时只重画变了的那一块。手机上的操作作为独立任务执行到底；回复最多等 15 秒，超时则回答“已受理、进行中”（202），操作结束后页面会收到更新，失败会在桌面上提示
+  remote.rs / remote.html  手机页面：单文件，随 CSP 与禁止嵌入的响应头发出；刷新时只重画变了的那一块。手机上的操作作为独立任务执行到底；回复最多等 15 秒，超时则回答“已受理、进行中”（202），操作结束后页面会收到更新，失败会在桌面上提示。保存与每 20 s 的检查一次只应用一个，都用锁里重读的设置（F-143）；在同一端口上重启时，等 tiny_http 关掉旧监听，最多到停止之后 2 s（F-144）；余下的窗口见 SECURITY.md 的 Known limits（F-145、F-146）
 apps/desktop/src-tauri   Tauri 命令（一一对应 Supervisor 方法）、自动更新插件与更新事件
 apps/desktop/src         界面：反聊天控制台（views/、components/、lib/、styles/）；状态标记与图标是 components/Glyph.tsx 里的一套绘制图形
 apps/desktop/e2e         界面的端到端测试（WebKit，数据是从真实 Supervisor 导出的视图）与截图（shots.spec.ts）

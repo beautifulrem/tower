@@ -91,7 +91,7 @@ Agents don't interrupt you with chat. Whatever needs a decision becomes one card
 On macOS each goal runs under its own Seatbelt profile, which denies by default:
 
 - **Your secrets stay out of reach.** That covers your home folder, other projects, your other terminal windows, `~/.ssh`, `~/.aws`, `~/.config/gh` and every `*_API_KEY` variable. The workspace holds only your base branch's history, not your other branches or tags.
-- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned. The agent can't move or replace those folders, and Tower's own git, when it works in the agent's workspace or a verification checkout, writes only inside that repository.
+- **Writes stay in the goal's own workspace,** plus a copy-on-write package cache, so your own caches can't be poisoned. Tower seeds that cache outside the sandbox without following any link the agent puts in it. The agent can't move or replace those folders, and Tower's own git, when it works in the agent's workspace or a verification checkout, writes only inside that repository.
 - **The agent can't rewrite its own instructions.** `AGENTS*.md`, `CLAUDE*.md`, `.pi/` and `.agents/` are read-only at any depth, and so are hard links. A directory renamed in that brings one along stops the goal, naming the file.
 - **Network is off** unless the contract turns it on. Each goal gets its own 10 loopback ports. Those ports are TCP only, and a service you start later on a port the agent took first is cut off from it within seconds. Other Unix sockets stay closed, including `docker.sock` and ssh-agent.
 - **Clean teardown.** When a run ends, every process the kernel places in that sandbox is stopped, and none of yours.

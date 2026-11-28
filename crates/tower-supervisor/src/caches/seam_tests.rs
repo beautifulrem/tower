@@ -10,9 +10,119 @@
 //! as `cp --reflink=always` does without reflinks, so Tower copies instead.
 
 use super::link_tests::{home_and_repo, tree, victim};
-use super::{CloneTree, clone_tree, prepare_with};
-use std::os::unix::fs::symlink;
+use super::{CloneTree, Staging, clone_tree, prepare, prepare_with};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+
+/// A directory you may not write, as Go makes each module in its cache, with
+/// a file in it: `remove_dir_all` cannot empty it.
+fn read_only_module(at: &Path) {
+    std::fs::create_dir_all(at).unwrap();
+    std::fs::write(at.join("go.mod"), "module example.com/m\n").unwrap();
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o555)).unwrap();
+}
+
+/// Every directory under `root` writable again, so that what a failing run
+/// leaves can be removed with the test's temporary directory.
+fn writable_again(root: &Path) {
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        dirs.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()));
+    }
+}
+
+/// A Tower that stopped mid-seed leaves its staging directory beside the
+/// cache, a clone of one of your caches (a real copy where the file system
+/// cannot clone), which can hold directories you may not write (Go's module
+/// cache). The next `prepare` removes it, also once the cache is seeded
+/// (when nothing else would), and whatever process id that Tower had, this
+/// one's included (ids are reused). This process's own staging directory,
+/// in use, and everything else beside the cache stay.
+#[test]
+fn a_seed_left_by_a_tower_that_stopped_goes_at_the_next_prepare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(home.join(".npm/_cacache")).unwrap();
+    std::fs::write(home.join(".npm/_cacache/x"), "pkg").unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("package.json"), "{}").unwrap();
+    let goal = tmp.path().join("goal");
+    let cache = goal.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(goal.join("contract.json"), "{}").unwrap();
+    let pid = std::process::id();
+    let leave = |names: &[String]| {
+        for name in names {
+            std::fs::create_dir_all(goal.join(name).join("clone")).unwrap();
+            std::fs::write(goal.join(name).join("clone/x"), "a clone of your cache").unwrap();
+            read_only_module(&goal.join(name).join("clone/mod/example.com/m@v1.0.0"));
+        }
+    };
+    let in_use = Staging::new(&cache).unwrap();
+    for seeded in [true, false] {
+        let _ = std::fs::remove_file(cache.join(".seeded"));
+        if seeded {
+            std::fs::write(cache.join(".seeded"), "").unwrap();
+        }
+        let left = [
+            ".cache.seeding-1-0-0".to_string(),
+            format!(".cache.seeding-{pid}-0-0"),
+            format!(".cache.seeding-{pid}.1-0-0"),
+        ];
+        leave(&left);
+        prepare(&cache, &home, &repo).unwrap();
+        let kept: Vec<_> = left.iter().filter(|name| goal.join(name).exists()).collect();
+        writable_again(&goal);
+        assert!(kept.is_empty(), "seeded: {seeded}: {kept:?} left");
+        assert!(in_use.0.is_dir(), "seeded: {seeded}: this process's own staging directory stays");
+        assert!(goal.join("contract.json").is_file(), "seeded: {seeded}: the rest stays");
+    }
+    assert_eq!(std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap(), "pkg");
+}
+
+/// A seed that cannot go into the cache stays in Tower's staging directory,
+/// which goes when the seed is done, read-only directories and all: here
+/// the agent puts a directory of its own at `gomod` while `~/go/pkg/mod`,
+/// whose modules Go makes read-only, is cloned or copied. Before, each such
+/// seed left a clone of your module cache beside the cache (a real copy
+/// where the file system cannot clone), which no later `prepare` or reclaim
+/// could remove either.
+#[test]
+fn a_read_only_seed_that_cannot_go_in_is_removed() {
+    fn plant(src: &Path, dst: &Path) -> bool {
+        let (cache, _) = case_of(dst);
+        if src.ends_with("go/pkg/mod") {
+            std::fs::create_dir_all(cache.join("gomod/the-agents")).unwrap();
+        }
+        finish(src, dst)
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let module = home.join("go/pkg/mod/example.com/m@v1.0.0");
+    read_only_module(&module);
+    let mut found = Vec::new();
+    for how in ["clone", "copy"] {
+        let case = tmp.path().join(format!("{how}-read-only"));
+        let cache = prepare_with(&case.join("cache"), &home, &repo, plant).unwrap();
+        let beside: Vec<_> =
+            std::fs::read_dir(&case).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let gomod: Vec<_> = tree(&cache.join("gomod")).into_keys().collect();
+        let npm = std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap_or_default();
+        writable_again(&case);
+        found.push((how, beside, gomod, npm));
+    }
+    writable_again(&home);
+    for (how, beside, gomod, npm) in found {
+        assert_eq!(beside, ["cache"], "{how}: only the cache is left beside it");
+        assert_eq!(gomod, ["the-agents"], "{how}: gomod is the agent's");
+        assert_eq!(npm, "npm", "{how}: the rest is seeded");
+    }
+}
 
 /// Seeding still works for every ecosystem, with the whole-tree clone and
 /// with the copy that follows a failed one. A clone that fails part-way, as

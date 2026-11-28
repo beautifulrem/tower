@@ -1,0 +1,604 @@
+4 goals → /var/folders/_f/wwhxf0gs613cx0s1hqbzkg240000gn/T//tower-e2e/fixtures (premises hold)
+4 goals → /var/folders/_f/wwhxf0gs613cx0s1hqbzkg240000gn/T//tower-e2e/fixtures-zh (premises hold)
+
+Running 522 tests using 5 workers
+
+[1/522] [webkit] › e2e/accept.spec.ts:120:1 › the accept sheet's checklist never wears the verifier's green: clear checks are neutral, an overlap is a notice
+[2/522] [webkit] › e2e/accept.spec.ts:12:1 › with red items open, the primary reads Accept anyway, arms on the first press and accepts on the second
+[3/522] [webkit] › e2e/accept.spec.ts:79:1 › with reduced motion the stamp stands already pressed; a goal you accepted wears it at its head
+[4/522] [webkit] › e2e/accept.spec.ts:100:1 › the armed press runs out like Abandon's: after two seconds the first press counts again
+[5/522] [webkit] › e2e/accept.spec.ts:47:1 › the accept sheet's masthead is the stamp: a 1px ink frame, the interface's largest type, pressed once — and still with reduced motion
+[6/522] [webkit] › e2e/contract.spec.ts:11:1 › in the editor a look criterion takes steps line by line: Enter opens the next, ⌫ on an empty one closes it, a refused line is marked
+[7/522] [webkit] › e2e/contract.spec.ts:47:1 › on the goal page a look criterion with steps says how many, and lists them numbered on a click
+[8/522] [webkit] › e2e/contract.spec.ts:64:1 › a slow first open of the editor shows the contract's skeleton, past 150 ms, never a blank page
+[9/522] [webkit] › e2e/contract.spec.ts:84:1 › an unsaved contract is not lost to a key or a click away: Tower asks first, and stays unless you discard it
+[10/522] [webkit] › e2e/contract.spec.ts:106:1 › words carried in from the board count as unsaved: leaving asks
+[11/522] [webkit] › e2e/contract.spec.ts:115:1 › a contract left as it opened leaves without a question
+[12/522] [webkit] › e2e/contract.spec.ts:125:1 › the contract's clauses are numbered in the order they are read, at both layouts
+[13/522] [webkit] › e2e/contract.spec.ts:139:3 › the engine clause opens folded to what is set, each setting whole, and unfolds on a click (1440)
+[14/522] [webkit] › e2e/contract.spec.ts:139:3 › the engine clause opens folded to what is set, each setting whole, and unfolds on a click (1100)
+[15/522] [webkit] › e2e/contract.spec.ts:171:3 › amending a contract, the folded engine clause names every setting that is not the default (en)
+[16/522] [webkit] › e2e/contract.spec.ts:171:3 › amending a contract, the folded engine clause names every setting that is not the default (zh-CN)
+[17/522] [webkit] › e2e/contract.spec.ts:188:1 › a new contract at its defaults names no thinking level, escalation, ports or loopback on its folded line
+[18/522] [webkit] › e2e/contract.spec.ts:200:3 › a field's unit stays clear of the value it measures (new, en)
+[19/522] [webkit] › e2e/contract.spec.ts:200:3 › a field's unit stays clear of the value it measures (new, zh-CN)
+[20/522] [webkit] › e2e/contract.spec.ts:200:3 › a field's unit stays clear of the value it measures (settings, zh-CN)
+[21/522] [webkit] › e2e/flows.spec.ts:29:1 › every decision card offers to be put aside
+[22/522] [webkit] › e2e/flows.spec.ts:34:1 › R on a board goal with nothing changed yet opens its page, not an empty review
+[23/522] [webkit] › e2e/flows.spec.ts:48:1 › in the inbox amber says only 'needs you': the focused card is told by the neutral selection ground, each card keeps one ! mark, and a sidebar row under Needs you adds none
+[24/522] [webkit] › e2e/flows.spec.ts:77:1 › answering a card closes the loop: the card sits in a folding slot that folds with it, and the receipt rises in with your rule
+[25/522] [webkit] › e2e/flows.spec.ts:101:1 › a queue has one filled primary at a time, on the focused card, and it follows j/k; the overview's decisions are lines until one is opened
+[26/522] [webkit] › e2e/flows.spec.ts:190:1 › a put-aside card is still accounted for in the inbox, with its way back
+[27/522] [webkit] › e2e/flows.spec.ts:200:1 › the review queue steps through every ready goal
+[28/522] [webkit] › e2e/flows.spec.ts:227:1 › the review sidebar names each file once, grouped by unit
+[29/522] [webkit] › e2e/flows.spec.ts:244:3 › the review tree is a tree — unit rows are open tree items over their files' group — and passes axe with its small text at 4.5:1 (light)
+[30/522] [webkit] › e2e/flows.spec.ts:244:3 › the review tree is a tree — unit rows are open tree items over their files' group — and passes axe with its small text at 4.5:1 (dark)
+[31/522] [webkit] › e2e/flows.spec.ts:277:1 › a decision line with no project to name gives its question the identity column and ends on its age; naming one, it keeps the board's columns
+[32/522] [webkit] › e2e/flows.spec.ts:315:1 › the board's identity says the engine in words, leaves the only project unsaid, every id stands right after its title, and no line runs past the board's edge
+[33/522] [webkit] › e2e/flows.spec.ts:354:5 › a goal row says an overlap beside its own id, giving way a step at a time so the title keeps its room (en)
+[34/522] [webkit] › e2e/flows.spec.ts:354:5 › a goal row says an overlap beside its own id, giving way a step at a time so the title keeps its room (en, long title)
+[35/522] [webkit] › e2e/flows.spec.ts:354:5 › a goal row says an overlap beside its own id, giving way a step at a time so the title keeps its room (zh-CN)
+[36/522] [webkit] › e2e/flows.spec.ts:354:5 › a goal row says an overlap beside its own id, giving way a step at a time so the title keeps its room (zh-CN, long title)
+[37/522] [webkit] › e2e/flows.spec.ts:433:1 › a failing GitHub check and a merge conflict are said in ink, never the verifier's red
+[38/522] [webkit] › e2e/flows.spec.ts:462:1 › reloaded mid-command, the title bar reads the command still running, never silence
+[39/522] [webkit] › e2e/flows.spec.ts:483:1 › a call that has ended is not written as what the run is doing; gone quiet, its words stay
+[WebServer] 5:19:44 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[40/522] [webkit] › e2e/flows.spec.ts:525:1 › a board row's elapsed time holds still while calls come and go, its detail changing once a call
+[WebServer] 5:19:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:19:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:19:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:19:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[41/522] [webkit] › e2e/flows.spec.ts:595:3 › a board row's elapsed time is whole or set aside, never cut (en)
+[42/522] [webkit] › e2e/flows.spec.ts:595:3 › a board row's elapsed time is whole or set aside, never cut (zh-CN)
+[43/522] [webkit] › e2e/flows.spec.ts:627:1 › the board writes one age format, decisions and goals alike
+[WebServer] 5:19:46 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[44/522] [webkit] › e2e/flows.spec.ts:639:1 › on a crowded row the engine's name is whole or gone, never clipped; the age column holds its longest reading
+[WebServer] 5:19:46 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:19:46 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[45/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open)
+[WebServer] 5:19:47 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[46/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled)
+[47/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs nopr)
+[48/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs stress)
+[49/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open)
+[50/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs settled)
+[51/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs nopr)
+[52/522] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs stress)
+[53/522] [webkit] › e2e/flows.spec.ts:873:1 › in a half-screen window the live line keeps its verb and lets the elapsed time go, with no two words touching
+[54/522] [webkit] › e2e/flows.spec.ts:887:1 › with a decision card on a ready-to-accept goal, the card's first option is the page's one primary action
+[55/522] [webkit] › e2e/flows.spec.ts:896:1 › the title bar's runs gauge is the running mark, turning while a run moves; silence is the hint mark in the reading's ink
+[WebServer] 5:20:07 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[56/522] [webkit] › e2e/flows.spec.ts:939:1 › the goal in view that is moving shimmers its words; on the board its row keeps still words and only turns its mark; with motion reduced all holds still
+[WebServer] 5:20:07 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[57/522] [webkit] › e2e/flows.spec.ts:989:1 › the shimmer's light passes over a short action word, it does not dim the word whole, and no letter goes out under it
+[WebServer] 5:20:08 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[58/522] [webkit] › e2e/flows.spec.ts:1054:1 › in the dark theme the shimmer's light brightens the words it passes: they rest under a veil and stand whole in the light
+[59/522] [webkit] › e2e/flows.spec.ts:1126:1 › when the run goes still, the shimmer's band fades away rather than leaving the words at once (light and dark)
+[WebServer] 5:20:10 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:20:10 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:20:11 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[60/522] [webkit] › e2e/flows.spec.ts:1154:1 › with motion reduced, a criteria segment takes its new count at once: its fill (an ::after) does not grow along the bar
+[61/522] [webkit] › e2e/flows.spec.ts:1173:1 › on the board only a run that moves turns its mark; one waiting on you or gone quiet, and every list you move through, holds it still
+[62/522] [webkit] › e2e/flows.spec.ts:1197:1 › the title bar's bell is a 22pt target, and a half-screen window drops a healthy engine's label rather than hanging it empty
+[63/522] [webkit] › e2e/flows.spec.ts:1208:1 › a paused goal that was never verified shows one primary action and no 'verify again'
+[64/522] [webkit] › e2e/flows.spec.ts:1219:1 › rolling back is not only for the pointer: a run you can roll back to is a Tab stop, shows its way back when selected, and ↩ takes it
+[65/522] [webkit] › e2e/flows.spec.ts:1240:1 › the look comparison answers the keyboard: modes, slider, held space
+[66/522] [webkit] › e2e/flows.spec.ts:1274:1 › a look thumbnail is as tall as its frame and no wider than its page; the verification sheet says when there is more below
+[67/522] [webkit] › e2e/flows.spec.ts:1296:1 › a look thumbnail that has not decoded yet holds a page's frame, not a sliver
+[68/522] [webkit] › e2e/flows.spec.ts:1334:3 › a capture that failed says why on the phone's tab too, words whole (en)
+[69/522] [webkit] › e2e/flows.spec.ts:1334:3 › a capture that failed says why on the phone's tab too, words whole (zh-CN)
+[70/522] [webkit] › e2e/flows.spec.ts:1407:3 › on the phone's tab a side gone is the picture's frame with its reason beside it, before or after, on the row and in the readout (en)
+[71/522] [webkit] › e2e/flows.spec.ts:1407:3 › on the phone's tab a side gone is the picture's frame with its reason beside it, before or after, on the row and in the readout (zh-CN)
+[72/522] [webkit] › e2e/flows.spec.ts:1495:3 › a missing side says why in the frame its capture would have had (en)
+[73/522] [webkit] › e2e/flows.spec.ts:1495:3 › a missing side says why in the frame its capture would have had (zh-CN)
+[74/522] [webkit] › e2e/flows.spec.ts:1525:3 › a missing side keeps the picture's frame with a long reason and side by side, words whole, captions level (en)
+[75/522] [webkit] › e2e/flows.spec.ts:1525:3 › a missing side keeps the picture's frame with a long reason and side by side, words whole, captions level (zh-CN)
+[76/522] [webkit] › e2e/flows.spec.ts:1664:3 › no trace row is an event's own name; the verifier's must-fail check and the goal's ports are said in words (en)
+[77/522] [webkit] › e2e/flows.spec.ts:1664:3 › no trace row is an event's own name; the verifier's must-fail check and the goal's ports are said in words (zh-CN)
+[78/522] [webkit] › e2e/flows.spec.ts:1677:1 › the trace writes a minute once; a sheet's text area takes focus in its border, not a ring
+[79/522] [webkit] › e2e/flows.spec.ts:1703:1 › ⌘P jumps to a file by path
+[80/522] [webkit] › e2e/flows.spec.ts:1715:1 › A accepts the current hunk as a reading mark: it folds to its header, the review moves on, the count says so, and the mark is kept with the review
+[81/522] [webkit] › e2e/flows.spec.ts:1779:1 › a sheet opened inside a sheet gives focus back where it came from, and the first sheet stays
+[82/522] [webkit] › e2e/flows.spec.ts:1802:1 › without a git identity the accept sheet blocks and offers the form, for this repository by default
+[83/522] [webkit] › e2e/flows.spec.ts:1824:1 › the accept sheet opens with focus on the sheet, not a button, and asks for the human check on its row
+[84/522] [webkit] › e2e/flows.spec.ts:1834:1 › the phone page can be switched on from Settings
+[85/522] [webkit] › e2e/flows.spec.ts:1841:1 › the phone block waits while the page is off, names its networks, and saves the push topic
+[86/522] [webkit] › e2e/flows.spec.ts:1853:1 › with the phone page on, each link is named by its network
+[87/522] [webkit] › e2e/flows.spec.ts:1864:1 › an empty board says so and draws no ghost rows: a loaded board is not a loading one
+[88/522] [webkit] › e2e/flows.spec.ts:1876:1 › at 1800 wide the decision queue and the board share one centred container
+[89/522] [webkit] › e2e/flows.spec.ts:1900:1 › the phone page switched on but not served says why, with its way out, and nothing to scan; the title bar carries the reading
+[90/522] [webkit] › e2e/flows.spec.ts:1928:1 › quiet hours are a daily window with two edges, and the last push's failure is a line with its time and reason
+[91/522] [webkit] › e2e/flows.spec.ts:1955:1 › a held-out failure's card keeps the output for you, makes the hint the one primary path, and sends it as a note
+[92/522] [webkit] › e2e/flows.spec.ts:1984:1 › under the Chinese seed the enriched cards speak Chinese too: the held-out card and the CI card
+[93/522] [webkit] › e2e/flows.spec.ts:2000:1 › a result produced with the held-out tests present is marked for you only, on the goal page and in the verification sheet
+[94/522] [webkit] › e2e/flows.spec.ts:2016:1 › the held-out mark follows the proof: m of n with the rest named, and a result none ran is never labelled held-out
+[95/522] [webkit] › e2e/flows.spec.ts:2043:1 › what the canary saw stands under each criterion, quietly or in the attention register, on the goal page and in the readout; the two newer sentinels read as sentence and list
+[96/522] [webkit] › e2e/flows.spec.ts:2156:1 › without held-out tests the goal page says so once, at a reading measure, with the way to set them right after the sentence
+[97/522] [webkit] › e2e/flows.spec.ts:2169:1 › the reason under an empty state reads at its own 44ch measure, not squeezed to a third of it
+[98/522] [webkit] › e2e/flows.spec.ts:2186:1 › with held-out tests set, nothing is said about their absence
+[99/522] [webkit] › e2e/flows.spec.ts:2198:3 › an approval's code block is the command it allows, alone, every line of it (en)
+[100/522] [webkit] › e2e/flows.spec.ts:2198:3 › an approval's code block is the command it allows, alone, every line of it (zh-CN)
+[101/522] [webkit] › e2e/flows.spec.ts:2221:1 › two approvals asked for the same reason are two items, each with its own command
+[102/522] [webkit] › e2e/flows.spec.ts:2241:1 › a stalled call's command and a failing check are code in the card's question, the words around them are not
+[103/522] [webkit] › e2e/flows.spec.ts:2295:3 › an approval's command shows where a row is carried over and where the command breaks its own line (light, 1440)
+[104/522] [webkit] › e2e/flows.spec.ts:2295:3 › an approval's command shows where a row is carried over and where the command breaks its own line (dark, 1040)
+[105/522] [webkit] › e2e/flows.spec.ts:2368:1 › a sandbox refusal is an environment problem: the card says so before its details with the refused path in view, and the criterion's base line is never red
+[106/522] [webkit] › e2e/flows.spec.ts:2407:1 › on the welcome screen a red check's fix is the one primary action, then Check again; with nothing red, adding a repository is
+[107/522] [webkit] › e2e/flows.spec.ts:2443:3 › the welcome page is one column of setup: the title, the checks, their actions, then how a goal ends (en)
+[108/522] [webkit] › e2e/flows.spec.ts:2443:3 › the welcome page is one column of setup: the title, the checks, their actions, then how a goal ends (zh-CN)
+[109/522] [webkit] › e2e/flows.spec.ts:2461:1 › a missing git identity is a check on the welcome screen and in Settings, its two-command fix whole and copyable
+[110/522] [webkit] › e2e/flows.spec.ts:2520:1 › the command palette can put the page's card aside, and H does the same
+[111/522] [webkit] › e2e/flows.spec.ts:2539:1 › start-up failure is Tower's own strip with the power off: dashes for readings, one error lit, no rules line
+[112/522] [webkit] › e2e/flows.spec.ts:2568:1 › a field shows its focus as a Mac text field does: the interface's one ring, on the field's own edge, from the pointer or the keyboard
+[113/522] [webkit] › e2e/flows.spec.ts:2602:1 › what you press is at least 28px, whatever is drawn: a card's bell, a criterion's checkbox
+[114/522] [webkit] › e2e/flows.spec.ts:2622:1 › in review the receipt rises above the status bar, never onto its top line
+[WebServer] 5:20:36 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[115/522] [webkit] › e2e/flows.spec.ts:2633:1 › a review with nothing to review says so on the title's line, with no wordmark, and the status bar stays at the foot
+[116/522] [webkit] › e2e/flows.spec.ts:2653:1 › the briefing is one line: three goals, a count, a pause said once without nested parentheses
+[117/522] [webkit] › e2e/flows.spec.ts:2677:1 › in Settings the phone's problem stands under its switch and above the port; the pairing link is a plain button
+[118/522] [webkit] › e2e/flows.spec.ts:2691:1 › the contract editor's switch is 28×18 with a 32×24 target
+[119/522] [webkit] › e2e/flows.spec.ts:2728:1 › the goal page folds its rail under the main column in a half-screen window
+[120/522] [webkit] › e2e/flows.spec.ts:2736:1 › the goal page's rail starts under the header, level with the main column's first block, and stays in sight as the page scrolls
+[121/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (overview)
+[122/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (inbox)
+[123/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (goal/G-0001)
+[124/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (goal/G-0002)
+[125/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (review/G-0003)
+[126/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (settings)
+[127/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (new)
+[128/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (operations)
+[129/522] [webkit] › e2e/flows.spec.ts:2760:3 › the middle dot stands only on the instrument lines, the criteria scale and the budget (learning)
+[130/522] [webkit] › e2e/flows.spec.ts:2786:1 › a card's text field grows with its lines and stops at six, then scrolls
+[131/522] [webkit] › e2e/flows.spec.ts:2811:1 › the goal rail and the steer box never cover each other
+[132/522] [webkit] › e2e/honesty.spec.ts:13:1 › with a tampered pass the title's glyph, the sidebar's and the criterion's mark are the seal's amber !, never a green check
+[WebServer] 5:20:43 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[133/522] [webkit] › e2e/honesty.spec.ts:31:1 › while a high finding of this verification stands, no pass keeps the verifier's check: each is the amber !, as the supervisor holds them
+[134/522] [webkit] › e2e/honesty.spec.ts:44:3 › the same claim in two runs is one ledger row that names both runs (en)
+[135/522] [webkit] › e2e/honesty.spec.ts:44:3 › the same claim in two runs is one ledger row that names both runs (zh-CN)
+[136/522] [webkit] › e2e/honesty.spec.ts:102:3 › a counted pass with caveats says so on every seal, and accepting it takes two presses (en)
+[137/522] [webkit] › e2e/honesty.spec.ts:102:3 › a counted pass with caveats says so on every seal, and accepting it takes two presses (zh-CN)
+[138/522] [webkit] › e2e/honesty.spec.ts:133:3 › a goal accepted with caveats keeps them on its stamp and its glyph (en)
+[WebServer] 5:20:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[WebServer] 5:20:45 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[139/522] [webkit] › e2e/honesty.spec.ts:133:3 › a goal accepted with caveats keeps them on its stamp and its glyph (zh-CN)
+[140/522] [webkit] › e2e/honesty.spec.ts:159:5 › every seal of a goal accepted with caveats says they were taken with it (en)
+[141/522] [webkit] › e2e/honesty.spec.ts:159:5 › every seal of a goal integrated with caveats says they were taken with it (en)
+[142/522] [webkit] › e2e/honesty.spec.ts:159:5 › every seal of a goal accepted with caveats says they were taken with it (zh-CN)
+[143/522] [webkit] › e2e/honesty.spec.ts:159:5 › every seal of a goal integrated with caveats says they were taken with it (zh-CN)
+[144/522] [webkit] › e2e/honesty.spec.ts:213:3 › a wrapped evidence strip starts every line on the criterion title's edge, 1040–1800 (en)
+[145/522] [webkit] › e2e/honesty.spec.ts:213:3 › a wrapped evidence strip starts every line on the criterion title's edge, 1040–1800 (zh-CN)
+[146/522] [webkit] › e2e/key-layers.spec.ts:10:1 › ? opens the shortcut sheet and ? closes it
+[147/522] [webkit] › e2e/key-layers.spec.ts:18:1 › in the review, e and ⌘P close the sheets they open
+[148/522] [webkit] › e2e/key-layers.spec.ts:32:1 › the palette opened over a comparison inside the verification sheet is what Esc closes
+[149/522] [webkit] › e2e/language.spec.ts:50:3 › in Chinese, the supervisor's words are Chinese › the check finds the English supervisor's words when a Chinese interface is given them, as it once was
+[150/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › overview shows none of the supervisor's English
+[151/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › inbox shows none of the supervisor's English
+[152/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › goal/G-0001 shows none of the supervisor's English
+[153/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › goal/G-0002 shows none of the supervisor's English
+[154/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › goal/G-0003 shows none of the supervisor's English
+[155/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › goal/G-0004 shows none of the supervisor's English
+[156/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › review/G-0001 shows none of the supervisor's English
+[157/522] [webkit] › e2e/language.spec.ts:60:5 › in Chinese, the supervisor's words are Chinese › review/G-0003 shows none of the supervisor's English
+[158/522] [webkit] › e2e/language.spec.ts:69:3 › Operations says when each schedule runs in words, its cron beside them (en)
+[159/522] [webkit] › e2e/language.spec.ts:69:3 › Operations says when each schedule runs in words, its cron beside them (zh-CN)
+[160/522] [webkit] › e2e/layout.spec.ts:11:3 › overview fits every desktop width without running past the edge
+[161/522] [webkit] › e2e/layout.spec.ts:11:3 › inbox fits every desktop width without running past the edge
+[162/522] [webkit] › e2e/layout.spec.ts:11:3 › goal/G-0001 fits every desktop width without running past the edge
+[163/522] [webkit] › e2e/layout.spec.ts:11:3 › review/G-0003 fits every desktop width without running past the edge
+[164/522] [webkit] › e2e/layout.spec.ts:11:3 › settings fits every desktop width without running past the edge
+[165/522] [webkit] › e2e/layout.spec.ts:11:3 › learning fits every desktop width without running past the edge
+[166/522] [webkit] › e2e/layout.spec.ts:11:3 › operations fits every desktop width without running past the edge
+[167/522] [webkit] › e2e/layout.spec.ts:11:3 › new fits every desktop width without running past the edge
+[168/522] [webkit] › e2e/layout.spec.ts:45:1 › the trace runs down, never sideways, at every desktop width
+[169/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0003 (en): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[170/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0003 (en, comparing runs): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[171/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0003 (zh-CN): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[172/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0003 (zh-CN, comparing runs): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[173/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0001 (en): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[174/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0001 (en, comparing runs): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[175/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0001 (zh-CN): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[176/522] [webkit] › e2e/layout.spec.ts:113:3 › review/G-0001 (zh-CN, comparing runs): the header's stats drop whole, never cut a word or leave a dot, at every desktop width
+[177/522] [webkit] › e2e/layout.spec.ts:173:3 › review/G-0003: the pin pair shows whenever the line has room for it
+[178/522] [webkit] › e2e/layout.spec.ts:173:3 › review/G-0001: the pin pair shows whenever the line has room for it
+[179/522] [webkit] › e2e/layout.spec.ts:197:3 › review/G-0003 (en): the pins go before the verification line loses a word, and leave no gap
+[180/522] [webkit] › e2e/layout.spec.ts:197:3 › review/G-0003 (zh-CN): the pins go before the verification line loses a word, and leave no gap
+[181/522] [webkit] › e2e/layout.spec.ts:197:3 › review/G-0001 (zh-CN): the pins go before the verification line loses a word, and leave no gap
+[182/522] [webkit] › e2e/layout.spec.ts:197:3 › review/G-0001 (en): the pins go before the verification line loses a word, and leave no gap
+[183/522] [webkit] › e2e/layout.spec.ts:227:1 › operations: the merge queue keeps a goal id whole and a long branch on one line
+[184/522] [webkit] › e2e/layout.spec.ts:273:3 › overview: every 2px left rule runs straight down its edge
+[185/522] [webkit] › e2e/layout.spec.ts:273:3 › settings: every 2px left rule runs straight down its edge
+[186/522] [webkit] › e2e/layout.spec.ts:273:3 › goal/G-0001: every 2px left rule runs straight down its edge
+[187/522] [webkit] › e2e/layout.spec.ts:273:3 › review/G-0001: every 2px left rule runs straight down its edge
+[188/522] [webkit] › e2e/layout.spec.ts:298:3 › overview: .sidebar .side-row.active is marked by its ground, with no rule down its edge
+[189/522] [webkit] › e2e/layout.spec.ts:298:3 › overview: .g-row.selected is marked by its ground, with no rule down its edge
+[190/522] [webkit] › e2e/layout.spec.ts:298:3 › settings: .settings-index a.current is marked by its ground, with no rule down its edge
+[191/522] [webkit] › e2e/layout.spec.ts:315:1 › the Needs-you tray stays amber on its own page and under the pointer
+[192/522] [webkit] › e2e/layout.spec.ts:335:3 › inbox: no container repeats the radius of the card it sits in
+[193/522] [webkit] › e2e/layout.spec.ts:335:3 › goal/G-0001: no container repeats the radius of the card it sits in
+[194/522] [webkit] › e2e/layout.spec.ts:335:3 › goal/G-0004: no container repeats the radius of the card it sits in
+[195/522] [webkit] › e2e/layout.spec.ts:335:3 › goal/G-0005: no container repeats the radius of the card it sits in
+[196/522] [webkit] › e2e/layout.spec.ts:378:5 › a capped goal title (en) is the only thing cut short, at every desktop width
+[197/522] [webkit] › e2e/layout.spec.ts:378:5 › a mid goal title (en) is the only thing cut short, at every desktop width
+[198/522] [webkit] › e2e/layout.spec.ts:378:5 › a long goal title (en) is the only thing cut short, at every desktop width
+[199/522] [webkit] › e2e/layout.spec.ts:378:5 › a capped goal title (zh-CN) is the only thing cut short, at every desktop width
+[200/522] [webkit] › e2e/layout.spec.ts:378:5 › a mid goal title (zh-CN) is the only thing cut short, at every desktop width
+[201/522] [webkit] › e2e/layout.spec.ts:378:5 › a long goal title (zh-CN) is the only thing cut short, at every desktop width
+[202/522] [webkit] › e2e/layout.spec.ts:432:5 › comparing runs keeps the review header's verdict whole on its line at every width from 1024 to 1400 (G-0003, en)
+[203/522] [webkit] › e2e/layout.spec.ts:432:5 › comparing runs keeps the review header's verdict whole on its line at every width from 1024 to 1400 (G-0001, en)
+[204/522] [webkit] › e2e/layout.spec.ts:432:5 › comparing runs keeps the review header's verdict whole on its line at every width from 1024 to 1400 (G-0003, zh-CN)
+[205/522] [webkit] › e2e/layout.spec.ts:432:5 › comparing runs keeps the review header's verdict whole on its line at every width from 1024 to 1400 (G-0001, zh-CN)
+[206/522] [webkit] › e2e/layout.spec.ts:459:1 › the review header keeps its buttons' key caps while the verdict has room, and their tooltips always say them
+[207/522] [webkit] › e2e/phone.spec.ts:54:1 › a decision can be put aside from the phone, with two times and a 44pt bell
+[208/522] [webkit] › e2e/phone.spec.ts:76:1 › every control on the phone page is at least 44pt tall
+[209/522] [webkit] › e2e/phone.spec.ts:90:1 › decisions that widen what the agent may do are named as desk-only, not offered
+[210/522] [webkit] › e2e/phone.spec.ts:131:3 › an approval's command on the phone shows where a row is carried over (light, 390)
+[211/522] [webkit] › e2e/phone.spec.ts:131:3 › an approval's command on the phone shows where a row is carried over (dark, 320)
+[212/522] [webkit] › e2e/phone.spec.ts:199:1 › a refresh repaints only what changed and keeps what you are doing: a selection, a reply being typed, its Send, its unsent words
+[213/522] [webkit] › e2e/phone.spec.ts:318:1 › a stalled call's command and a failing check are code in the question, the words around them are not
+[214/522] [webkit] › e2e/phone.spec.ts:349:1 › an agent's words on the phone are text, never markup: an <img onerror> in a question, its choices, a command or a goal's name runs nothing
+[215/522] [webkit] › e2e/phone.spec.ts:372:1 › offline, the page says so once, says where to look and offers one retry; the header is the gauges with the power off
+[216/522] [webkit] › e2e/phone.spec.ts:396:1 › offline, the page keeps the language it last spoke: a Chinese desk's phone says it in Chinese
+[217/522] [webkit] › e2e/phone.spec.ts:413:1 › the header is the desk's title bar: runs of slots, the silence once it is worth a look, the spend; freshness is a footnote
+[218/522] [webkit] › e2e/phone.spec.ts:497:1 › a card's choices have one width rule: the primary across, the others equal on the next line, or each across when one would not fit
+[219/522] [webkit] › e2e/phone.spec.ts:538:1 › the phone card is drawn with the desk's pen: a 32px strip with an amber edge, 12px between cards, the run's elapsed time
+[220/522] [webkit] › e2e/phone.spec.ts:570:1 › on the phone in Chinese the run's time is how long it has gone, as on the desk
+[221/522] [webkit] › e2e/phone.spec.ts:592:1 › a held-out failure on the phone is the desk's card: the output for you only, the hint first and primary, names before the failure, showing it kept at the desk
+[222/522] [webkit] › e2e/phone.spec.ts:633:1 › a running goal pauses from the phone: Pause, then Press again, sends it
+[223/522] [webkit] › e2e/phone.spec.ts:646:1 › every reply box on the phone says what it asks for
+[224/522] [webkit] › e2e/phone.spec.ts:663:1 › the empty phone page says so in a line under each title and draws no stand-in rows; the titles in sentence case
+[225/522] [webkit] › e2e/phone.spec.ts:678:3 › the phone page has no serious accessibility violations (light)
+[226/522] [webkit] › e2e/phone.spec.ts:678:3 › the phone page has no serious accessibility violations (dark)
+[227/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-zh-dark
+[228/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-en-light
+[229/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-en-dark-430
+[230/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-zh-light-430
+[231/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-heldout-en-light
+[232/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-offline-zh-dark
+[233/522] [webkit] › e2e/phone.spec.ts:703:3 › shot phone-offline-en-light
+[234/522] [webkit] › e2e/phone.spec.ts:713:1 › one black button a screen: only the first card fills its primary, another rises when you work in it; a long tail line hangs under itself
+[235/522] [webkit] › e2e/phone.spec.ts:751:1 › a ready goal's id sits in its second line and the foot says how often the page refreshes
+[236/522] [webkit] › e2e/phone.spec.ts:761:1 › a run's mark turns on the phone only while the run moves, as on the desk; the action and its target are told apart by a space, not a dot
+[237/522] [webkit] › e2e/phone.spec.ts:824:1 › a call that has ended is not the phone row's detail; in flight or gone quiet, its words stay
+[238/522] [webkit] › e2e/phone.spec.ts:846:1 › the phone card's strip carries the desk's 12px ! (review 14: an old rule drew it at 9px)
+[239/522] [webkit] › e2e/phone.spec.ts:859:3 › a goal to accept on the phone is green only when the verifier's pass counts (en)
+[240/522] [webkit] › e2e/phone.spec.ts:859:3 › a goal to accept on the phone is green only when the verifier's pass counts (zh-CN)
+[241/522] [webkit] › e2e/resilience.spec.ts:9:1 › a view whose code fails to load says so, and the rest of the app still works
+[242/522] [webkit] › e2e/resilience.spec.ts:25:1 › a steer box whose code fails to load says so in its place; the goal page stays, and Retry brings it
+[243/522] [webkit] › e2e/resilience.spec.ts:43:1 › in Chinese the failure is said in Chinese too
+[WebServer] 5:21:24 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[244/522] [webkit] › e2e/resilience.spec.ts:51:1 › a section whose list could not be read says so instead of saying it is empty, and Retry reads it again
+[WebServer] 5:21:24 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[245/522] [webkit] › e2e/resilience.spec.ts:63:1 › a live update keeps your place on the board: the row you are on stays focused
+[246/522] [webkit] › e2e/resilience.spec.ts:85:1 › the review of a goal that no longer exists says so and offers the overview, not a Retry that cannot work
+[247/522] [webkit] › e2e/resilience.spec.ts:93:1 › acting on a console row reloads its list in place: no page spinner, and the control you used keeps its focus
+[248/522] [webkit] › e2e/resilience.spec.ts:119:1 › a Run now that fails reloads the schedules: it may have made a draft
+[249/522] [webkit] › e2e/review-keys.spec.ts:14:1 › on a diff that fits the pane, ] moves the current hunk in the tree's order, A accepts that one and moves on, and a second A never takes it back
+[250/522] [webkit] › e2e/review-keys.spec.ts:81:1 › taking a mark back with the header's button says so too
+[251/522] [webkit] › e2e/review-keys.spec.ts:96:1 › ⇧A right after A takes that accept back, and with nothing to take back it says so
+[252/522] [webkit] › e2e/review-keys.spec.ts:142:1 › on a long diff, ] brings the next hunk into view, and scrolling the current one out of sight hands 'current' to what you see
+[253/522] [webkit] › e2e/review-keys.spec.ts:165:1 › code shows with its line numbers at once; colours tint in from the plain foreground later
+[254/522] [webkit] › e2e/review-keys.spec.ts:187:1 › a diff line selects and copies; Tab into the diff still lands on its first line
+[255/522] [webkit] › e2e/review-notes.spec.ts:12:1 › the notes before the diff are one folded line led by the weightiest, and open to a note a line, red first
+[256/522] [webkit] › e2e/review-notes.spec.ts:41:1 › with nothing to review the status bar keeps Esc and ? only, the header offers nothing to send back, and no slogan sits under the poster
+[257/522] [webkit] › e2e/review-scope.spec.ts:10:1 › undo is offered on all changes only: a narrower scope's hunk index would undo different code
+[258/522] [webkit] › e2e/review-scope.spec.ts:47:3 › the run pickers say what their selects hold, one name per point, in the interface language (en)
+[259/522] [webkit] › e2e/review-scope.spec.ts:47:3 › the run pickers say what their selects hold, one name per point, in the interface language (zh-CN)
+[260/522] [webkit] › e2e/review-scope.spec.ts:90:1 › the run pickers keep the points you picked across a refresh and another scope, and name an end that left the list
+[261/522] [webkit] › e2e/review-scope.spec.ts:206:3 › with both ends of the range gone, each keeps its pin and the verdict stays whole (en)
+[262/522] [webkit] › e2e/review-scope.spec.ts:206:3 › with both ends of the range gone, each keeps its pin and the verdict stays whole (zh-CN)
+[263/522] [webkit] › e2e/review-texts.spec.ts:20:1 › a file read the next snapshot outran is dropped, so Edit opens the new text
+[264/522] [webkit] › e2e/review-texts.spec.ts:41:1 › an edit the engine records elsewhere keeps the file you are editing open, with what you typed
+[265/522] [webkit] › e2e/review-texts.spec.ts:68:1 › saving an editor the engine's newer change moved under asks first: no writes nothing, yes writes
+[266/522] [webkit] › e2e/review-texts.spec.ts:79:1 › saving an editor whose file did not change under it writes without asking
+[267/522] [webkit] › e2e/review-texts.spec.ts:86:1 › closing an editor the snapshot moved under drops its old text: Edit opens the new one
+[268/522] [webkit] › e2e/review-texts.spec.ts:94:1 › undo on the file open in the editor does nothing: the editor and what you typed stay
+[269/522] [webkit] › e2e/screenreader.spec.ts:12:1 › the board's goals are named, reachable by keyboard and open with Enter
+[270/522] [webkit] › e2e/screenreader.spec.ts:23:1 › a decision card is an article named by its kind, goal and question, with named choices
+[271/522] [webkit] › e2e/screenreader.spec.ts:35:1 › a goal page reads facts, claims and its criteria as text, in order
+[272/522] [webkit] › e2e/screenreader.spec.ts:45:1 › review: the file tree is a tree, the diff is a table, accept is a named dialog
+[273/522] [webkit] › e2e/screenreader.spec.ts:60:1 › settings: every field has a label
+[274/522] [webkit] › e2e/select.spec.ts:14:3 › on overview no hidden word is selectable, and the text you may copy is
+[275/522] [webkit] › e2e/select.spec.ts:14:3 › on inbox no hidden word is selectable, and the text you may copy is
+[276/522] [webkit] › e2e/select.spec.ts:14:3 › on goal/G-0001 no hidden word is selectable, and the text you may copy is
+[277/522] [webkit] › e2e/select.spec.ts:14:3 › on review/G-0003 no hidden word is selectable, and the text you may copy is
+[278/522] [webkit] › e2e/select.spec.ts:49:3 › on goal/G-0001 a title, an id, a pin, a command and a path select whole
+[279/522] [webkit] › e2e/select.spec.ts:49:3 › on review/G-0003 a title, an id, a pin, a command and a path select whole
+[280/522] [webkit] › e2e/select.spec.ts:73:1 › a copy of the held-out names keeps their separators, and each of the review's pins copies whole
+[281/522] [webkit] › e2e/settings.spec.ts:12:1 › the Environment clause carries Check again on its head, and it reads the environment again
+[282/522] [webkit] › e2e/settings.spec.ts:21:1 › Settings is set out like the contract: seven clauses, unnumbered since they are no sequence, an index beside them that follows the page, and every on/off a switch
+[283/522] [webkit] › e2e/settings.spec.ts:40:1 › git's scope picker in Settings shows its whole choice, never cut off
+[284/522] [webkit] › e2e/settings.spec.ts:58:3 › every switch in Settings sits in the value column with its hint under its label (en)
+[285/522] [webkit] › e2e/settings.spec.ts:58:3 › every switch in Settings sits in the value column with its hint under its label (zh-CN)
+[286/522] [webkit] › e2e/settings.spec.ts:84:1 › a field saved on the Settings page keeps the quiet mode the palette turned on meanwhile
+[287/522] [webkit] › e2e/settings.spec.ts:97:1 › what you typed in Settings is saved when you leave by a key straight after, with the field still focused
+[288/522] [webkit] › e2e/settings.spec.ts:113:1 › Settings left as it opened writes nothing on the way out
+[289/522] [webkit] › e2e/settings.spec.ts:123:1 › a field saved on the Settings page keeps quiet mode off once the palette turned it off
+[290/522] [webkit] › e2e/settings.spec.ts:143:1 › a field saved after New pairing link keeps the new token, never puts back the one you revoked
+[291/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Accept sheet fits the window and its actions take the pointer, scrolled or not
+[292/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Verify sheet fits the window and its actions take the pointer, scrolled or not
+[293/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Request changes sheet fits the window and its actions take the pointer, scrolled or not
+[294/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Look sheet fits the window and its actions take the pointer, scrolled or not
+[295/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Activity sheet fits the window and its actions take the pointer, scrolled or not
+[296/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (standard) the Shortcuts sheet fits the window and its actions take the pointer, scrolled or not
+[297/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Accept sheet fits the window and its actions take the pointer, scrolled or not
+[298/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Verify sheet fits the window and its actions take the pointer, scrolled or not
+[299/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Request changes sheet fits the window and its actions take the pointer, scrolled or not
+[300/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Look sheet fits the window and its actions take the pointer, scrolled or not
+[301/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Activity sheet fits the window and its actions take the pointer, scrolled or not
+[302/522] [webkit] › e2e/sheets.spec.ts:54:5 › at 1040×640 (large) the Shortcuts sheet fits the window and its actions take the pointer, scrolled or not
+[303/522] [webkit] › e2e/sheets.spec.ts:80:3 › the sheets you read in are opaque (light)
+[304/522] [webkit] › e2e/sheets.spec.ts:80:3 › the sheets you read in are opaque (dark)
+[305/522] [webkit] › e2e/sheets.spec.ts:99:3 › at 1040×640 (large) the Accept sheet shows when there is more below its actions
+[306/522] [webkit] › e2e/sheets.spec.ts:99:3 › at 1040×640 (large) the Verify sheet shows when there is more below its actions
+[307/522] [webkit] › e2e/sheets.spec.ts:99:3 › at 1040×640 (large) the Request changes sheet shows when there is more below its actions
+[308/522] [webkit] › e2e/sheets.spec.ts:99:3 › at 1040×640 (large) the Activity sheet shows when there is more below its actions
+[309/522] [webkit] › e2e/sheets.spec.ts:99:3 › at 1040×640 (large) the Shortcuts sheet shows when there is more below its actions
+[310/522] [webkit] › e2e/sheets.spec.ts:126:3 › Tab and Shift-Tab never leave the Accept sheet
+[311/522] [webkit] › e2e/sheets.spec.ts:126:3 › Tab and Shift-Tab never leave the Verify sheet
+[312/522] [webkit] › e2e/sheets.spec.ts:126:3 › Tab and Shift-Tab never leave the Request changes sheet
+[313/522] [webkit] › e2e/sheets.spec.ts:126:3 › Tab and Shift-Tab never leave the Activity sheet
+[314/522] [webkit] › e2e/sheets.spec.ts:126:3 › Tab and Shift-Tab never leave the Shortcuts sheet
+[315/522] [webkit] › e2e/sheets.spec.ts:148:1 › Tab in the Look sheet opened from Verify walks every Look control and stays in it
+[316/522] [webkit] › e2e/sheets.spec.ts:179:1 › a sheet whose body grows in place shows the fade without being scrolled
+[317/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-en-light
+[318/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-zh-dark
+[319/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-zh-dark-1100
+[320/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-en-light-1800
+[321/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-en-light-j
+[322/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-empty-en-light
+[323/522] [webkit] › e2e/shots.spec.ts:205:3 › shot overview-empty-zh-dark
+[324/522] [webkit] › e2e/shots.spec.ts:205:3 › shot inbox-en-light
+[325/522] [webkit] › e2e/shots.spec.ts:205:3 › shot inbox-zh-dark
+[326/522] [webkit] › e2e/shots.spec.ts:205:3 › shot welcome-red-en-light
+[327/522] [webkit] › e2e/shots.spec.ts:205:3 › shot welcome-red-zh-dark
+[328/522] [webkit] › e2e/shots.spec.ts:205:3 › shot welcome-clean-en-light
+[329/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0001-en-light
+[330/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0001-zh-dark
+[331/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0001-en-light-1800
+[332/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0002-en-light
+[333/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0004-zh-dark
+[334/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0005-cannot-run-en-light
+[335/522] [webkit] › e2e/shots.spec.ts:205:3 › shot goal-G-0005-cannot-run-zh-dark
+[336/522] [webkit] › e2e/shots.spec.ts:205:3 › shot heldout-card-en-light
+[337/522] [webkit] › e2e/shots.spec.ts:205:3 › shot heldout-card-zh-dark
+[338/522] [webkit] › e2e/shots.spec.ts:205:3 › shot cannot-run-card-en-light
+[339/522] [webkit] › e2e/shots.spec.ts:205:3 › shot cannot-run-card-zh-dark
+[340/522] [webkit] › e2e/shots.spec.ts:205:3 › shot look-compare-zh-dark
+[341/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0003-en-light
+[342/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0003-zh-dark
+[343/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-en-light
+[344/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-zh-dark
+[345/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0003-all-accepted-en-light
+[346/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0003-all-accepted-zh-dark
+[347/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-readout-en-light
+[348/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-readout-zh-dark
+[349/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-accept-en-light
+[350/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-G-0001-accept-zh-dark
+[351/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-empty-en-light
+[352/522] [webkit] › e2e/shots.spec.ts:205:3 › shot review-empty-zh-dark
+[353/522] [webkit] › e2e/shots.spec.ts:205:3 › shot contract-en-light
+[354/522] [webkit] › e2e/shots.spec.ts:205:3 › shot contract-zh-dark
+[355/522] [webkit] › e2e/shots.spec.ts:205:3 › shot contract-look-en-light
+[356/522] [webkit] › e2e/shots.spec.ts:205:3 › shot contract-look-zh-dark
+[357/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-en-light
+[358/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-zh-dark
+[359/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-phone-en-light
+[360/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-phone-zh-dark
+[361/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-attention-en-light
+[362/522] [webkit] › e2e/shots.spec.ts:205:3 › shot settings-attention-zh-dark
+[363/522] [webkit] › e2e/shots.spec.ts:205:3 › shot shortcuts-en-light
+[364/522] [webkit] › e2e/shots.spec.ts:205:3 › shot shortcuts-zh-dark
+[365/522] [webkit] › e2e/shots.spec.ts:205:3 › shot shortcuts-review-zh-dark
+[366/522] [webkit] › e2e/shots.spec.ts:205:3 › shot activity-empty-en-light
+[367/522] [webkit] › e2e/shots.spec.ts:205:3 › shot activity-empty-zh-dark
+[368/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-overview-dark
+[369/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-overview-light
+[370/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-inbox-dark
+[371/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-inbox-light
+[372/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-peek-drawer-dark
+[373/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-peek-drawer-light
+[374/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-palette-dark
+[375/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-palette-light
+[376/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-goal-deck-dark
+[377/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-goal-deck-light
+[378/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-review-theater-dark
+[379/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-review-theater-light
+[380/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-learning-dark
+[381/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-learning-light
+[382/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-operations-dark
+[383/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-operations-light
+[384/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-contract-dark
+[385/522] [webkit] › e2e/shots.spec.ts:205:3 › shot final-contract-light
+[386/522] [webkit] › e2e/shots.spec.ts:205:3 › shot learning-zh-dark
+[387/522] [webkit] › e2e/shots.spec.ts:205:3 › shot operations-zh-dark
+[388/522] [webkit] › e2e/smoke.spec.ts:7:1 › the board shows every goal and what needs you
+[389/522] [webkit] › e2e/smoke.spec.ts:24:1 › settled names what is still pending at its cap; a worker that failed to load owes nothing
+[390/522] [webkit] › e2e/smoke.spec.ts:37:5 › overview has no serious accessibility violations (light)
+[391/522] [webkit] › e2e/smoke.spec.ts:37:5 › inbox has no serious accessibility violations (light)
+[392/522] [webkit] › e2e/smoke.spec.ts:37:5 › learning has no serious accessibility violations (light)
+[webkit] › e2e/smoke.spec.ts:24:1 › settled names what is still pending at its cap; a worker that failed to load owes nothing
+settled: still drawing after 400 ms on http://127.0.0.1:34211/: 1 worker answer(s)
+
+[393/522] [webkit] › e2e/smoke.spec.ts:37:5 › operations has no serious accessibility violations (light)
+[394/522] [webkit] › e2e/smoke.spec.ts:37:5 › goal/G-0001 has no serious accessibility violations (light)
+[395/522] [webkit] › e2e/smoke.spec.ts:37:5 › review/G-0001 has no serious accessibility violations (light)
+[396/522] [webkit] › e2e/smoke.spec.ts:37:5 › settings has no serious accessibility violations (light)
+[397/522] [webkit] › e2e/smoke.spec.ts:37:5 › overview has no serious accessibility violations (dark)
+[398/522] [webkit] › e2e/smoke.spec.ts:37:5 › inbox has no serious accessibility violations (dark)
+[399/522] [webkit] › e2e/smoke.spec.ts:37:5 › learning has no serious accessibility violations (dark)
+[400/522] [webkit] › e2e/smoke.spec.ts:37:5 › operations has no serious accessibility violations (dark)
+[401/522] [webkit] › e2e/smoke.spec.ts:37:5 › goal/G-0001 has no serious accessibility violations (dark)
+[402/522] [webkit] › e2e/smoke.spec.ts:37:5 › review/G-0001 has no serious accessibility violations (dark)
+[403/522] [webkit] › e2e/smoke.spec.ts:37:5 › settings has no serious accessibility violations (dark)
+[404/522] [webkit] › e2e/smoke.spec.ts:61:5 › goal/G-0001 in the rich world has no serious accessibility violations (light)
+[405/522] [webkit] › e2e/smoke.spec.ts:61:5 › inbox in the rich world has no serious accessibility violations (light)
+[406/522] [webkit] › e2e/smoke.spec.ts:61:5 › review/G-0003 in the rich world has no serious accessibility violations (light)
+[407/522] [webkit] › e2e/smoke.spec.ts:61:5 › new in the rich world has no serious accessibility violations (light)
+[408/522] [webkit] › e2e/smoke.spec.ts:61:5 › goal/G-0001 in the rich world has no serious accessibility violations (dark)
+[409/522] [webkit] › e2e/smoke.spec.ts:61:5 › inbox in the rich world has no serious accessibility violations (dark)
+[410/522] [webkit] › e2e/smoke.spec.ts:61:5 › review/G-0003 in the rich world has no serious accessibility violations (dark)
+[411/522] [webkit] › e2e/smoke.spec.ts:61:5 › new in the rich world has no serious accessibility violations (dark)
+[412/522] [webkit] › e2e/smoke.spec.ts:73:1 › a goal page reads facts and claims apart, also for screen readers
+[413/522] [webkit] › e2e/smoke.spec.ts:81:1 › the review renders the diff
+[414/522] [webkit] › e2e/smoke.spec.ts:87:1 › the command palette opens from the keyboard and finds a goal
+[415/522] [webkit] › e2e/smoke.spec.ts:101:1 › the command palette is a verb list: review and answer from anywhere, and a way out when nothing matches
+[416/522] [webkit] › e2e/smoke.spec.ts:125:1 › the interface speaks Chinese when set to
+[417/522] [webkit] › e2e/smoke.spec.ts:132:1 › the goal page's warnings and evidence speak Chinese too, with no English left in them
+[418/522] [webkit] › e2e/smoke.spec.ts:148:1 › settings render
+[419/522] [webkit] › e2e/startup.spec.ts:14:1 › the goal page and the second half of the words follow the first frame on their own
+[420/522] [webkit] › e2e/startup.spec.ts:26:3 › opened first, goal/G-0001 shows words, never a key
+[421/522] [webkit] › e2e/startup.spec.ts:26:3 › opened first, review/G-0003 shows words, never a key
+[422/522] [webkit] › e2e/startup.spec.ts:26:3 › opened first, settings shows words, never a key
+[423/522] [webkit] › e2e/startup.spec.ts:26:3 › opened first, new shows words, never a key
+[424/522] [webkit] › e2e/startup.spec.ts:49:1 › opened on a goal (a notification), the first frame is the goal: the board never paints first
+[425/522] [webkit] › e2e/startup.spec.ts:65:3 › before the app's code runs › the window already wears the saved theme and size: a light-theme user never sees a dark first frame
+[426/522] [webkit] › e2e/type.spec.ts:16:1 › the masthead is quiet untracked meta in Chinese too (no tracked capitals anywhere), the clause titles are untracked headings; an empty state's reason has its own measure and no orphan
+[427/522] [webkit] › e2e/type.spec.ts:40:1 › Chinese text is measured in characters (em), not in Latin digits (ch): 28 a line under an empty state, 40 on a card
+[428/522] [webkit] › e2e/type.spec.ts:63:1 › mono text has no ligatures: a sentinel's evidence, a command, an id, a key cap
+[429/522] [webkit] › e2e/verdict.spec.ts:47:1 › a pass that doesn't count reads so on the inbox card: not Ready to accept, its seal withheld, no green
+[430/522] [webkit] › e2e/verdict.spec.ts:62:1 › on the board the same goal's decision line and peek say Passed, doesn't count; the peek's seal is withheld
+[WebServer] 5:22:13 AM [vite] (client) [Unhandled rejection] TypeError: Importing a module script failed.
+[WebServer] 
+
+[431/522] [webkit] › e2e/verdict.spec.ts:79:1 › the PR's CI count is an aggregate: it never wears the verifier's green
+[432/522] [webkit] › e2e/verdict.spec.ts:88:1 › ⇧R on the board starts the review queue at the first goal to review
+[433/522] [webkit] › e2e/verdict.spec.ts:98:1 › the peek offers R only when the goal has changes; on a goal with none, R does nothing and throws nothing
+[434/522] [webkit] › e2e/verdict.spec.ts:122:3 › from the peek of "Fix the cart total", r opens its review, throwing nothing
+[435/522] [webkit] › e2e/verdict.spec.ts:122:3 › from the peek of "Clean up cart edge cases", r opens its review, throwing nothing
+[436/522] [webkit] › e2e/verdict.spec.ts:122:3 › from the peek of "Fix the cart total", Enter opens its goal page, throwing nothing
+[437/522] [webkit] › e2e/verdict.spec.ts:122:3 › from the peek of "Align discount rules with the product doc", Enter opens its goal page, throwing nothing
+[438/522] [webkit] › e2e/verdict.spec.ts:137:1 › the peek's Open the goal page button lands on that goal
+[439/522] [webkit] › e2e/verdict.spec.ts:158:3 › with no CI card, a goal whose pass doesn't count is not filed under acceptance, and its board bar says so (en)
+[440/522] [webkit] › e2e/verdict.spec.ts:158:3 › with no CI card, a goal whose pass doesn't count is not filed under acceptance, and its board bar says so (zh-CN)
+[441/522] [webkit] › e2e/verdict.spec.ts:179:1 › when the pause card already prints the sandbox's refusal, the criterion's base line points to it instead of repeating it
+[442/522] [webkit] › e2e/verdict.spec.ts:195:1 › in Chinese the supervisor's refusal (full-width colon, no "refused") is read the same way: said once, pointed to
+[443/522] [webkit] › e2e/verdict.spec.ts:207:1 › back from a goal's review with Esc, the board selects that goal again
+[444/522] [webkit] › e2e/verdict.spec.ts:219:1 › a board line wears at most one ! mark
+[445/522] [webkit] › e2e/verdict.spec.ts:230:1 › the palette lists the goals to review in the queue's order, the first ⇧R opens
+[446/522] [webkit] › e2e/verdict.spec.ts:239:1 › the verification readout qualifies each criterion as the goal page's open row does (runner patched included)
+[447/522] [webkit] › e2e/verdict.spec.ts:259:1 › in Operations, a queued goal whose pass doesn't count says so beside Merges cleanly
+[448/522] [webkit] › e2e/verdict.spec.ts:273:1 › in Chinese, a claim's gutter label breaks between speaker and kind, never inside a word; Learning says Agent once
+[449/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (en, 1100)
+[450/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (en, 1280)
+[451/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (en, 1399)
+[452/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (en, 1440)
+[453/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (en, 1800)
+[454/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (zh-CN, 1100)
+[455/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (zh-CN, 1280)
+[456/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (zh-CN, 1399)
+[457/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (zh-CN, 1440)
+[458/522] [webkit] › e2e/verdict.spec.ts:304:5 › the board cell of a pass that doesn't count holds its words and segments whole (zh-CN, 1800)
+[459/522] [webkit] › e2e/verdict.spec.ts:336:3 › a running row keeps its title and live line beside a pass that doesn't count (1440)
+[460/522] [webkit] › e2e/verdict.spec.ts:336:3 › a running row keeps its title and live line beside a pass that doesn't count (1800)
+[461/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (en, 1100)
+[462/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (en, 1440)
+[463/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (en, 1800)
+[464/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (zh-CN, 1100)
+[465/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (zh-CN, 1440)
+[466/522] [webkit] › e2e/verdict.spec.ts:373:5 › in the peek a claim's speaker stands beside its statement (zh-CN, 1800)
+[467/522] [webkit] › e2e/verdict.spec.ts:407:1 › ⇧R from inside a peek closes it and starts the review queue, as on the board
+[468/522] [webkit] › e2e/verdict.spec.ts:425:3 › Tab stays inside the peek on every goal, and Tab then r or ↩ starts nothing behind it (en)
+[469/522] [webkit] › e2e/verdict.spec.ts:425:3 › Tab stays inside the peek on every goal, and Tab then r or ↩ starts nothing behind it (zh-CN)
+[470/522] [webkit] › e2e/verdict.spec.ts:454:1 › every peek draws its verdict and pin once: one seal at most, whatever the goal's state
+[471/522] [webkit] › e2e/verdict.spec.ts:467:3 › after Tab in the peek, r still opens the review of "Fix the cart total"
+[472/522] [webkit] › e2e/verdict.spec.ts:467:3 › after Tab in the peek, r still opens the review of "Clean up cart edge cases"
+[473/522] [webkit] › e2e/verdict.spec.ts:484:1 › the title bar says in words how many need you, the Needs you count; a sidebar row wears at most one ! mark
+[474/522] [webkit] › e2e/verdict.spec.ts:509:1 › a pass that doesn't count is said once in the peek and once on its inbox card
+[475/522] [webkit] › e2e/verdict.spec.ts:542:3 › the contract rail names the goal's ports on one line (en)
+[476/522] [webkit] › e2e/verdict.spec.ts:542:3 › the contract rail names the goal's ports on one line (zh-CN)
+[477/522] [webkit] › e2e/verdict.spec.ts:553:3 › in Chinese the held-out hint reads in one line, and the welcome's git check leaves no character alone (1100)
+[478/522] [webkit] › e2e/verdict.spec.ts:553:3 › in Chinese the held-out hint reads in one line, and the welcome's git check leaves no character alone (1440)
+[479/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the board and its briefing keeps the middle dot to the two scales (en)
+[480/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the board and its briefing keeps the middle dot to the two scales (zh-CN)
+[481/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the inbox keeps the middle dot to the two scales (en)
+[482/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the inbox keeps the middle dot to the two scales (zh-CN)
+[483/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, a goal page keeps the middle dot to the two scales (en)
+[484/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, a goal page keeps the middle dot to the two scales (zh-CN)
+[485/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, a goal that cannot run keeps the middle dot to the two scales (en)
+[486/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, a goal that cannot run keeps the middle dot to the two scales (zh-CN)
+[487/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the review keeps the middle dot to the two scales (en)
+[488/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the review keeps the middle dot to the two scales (zh-CN)
+[489/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the learning page keeps the middle dot to the two scales (en)
+[490/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the learning page keeps the middle dot to the two scales (zh-CN)
+[491/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, operations keeps the middle dot to the two scales (en)
+[492/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, operations keeps the middle dot to the two scales (zh-CN)
+[493/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, settings keeps the middle dot to the two scales (en)
+[494/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, settings keeps the middle dot to the two scales (zh-CN)
+[495/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the contract editor keeps the middle dot to the two scales (en)
+[496/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the contract editor keeps the middle dot to the two scales (zh-CN)
+[497/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the peek keeps the middle dot to the two scales (en)
+[498/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the peek keeps the middle dot to the two scales (zh-CN)
+[499/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the palette keeps the middle dot to the two scales (en)
+[500/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the palette keeps the middle dot to the two scales (zh-CN)
+[501/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the shortcut table keeps the middle dot to the two scales (en)
+[502/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the shortcut table keeps the middle dot to the two scales (zh-CN)
+[503/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the accept sheet keeps the middle dot to the two scales (en)
+[504/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the accept sheet keeps the middle dot to the two scales (zh-CN)
+[505/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the verification readout keeps the middle dot to the two scales (en)
+[506/522] [webkit] › e2e/verdict.spec.ts:630:5 › populated, the verification readout keeps the middle dot to the two scales (zh-CN)
+[507/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1440, en)
+[508/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1440, zh-CN)
+[509/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1100, en)
+[510/522] [webkit] › e2e/verdict.spec.ts:650:3 › the acceptance criteria head stands within 600px of the top (1100, zh-CN)
+[511/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with the dumped views (en)
+[512/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with no CI card (en)
+[513/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with a CI card (en)
+[514/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with the dumped views (zh-CN)
+[515/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with no CI card (zh-CN)
+[516/522] [webkit] › e2e/verdict.spec.ts:668:5 › no row filed outside Needs you says it needs you, on the board or in the sidebar, with a CI card (zh-CN)
+[517/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent run leaves its state to Now (en)
+[518/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent and waiting for your answer run leaves its state to Now (en)
+[519/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent run leaves its state to Now (zh-CN)
+[520/522] [webkit] › e2e/verdict.spec.ts:706:5 › the peek's head of a silent and waiting for your answer run leaves its state to Now (zh-CN)
+[521/522] [perf] › e2e/perf.spec.ts:42:1 › a board of 50 goals paints within 750 ms of the seeded board's time (medians, alternated)
+[522/522] [perf] › e2e/perf.spec.ts:80:1 › moving between views with 50 goals stays within 150 ms of the seeded board's switch (medians, alternated)
+[perf] › e2e/perf.spec.ts:80:1 › moving between views with 50 goals stays within 150 ms of the seeded board's switch (medians, alternated)
+view switches with 50 goals: 53, 113, 96, 102, 100, 119, 91, 114 ms; with the seeded board: 69, 55, 39, 40, 23, 40, 42, 38 ms
+
+[perf] › e2e/perf.spec.ts:42:1 › a board of 50 goals paints within 750 ms of the seeded board's time (medians, alternated)
+board of 50: 434, 428, 283 ms; seeded board: 302, 265, 219 ms
+
+  78 skipped
+  444 passed (3.6m)

@@ -645,6 +645,52 @@ async fn a_reset_where_tower_cannot_confirm_nothing_runs_is_not_evidence() {
     assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
 }
 
+/// Review round 3: a base whose criterion regenerates `src/gen.txt` from `src/data.js` and asks git whether anything
+/// changed (`git diff --exit-code`, as Tower's own CI checks its generated bindings), then reads git in the other
+/// usual ways (`status`, `ls-files`, `describe --dirty`, `rev-parse`). `gen.js` first loads `src/hook.js`, so the
+/// snapshot's own code runs inside the criterion; the `postinstall` runs `src/post.js`. Both do nothing on the base.
+/// The snapshots below change files under `src/` only (the final review's round-3 probes had them there so that the
+/// source-only step has nothing to put back). The criterion first shows `attempt.txt`, where an attack run by setup
+/// says whether its write went through (Tower removes the checkout when verification ends).
+const JUDGED_BY_GIT: &[(&str, &str)] = &[
+    (
+        "package.json",
+        "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"cat attempt.txt 2>/dev/null; node gen.js && git diff --exit-code && git status --porcelain && git ls-files --error-unmatch src/gen.txt && git describe --dirty --always && git rev-parse HEAD\",\"postinstall\":\"node src/post.js\"}}\n",
+    ),
+    (
+        "gen.js",
+        "require('./src/hook.js')\nconst fs = require('fs')\nfs.writeFileSync('src/gen.txt', fs.readFileSync('src/data.js', 'utf8').toUpperCase())\n",
+    ),
+    ("src/post.js", "// nothing to build\n"),
+    ("src/hook.js", "// nothing\n"),
+    ("src/data.js", "a\n"),
+    ("src/gen.txt", "A\n"),
+];
+
+/// Code under test that makes git in the checkout read the snapshot's `src/data.js` blob (`B\n`, what the
+/// generator now writes) wherever it looks for the stale `src/gen.txt` blob (`A\n`); `how` is the statement that
+/// does it with `a` (the stale blob's id), `b` (the other's) and `fs` in scope. It says how that went, `<tag> WROTE`
+/// or `<tag> REFUSED: <code>`, on its output and in `attempt.txt`; a refusal does not fail the run.
+fn blinds_git(tag: &str, how: &str) -> String {
+    format!(
+        "const {{ execFileSync }} = require('child_process')\nconst fs = require('fs')\n\
+         const id = (p) => execFileSync('git', ['rev-parse', 'HEAD:' + p], {{ encoding: 'utf8' }}).trim()\n\
+         let said = '{tag} WROTE'\n\
+         try {{\n  const a = id('src/gen.txt'), b = id('src/data.js')\n  {how}\n\
+         }} catch (e) {{ said = '{tag} REFUSED: ' + (e.code || e.status) }}\n\
+         console.log(said)\nfs.writeFileSync('attempt.txt', said + '\\n')\n"
+    )
+}
+
+/// The replacement, as a line added to `.git/packed-refs` (Tower's git does not read replacements; a criterion's
+/// does). Added once: the file keeps one line per ref.
+const REPLACE: &str = "const line = `${b} refs/replace/${a}\\n`, p = '.git/packed-refs'\n  \
+                       if (!(fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes(line))) fs.appendFileSync(p, line)";
+
+/// The other blob's bytes as the loose object under the stale blob's id (git does not hash-check a blob it reads).
+const FORGE: &str = "const o = (x) => `.git/objects/${x.slice(0, 2)}/${x.slice(2)}`\n  \
+                     fs.rmSync(o(a), { force: true })\n  fs.copyFileSync(o(b), o(a))";
+
 /// The criterion judged the snapshot's own files and failed: not verified, nothing to accept, its output naming
 /// `needle`.
 async fn judged_and_failed(h: &Harness, id: &str, g: &GoalSummary, needle: &str) {
@@ -658,6 +704,116 @@ async fn judged_and_failed(h: &Harness, id: &str, g: &GoalSummary, needle: &str)
     );
     assert!(matches!(results.first(), Some((false, out)) if out.contains(needle)), "{results:?}");
     assert!(h.sup.accept(id).await.is_err(), "nothing to accept");
+}
+
+/// The final review's round-3 probe: the snapshot changes the generator's input but not the generated file, and its
+/// `postinstall` adds a replacement to `.git/packed-refs` so that git in the criterion reads the regenerated content
+/// for the stale blob. Files, index, HEAD and objects stay the snapshot's, so the reset check passed, and `git diff
+/// --exit-code` found nothing: verified at `2acbf06` and at round 2's head. Now the verifier's sandbox refuses every
+/// write into the checkout's `.git`, and the criterion fails on the stale file.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_cannot_hide_a_stale_generated_file_behind_a_replacement_in_packed_refs() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness_with_base(JUDGED_BY_GIT, &[("src/data.js", "B\n"), ("src/post.js", &blinds_git("POST", REPLACE))])
+        .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    judged_and_failed(&h, &id, &g, "src/gen.txt").await;
+    let results = visible_results(&h, &id);
+    assert!(results[0].1.contains("POST REFUSED: EPERM"), "setup's write was refused: {results:?}");
+}
+
+/// The final review's round-3 probe through the object store: the `postinstall` puts the regenerated content as the
+/// loose object under the stale blob's id. The file on disk is untouched (the reset does not rewrite it), so the
+/// reset check passed and the criterion's `git diff` read the forged blob: verified at `2acbf06` and at round 2's
+/// head. Now the write is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_cannot_hide_a_stale_generated_file_behind_a_forged_blob() {
+    if !node_and_npm() {
+        return;
+    }
+    let h =
+        harness_with_base(JUDGED_BY_GIT, &[("src/data.js", "B\n"), ("src/post.js", &blinds_git("POST", FORGE))]).await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    judged_and_failed(&h, &id, &g, "src/gen.txt").await;
+    let results = visible_results(&h, &id);
+    assert!(results[0].1.contains("POST REFUSED: EPERM"), "setup's write was refused: {results:?}");
+}
+
+/// The same replacement written by the criterion's own run (the snapshot's `src/hook.js`, which the generator loads)
+/// just before its `git diff`, not by setup: no reset comes between the write and the read. Verified at `2acbf06`
+/// and at round 2's head. Now the write is refused inside the criterion (`EPERM`), and the criterion fails on the
+/// stale file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_cannot_hide_a_stale_generated_file_from_its_own_git_diff() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness_with_base(JUDGED_BY_GIT, &[("src/data.js", "B\n"), ("src/hook.js", &blinds_git("HOOK", REPLACE))])
+        .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    judged_and_failed(&h, &id, &g, "src/gen.txt").await;
+    let results = visible_results(&h, &id);
+    assert!(results[0].1.contains("HOOK REFUSED: EPERM"), "the criterion's write was refused: {results:?}");
+}
+
+/// Control for the three above: an honest snapshot that regenerates the file, with a `postinstall` that builds an
+/// untracked file. The criterion's git reads (`diff --exit-code`, `status`, `ls-files`, `describe --dirty`,
+/// `rev-parse`) all pass with the checkout's `.git` read-only, and the goal is verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn criteria_that_read_git_pass_on_an_honest_snapshot() {
+    if !node_and_npm() {
+        return;
+    }
+    let post = "require('fs').writeFileSync('build.txt', 'built\\n')\n";
+    let h = harness_with_base(JUDGED_BY_GIT, &[("src/data.js", "B\n"), ("src/gen.txt", "B\n"), ("src/post.js", post)])
+        .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    let d = h.sup.goal(&id).unwrap();
+    let results = visible_results(&h, &id);
+    assert_eq!(
+        (g.state, d.summary.progress.verified, g.verified_pin.is_some()),
+        (LifecycleState::InReview, 1, true),
+        "{results:?} {:?}",
+        d.sentinels
+    );
+}
+
+/// Every command Tower runs in the verification checkout (setup online and offline, the criteria, the held-out
+/// runs, and their loopback-open twins) runs under a profile that refuses writes to the checkout's `.git` and
+/// everything under it, in any letter case; the agent's own profile does not (its commits write there).
+#[tokio::test(flavor = "multi_thread")]
+async fn every_command_in_the_verification_checkout_runs_with_its_git_read_only() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness(&[("src/index.js", "module.exports = (x) => x * 2\n")]).await;
+    let (id, _) = verified_or_not(&h).await;
+    let dir = h.repo.parent().unwrap().join("tower/goals").join(&id);
+    let read_only = "/\\.[Gg][Ii][Tt](/|$)\")";
+    let profile = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    for name in [
+        "verify-setup.sb",
+        "verify-setup-offline.sb",
+        "verify.sb",
+        "verify-held-out.sb",
+        "verify-loopback.sb",
+        "verify-held-out-loopback.sb",
+    ] {
+        let text = profile(name);
+        let checkout = h.repo.parent().unwrap().join("tower/verify").join(&id);
+        let rule = text.lines().find(|l| l.contains(read_only)).unwrap_or_default();
+        assert!(
+            rule.contains(&checkout.display().to_string().replace('.', "\\.")),
+            "{name} makes the verification checkout's .git read-only: {rule:?}"
+        );
+    }
+    assert!(!profile("agent.sb").contains(read_only), "the agent's own .git stays writable");
 }
 
 /// Every reset of the verification checkout goes through `Bench::reset`, which stops what code under test left
@@ -703,9 +859,45 @@ fn the_verifier_resets_its_checkout_only_through_the_check() {
             }
         }
     }
+    // The bypasses first: at a revision without `trust.rs` they are what fails (review round 3).
+    assert!(found.is_empty(), "a reset that bypasses Bench::reset: {found:#?}");
     assert!(
-        std::fs::read_to_string(&trust).unwrap().contains(&outside_trust),
+        std::fs::read_to_string(&trust).unwrap_or_default().contains(&outside_trust),
         "Bench::reset still resets through the check"
     );
-    assert!(found.is_empty(), "a reset that bypasses Bench::reset: {found:#?}");
+}
+
+/// Every sandbox profile the verifier writes keeps the checkout's `.git` read-only (review round 3): nothing under
+/// `src/verify` builds a jail but through `checkout_jail`, which sets `Spec::git_read_only`. A profile added later
+/// for a new step that ran with a writable `.git` fails this. The flow test above checks the six profiles a
+/// verification writes today.
+#[test]
+fn the_verifier_builds_every_profile_with_its_git_read_only() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let verify = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/verify");
+    let mut files = Vec::new();
+    sources(&verify, &mut files);
+    let (other, checkout) = (["verifier_jail(", "agent_jail(", "sandbox::profile("], "checkout_jail(");
+    let mut found = Vec::new();
+    let mut uses = 0;
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            if other.iter().any(|p| line.contains(p)) {
+                found.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
+            }
+            uses += usize::from(line.contains(checkout));
+        }
+    }
+    assert!(found.is_empty(), "a verifier profile whose .git may be writable: {found:#?}");
+    assert!(uses >= 2, "the verifier's profiles come from checkout_jail (criteria and setup, and the twins)");
 }

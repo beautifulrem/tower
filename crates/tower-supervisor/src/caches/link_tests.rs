@@ -357,3 +357,36 @@ fn an_ecosystem_whose_place_is_not_a_directory_is_left_alone() {
     }
     assert_eq!(std::fs::read_to_string(real.join("pnpm-store/v3/x")).unwrap(), "pnpm", "the others are seeded");
 }
+
+/// The one place Tower opens an entry the agent names as a directory is
+/// `cache/cargo`: a FIFO there is refused without waiting on it, with the
+/// marker absent (seeding) and present (filtering an old cargo config), and
+/// the other ecosystems are still seeded.
+#[test]
+fn a_fifo_at_cache_cargo_never_blocks_seeding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    for seeded in [false, true] {
+        let cache = tmp.path().join(format!("cache-{seeded}"));
+        std::fs::create_dir_all(&cache).unwrap();
+        nix::unistd::mkfifo(&cache.join("cargo"), nix::sys::stat::Mode::from_bits_truncate(0o644)).unwrap();
+        if seeded {
+            std::fs::write(cache.join(".seeded"), "").unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (c, h, r) = (cache.clone(), home.clone(), repo.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(prepare(&c, &h, &r).map_err(|e| e.to_string()));
+        });
+        let done = rx.recv_timeout(Duration::from_secs(10));
+        if done.is_err() {
+            let _ = std::fs::OpenOptions::new().write(true).open(cache.join("cargo"));
+        }
+        let real = done.expect("prepare returned").unwrap();
+        let kind = std::fs::symlink_metadata(cache.join("cargo")).unwrap().file_type();
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind), "seeded: {seeded}: the FIFO is left as it was");
+        if !seeded {
+            assert_eq!(std::fs::read_to_string(real.join("npm/_cacache/x")).unwrap(), "npm", "npm is still seeded");
+        }
+    }
+}

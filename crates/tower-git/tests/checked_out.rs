@@ -117,6 +117,14 @@ fn not_as_checked_out(r: tower_git::Result<()>) -> String {
     }
 }
 
+/// The files came back, but git's index (or HEAD) did not: the path named, after a reset.
+fn index_not_as_checked_out(r: tower_git::Result<()>) -> String {
+    match r {
+        Err(GitError::IndexNotAsCheckedOut { path, at_checkout: false, .. }) => path,
+        other => panic!("the reset was not refused for its index: {other:?}"),
+    }
+}
+
 /// Control: what criteria change in tracked files is put back, and the check passes, for the snapshot and the base.
 #[test]
 fn a_reset_puts_back_what_code_changed_and_passes() {
@@ -143,7 +151,8 @@ fn a_reset_puts_back_what_code_changed_and_passes() {
 }
 
 /// The final review's reproduction: a skip-worktree entry keeps its file through `reset --hard`. The reset is
-/// refused, naming the file. (An assume-unchanged entry does not: git 2.56's reset rewrites it, and the check passes.)
+/// refused, naming the file. An assume-unchanged entry's file is rewritten by git 2.56's reset, but the mark itself
+/// survives it, so the index is refused (review round 2).
 #[test]
 fn an_index_entry_cannot_keep_a_tracked_file_from_the_reset() {
     let lab = Lab::new(&[], &[]);
@@ -157,8 +166,56 @@ fn an_index_entry_cannot_keep_a_tracked_file_from_the_reset() {
     let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
     plain(&lab.vdir, &["update-index", "--assume-unchanged", "test/f.test.js"]);
     write(&lab.vdir, "test/f.test.js", WEAK);
-    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(index_not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/f.test.js");
+    assert_eq!(lab.test_file(), STRICT, "the file came back; its mark did not go");
+    assert!(plain(&lab.vdir, &["ls-files", "-v", "test/f.test.js"]).starts_with("h "), "what `reset --hard` left");
+}
+
+/// Review round 2: a mark on an index entry whose file is the revision's survives `reset --hard`, and git in a
+/// criterion then does not see the revision's tracked files (a skip-worktree or assume-unchanged file is left out of
+/// `git diff`, an intent-to-add one shows as added). Each is refused after a reset, naming the path, though every file
+/// holds the revision's bytes; so is an entry the revision does not track (from a `test/` tree written under the real
+/// one's id, with the index removed so the reset reads it). A mark already there when the revision is recorded (left
+/// by the base phase) is refused then, not blamed on code under test at the first reset.
+#[test]
+fn an_index_mark_on_an_unchanged_file_is_refused() {
+    let empty = [("test/empty.txt", "")];
+    for (mark, path) in [
+        ("skip-worktree", "test/f.test.js"),
+        ("assume-unchanged", "test/f.test.js"),
+        ("intent-to-add", "test/empty.txt"),
+    ] {
+        let lab = Lab::new(&empty, &[]);
+        let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+        if mark == "intent-to-add" {
+            plain(&lab.vdir, &["rm", "--quiet", "--cached", path]);
+            plain(&lab.vdir, &["add", "--intent-to-add", path]);
+        } else {
+            plain(&lab.vdir, &["update-index", &format!("--{mark}"), path]);
+        }
+        assert_eq!(index_not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), path, "{mark}");
+        assert_eq!(lab.test_file(), STRICT, "{mark}: every file is the revision's");
+    }
+
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    let f = plain(&lab.vdir, &["rev-parse", "HEAD:test/f.test.js"]);
+    let weak = plain_in(&lab.vdir, &["hash-object", "-w", "--stdin"], Some(WEAK));
+    let tree = format!("100644 blob {weak}\textra.test.js\n100644 blob {f}\tf.test.js\n");
+    let forged = plain_in(&lab.vdir, &["mktree"], Some(&tree));
+    let id = plain(&lab.vdir, &["rev-parse", "HEAD:test"]);
+    fs::remove_file(lab.object(&id)).unwrap();
+    fs::copy(lab.object(&forged), lab.object(&id)).unwrap();
+    fs::remove_file(lab.vdir.join(".git/index")).unwrap();
+    assert_eq!(index_not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/extra.test.js");
     assert_eq!(lab.test_file(), STRICT);
+
+    let lab = Lab::new(&[], &[]);
+    plain(&lab.vdir, &["update-index", "--skip-worktree", "test/f.test.js"]);
+    match lab.git.checked_out(&lab.vdir, &lab.pin) {
+        Err(GitError::IndexNotAsCheckedOut { path, at_checkout: true, .. }) => assert_eq!(path, "test/f.test.js"),
+        other => panic!("recorded over a marked entry: {other:?}"),
+    }
 }
 
 /// Experiment (c): an object written under the id of the test's blob, of the directory holding it, or of the pin's
@@ -278,10 +335,11 @@ fn files_converted_on_checkout_pass() {
     assert_eq!(fs::read(lab.vdir.join("a.txt")).unwrap(), b"one\r\ntwo\r\n");
 }
 
-/// The canary's candidates: the revision's paths as recorded, whatever the checkout's index lists, even after a reset
-/// the check passes. Code under test removes a test file's index entry and puts a `test/` tree without it under the
-/// real tree's id: the reset then leaves the file as it was (the snapshot's bytes, now untracked), so the check
-/// passes, and `ls-files` (what the canary used to list) no longer names it.
+/// The canary's candidates: the revision's paths as recorded, whatever the checkout's index lists. Code under test
+/// removes a test file's index entry and puts a `test/` tree without it under the real tree's id: the reset then
+/// leaves the file as it was (the snapshot's bytes, now untracked) and `ls-files` (what the canary used to list) no
+/// longer names it. Since review round 2 that reset is refused for its index (the final review's probe: a criterion
+/// that lists its tests with `git ls-files` ran without the strict one); the record still names the file.
 #[test]
 fn the_recorded_paths_do_not_come_from_the_index() {
     let lab = Lab::new(&[], &[("test/g.test.js", STRICT)]);
@@ -292,7 +350,7 @@ fn the_recorded_paths_do_not_come_from_the_index() {
     let id = plain(&lab.vdir, &["rev-parse", "HEAD:test"]);
     fs::remove_file(lab.object(&id)).unwrap();
     fs::copy(lab.object(&trimmed), lab.object(&id)).unwrap();
-    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(index_not_as_checked_out(lab.git.reset_to(&lab.vdir, &pin)), "test/f.test.js");
     assert_eq!(lab.test_file(), STRICT, "the file is the snapshot's");
     let listed = lab.git.ws_ls_files(&lab.vdir).unwrap();
     assert!(!listed.contains(&"test/f.test.js".to_string()), "the index no longer lists it: {listed:?}");

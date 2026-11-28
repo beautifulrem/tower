@@ -332,7 +332,10 @@ async function mcpServer() {
 			} catch (e) {
 				r = { text: e instanceof Error ? e.message : String(e), error: true };
 			}
-			bridge.send({ type: "tool_end", callId, name, text: r.text, error: !!r.error });
+			// The agent gets the result only once the bridge has the call's end: the bridge reads this socket and the
+			// agent's output separately, and a hand-in it read after the prompt's end was a run that stopped without
+			// one (Tower reminded the agent, which worked and was priced again).
+			await bridge.ask({ type: "tool_end", callId, name, text: r.text, error: !!r.error });
 			out({ id, result: { content: [{ type: "text", text: r.text }], isError: !!r.error } });
 		} else if (id !== undefined) {
 			if (m.method === "ping") out({ id, result: {} });
@@ -411,6 +414,8 @@ async function bridgeMain() {
 						isError: m.error,
 					});
 					if (m.name === "submit" && !m.error) submitted = true;
+					// Written: the MCP server may now answer the agent.
+					reply(undefined);
 					break;
 				case "approval":
 					reply(

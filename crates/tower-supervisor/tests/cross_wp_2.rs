@@ -964,6 +964,37 @@ async fn a_pause_while_an_acp_hand_in_finishes_counts_the_run_once_on_the_goals_
     a_paused_hand_in_counts_once(h, 0.25).await;
 }
 
+/// The hand-in reaches Tower before the end of the prompt it was made in, however late the bridge reads it. Tower's
+/// MCP server tells the bridge of each call on a socket of its own, beside the agent's output; on a busy machine the
+/// bridge read the hand-in after the prompt had ended, Tower saw the agent stop without handing in and reminded it,
+/// and the agent worked and was priced again (the run above, under load: run 1 at twice its spend). Here the scripted
+/// agent passes the server's messages on 0.5 s late: the run is handed in once, never reminded, and counts its one
+/// prompt once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acp_hand_in_the_bridge_reads_late_is_not_reminded_and_counts_once() {
+    let h = harness("pass").await;
+    if !use_acp(&h, "FAKE_ACP_MODE=normal FAKE_ACP_COST=0.25 FAKE_ACP_SLOW_SOCKET=0.5") {
+        return;
+    }
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let trace = events(&h, &id);
+    h.sup.shutdown().await;
+    let prompts: Vec<&str> = trace
+        .iter()
+        .filter_map(|e| match &e.event {
+            EventKind::Injected { channel, text, .. } if channel == "prompt" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 1, "the brief alone, no reminder: {prompts:#?}");
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "{:#?}", names(&trace));
+    let handed_in = names(&trace).into_iter().filter(|n| *n == "submitted").count();
+    assert_eq!(handed_in, 1, "{:#?}", names(&trace));
+    assert!(close(g.cost_usd, 0.25), "one prompt, counted once: {g:#?}");
+    assert_eq!(g.cost_unmeasured, None, "{g:#?}");
+}
+
 /// The same window after a blocked report: its card stands (WP9), the run counts once, and the run you start from the
 /// card adds its own spend and time.
 #[tokio::test(flavor = "multi_thread")]

@@ -47,6 +47,9 @@ new session starts from nothing.
 FAKE_ACP_LINGER=<seconds>: once the client ends it (SIGTERM, which the bridge
 sends when Tower closes its input, or its own input closing), it takes that
 long to exit, as an agent whose shutdown is slow (unset: it exits at once).
+FAKE_ACP_SLOW_SOCKET=<seconds>: Tower's MCP server reaches the bridge through
+a socket of this agent's that passes each message on that much later, as on
+a machine so busy that the bridge reads them after this agent's own output.
 """
 import json
 import os
@@ -63,6 +66,7 @@ COST = os.environ.get("FAKE_ACP_COST", "0.01")
 COST_AT = os.environ.get("FAKE_ACP_COST_AT", "end")
 RESTORE = os.environ.get("FAKE_ACP_RESTORE")
 GATE = os.environ.get("FAKE_ACP_GATE", "")
+SLOW_SOCKET = float(os.environ.get("FAKE_ACP_SLOW_SOCKET") or 0)
 LINGER = float(os.environ.get("FAKE_ACP_LINGER") or 0)
 if LINGER:
     import signal
@@ -142,6 +146,51 @@ def report_cost(sid):
     out({"method": "session/update", "params": {"sessionId": sid, "update": update}})
 
 
+def slow_socket(bridge):
+    """A socket in front of the bridge's, handed to Tower's MCP server: each line the server sends reaches the bridge
+    SLOW_SOCKET seconds after it was sent, in order (the bridge's answers come back at once), as on a machine so busy
+    that the bridge reads the server's messages after this agent's own output. Returns its path."""
+    import queue
+    import socket
+    import tempfile
+    import threading
+
+    folder = tempfile.mkdtemp(prefix="fake-acp-", dir="/tmp")
+    path = os.path.join(folder, "s.sock")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(1)
+    late = queue.Queue()
+
+    def serve():
+        client, _ = server.accept()
+        # Connected: the path is no longer needed.
+        os.unlink(path)
+        os.rmdir(folder)
+        upstream = socket.socket(socket.AF_UNIX)
+        upstream.connect(bridge)
+
+        def read():
+            for line in client.makefile("rb"):
+                late.put((time.monotonic() + SLOW_SOCKET, line))
+
+        def write():
+            while True:
+                due, line = late.get()
+                time.sleep(max(0.0, due - time.monotonic()))
+                upstream.sendall(line)
+
+        def answer():
+            while data := upstream.recv(65536):
+                client.sendall(data)
+
+        for step in (read, write, answer):
+            threading.Thread(target=step, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return path
+
+
 def run_probe_builtins(sid):
     options = [
         {"kind": "allow_once", "optionId": "a1"},
@@ -213,6 +262,8 @@ for line in sys.stdin:
             continue
         s = params["mcpServers"][0]
         env = {**os.environ, **{e["name"]: e["value"] for e in s.get("env", [])}}
+        if SLOW_SOCKET:
+            env["TOWER_BRIDGE_SOCKET"] = slow_socket(env["TOWER_BRIDGE_SOCKET"])
         mcp = subprocess.Popen(
             [s["command"], *s["args"]],
             stdin=subprocess.PIPE,

@@ -152,7 +152,7 @@ WP1–WP5 各在自己的 worktree 与分支上并行（`wp/1-git` … `wp/5-bri
 - Linux 验证（`evidence/LINUX.md`）：本机 colima 没有网络，改在 Modal 上的 Debian 容器里跑后端 crate（只用 CPU）；登记 F-113、F-114、F-115，修了 F-114（`88ad2d7`）与 F-115（`c8040e9`），另改了一个测试的错误假设（`292019c`，Debian 的 dash 有 pipefail）。
 - 第二轮跨包 XWP-2 合入（`5a5600b`），文档集成 5（`wp/docs-5`，`98ca281`）覆盖它；后续 `49beb12` 修了 ACP 交付竞争（F-120）与预算测试的时间检查。
 - 工程结束时：同机前后对比的 `perf_verify`（`evidence/PERF.md`，`a28a4aa`）；真实模型对抗重跑（`evidence/ADVERSARIAL.md`，经 `2acbf06` 合入，登记 F-121、F-122）；独立终审第一轮（`FINAL_REVIEW.md`，`3708665`，不通过）。
-- 还没做的：FR-01/FR-08（F-123，`0b7f774`）与 FR-02（F-124，`bedb5e6`）已合入，合入后的 `perf_verify` 重测；F-132 按依赖排在验证器的后续里；完整门禁整体通过的记录（`50eb3ca` 只记了 e2e 在 `49beb12` 的 fixture 上全过）；时序敏感测试在集成树上各跑 5 次；终审第二轮。见 `STATUS.md`。
+- 还没做的：FR-01/FR-08（F-123，`0b7f774`）与 FR-02（F-124，`bedb5e6`）已合入，合入后的 `perf_verify` 重测在忙碌的机器上做过（只排除了约 25% 以上的变慢）；F-132 按依赖排在验证器的后续里；完整门禁整体通过的记录（`50eb3ca` 只记了 e2e 在 `49beb12` 的 fixture 上全过）；时序敏感测试在集成树上各跑 5 次；终审第二轮。见 `STATUS.md`。
 
 ## 不在本次交付
 

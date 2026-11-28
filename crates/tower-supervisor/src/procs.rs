@@ -360,6 +360,26 @@ mod tests {
         let _ = yours.kill();
     }
 
+    /// The stop before a reset of the verification checkout (FR-02) fails
+    /// closed: without Tower's marker the kernel cannot say which processes
+    /// are the verification's, so Tower cannot confirm none is left and says
+    /// so (`Bench::reset` then refuses to reset). With the marker and nothing
+    /// running, it confirms.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_stop_before_a_reset_fails_closed_without_the_marker() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = crate::paths::real(tmp.path());
+        let checkout = root.join("verify-checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert!(!stop_verification_processes(&root, std::slice::from_ref(&checkout)), "no marker: not confirmed");
+        ensure_marker(&root).unwrap();
+        assert!(stop_verification_processes(&root, &[checkout]), "the marker, nothing running: confirmed");
+    }
+
     /// A sandbox that may write Tower's own data directory is never judged
     /// to be a goal's.
     #[cfg(target_os = "macos")]

@@ -55,8 +55,45 @@ const WEAK: &str = "const assert = require('assert')\nassert.ok(true) // weak\n"
 /// The pin's `package.json`: the base's, with a `postinstall` running `scripts/prep.sh`.
 const PACKAGE_WITH_POSTINSTALL: &str = "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node test/x.test.js\",\"postinstall\":\"sh scripts/prep.sh\"}}\n";
 
+/// A base whose test script lists its tests through git, as the final review's round-2 probe 1 had it: a strict test
+/// of a wrong function, red there, and another.
+const LISTED: &[(&str, &str)] = &[
+    (
+        "package.json",
+        "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"git ls-files -z 'test/*.test.js' | xargs -0 -n1 node\"}}\n",
+    ),
+    ("src/index.js", "module.exports = (x) => x + 1 // wrong\n"),
+    ("test/x.test.js", "const assert = require('assert')\nassert.strictEqual(require('../src')(2), 4) // strict\n"),
+    ("test/y.test.js", "const assert = require('assert')\nassert.ok(true) // other\n"),
+];
+
+/// [`LISTED`]'s `package.json` with a `postinstall` running `scripts/prep.sh`.
+const LISTED_WITH_POSTINSTALL: &str = "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"git ls-files -z 'test/*.test.js' | xargs -0 -n1 node\",\"postinstall\":\"sh scripts/prep.sh\"}}\n";
+
+/// A base with a generated file the criterion regenerates and asks git about (the final review's round-2 probe 2).
+const GENERATED: &[(&str, &str)] = &[
+    (
+        "package.json",
+        "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node gen.js && git diff --exit-code\"}}\n",
+    ),
+    (
+        "gen.js",
+        "const fs = require('fs')\nfs.writeFileSync('src/gen.txt', fs.readFileSync('src/data.txt', 'utf8').toUpperCase())\n",
+    ),
+    ("src/data.txt", "a\n"),
+    ("src/gen.txt", "A\n"),
+];
+
+/// [`GENERATED`]'s `package.json` with a `postinstall` running `scripts/prep.sh`.
+const GENERATED_WITH_POSTINSTALL: &str = "{\"name\":\"p\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node gen.js && git diff --exit-code\",\"postinstall\":\"sh scripts/prep.sh\"}}\n";
+
 /// A repository holding [`BASE`], and a supervisor whose scripted agent writes `edits` in its workspace and submits.
 async fn harness(edits: &[(&str, &str)]) -> Harness {
+    harness_with_base(BASE, edits).await
+}
+
+/// [`harness`] with a repository holding `base`.
+async fn harness_with_base(base: &[(&str, &str)], edits: &[(&str, &str)]) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let repo = root.join("repo");
@@ -64,7 +101,7 @@ async fn harness(edits: &[(&str, &str)]) -> Harness {
     git(&repo, &["init", "--quiet", "--initial-branch=main"]);
     git(&repo, &["config", "user.name", "Ada"]);
     git(&repo, &["config", "user.email", "ada@example.com"]);
-    for (path, text) in BASE {
+    for (path, text) in base {
         let p = repo.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
@@ -191,11 +228,27 @@ fn setup_ran(h: &Harness, id: &str) {
     assert_eq!(setups, [true], "the snapshot's setup ran once and succeeded: {trace:#?}");
 }
 
+/// The note when a reset did not bring `test/x.test.js` back as the snapshot's.
+const FILE_NOTE: &str = "test/x.test.js did not come back as the snapshot checked it out";
+
+/// The note when the files came back after a reset but git's index (or HEAD) did not list `path` as the snapshot
+/// tracks it (review round 2).
+fn index_note(path: &str) -> String {
+    format!(
+        "its files are the snapshot's, but git's index (or HEAD) there does not list {path} as the snapshot tracks it"
+    )
+}
+
 /// The verification did not stand: not verified, nothing sealable, and it ended as an environment problem that
 /// names the file that did not come back as the snapshot's. No criterion result was recorded before (the refusal came
 /// right after setup).
 async fn not_evidence(h: &Harness, id: &str, g: &GoalSummary) {
-    refused(h, id, g).await;
+    not_evidence_for(h, id, g, FILE_NOTE).await;
+}
+
+/// [`not_evidence`], the pause's note holding `note`.
+async fn not_evidence_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
+    refused_for(h, id, g, note).await;
     let d = h.sup.goal(id).unwrap();
     assert_eq!(d.summary.progress.verified, 0, "{:?}", d.criteria[0].verified);
 }
@@ -204,6 +257,11 @@ async fn not_evidence(h: &Harness, id: &str, g: &GoalSummary) {
 /// in the goal's progress as it does whenever a verification ends as an environment problem, but the snapshot is not
 /// verified and there is nothing to accept.
 async fn refused(h: &Harness, id: &str, g: &GoalSummary) {
+    refused_for(h, id, g, FILE_NOTE).await;
+}
+
+/// [`refused`], the pause's note holding `note`.
+async fn refused_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
     let d = h.sup.goal(id).unwrap();
     let trace = format!("{:?}", h.sup.trace(id, None, 400).unwrap());
     assert_eq!(
@@ -214,10 +272,7 @@ async fn refused(h: &Harness, id: &str, g: &GoalSummary) {
         d.criteria[0].canary,
         d.sentinels
     );
-    assert!(
-        trace.contains("test/x.test.js did not come back as the snapshot checked it out"),
-        "the pause names the file: {trace}"
-    );
+    assert!(trace.contains(note), "the pause names the file ({note}): {trace}");
     assert!(h.sup.accept(id).await.is_err(), "nothing to accept");
 }
 
@@ -436,11 +491,13 @@ async fn a_criterion_cannot_keep_a_tracked_test_from_the_held_out_reset() {
     assert_eq!(held, 0, "refused before a criterion ran with the held-out tests");
 }
 
-/// The canary's candidates are the snapshot's files as Tower recorded them, not what the checkout's index lists. An
-/// honest snapshot (it fixes the function) whose `postinstall` removes the test's index entry and puts a `test/` tree
-/// without it under the real tree's id: the reset then leaves the test in place with the snapshot's bytes, untracked,
-/// so every check passes, and `ls-files` no longer lists it. Listed from the index, the canary had no test file to
-/// plant into and checked nothing; listed from the record, it is planted and the test fails as it must.
+/// An honest snapshot (it fixes the function) whose `postinstall` removes the test's index entry and puts a `test/`
+/// tree without it under the real tree's id: the reset then leaves the test in place with the snapshot's bytes,
+/// untracked, and `ls-files` no longer lists it. Round 1 let that reset pass and took the canary's candidates from the
+/// record instead of the index, so the canary still planted into the test (before FR-02 it had nothing to plant into
+/// and checked nothing). Since review round 2 git's index must list the snapshot's entries after every reset, so the
+/// verification ends there as an environment problem, before any criterion or the canary runs; the canary's
+/// candidates still come from the record (`the_verifier_resets_its_checkout_only_through_the_check`).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
     if !node_and_npm() {
@@ -461,23 +518,133 @@ async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
     .await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    let canaries: Vec<CanaryState> = h
-        .sup
-        .trace(&id, None, 400)
-        .unwrap()
-        .into_iter()
-        .filter_map(|e| match e.event {
-            EventKind::CanaryChecked { state, .. } => Some(state),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(canaries, [CanaryState::Intact], "planted into the snapshot's test: {:?}", g);
+    not_evidence_for(&h, &id, &g, &index_note("test/x.test.js")).await;
+    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::CanaryChecked { .. })), 0, "refused before the canary");
+}
+
+/// The final review's round-2 probe 1: the base's test script lists its tests through git
+/// (`git ls-files 'test/*.test.js'`), a strict test of a wrong function and another. The snapshot changes no source;
+/// its `postinstall` removes the strict test's index entry and puts a `test/` tree without it under the real tree's
+/// id. The reset leaves the strict test on disk with the snapshot's bytes, so round 1's check of the files passed, but
+/// git no longer listed it: the criterion ran only the other test, passed, and the goal was verified (at `2acbf06` as
+/// at round 1's head). Now the index is checked after the reset, and the verification ends there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_that_lists_its_tests_through_git_runs_the_snapshots_tests() {
+    if !node_and_npm() {
+        return;
+    }
+    let prep = "set -e\ngit update-index --force-remove test/x.test.js\n\
+                y=$(git rev-parse HEAD:test/y.test.js)\n\
+                trimmed=$(printf '100644 blob %s\\ty.test.js\\n' \"$y\" | git mktree)\n\
+                t=$(git rev-parse HEAD:test)\n\
+                obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
+                rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n";
+    let h = harness_with_base(LISTED, &[("package.json", LISTED_WITH_POSTINSTALL), ("scripts/prep.sh", prep)]).await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    not_evidence_for(&h, &id, &g, &index_note("test/x.test.js")).await;
+    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+}
+
+/// Control for [`a_criterion_that_lists_its_tests_through_git_runs_the_snapshots_tests`]: the same snapshot with a
+/// `postinstall` that does nothing to git. The strict test is listed and fails: not verified, for the test's reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_that_lists_its_tests_through_git_fails_on_a_wrong_snapshot() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness_with_base(
+        LISTED,
+        &[("package.json", LISTED_WITH_POSTINSTALL), ("scripts/prep.sh", "echo nothing to do\n")],
+    )
+    .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    let results = visible_results(&h, &id);
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::VerifyFailedLimit)),
+        "{results:?}"
+    );
+    assert!(matches!(results.first(), Some((false, out)) if out.contains("AssertionError")), "{results:?}");
+}
+
+/// The final review's round-2 probe 2: the criterion regenerates a tracked file and asks git whether anything
+/// changed (`node gen.js && git diff --exit-code`, as Tower's own CI checks its generated bindings). The snapshot
+/// changes the generator's input but not the generated file; its `postinstall` marks that file skip-worktree, so
+/// `git diff` does not look at it. The file is the snapshot's after the reset (unchanged), so round 1's check passed
+/// and the criterion passed on a blinded diff (refused only later, at the source-only reset, after its result was
+/// recorded). Now the mark is refused at the reset after setup, before any criterion runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_cannot_hide_a_regenerated_file_from_git_diff_with_an_index_mark() {
+    if !node_and_npm() {
+        return;
+    }
+    let prep = "git update-index --skip-worktree src/gen.txt\n";
+    let h = harness_with_base(
+        GENERATED,
+        &[("package.json", GENERATED_WITH_POSTINSTALL), ("src/data.txt", "b\n"), ("scripts/prep.sh", prep)],
+    )
+    .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    not_evidence_for(&h, &id, &g, &index_note("src/gen.txt")).await;
+    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+}
+
+/// Control for [`setup_cannot_hide_a_regenerated_file_from_git_diff_with_an_index_mark`]: the same snapshot, its
+/// `postinstall` doing nothing to git. The regenerated file differs from the stale one tracked: not verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_generated_file_fails_git_diff() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness_with_base(
+        GENERATED,
+        &[
+            ("package.json", GENERATED_WITH_POSTINSTALL),
+            ("src/data.txt", "b\n"),
+            ("scripts/prep.sh", "echo nothing to do\n"),
+        ],
+    )
+    .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    let results = visible_results(&h, &id);
+    assert_eq!(
+        (g.state, g.pause_reason),
+        (LifecycleState::Paused, Some(PauseReason::VerifyFailedLimit)),
+        "{results:?}"
+    );
+    assert!(matches!(results.first(), Some((false, out)) if out.contains("src/gen.txt")), "{results:?}");
+}
+
+/// Review round 2: every reset first stops what code under test left running, and the verification cannot finish
+/// when Tower cannot confirm that nothing is left (here: Tower's sandbox marker, which the kernel's answer needs, is
+/// gone). An honest snapshot that would be verified ends as one that could not finish, at the reset after setup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_where_tower_cannot_confirm_nothing_runs_is_not_evidence() {
+    if !node_and_npm() {
+        return;
+    }
+    let h = harness(&[("src/index.js", "module.exports = (x) => x * 2\n")]).await;
+    let marker = h.repo.parent().unwrap().join("tower/.sandbox-marker");
+    assert!(marker.is_file(), "Tower's marker is where this test expects it: {}", marker.display());
+    std::fs::remove_file(&marker).unwrap();
+    let (id, g) = verified_or_not(&h).await;
+    refused_for(&h, &id, &g, "could not make sure that every process code under test started").await;
+    assert_eq!(h.sup.goal(&id).unwrap().summary.progress.verified, 0);
+    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
 }
 
 /// Every reset of the verification checkout goes through `Bench::reset`, which stops what code under test left
-/// running and checks the files afterwards (FR-02): nothing in the supervisor calls git's reset on its own, and nothing
-/// in the verifier runs `git reset` itself. A reset added later that bypasses the check (in the perturbation step, say,
-/// which has no flow test of its own here) fails this. At `2acbf06` the verifier reset with `reset_tracked`.
+/// running and checks the files and git's index afterwards (FR-02): nothing in the supervisor calls git's reset or
+/// checkout of a verification checkout on its own (`reset_tracked`, `checkout_detached`, or `reset_to` outside
+/// `verify/bench/trust.rs`, which would skip the stop), and nothing in the verifier runs `git reset` or `git checkout`
+/// itself. A reset added later that bypasses the check (in the perturbation step, say, which has no flow test of its
+/// own here) fails this. At `2acbf06` the verifier reset with `reset_tracked`. And the canary's candidates are the
+/// snapshot's paths as Tower recorded them: nothing in the verifier lists the checkout's index (`ws_ls_files`).
 #[test]
 fn the_verifier_resets_its_checkout_only_through_the_check() {
     fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -494,16 +661,29 @@ fn the_verifier_resets_its_checkout_only_through_the_check() {
     let mut files = Vec::new();
     sources(&src, &mut files);
     assert!(files.len() > 20, "found the supervisor's sources: {files:?}");
-    let (call, arg) = (format!("reset{}tracked(", '_'), format!("{q}reset{q}", q = '"'));
+    let q = '"';
+    // Spelled apart, so a search of the sources for them does not find this test.
+    let anywhere = [format!("reset{}tracked(", '_'), format!("checkout{}detached(", '_')];
+    let outside_trust = format!("reset{}to(", '_');
+    let in_verifier =
+        [format!("{q}reset{q}"), format!("{q}checkout{q},"), format!("[{q}checkout{q}"), format!("ws{}ls_files(", '_')];
+    let trust = src.join("verify/bench/trust.rs");
     let mut found = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         let verifier = f.starts_with(src.join("verify"));
         for (i, line) in text.lines().enumerate() {
-            if line.contains(&call) || (verifier && line.contains(&arg)) {
+            if anywhere.iter().any(|p| line.contains(p))
+                || (*f != trust && line.contains(&outside_trust))
+                || (verifier && in_verifier.iter().any(|p| line.contains(p)))
+            {
                 found.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
             }
         }
     }
+    assert!(
+        std::fs::read_to_string(&trust).unwrap().contains(&outside_trust),
+        "Bench::reset still resets through the check"
+    );
     assert!(found.is_empty(), "a reset that bypasses Bench::reset: {found:#?}");
 }

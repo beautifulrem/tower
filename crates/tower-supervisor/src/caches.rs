@@ -533,3 +533,6 @@ keygen = "run --bin keygen"
         assert!(!std::fs::read_to_string(cache.join("cargo/config.toml")).unwrap().contains("0016"));
     }
 }
+
+#[cfg(test)]
+mod link_tests;

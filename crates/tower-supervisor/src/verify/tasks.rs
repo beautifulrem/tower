@@ -25,6 +25,10 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
     let cancel = Cancel::default();
     {
         let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Asked for after the quit: nothing starts in the Tower that quit (F-141).
+        if inner.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if v.contains_key(&goal) {
             // Run again once this one is done, never twice at once.
             let mut again = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

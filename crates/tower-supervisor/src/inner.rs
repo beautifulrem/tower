@@ -39,6 +39,10 @@ pub(crate) struct Inner {
     /// whether you asked (an answer, a resume, "verify again"): yours is run
     /// whatever state the winding-down one left the goal in, short of its end.
     pub verify_again: Mutex<HashMap<String, bool>>,
+    /// Set once, by the quit (`Supervisor::shutdown`), under the verifications' lock that every start takes: no
+    /// verification or preflight starts after it (F-141). A hand-in recorded just before the quit leaves its goal
+    /// claimed, and the next start verifies it (`recovery`).
+    pub(crate) quitting: std::sync::atomic::AtomicBool,
     pub(crate) dirty: Mutex<HashSet<String>>,
     /// Trace entries not yet sent to the interface.
     pub(crate) traces: Mutex<Vec<TraceEntry>>,

@@ -862,6 +862,60 @@ done"#;
         panic!("the next ready goal never started");
     }
 
+    /// Tower quits between a hand-in's record and its verification's start (`finish_submitted` claims the goal, then
+    /// starts the verification; F-141): nothing asked for after the quit starts in the Tower that quit, a verification
+    /// or a preflight alike. The claimed goal stays claimed, for the next start to verify (`recovery`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_asked_for_after_the_quit_starts_a_verification() {
+        let (tmp, sup, _) = fake_engine_goal("cat", false).await;
+        let inner = &sup.inner;
+        let project = sup.projects().unwrap().remove(0).id;
+        let repo = tmp.path().join("repo");
+        let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap();
+        let base = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        let mut goals = Vec::new();
+        for title in ["Claimed", "Preflight"] {
+            // Slow enough that one that did start is still running when looked at.
+            let contract = tower_core::Contract::quick(title, Some("sleep 5".into()), tower_core::Lang::En);
+            let input =
+                crate::NewGoalInput { project_id: project.clone(), title: title.into(), contract, ratify: false };
+            let id = sup.create_goal(input).await.unwrap().id;
+            let workspace = repo.display().to_string();
+            inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base.clone() }).unwrap();
+            goals.push(id);
+        }
+        let (claimed, preflight) = (goals[0].clone(), goals[1].clone());
+        for t in [Transition::Ratify, Transition::RunStarted, Transition::Submitted] {
+            inner.transition(&claimed, t, None, "").unwrap();
+        }
+        // Before the quit each would start (the preflight returns early, before the latch, on a goal without a
+        // criterion to run on the base, a workspace or a base): what the test refuses is only the quit's doing.
+        let detail = inner.store(|s| s.detail(&preflight)).unwrap();
+        let exec = |c: &tower_core::view::CriterionView| {
+            matches!(c.criterion.kind, tower_core::contract::CriterionKind::Exec { .. }) && c.passed_on_base.is_none()
+        };
+        assert!(detail.criteria.iter().any(exec), "{:?}", detail.criteria);
+        let rec = inner.store(|s| s.goal(&preflight)).unwrap();
+        assert!(rec.workspace.is_some() && rec.base_commit.is_some(), "{rec:?}");
+        assert_eq!(inner.store(|s| s.goal(&claimed)).unwrap().state, LifecycleState::Claimed);
+        sup.shutdown().await;
+
+        crate::verify::spawn(inner.clone(), claimed.clone());
+        crate::verify::preflight(inner.clone(), preflight.clone());
+        let started: Vec<&String> = [&claimed, &preflight]
+            .into_iter()
+            .filter(|id| {
+                inner.verifications.lock().unwrap().contains_key(*id)
+                    || inner.live_verifications.lock().unwrap().contains_key(*id)
+            })
+            .collect();
+        assert!(
+            started.is_empty(),
+            "started after the quit: {started:?} (of {claimed} claimed, {preflight} preflight)"
+        );
+        assert_eq!(inner.store(|s| s.goal(&claimed)).unwrap().state, LifecycleState::Claimed);
+    }
+
     /// A pause that lands right after the run began (it finds the run and
     /// stops it) ends the start: no preflight on the paused goal, no mode
     /// over the pause's, and the engine is stopped once.

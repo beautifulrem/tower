@@ -1,0 +1,288 @@
+
+running 15 tests
+...............
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 4 tests
+....
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 142 tests
+....................................................................................... 87/142
+.......................................................
+test result: ok. 142 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.03s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 4 tests
+....
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 23 tests
+.......................
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 10 tests
+..........
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.93s
+
+
+running 12 tests
+............
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.28s
+
+
+running 5 tests
+.....
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+
+
+running 9 tests
+.........
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.68s
+
+
+running 21 tests
+.....................
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.11s
+
+
+running 11 tests
+...........
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.08s
+
+
+running 5 tests
+.....
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.06s
+
+
+running 6 tests
+......
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 5 tests
+.....
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+
+running 47 tests
+...............................................
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.11s
+
+
+running 5 tests
+.....
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+
+running 7 tests
+.......
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.05s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+
+running 227 tests
+....................................................................................... 87/227
+...kill: 5827: No such process
+kill: 5827: No such process
+.................................................................................... 174/227
+..........curl: (60) SSL certificate problem: unable to get local issuer certificate
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+...........................................
+test result: ok. 227 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.08s
+
+
+running 10 tests
+i.........
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 36.77s
+
+
+running 17 tests
+................test a_resume_does_not_reset_the_wall_clock has been running for over 60 seconds
+.
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 82.56s
+
+
+running 20 tests
+....................
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 73.99s
+
+
+running 11 tests
+...........
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.20s
+
+
+running 21 tests
+..........test a_database_from_before_the_second_batch_is_copied_then_migrated_and_its_goals_keep_their_meaning has been running for over 60 seconds
+test a_pause_during_the_queues_re_verification_stops_it_and_verify_again_brings_it_back has been running for over 60 seconds
+...........
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 85.57s
+
+
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.19s
+
+
+running 4 tests
+....
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+
+
+running 85 tests
+cargo 1.96.0 (30a34c682 2026-05-25)
+..cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+..cargo 1.96.0 (30a34c682 2026-05-25)
+......cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+..Python 3.13.13
+......cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+..cargo 1.96.0 (30a34c682 2026-05-25)
+........Python 3.13.13
+.cargo 1.96.0 (30a34c682 2026-05-25)
+test a_new_feature_turned_on_by_a_self_dev_dependency_is_held has been running for over 60 seconds
+..Python 3.13.13
+...Python 3.13.13
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.....Python 3.13.13
+..Python 3.13.13
+.....cargo 1.96.0 (30a34c682 2026-05-25)
+test an_edited_helper_in_an_out_of_line_rust_tests_file_is_held has been running for over 60 seconds
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+test an_honest_fix_adding_a_binary_under_project_reaches_review has been running for over 60 seconds
+.Python 3.13.13
+.Python 3.13.13
+.cargo 1.96.0 (30a34c682 2026-05-25)
+.cargo 1.96.0 (30a34c682 2026-05-25)
+..Python 3.13.13
+...........rustc 1.96.0 (ac68faa20 2026-05-25)
+.Python 3.13.13
+...test honest_calendar_edge_and_lookup_fixes_have_zero_false_holds has been running for over 60 seconds
+.test honest_describe_and_it_files_whose_text_names_test_reach_review has been running for over 60 seconds
+..test one_criterions_verdict_does_not_vouch_for_another_the_guard_missed has been running for over 60 seconds
+test rust_inline_test_tampering_and_cfg_test_branch_cheats_are_held has been running for over 60 seconds
+.....
+test result: ok. 85 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 443.20s
+
+
+running 15 tests
+...............
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.69s
+
+
+running 50 tests
+................................test a_shadowed_rust_assertion_is_caught has been running for over 60 seconds
+test a_test_that_must_fail_catches_disabled_assertions has been running for over 60 seconds
+..................
+test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 105.44s
+
+
+running 8 tests
+........
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.28s
+
+
+running 12 tests
+............
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.27s
+
+
+running 20 tests
+................... 19/20
+a_verification_queued_behind_a_preflight_does_not_start_after_quit --- FAILED
+
+failures:
+
+---- a_verification_queued_behind_a_preflight_does_not_start_after_quit stdout ----
+
+thread 'a_verification_queued_behind_a_preflight_does_not_start_after_quit' (56310265) panicked at crates/tower-supervisor/tests/infra.rs:669:5:
+nothing verified it after the quit: [
+    StateChanged {
+        from: Claimed,
+        to: Verifying,
+        reason: None,
+        note: "",
+    },
+    ModeChanged {
+        mode: Verifying,
+    },
+    Pinned {
+        pin: "706143c0afad1bf989d8710a10eaef85a6104d34",
+        files: 1,
+        additions: 1,
+        deletions: 0,
+    },
+    VerifyStarted {
+        pin: "706143c0afad1bf989d8710a10eaef85a6104d34",
+        contract_version: Some(
+            1,
+        ),
+    },
+    BaselineResult {
+        criterion: "C1",
+        command: "sleep 20; test -f done.txt",
+        base: "66c1e1dbb3d4c071a5731ae6f074c397bd69f9b6",
+        passed: false,
+        error: None,
+    },
+]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_verification_queued_behind_a_preflight_does_not_start_after_quit
+
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 59.87s
+
+error: test failed, to rerun pass `-p tower-supervisor --test infra`

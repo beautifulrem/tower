@@ -314,10 +314,6 @@ impl SandboxBackend for AppleContainerBackend {
             .status();
         Ok(usize::from(stopped))
     }
-
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool> {
-        Ok(crate::caches::clone_tree(src, dst))
-    }
 }
 
 #[cfg(test)]

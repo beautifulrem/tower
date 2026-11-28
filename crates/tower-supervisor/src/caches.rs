@@ -419,7 +419,7 @@ fn unique() -> String {
 /// cannot (another volume or file system); the caller copies instead.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-pub(crate) fn clone_tree(src: &Path, dst: &Path) -> bool {
+fn clone_tree(src: &Path, dst: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
@@ -437,7 +437,7 @@ pub(crate) fn clone_tree(src: &Path, dst: &Path) -> bool {
 /// On Linux, attempts Btrfs/XFS reflink cloning via `cp --reflink=always -a`
 /// so cache seeding stays copy-on-write when supported by the filesystem.
 #[cfg(target_os = "linux")]
-pub(crate) fn clone_tree(src: &Path, dst: &Path) -> bool {
+fn clone_tree(src: &Path, dst: &Path) -> bool {
     std::process::Command::new("cp")
         .args(["--reflink=always", "-a"])
         .arg(src)
@@ -449,7 +449,7 @@ pub(crate) fn clone_tree(src: &Path, dst: &Path) -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn clone_tree(_src: &Path, _dst: &Path) -> bool {
+fn clone_tree(_src: &Path, _dst: &Path) -> bool {
     false
 }
 

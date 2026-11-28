@@ -1,7 +1,8 @@
 //! What the verification checkout holds after code under test ran in it
 //! (FR-02): every reset stops what that code left running, then must bring
-//! back each tracked file as git checked it out before any code ran there.
-//! What it cannot vouch for is not evidence.
+//! back each tracked file as git checked it out before any code ran there,
+//! and git's index and HEAD as that checkout left them. What it cannot vouch
+//! for is not evidence.
 
 use tower_core::tr;
 use tower_git::GitError;
@@ -16,7 +17,8 @@ impl Bench<'_> {
     /// process group outlives the command that started it and could change a
     /// file after the check. Then the reset, checked: code under test may
     /// have changed the checkout's index or objects, which `reset --hard`
-    /// reads. The only way verification resets its checkout.
+    /// reads, and an index entry's mark survives the reset. The only way
+    /// verification resets its checkout.
     pub(super) async fn reset(&self, rev: &str) -> Result<()> {
         let recorded = if rev == self.base { Some(&self.base_files) } else { self.pin_files.get() };
         let recorded = recorded
@@ -54,11 +56,11 @@ impl Bench<'_> {
     }
 
     /// The environment problem that ends verification when the checkout's
-    /// tracked files cannot be vouched for: a reset did not bring one back
-    /// (code under test changed the checkout's index or objects), or the
-    /// snapshot, right after the switch to it, holds a path otherwise than it
-    /// tracks it. The base's are refused when it is checked out
-    /// (`Bench::open`).
+    /// tracked files cannot be vouched for: a reset did not bring one back,
+    /// or git's index or HEAD (code under test changed the checkout's index
+    /// or objects), or the snapshot, right after the switch to it, holds a
+    /// path (or lists one in the index) otherwise than it tracks it. The
+    /// base's are refused when it is checked out (`Bench::open`).
     pub(super) fn untrusted_checkout(&self, e: &GitError) -> Option<Outcome> {
         let lang = self.inner.lang();
         let detail = match e {
@@ -79,6 +81,29 @@ impl Bench<'_> {
                     "Tower 把验证检出重置回{side}后，{path}{others}不是{side}检出时的内容：在检出里运行过的被测代码（准备命令或标准）改了它的 git 索引或对象。这次验证不算证据。请查看{side}的准备命令会运行什么（例如 package.json 里的 postinstall）。",
                     "Tower reset the verification checkout to {side}, but {path}{others} did not come back as {side} checked it out: code under test that ran there (setup or a criterion) changed the checkout's git index or objects. This verification is not evidence. Look at what setup runs in {side} (a postinstall script in package.json, for example)."
                 )
+            }
+            GitError::IndexNotAsCheckedOut { rev, path, more, at_checkout } => {
+                let side = if *rev == self.base {
+                    lang.pick("基线", "the base")
+                } else {
+                    lang.pick("快照", "the snapshot")
+                };
+                let total = more + 1;
+                let others =
+                    if *more > 0 { tr!(lang, " 等 {total} 处", " and {more} other(s)") } else { String::new() };
+                if *at_checkout {
+                    tr!(
+                        lang,
+                        "Tower 刚把验证检出切换到{side}、还没有运行它的任何代码时，git 的索引（或 HEAD）没有按{side}跟踪的样子列出 {path}{others}：此前在检出里运行的命令（基线的准备命令或标准）标记或改动了它（例如 skip-worktree）。标准里的 git 命令会看到什么无法确定。这次验证不算证据。",
+                        "Right after Tower switched the verification checkout to {side}, before any of its code ran, git's index (or HEAD) there did not list {path}{others} as {side} tracks it: what ran in the checkout before (the base's setup or criteria) marked or changed it (skip-worktree, for example). What git commands in the criteria would see cannot be told. This verification is not evidence."
+                    )
+                } else {
+                    tr!(
+                        lang,
+                        "Tower 把验证检出重置回{side}后，文件内容是{side}的，但 git 的索引（或 HEAD）没有按{side}跟踪的样子列出 {path}{others}（条目被删除或多出，或被标记为 skip-worktree、assume-unchanged、intent-to-add）：在检出里运行过的被测代码（准备命令或标准）改了它的 git 索引，标准里的 git 命令（例如 git ls-files、git diff）看到的就不是{side}的被跟踪文件。这次验证不算证据。请查看{side}的准备命令会运行什么（例如 package.json 里的 postinstall）。",
+                        "Tower reset the verification checkout to {side} and its files are {side}'s, but git's index (or HEAD) there does not list {path}{others} as {side} tracks it (an entry removed or added, or marked skip-worktree, assume-unchanged or intent-to-add): code under test that ran there (setup or a criterion) changed the checkout's git index, so git commands in the criteria (git ls-files, git diff) would not see {side}'s tracked files. This verification is not evidence. Look at what setup runs in {side} (a postinstall script in package.json, for example)."
+                    )
+                }
             }
             GitError::OneFile { first, second, .. } => tr!(
                 lang,

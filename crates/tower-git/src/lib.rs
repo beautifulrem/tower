@@ -57,6 +57,14 @@ pub enum GitError {
         "{first} and {second}, both tracked by {rev}, are one file in this checkout (the file system ignores case or Unicode normalization): Tower cannot check what either holds"
     )]
     OneFile { rev: String, first: String, second: String },
+    /// A path `rev` tracks is not there as it tracks it (a file, a link)
+    /// right after git checked `rev` out in a verification checkout, before
+    /// any code ran there (FR-02): a file system that ignores case can put a
+    /// directory, or a link to elsewhere, at a tracked file's path.
+    #[error(
+        "{path}, tracked by {rev}, is not there as {rev} tracks it right after git checked it out (the file system may ignore case or Unicode normalization): Tower cannot check what it holds"
+    )]
+    NotAsTracked { rev: String, path: String },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;

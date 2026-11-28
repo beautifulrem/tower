@@ -889,3 +889,56 @@ Neither a frontend file nor `src/gen` changed this round (`git diff 49caf4d..HEA
 bundle is as measured above. `cargo test -p tower-core` and `-p tower-store` were not run either: neither crate
 changed. No migration and no event or API type was added in this round: `costPending` is a field of the bridge's
 `get_session_stats` reply, which Tower reads from JSON, and the mark reuses `CostUpdated.unmeasured`.
+
+## Review round 2
+
+This record was copied on 2026-11-28 from the review's output file (`batch2-result.json`, kept outside the
+repository), after the final review's first round found no record of this review in the repository (FR-05 in
+`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is in
+`batch2-review2.json`, entry `WP6a`. What follows summarises it; where a line says what happened later, that comes
+from the repository at `2acbf06`, not from the review.
+
+**Verdict:** pass, with four minor issues and one item under "findings not actually fixed".
+
+**What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
+after the fix stage, whose last commit, `7c067a3`, is the branch head that `94ea54e` merged (its second parent).
+`fix2` is empty, so nothing was committed on the branch after round 2. The review never names `7c067a3`, but its text
+places it after the fix stage: it says the queued-note tests are red at `69631ae` and green at HEAD, so HEAD holds the
+fix `b49ff2a`, and the evidence lines it quotes (this file, 528–531, the "Pi, a call cut short" paragraph) read so at
+`7c067a3` and not at `9e695e3`.
+
+**Round-1 fixes it checked again** (its "findings not actually fixed" entry): the six ACP tests for a run cut short
+and for a failed `session/load` are red at `efa5ebb` and green at HEAD; the queued-note tests are red at `69631ae` and
+green at HEAD; the three F-035 title-only policy tests fail with HEAD's tests on `49caf4d`'s `policy.ts`; the F-033
+inline-helper test fails on `49caf4d`'s `sandboxfs.ts`. This covers round 1's issues on F-033 (issue 5), F-035
+(issue 3) and F-039 (issues 1, 2 and 4).
+
+**Issues, and what happened to them**
+
+1. F-039, Pi only. A Pi call cut short by a pause, an abandon or a quit is counted at the partial usage Pi gives it,
+   and the goal stays measured: Pi sends the aborted call's `message_end` before it answers `abort`, and `observe()`
+   clears `open` before `Ledger::stopped` reads it. Shown with a patched fake Pi (`cost_unmeasured=null` with Pi's
+   real order, `true` without the `message_end`). Not fixed: it is F-039's remainder in `../FINDINGS.md`. The "Pi, a
+   call cut short" paragraph above, docs/17 §17.6 and SECURITY.md's budget row ("spend an engine did not price is
+   never taken as under the cap") still state the rule as if it ran for Pi.
+2. `budget::stopped` folds the engine's whole count when a pause or an abandon lands before the run's baseline is
+   taken, so spend already counted is counted again (read, not run). Not fixed: F-039's remainder.
+3. An ACP prompt that ends in an error without a Tower cancel leaves `costPending` false, so spend the adapter did
+   not price reads as priced (read, not run). Not fixed: F-039's remainder.
+4. Each stop now waits up to 2 s more on ACP, and `shutdown` pauses runs one at a time, so quitting with several ACP
+   goals takes about 4 s longer per goal (read, not run). Not fixed. The per-stop delay is in "Known limitations"
+   above and in docs/17 §17.6; that it adds up on quit is the serial shutdown of F-052 (RT-07), which is DEFERRED.
+
+**Findings not actually fixed:** F-039, the Pi mid-call case only (issue 1). The reviewer says everything else in
+round 1 was fixed and checked.
+
+**Tests that would not fail without the fix:** the Pi branch of the unit test
+`a_call_cut_short_is_unknown_unless_the_engine_priced_it` failed before the fix only because `Ledger::stopped` did
+not exist, and the order of events it feeds is not the order real Pi sends; `a_pi_run_paused_on_its_question_stays_measured`
+is a declared control; the fixer's three rejections in round 1 are justified.
+
+**Weakened tests:** none found. The reviewer went through the round's test changes (title-only requests moved to the
+refused list; the allowed cases gained a `name`, which the pinned adapter 0.97.0 sends beside the title, read in its
+`renderer.js` and not run against it), checked the cached adapter's sha512, and ran at HEAD the whole
+`cargo test -p tower-supervisor --no-fail-fast`, the node policy and sandboxfs tests (43/43), `tools/line-limit.sh`
+and `node tools/security-tests.mjs` (118).

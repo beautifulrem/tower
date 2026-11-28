@@ -884,3 +884,51 @@ round 1 (no exported type changed), so `pnpm check` was not rerun. Migrations: n
 
 Narrowed: the commit-graph row now reads "A commit-graph file the agent writes is not read by the evidence diff, and
 does not change what the verifier checks out (the fetch fails instead)".
+
+## Review round 2
+
+This record was copied on 2026-11-28 from the review's output file (`batch2-result.json`, kept outside the
+repository), after the final review's first round found no record of this review in the repository (FR-05 in
+`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is in
+`batch2-review2.json`, entry `WP7`. What follows summarises it; where a line says what happened later, that comes
+from the repository at `2acbf06`, not from the review.
+
+**Verdict:** pass, with four minor issues and nothing under "findings not actually fixed".
+
+**What it reviewed.** The review names it: its mutation runs were made "in a scratch copy of HEAD (d8409bc)".
+`d8409bc` is the last commit of the fix stage and the branch head that `a229492` merged (its second parent). `fix2`
+is empty, so nothing was committed on the branch after round 2.
+
+**Round-1 fixes it checked again** (mutation runs in that copy): dropping `only_from()` in `hashed.rs`, so the
+evidence reads the workspace's store again, turns `a_substituted_object_cannot_hide_a_change_from_the_evidence` red;
+reverting `reads_lines` to `holds_tests` in `diff.rs` turns `a_source_file_with_a_nul_byte_still_meets_the_sentinels`
+red; with `CI=true`, dropping `--no-textconv`, or `PLAIN_A`, turns `diffs_read_the_same_whatever_your_prefix_settings`
+red. The two `actions.rs` mutations against `acceptance_refuses_a_tree_other_than_the_verified_one` were read, not
+run. At HEAD: tower-git `satellite_hardening`, `evidence_text`, `workspace` and `write_confinement`, 42 passed;
+tower-supervisor `git_confinement`, 8 passed. This covers round 1's issues 1 (F-104), 2 (F-087), 3 (F-088, by
+reading) and 4 (WP1's issue-8 test).
+
+**Issues, and what happened to them**
+
+1. The pin side of the source-only rerun (`source_only.rs` 138–147) and of the Cargo manifest check
+   (`manifest.rs:275`) still reads with `ws_file_at`, from the workspace's own object store, without checking hashes.
+   Not a regression; not reproduced. Registered as F-106 (DEFERRED, with the shadow gitdir).
+2. SECURITY.md and CHANGELOG.md had no lines for round 1's tests on the branch. Done at integration: SECURITY.md names
+   the four tests since `fc8a97b` and CHANGELOG.md has the lines since `e4486bb` (both on `wp/docs-2`, merged in
+   `e4eff29`), so `tools/security-tests.mjs` now guards those tests.
+3. Each evidence read makes five confined git calls and copies the change's objects. In the reviewer's probe in a
+   scratch copy, with 3000 changed `.js` files at load average 14–23, `git.diff` took 0.68 s against 0.36 s for plain
+   `git diff -M -U3`, `git.snapshot` took 3.0 s, and a 2 MB file with NUL bytes took 3.8 s end to end. Not blocking.
+   Left as a limitation (item 8 of the limitations above); these figures were not in this file before this record.
+4. `24ca8d4` makes the issue-8 test panic in CI on git older than 2.45, and CI did not print its git version. CI
+   prints it since `1de921f`.
+
+**Findings not actually fixed:** none.
+
+**Tests that would not fail without the fix:** none of round 1's fix tests (the mutation runs above). The controls
+pass on the base by design and the fixer's rejections are justified. An honest-use probe of `d842649` through
+`git.diff` (NUL plus invalid UTF-8 in a `.js` file, a UTF-16 strings file, a binary plist, a 2 MB csv with NUL bytes)
+returned Ok, stayed binary for display and raised no sentinel.
+
+**Weakened tests:** none. `8363eee` changed the assertions of the prefix test and it stays as strong (the mutation
+runs are red again); no `#[ignore]` was added and no test named in SECURITY.md was renamed or removed.

@@ -447,6 +447,10 @@ mod tests {
             if sandbox::available() {
                 let profile = std::fs::read_to_string(goal_dir.join("agent.sb")).unwrap();
                 assert_ne!(profile, "(stale profile)", "{broken}: the profile from before is kept");
+                // The cache it names is the real one (the temporary folder is
+                // under /var, a link to /private/var), as the sandbox matches.
+                let real_cache = format!("(subpath \"{}\")", real(&cache).display());
+                assert!(profile.contains(&real_cache), "{broken}: the profile names {real_cache} nowhere");
             }
             assert!(got.is_err(), "{broken}: the cache could not be prepared, and that is not hidden");
         }

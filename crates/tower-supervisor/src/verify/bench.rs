@@ -537,6 +537,15 @@ impl<'a> Bench<'a> {
                 );
                 Ok((Outcome::EnvError(detail), Vec::new(), None))
             }
+            // The base's are refused when it is checked out (`Bench::open`).
+            Err(crate::Error::Git(tower_git::GitError::OneFile { first, second, .. })) => {
+                let detail = tr!(
+                    self.inner.lang(),
+                    "快照同时跟踪 {first} 和 {second}，它们在验证检出所在的文件系统上是同一个文件（不区分大小写或 Unicode 规范化）：检出只放得下其中一个，无法确定标准运行的是哪一个。这次验证不算证据。请让快照只保留其中一个路径。",
+                    "The snapshot tracks both {first} and {second}, which are one file on the verification checkout's file system (it ignores case or Unicode normalization): the checkout holds only one of them, so which one the criteria ran cannot be told. This verification is not evidence. Keep only one of the two paths in the snapshot."
+                );
+                Ok((Outcome::EnvError(detail), Vec::new(), None))
+            }
             r => r,
         }
     }

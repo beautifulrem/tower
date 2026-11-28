@@ -4,15 +4,32 @@
 //! raced for (FR-01). The code before FR-01's fix had no such seam, so these
 //! do not compile against it; the red tests are in `link_tests`.
 //!
-//! The clone gets the source (which seed it is) and its destination, in
-//! `<case>/.cache.seeding-…/clone`; from that it finds the case's cache and
-//! victim. A case whose name starts with `copy` has the clone fail part-way,
-//! as `cp --reflink=always` does without reflinks, so Tower copies instead.
+//! Each test prepares `<case>/cache` through [`prepare_at`], which notes the
+//! cache for the clone to find. The clone gets the source (which seed it is)
+//! and its destination, and checks first that the destination is in a
+//! staging directory beside the cache, never in it: the fix rests on that
+//! directory being outside every sandbox's write set, which holds for the
+//! cache's parent (`goals/<id>`) and not for the cache. A case whose name
+//! starts with `copy` has the clone fail part-way, as
+//! `cp --reflink=always` does without reflinks, so Tower copies instead.
 
 use super::link_tests::{home_and_repo, tree, victim};
 use super::{CloneTree, Staging, clone_tree, prepare, prepare_with};
+use std::cell::RefCell;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    /// The cache [`prepare_at`] prepares on this thread (Tower clones on the
+    /// thread that prepares).
+    static CACHE: RefCell<PathBuf> = RefCell::new(PathBuf::new());
+}
+
+/// [`prepare_with`], noting `cache` for [`case_of`].
+fn prepare_at(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std::io::Result<PathBuf> {
+    CACHE.with(|c| *c.borrow_mut() = cache.to_path_buf());
+    prepare_with(cache, home, repo, clone)
+}
 
 /// A directory you may not write, as Go makes each module in its cache, with
 /// a file in it: `remove_dir_all` cannot empty it.
@@ -22,16 +39,21 @@ fn read_only_module(at: &Path) {
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o555)).unwrap();
 }
 
-/// Every directory under `root` writable again, so that what a failing run
-/// leaves can be removed with the test's temporary directory.
-fn writable_again(root: &Path) {
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            continue;
+/// Makes every directory under its path writable again when dropped, also
+/// when the test fails, so that what is left goes with the test's temporary
+/// directory (declared after it, so dropped first).
+struct WritableAgain(PathBuf);
+
+impl Drop for WritableAgain {
+    fn drop(&mut self) {
+        let mut dirs = vec![self.0.clone()];
+        while let Some(dir) = dirs.pop() {
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+            dirs.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()));
         }
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
-        dirs.extend(std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()));
     }
 }
 
@@ -45,6 +67,7 @@ fn writable_again(root: &Path) {
 #[test]
 fn a_seed_left_by_a_tower_that_stopped_goes_at_the_next_prepare() {
     let tmp = tempfile::tempdir().unwrap();
+    let _restore = WritableAgain(tmp.path().to_path_buf());
     let home = tmp.path().join("home");
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(home.join(".npm/_cacache")).unwrap();
@@ -77,7 +100,6 @@ fn a_seed_left_by_a_tower_that_stopped_goes_at_the_next_prepare() {
         leave(&left);
         prepare(&cache, &home, &repo).unwrap();
         let kept: Vec<_> = left.iter().filter(|name| goal.join(name).exists()).collect();
-        writable_again(&goal);
         assert!(kept.is_empty(), "seeded: {seeded}: {kept:?} left");
         assert!(in_use.0.is_dir(), "seeded: {seeded}: this process's own staging directory stays");
         assert!(goal.join("contract.json").is_file(), "seeded: {seeded}: the rest stays");
@@ -102,25 +124,17 @@ fn a_read_only_seed_that_cannot_go_in_is_removed() {
         finish(src, dst)
     }
     let tmp = tempfile::tempdir().unwrap();
+    let _restore = WritableAgain(tmp.path().to_path_buf());
     let (home, repo) = home_and_repo(tmp.path());
-    let module = home.join("go/pkg/mod/example.com/m@v1.0.0");
-    read_only_module(&module);
-    let mut found = Vec::new();
+    read_only_module(&home.join("go/pkg/mod/example.com/m@v1.0.0"));
     for how in ["clone", "copy"] {
         let case = tmp.path().join(format!("{how}-read-only"));
-        let cache = prepare_with(&case.join("cache"), &home, &repo, plant).unwrap();
+        let cache = prepare_at(&case.join("cache"), &home, &repo, plant).unwrap();
         let beside: Vec<_> =
             std::fs::read_dir(&case).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        let gomod: Vec<_> = tree(&cache.join("gomod")).into_keys().collect();
-        let npm = std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap_or_default();
-        writable_again(&case);
-        found.push((how, beside, gomod, npm));
-    }
-    writable_again(&home);
-    for (how, beside, gomod, npm) in found {
         assert_eq!(beside, ["cache"], "{how}: only the cache is left beside it");
-        assert_eq!(gomod, ["the-agents"], "{how}: gomod is the agent's");
-        assert_eq!(npm, "npm", "{how}: the rest is seeded");
+        assert_eq!(tree(&cache.join("gomod")).into_keys().collect::<Vec<_>>(), ["the-agents"], "{how}: the agent's");
+        assert_eq!(std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap(), "npm", "{how}: the rest is seeded");
     }
 }
 
@@ -142,13 +156,16 @@ fn every_ecosystem_is_seeded_with_the_clone_and_with_the_copy() {
         ("cargo/git/db/x", "git"),
         ("gomod/cache/x", "gomod"),
     ];
-    let clones: [(&str, CloneTree); 2] = [("clone", clone_tree), ("copy", partial_then_fail)];
-    for (how, clone) in clones {
+    fn staged(src: &Path, dst: &Path) -> bool {
+        case_of(dst);
+        finish(src, dst)
+    }
+    for how in ["clone", "copy"] {
         let parent = tmp.path().join(how);
         let left = parent.join(".cache.seeding-1-0-0");
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join("x"), "left by a Tower that stopped").unwrap();
-        let cache = prepare_with(&parent.join("cache"), &home, &repo, clone).unwrap();
+        let cache = prepare_at(&parent.join("cache"), &home, &repo, staged).unwrap();
         for (path, text) in seeded {
             assert_eq!(std::fs::read_to_string(cache.join(path)).unwrap_or_default(), text, "{how}: {path}");
         }
@@ -166,16 +183,23 @@ fn partial_then_fail(_src: &Path, dst: &Path) -> bool {
     false
 }
 
-/// The case's cache and victim, from where Tower clones to.
+/// The case's cache and victim, once Tower's destination `dst` is checked:
+/// in a staging directory of its own beside the cache, never in the cache.
 fn case_of(dst: &Path) -> (PathBuf, PathBuf) {
-    let case = dst.parent().unwrap().parent().unwrap();
-    (case.join("cache"), case.join("victim"))
+    let cache = CACHE.with(|c| c.borrow().clone());
+    assert!(!dst.starts_with(&cache), "Tower clones into the cache: {}", dst.display());
+    let staging = dst.parent().unwrap();
+    assert_eq!(staging.parent(), cache.parent(), "Tower clones elsewhere than beside the cache: {}", dst.display());
+    let name = staging.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with(".cache.seeding-"), "not a staging directory: {}", dst.display());
+    let case = cache.parent().unwrap().to_path_buf();
+    (cache, case.join("victim"))
 }
 
 /// Finishes the clone as the case says: whole, or partial and failed.
 fn finish(src: &Path, dst: &Path) -> bool {
-    let case = dst.parent().unwrap().parent().unwrap();
-    if case.file_name().unwrap().to_string_lossy().starts_with("copy") {
+    let (cache, _) = case_of(dst);
+    if cache.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("copy") {
         partial_then_fail(src, dst)
     } else {
         clone_tree(src, dst)
@@ -203,7 +227,7 @@ fn seed_while(name: &str, subdirs: &[&str], plant: CloneTree, check: impl Fn(&st
         let target = victim(&case.join("victim"), subdirs);
         std::fs::write(target.join("config.toml"), "[registry]\ntoken = \"the user's own\"\n").unwrap();
         let before = tree(&target);
-        let cache = prepare_with(&case.join("cache"), &home, &repo, plant).unwrap();
+        let cache = prepare_at(&case.join("cache"), &home, &repo, plant).unwrap();
         assert_eq!(tree(&target), before, "{how}-{name}: the victim changed");
         let mut beside: Vec<_> =
             std::fs::read_dir(&case).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();

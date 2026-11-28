@@ -25,5 +25,5 @@ In the workspace rerun, `infra` passed (F-141's test among them). Two other test
 
 Every one of the 17 e2e failures is a timeout, a closed page or "Importing a module script failed" from the Vite
 server. None is a layout value that came out wrong. `apps/desktop/src` has not changed since `9296c35`. The full gate
-is run again on the integration head after F-141 merged, with no other suite running; its result is in
-`FINAL_REVIEW.md`, round 3.
+was run again on `73ba374`, the integration head after F-141 merged, with no other suite of this programme
+running (other sessions still built on the machine): `../gate-73ba374/`.

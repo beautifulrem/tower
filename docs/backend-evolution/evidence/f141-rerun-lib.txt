@@ -1,0 +1,56 @@
+
+running 228 tests
+....................................................................................... 87/228
+kill: 88238: No such process
+kill: 88238: No such process
+................................................ 135/228
+run::tests::a_question_opened_before_the_first_message_still_waits_on_you --- FAILED
+run::tests::honest_blocked_submit_pauses_goal_without_verifying --- FAILED
+. 138/228
+run::tests::the_first_message_thinks_before_it_goes_never_over_a_call_started --- FAILED
+.......... 149/228
+run::tests::anti_probing_early_stall_pauses_after_five_denials_without_workspace_progress --- FAILED
+.........curl: (60) SSL certificate problem: unable to get local issuer certificate
+More details here: https://curl.se/docs/sslcerts.html
+
+curl failed to verify the legitimacy of the server and therefore could not
+establish a secure connection to it. To learn more about this situation and
+how to fix it, please visit the web page mentioned above.
+.....................................................................
+failures:
+
+---- run::tests::a_question_opened_before_the_first_message_still_waits_on_you stdout ----
+
+thread 'run::tests::a_question_opened_before_the_first_message_still_waits_on_you' (57464707) panicked at crates/tower-supervisor/src/run/mod.rs:1029:9:
+the first message went
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- run::tests::honest_blocked_submit_pauses_goal_without_verifying stdout ----
+
+thread 'run::tests::honest_blocked_submit_pauses_goal_without_verifying' (57465292) panicked at crates/tower-supervisor/src/run/mod.rs:1059:9:
+assertion `left == right` failed
+  left: Ready
+ right: Paused
+
+---- run::tests::the_first_message_thinks_before_it_goes_never_over_a_call_started stdout ----
+
+thread 'run::tests::the_first_message_thinks_before_it_goes_never_over_a_call_started' (57465701) panicked at crates/tower-supervisor/src/run/mod.rs:996:9:
+the command started
+
+---- run::tests::anti_probing_early_stall_pauses_after_five_denials_without_workspace_progress stdout ----
+
+thread 'run::tests::anti_probing_early_stall_pauses_after_five_denials_without_workspace_progress' (57465203) panicked at crates/tower-supervisor/src/run/mod.rs:1096:9:
+assertion `left == right` failed: should pause early on repeated sandbox probing
+  left: Running
+ right: Paused
+
+
+failures:
+    run::tests::a_question_opened_before_the_first_message_still_waits_on_you
+    run::tests::anti_probing_early_stall_pauses_after_five_denials_without_workspace_progress
+    run::tests::honest_blocked_submit_pauses_goal_without_verifying
+    run::tests::the_first_message_thinks_before_it_goes_never_over_a_call_started
+
+test result: FAILED. 224 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.45s
+
+error: test failed, to rerun pass `-p tower-supervisor --lib`

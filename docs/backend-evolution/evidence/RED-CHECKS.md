@@ -224,3 +224,10 @@
 | XWP2-1 review issue 1 (b9a3c6d) | `crates/tower-supervisor/tests/cross_wp_2.rs::a_pause_while_the_carry_reads_the_held_out_tests_leaves_the_goal_to_the_next_verification` | behavioural_fail | pass | On c8040e9 the panic is NOT this finding's own assertion. It is the helper precondition at cross_wp_2.rs:684 (the_carrys_read): 'the verification ended with no read of the held-out tests after its pass'. On base, passed() carries without reading the held-out tests (the trace ends verify_finished, st |
 | XWP2-1 review issue 4 (6361494) | `crates/tower-supervisor/tests/cross_wp_2.rs::a_carry_whose_held_out_read_fails_is_paused_with_the_environment_problem` | behavioural_fail | pass | This is a guard, not a red-before-fix test: its commit says it passes on 5c3185c. On c8040e9 it fails at the helper precondition cross_wp_2.rs:684, 'the verification ended with no read of the held-out tests after its pass', not at its own assertions. The failed-read path it guards was introduced by  |
 
+## XWP-2 后续（ACP 预算，F-120）
+
+独立复核者在 `wp/xwp-2b` 上做，基线是 `6e79dbd` 的 `extensions/tower-goal/acp.ts`（测试每次运行时从源码复制桥，还原不需要重新编译）。
+
+| 发现 | 测试 | 基线 | 头部 | 备注 |
+|---|---|---|---|---|
+| F-120 (1708439) | `crates/tower-supervisor/tests/cross_wp_2.rs::an_acp_hand_in_the_bridge_reads_late_is_not_reminded_and_counts_once` | behavioural_fail | pass | Only acp.ts reverted (`git restore --source=6e79dbd`). Failed 3 of 3 alone and 4 of 4 under the load recipe at cross_wp_2.rs:990, 'the brief alone, no reminder', left 2 right 1 (the brief and the reminder). Green 3 of 3 once restored. On the unfixed bridge the original ACP pause test did not reproduce its cost failure in 4 recipe rounds; the regression test is the proof. |

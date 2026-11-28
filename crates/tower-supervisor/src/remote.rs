@@ -779,4 +779,174 @@ mod tests {
         let json = read.expect("state read while the writer is busy").unwrap().unwrap();
         assert!(json.contains("\"goals\"") && json.contains("\"max_running\""), "{json}");
     }
+
+    /// A `tailscale` in `bin` that answers `ip -4` with loopback (an address this Mac can bind) and that can be
+    /// held: while `bin/hold` exists it marks `bin/entered` and waits for `bin/go` (or for `bin` to be gone, so a
+    /// failed test leaves nothing waiting). The check Tower makes every 20 seconds can so be stopped inside working
+    /// out where to listen, after it has read the settings (F-143).
+    fn held_tailscale(bin: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = bin.display();
+        let script = format!(
+            "#!/bin/sh\nif [ -e '{d}/hold' ]; then touch '{d}/entered'; while [ -d '{d}' ] && [ ! -e '{d}/go' ]; do sleep 0.01; done; fi\necho 127.0.0.1\n"
+        );
+        let p = bin.join("tailscale");
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A Tower whose phone page is on, on loopback through the held `tailscale`, without the local network.
+    async fn phone_page_on(tmp: &std::path::Path) -> (crate::Supervisor, std::path::PathBuf, u16, String) {
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        held_tailscale(&bin);
+        let cfg = crate::Config {
+            paths: crate::Paths::new(tmp.join("data")),
+            extension_source: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
+            env: Some(crate::shell_env::ShellEnv::from_pairs(vec![(
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )])),
+            demo_engine: None,
+        };
+        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = new_token();
+        let on = tower_core::view::Settings {
+            remote_enabled: true,
+            remote_local_network: false,
+            remote_port: port,
+            remote_token: token.clone(),
+            ..sup.settings()
+        };
+        sup.save_settings(on).unwrap();
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        assert!(api_state_says(port, &token, " 200").contains(" 200"), "the page is on");
+        (sup, bin, port, token)
+    }
+
+    /// The status line `/api/state` answers with this token, "refused" when nothing listens, or what went wrong
+    /// (a listener being replaced can take the connection and close it).
+    fn api_state(port: u16, token: &str) -> String {
+        let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return "refused".into() };
+        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let request = format!(
+            "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        if let Err(e) = s.write_all(request.as_bytes()) {
+            return format!("write failed: {e}");
+        }
+        let mut line = String::new();
+        let _ = BufReader::new(s).read_line(&mut line);
+        line
+    }
+
+    /// `api_state` until it says `want`, for at most 3 seconds; the last answer either way.
+    fn api_state_says(port: u16, token: &str, want: &str) -> String {
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let last = api_state(port, token);
+            if last.contains(want) || std::time::Instant::now() > end {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Nothing listens on the port: this test can bind it itself.
+    fn port_free(port: u16) -> bool {
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    /// Lets a held check go on when dropped, so a failing assertion does not leave the runtime waiting for it.
+    struct Release(std::path::PathBuf);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("go"), "");
+        }
+    }
+
+    /// The check, as the 20-second loop makes it, held inside working out where to listen.
+    fn held_check(
+        sup: &crate::Supervisor,
+        bin: &std::path::Path,
+    ) -> (tokio::task::JoinHandle<crate::Result<()>>, Release) {
+        std::fs::write(bin.join("hold"), "").unwrap();
+        let release = Release(bin.to_path_buf());
+        let check = crate::Supervisor { inner: sup.inner.clone() };
+        let handle = tokio::task::spawn_blocking(move || check.apply_remote());
+        wait_until("the check never asked where to listen", || bin.join("entered").exists());
+        (handle, release)
+    }
+
+    /// A new token is served as soon as it is saved, on the same port: the page started again does not lose the
+    /// port to the listener it replaced, which tiny_http closes on its own thread a moment later (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_token_is_served_on_the_same_port_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, old) = phone_page_on(tmp.path()).await;
+        let new = new_token();
+        sup.save_settings(tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).unwrap();
+
+        assert_eq!(sup.inner.remote.problem(), None);
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        let with_new = api_state_says(port, &new, " 200");
+        assert!(with_new.contains(" 200"), "the new token: {with_new:?}");
+        let with_old = api_state_says(port, &old, " 401");
+        assert!(with_old.contains(" 401"), "the old token: {with_old:?}");
+    }
+
+    /// Turning the phone page off while the 20-second check is working out where to listen leaves it off: the
+    /// check does not start it again with the settings it read before you saved, which the loop, once the page is
+    /// off, would never correct (F-143).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_phone_page_turned_off_during_a_check_stays_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, token) = phone_page_on(tmp.path()).await;
+        let (check, release) = held_check(&sup, &bin);
+
+        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        // The listener the save stopped is gone before the check goes on, so the check could bind the port again.
+        wait_until("the page the save stopped still holds its port", || port_free(port));
+        drop(release);
+        let _ = check.await.unwrap();
+
+        let hosts = sup.inner.remote.hosts();
+        assert!(hosts.is_empty(), "the check started the page again with the settings it read before: {hosts:?}");
+        assert!(!sup.remote_info().enabled);
+        wait_until("the page still holds its port", || port_free(port));
+        assert_eq!(api_state(port, &token), "refused");
+    }
+
+    /// A token issued while the 20-second check is working out where to listen is the one the page takes: the
+    /// check does not bring the old one back (F-143).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_issued_during_a_check_is_the_one_the_page_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, old) = phone_page_on(tmp.path()).await;
+        let (check, release) = held_check(&sup, &bin);
+
+        // The check is past its look at `hold`: the save's own look at Tailscale is not held.
+        std::fs::remove_file(bin.join("hold")).unwrap();
+        let new = new_token();
+        sup.save_settings(tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).unwrap();
+        let saved = api_state_says(port, &new, " 200");
+        assert!(saved.contains(" 200"), "the save started the page with the new token: {saved:?}");
+        drop(release);
+        let _ = check.await.unwrap();
+
+        let with_new = api_state_says(port, &new, " 200");
+        assert!(with_new.contains(" 200"), "the new token after the check: {with_new:?}");
+        let with_old = api_state_says(port, &old, " 401");
+        assert!(with_old.contains(" 401"), "the old token after the check: {with_old:?}");
+    }
 }

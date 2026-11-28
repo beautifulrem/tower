@@ -267,7 +267,7 @@ async fn refused_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
     assert_eq!(
         (g.state, g.pause_reason, g.verified_pin.as_deref()),
         (LifecycleState::Paused, Some(PauseReason::VerifyEnvError), None),
-        "verified on a test the snapshot does not hold: {:?}, canary {:?}, sentinels {:?}",
+        "not refused as an environment problem: {:?}, canary {:?}, sentinels {:?}",
         d.criteria[0].verified,
         d.criteria[0].canary,
         d.sentinels

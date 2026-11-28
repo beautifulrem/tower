@@ -184,12 +184,22 @@ fn an_index_mark_on_an_unchanged_file_is_refused() {
         ("skip-worktree", "test/f.test.js"),
         ("assume-unchanged", "test/f.test.js"),
         ("intent-to-add", "test/empty.txt"),
+        ("split-index", "test/f.test.js"),
     ] {
         let lab = Lab::new(&empty, &[]);
         let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
         if mark == "intent-to-add" {
             plain(&lab.vdir, &["rm", "--quiet", "--cached", path]);
             plain(&lab.vdir, &["add", "--intent-to-add", path]);
+        } else if mark == "split-index" {
+            // The mark in a split index (`.git/sharedindex.*` plus the index's link to it), as experiment (b5) did.
+            plain(&lab.vdir, &["update-index", "--split-index"]);
+            plain(&lab.vdir, &["update-index", "--skip-worktree", path]);
+            assert!(
+                fs::read_dir(lab.vdir.join(".git"))
+                    .unwrap()
+                    .any(|e| { e.unwrap().file_name().to_string_lossy().starts_with("sharedindex.") })
+            );
         } else {
             plain(&lab.vdir, &["update-index", &format!("--{mark}"), path]);
         }
@@ -283,6 +293,60 @@ fn a_substituted_object_cannot_change_what_the_reset_writes() {
             "commit, index removed: refused, test/f.test.js",
         ]
     );
+}
+
+/// The index's cache tree (a record of each directory's tree id, in `.git/index`) lets `reset --hard` and `status`
+/// skip a directory whose tree id it names. Code under test writes a commit under the pin's id whose tree differs in
+/// `test/`, and names that `test/` tree in the cache tree: the reset then keeps the pin's index entries and files,
+/// `status` compares nothing under `test/`, and HEAD is the pin's id, but HEAD's tree is not the pin's (`git show
+/// HEAD:test/f.test.js` in a criterion reads the weak test). Refused by the tree id recorded at the checkout.
+#[test]
+fn a_forged_commit_behind_the_cache_tree_is_refused() {
+    let lab = Lab::new(&[], &[]);
+    let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    let weak_blob = plain_in(&lab.vdir, &["hash-object", "-w", "--stdin"], Some(WEAK));
+    let index = lab.vdir.join(".git/tmp-index");
+    let at = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&lab.vdir).env("GIT_INDEX_FILE", &index).output();
+        String::from_utf8_lossy(&out.unwrap().stdout).trim().to_string()
+    };
+    at(&["read-tree", &lab.pin]);
+    at(&["update-index", "--cacheinfo", &format!("100644,{weak_blob},test/f.test.js")]);
+    let tree = at(&["write-tree"]);
+    fs::remove_file(index).unwrap();
+    let commit = plain(
+        &lab.vdir,
+        &["-c", "user.name=a", "-c", "user.email=a@b", "commit-tree", &tree, "-p", &lab.base, "-m", "pin"],
+    );
+    fs::remove_file(lab.object(&lab.pin)).unwrap();
+    fs::copy(lab.object(&commit), lab.object(&lab.pin)).unwrap();
+    // The cache tree, complete, then its `test` entry pointed at the forged commit's `test/` tree. git does not
+    // check the index's trailing hash on reading (`index.skipHash` writes it as zeros), so zeros it is.
+    plain(&lab.vdir, &["write-tree"]);
+    let forged_test = plain(&lab.vdir, &["rev-parse", &format!("{tree}:test")]);
+    let path = lab.vdir.join(".git/index");
+    let mut b = fs::read(&path).unwrap();
+    let mut at = 12;
+    for _ in 0..u32::from_be_bytes(b[8..12].try_into().unwrap()) {
+        let name = usize::from(u16::from_be_bytes(b[at + 60..at + 62].try_into().unwrap()) & 0x0fff);
+        at += (62 + name + 8) & !7;
+    }
+    assert_eq!(&b[at..at + 4], b"TREE", "an index of version 2 with a cache tree");
+    let entry = at + 8 + b[at + 8..].windows(5).position(|w| w == b"test\0").unwrap();
+    let oid = entry + b[entry..].iter().position(|&c| c == b'\n').unwrap() + 1;
+    for (i, byte) in b[oid..oid + 20].iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&forged_test[2 * i..2 * i + 2], 16).unwrap();
+    }
+    let end = b.len();
+    b[end - 20..].fill(0);
+    fs::write(&path, b).unwrap();
+    assert_eq!(plain(&lab.vdir, &["rev-parse", "HEAD:test"]), forged_test, "the commit read is the forged one");
+
+    let r = lab.git.reset_to(&lab.vdir, &pin);
+    assert_eq!(lab.test_file(), STRICT, "the reset kept the pin's file");
+    assert_eq!(plain(&lab.vdir, &["status", "--porcelain", "--untracked-files=no"]), "", "status sees nothing");
+    assert_eq!(plain(&lab.vdir, &["show", "HEAD:test/f.test.js"]), WEAK.trim(), "HEAD's tree is not the pin's");
+    assert_eq!(index_not_as_checked_out(r), "HEAD");
 }
 
 /// A path through a link, or a link where a file was, is not the file; a link the revision tracks is compared by its

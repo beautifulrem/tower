@@ -824,8 +824,9 @@ async fn a_carry_whose_held_out_read_fails_is_paused_with_the_environment_proble
 
 // ---- 3. A pause while a hand-in finishes (WP9, F-094) against the goal's budget (WP6a) -----------------------------
 
-/// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms).
-fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64)> {
+/// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms, from its start event
+/// to the last event its engine gave in ms).
+fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64, i64)> {
     let trace = events(h, id);
     let started_at = |n: u32| {
         trace.iter().rev().find_map(|e| match &e.event {
@@ -833,15 +834,28 @@ fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64)> {
             _ => None,
         })
     };
-    trace
-        .iter()
-        .filter_map(|e| match &e.event {
-            EventKind::RunEnded { run_no, outcome, ran_ms, .. } => {
-                Some((*run_no, outcome.clone(), *ran_ms, e.at - started_at(*run_no).unwrap_or(e.at)))
-            }
-            _ => None,
-        })
-        .collect()
+    // What the engine said or did: recorded while the run still ran, so before its time was taken. Tower's own entries
+    // can land later (the end's snapshot is taken after the time and before the end is recorded).
+    let from_engine = |e: &TraceEntry| {
+        matches!(
+            e.event,
+            EventKind::ToolStarted { .. }
+                | EventKind::ToolEnded { .. }
+                | EventKind::AssistantMessage { .. }
+                | EventKind::Submitted { .. }
+                | EventKind::AgentBlocked { .. }
+                | EventKind::Claim { .. }
+                | EventKind::CostUpdated { .. }
+        )
+    };
+    let mut ends = Vec::new();
+    for (i, e) in trace.iter().enumerate() {
+        let EventKind::RunEnded { run_no, outcome, ran_ms, .. } = &e.event else { continue };
+        let started = started_at(*run_no).unwrap_or(e.at);
+        let engine = trace[..i].iter().rev().find(|x| x.at >= started && from_engine(x)).map_or(started, |x| x.at);
+        ends.push((*run_no, outcome.clone(), *ran_ms, e.at - started, engine - started));
+    }
+    ends
 }
 
 /// Waits for whatever a hand-in's end still does after the stop returned (on a regression: a second run end, an
@@ -882,17 +896,23 @@ fn wall_ms(h: &Harness, id: &str) -> u64 {
     tower_store::Store::open(&h.db()).unwrap().goal(id).unwrap().wall_ms
 }
 
+/// How long the engines of these tests take to exit once Tower stops them after a hand-in: `submit_linger` and
+/// `blocked_linger` in fake_pi.py, `FAKE_ACP_LINGER=3` in fake_acp.py.
+const LINGER_MS: i64 = 3_000;
+
 /// Each run's time counts once on the goal: one end per run, each with its own time (from its start to its end, not
-/// the pause or the time between runs), and the goal's wall clock is their sum.
-fn assert_counted_once(ends: &[(u32, String, Option<u64>, i64)], wall: u64, runs: u32) {
+/// the pause or the time between runs), and the goal's wall clock is their sum. A run's time runs until its engine
+/// exited, at least `LINGER_MS` after the engine's last event, and is taken before Tower snapshots what the run left
+/// and records its end (that snapshot alone took up to 3 s under load), so it lies between those two.
+fn assert_counted_once(ends: &[(u32, String, Option<u64>, i64, i64)], wall: u64, runs: u32) {
     let numbers: Vec<u32> = ends.iter().map(|e| e.0).collect();
     assert_eq!(numbers, (1..=runs).collect::<Vec<_>>(), "one end per run: {ends:?}");
     let mut sum = 0;
-    for (n, _, ran, span) in ends {
+    for (n, _, ran, span, engine) in ends {
         let ran = ran.unwrap_or_else(|| panic!("run {n} ended without its time: {ends:?}"));
         assert!(
-            (ran as i64 - span).abs() < 2_000,
-            "run {n} counts its own time ({ran} ms, {span} ms between its events)"
+            engine + LINGER_MS - 250 <= ran as i64 && (ran as i64) < span + 2_000,
+            "run {n} counts its own time ({ran} ms; its engine's last event at {engine} ms, its end at {span} ms)"
         );
         sum += ran;
     }
@@ -962,6 +982,37 @@ async fn a_pause_while_an_acp_hand_in_finishes_counts_the_run_once_on_the_goals_
         return;
     }
     a_paused_hand_in_counts_once(h, 0.25).await;
+}
+
+/// The hand-in reaches Tower before the end of the prompt it was made in, however late the bridge reads it. Tower's
+/// MCP server tells the bridge of each call on a socket of its own, beside the agent's output; on a busy machine the
+/// bridge read the hand-in after the prompt had ended, Tower saw the agent stop without handing in and reminded it,
+/// and the agent worked and was priced again (the run above, under load: run 1 at twice its spend). Here the scripted
+/// agent passes the server's messages on 0.5 s late: the run is handed in once, never reminded, and counts its one
+/// prompt once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acp_hand_in_the_bridge_reads_late_is_not_reminded_and_counts_once() {
+    let h = harness("pass").await;
+    if !use_acp(&h, "FAKE_ACP_MODE=normal FAKE_ACP_COST=0.25 FAKE_ACP_SLOW_SOCKET=0.5") {
+        return;
+    }
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let trace = events(&h, &id);
+    h.sup.shutdown().await;
+    let prompts: Vec<&str> = trace
+        .iter()
+        .filter_map(|e| match &e.event {
+            EventKind::Injected { channel, text, .. } if channel == "prompt" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 1, "the brief alone, no reminder: {prompts:#?}");
+    assert_eq!((g.state, g.run_no), (LifecycleState::InReview, 1), "{:#?}", names(&trace));
+    let handed_in = names(&trace).into_iter().filter(|n| *n == "submitted").count();
+    assert_eq!(handed_in, 1, "{:#?}", names(&trace));
+    assert!(close(g.cost_usd, 0.25), "one prompt, counted once: {g:#?}");
+    assert_eq!(g.cost_unmeasured, None, "{g:#?}");
 }
 
 /// The same window after a blocked report: its card stands (WP9), the run counts once, and the run you start from the

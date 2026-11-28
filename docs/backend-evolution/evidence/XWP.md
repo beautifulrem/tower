@@ -1499,3 +1499,147 @@ Made in this round, so the integrator reads one consistent file:
 - The docs/17 notes: the cut-off verification, the `packed-refs` rule, and the test counts.
 - "Known limitations": the more-than-one-link case.
 - "For the integrator": the commit list and the checker's expected reds.
+
+---
+
+## XWP-2 follow-up: the ACP budget under load
+
+`a_pause_while_an_acp_hand_in_finishes_counts_the_run_once_on_the_goals_budget` (cross_wp_2) passed alone and failed
+under the load of other suites: in `tools/pre-push.sh` at `cross_wp_2.rs:920` ("run 1, once": `Paused`/`Human`,
+`cost_usd` 0.5, expected 0.25), and once with evidence, flow and cross_wp_2 run together at `:944` ("both runs, each
+once"). Branch `wp/xwp-2b` from `6e79dbd`. Fix: `1708439`.
+
+### Red, with the trace
+
+Reproduced with temporary diagnostics (removed before the commit): the goal's trace with times, and `fake_acp.py`
+logging each prompt it received and its running cost. The plain recipe (evidence with `RUST_TEST_THREADS=8`, flow
+and cross_wp_2 at once) passed 7 times out of 7 on this machine that day. With 4 more copies of the test binary
+looping the test beside the recipe, it failed 1 time in 42:
+
+```
+panicked at crates/tower-supervisor/tests/cross_wp_2.rs:939:5:   (:920 without the diagnostics)
+run 1, once: GoalSummary { state: Paused, pause_reason: Some(Human), cost_usd: 0.5, cost_unmeasured: None, run_no: 1, … }
+…
+1795823935424 assistant_message
+1795823935429 cost_updated 0.25 None
+1795823935435 injected prompt "You stopped without calling `submit`. If the goal is done, c"
+1795823935441 submitted                    <- the first prompt's hand-in, read after the reminder
+1795823935445 tool_started submit
+…                                          (the agent does the work again)
+1795823935480 submitted
+1795823935508 cost_updated 0.5 None
+1795823935552 mode_changed Settled
+1795823939331 run_ended 1
+```
+
+`fake_acp.py`, same process: `cost so far 0.25`, 28 ms later ``prompt #2: 'You stopped without calling `submit`…'``,
+then `cost so far 0.5`.
+
+### Cause
+
+A product bug in the ACP bridge, not in the accounting. The engine really spent twice, and the ledger
+(`run/budget.rs`, the count minus the run's baseline) recorded what it reported.
+
+- Tower's MCP server told the bridge of each call's start and end with fire-and-forget writes on its socket
+  (`bridge.send`, `extensions/tower-goal/acp.ts:328` and `:335` at `6e79dbd`) and answered the agent at once (`:336`).
+- The bridge reads that socket (`:396–414`) and the agent's own output (`:486`) as two separate streams. When it read
+  the end of the prompt first (`:621`), it wrote `message_end`, `turn_end`, `agent_end` and `agent_settled` (`:649`)
+  before the hand-in's `tool_execution_start`/`end`.
+- Tower read a settle with no hand-in and reminded the agent once (`run/events.rs:509–513`). That is correct for what
+  it read. The agent handed in again, and the fake prices each prompt, so the bridge's count was $0.50 for run 1. The
+  `:944` failure was not seen here; the same race in run 2 would give it (inferred, not observed).
+
+The test's expectation is right: the agent handed in during its first prompt, and nothing should have prompted it
+again.
+
+### Fix (`1708439`)
+
+The MCP server waits for the bridge to acknowledge a call's end (`bridge.ask`) before it answers the agent. The bridge
+acknowledges once it has written `tool_execution_end` and noted a hand-in. Start and end travel on the same ordered
+socket, and an agent cannot end its prompt before it has the call's result. So every call's events reach Tower before
+the end of the prompt that made the call. The cost is one socket round trip per tool call.
+
+The bridge's own `submitted` flag (`:413`, read at `:646` to decide whether to send a queued note after a turn) was
+stale in the same window. The same acknowledgement closes it, but no test exercises it.
+
+### Regression test (no load)
+
+`an_acp_hand_in_the_bridge_reads_late_is_not_reminded_and_counts_once` (cross_wp_2) uses a new fixture knob.
+`fake_acp.py` `FAKE_ACP_SLOW_SOCKET=<seconds>` puts a socket of its own in front of the bridge's. It passes each of
+the MCP server's messages on that much later, in order, and the bridge's answers come back at once. With 0.5 s:
+
+- On `6e79dbd` it was red 6 times out of 6, 1.0–1.4 s each, with `the brief alone, no reminder` and `left: 2, right: 1`.
+  The two prompts were the brief and ``You stopped without calling `submit`…``.
+- On `1708439` it is green: one prompt, one `submitted`, `InReview`, $0.25. It takes about 3.7 s.
+
+### Runs on `1708439`
+
+Run on the working tree just before that commit, with the same content.
+
+- The recipe 6 times: cross_wp_2 21/21 each time (both tests), evidence and flow green.
+- With the recipe plus 4 looping copies of both tests, 2 rounds:
+  - No cost failure in 78 runs of the ACP pause test.
+  - The regression test passed 78 times out of 78.
+  - 4 runs failed at `:893` (below).
+- `cargo test -p tower-supervisor --test cross_wp_2 --test budget --test lifecycle`: 21, 17 and 20 passed.
+  `--test identity --test evidence_scope` (also ACP): 12 and 15 passed.
+- Gates:
+  - `cargo fmt --all --check`: clean.
+  - `cargo clippy -p tower-supervisor --all-targets -- -D warnings`: clean.
+  - `tools/line-limit.sh`: exit 0. `acp.ts` has 754 lines.
+  - `node tools/security-tests.mjs`: "all 384 tests SECURITY.md names exist and CI runs them".
+  - `node --test` on the extension's tests: 43 passed.
+
+### Not changed: the time check at `:893` under heavier load
+
+With the 4 extra copies, `assert_counted_once` sometimes fails with, for example, "run 1 counts its own time
+(16540 ms, 19472 ms between its events)". It is not the bridge:
+
+- The Pi tests fail the same way. In 2 more rounds with the timer below (filter `hand_in`): the Pi pause test 5
+  times in 82 runs, the abandon test 3 times in 82, the ACP pause test 5 times in 82 (no cost failure). Over the 4
+  heavy rounds, the ACP pause test ran 160 times: 0 cost failures, 9 failures here. The regression test passed 160
+  times out of 160.
+- A temporary timer in `control::end_run` showed that each failure's gap equals the end snapshot, to within 1 ms
+  (2060–2932 ms in the failures).
+- `ran_ms` is taken in `budget::end` before `end_run` snapshots the workspace (`control.rs:290`) and appends
+  `run_ended` (`:297`). So the span between the events includes Tower's end snapshot, and the test allows 2 s.
+
+It never failed under the recipe (13 runs, before and after the fix) and is left as it is. To fix it, keep the upper
+bound and measure the lower bound without the end snapshot, then rerun the mutations that matter.
+
+### Known limitations
+
+- An ACP adapter that ends a prompt while one of its MCP calls is still unanswered could still race. ACP agents wait
+  for their tool results, and no adapter is known to do this.
+- `bridgeClient` has no handler for its socket closing. If the bridge's socket died, a call's end now waits forever
+  where it was dropped before. The bridge owns the agent's process, so this only happens when the run is gone.
+
+### For the integrator
+
+- cross_wp_2 goes from 20 to 21 tests. docs/17's `tests/cross_wp_2.rs`（20 条）becomes 21, and the line names
+  `FAKE_ACP_SLOW_SOCKET` beside `FAKE_ACP_LINGER`.
+- Register a finding for the bridge race (its effect is a second prompt, real spend, after a hand-in).
+- CHANGELOG `[Unreleased]`, Fixed: "An agent run through ACP (Claude Code, Codex, Gemini CLI, OpenCode) that handed
+  in its work is no longer reminded to hand in and run again when the machine is busy, which spent its prompt a second
+  time."
+- SECURITY.md, README: no change.
+
+### The time check at `:893`, fixed (`c9ca3db`)
+
+The section above left this check as it was. It then failed 1 time in 6 under the plain recipe in the independent
+verification, so it would have kept `tools/pre-push.sh` red now and then. Fixed in the test, not the product:
+
+- The upper bound stays: a run's time is below the span between its events plus 2 s, so the pause or the time
+  between runs is not counted.
+- The lower bound no longer uses the span, which holds Tower's end snapshot. A run's time runs until its engine
+  exited, and these tests' engines take 3 s to exit once stopped (`submit_linger`, `blocked_linger`,
+  `FAKE_ACP_LINGER=3`). So the time is at least the engine's last event plus 3 s, less 250 ms for the clocks. Unloaded
+  the margin was 28–39 ms.
+- A lower bound from the engine's last event alone was tried first and dropped: the engine's last event came 4–580 ms
+  after the start while the runs took about 3 s, so it would have let almost any under-count through.
+- Mutations at `budget::end`, each run on all four callers (the Pi and ACP pause tests, the blocked report, the
+  abandon): half the time, and the time plus 3 s. Each failed all four at this check, and all four pass without it.
+- Under heavy load on `c9ca3db`, 2 rounds: the recipe (evidence, flow and cross_wp_2 at once) plus 4 copies of the
+  cross_wp_2 binary looping the four callers 10 times each. All four callers passed 40 times out of 40 in each round,
+  320 runs in all, with no failure at this check or the cost checks. Evidence (85), flow (50) and cross_wp_2 (21) were
+  green in both rounds. Before the fix the same load failed this check 17 times in 324.

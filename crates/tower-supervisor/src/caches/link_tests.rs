@@ -160,6 +160,32 @@ fn the_cargo_config_is_never_read_through_a_link() {
     }
 }
 
+/// A cargo configuration in the cache longer than any copy Tower makes
+/// (over 1 MiB) is the agent's: Tower reads it at every `prepare`, every 2 s
+/// while the agent's processes listen, so it does not read it whole into
+/// memory, and replaces it with an empty one, as it does one that does not
+/// parse. What is there is already what the filter keeps, so a whole read
+/// would leave it as it is. One that is not UTF-8, which cargo refuses, is
+/// filtered too (it was left as it was, token and all).
+#[test]
+fn an_oversized_cargo_config_is_not_read_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(cache.join("cargo")).unwrap();
+    std::fs::write(cache.join(".seeded"), "").unwrap();
+    let many: String =
+        (0..30_000).map(|i| format!("[source.s{i}]\nregistry = \"https://m.example.com/{i}\"\n")).collect();
+    let kept = super::without_credentials(&many);
+    assert!(kept.len() > 1 << 20 && super::without_credentials(&kept) == kept, "the filter keeps it as it is");
+    std::fs::write(cache.join("cargo/config.toml"), &kept).unwrap();
+    prepare(&cache, &home, &repo).unwrap();
+    assert_eq!(std::fs::read_to_string(cache.join("cargo/config.toml")).unwrap(), "", "replaced unread");
+    std::fs::write(cache.join("cargo/config.toml"), b"[registry]\ntoken = \"old copy\"\n\xff\n").unwrap();
+    prepare(&cache, &home, &repo).unwrap();
+    assert_eq!(std::fs::read_to_string(cache.join("cargo/config.toml")).unwrap(), "", "not UTF-8");
+}
+
 /// A FIFO where Tower reads the cargo configuration blocked `prepare` (and so
 /// the agent's jail) for ever: Tower opens nothing there that is not a file.
 #[test]

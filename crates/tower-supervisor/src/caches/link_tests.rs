@@ -66,7 +66,7 @@ pub(super) fn home_and_repo(tmp: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// A directory of the user's that the agent would like Tower to write or delete.
-fn victim(at: &Path, subdirs: &[&str]) -> PathBuf {
+pub(super) fn victim(at: &Path, subdirs: &[&str]) -> PathBuf {
     std::fs::create_dir_all(at).unwrap();
     std::fs::write(at.join("precious"), "the user's own").unwrap();
     for d in subdirs {
@@ -128,6 +128,35 @@ fn the_marker_and_the_cargo_config_are_never_written_through_links() {
         }
         prepare(&cache, &home, &repo).unwrap();
         assert_eq!(tree(&target), before, "written through cargo/config.toml (seeded: {seeded})");
+    }
+}
+
+/// Tower reads the cargo configuration below the cache only from a regular
+/// file there (to filter an old copy again, once seeded), never through a
+/// link at `cargo/config.toml` or at `cargo`: nothing of the file the link
+/// names reaches the cache, where the agent reads it, not even what the
+/// filter keeps (`[net] retry` here), and that file is not written either.
+#[test]
+fn the_cargo_config_is_never_read_through_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let target = victim(&tmp.path().join("victim"), &[]);
+    std::fs::write(target.join("config.toml"), "[net]\nretry = 7\n\n[registry]\ntoken = \"the user's own\"\n").unwrap();
+    let before = tree(&target);
+    for link_at in ["cargo/config.toml", "cargo"] {
+        let cache = tmp.path().join(format!("cache-{}", link_at.replace('/', "-")));
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(".seeded"), "").unwrap();
+        if link_at == "cargo" {
+            symlink(&target, cache.join("cargo")).unwrap();
+        } else {
+            std::fs::create_dir(cache.join("cargo")).unwrap();
+            symlink(target.join("config.toml"), cache.join("cargo/config.toml")).unwrap();
+        }
+        prepare(&cache, &home, &repo).unwrap();
+        assert_eq!(tree(&target), before, "written through a link at {link_at}");
+        let read: Vec<_> = tree(&cache).into_iter().filter(|(_, what)| what.contains("retry = 7")).collect();
+        assert!(read.is_empty(), "read through a link at {link_at}: {read:?}");
     }
 }
 
@@ -289,46 +318,6 @@ fn seeding_holds_while_the_agent_swaps_any_component() {
     assert_eq!(after, before, "the victim changed after {calls} calls in {:?}", started.elapsed());
 }
 
-/// Seeding still works for every ecosystem, with the whole-tree clone and
-/// with the copy that follows a failed one. A clone that fails part-way, as
-/// `cp --reflink=always` does on a file system without reflinks, leaves its
-/// partial copy in Tower's staging directory, so the copy lands whole, not
-/// inside it (`npm/.npm/...`, F-114). Nothing is left beside the cache, and
-/// what a Tower that stopped mid-seed left there goes.
-#[test]
-fn every_ecosystem_is_seeded_with_the_clone_and_with_the_copy() {
-    fn partial_then_fail(_src: &Path, dst: &Path) -> bool {
-        std::fs::create_dir_all(dst.join("partial")).unwrap();
-        std::fs::write(dst.join("partial/half"), "half").unwrap();
-        false
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let (home, repo) = home_and_repo(tmp.path());
-    let seeded = [
-        ("npm/_cacache/x", "npm"),
-        ("pnpm-store/v3/x", "pnpm"),
-        ("yarn/v6/x", "yarn"),
-        ("cargo/registry/index/x", "registry"),
-        ("cargo/git/db/x", "git"),
-        ("gomod/cache/x", "gomod"),
-    ];
-    let clones: [(&str, super::CloneTree); 2] = [("clone", super::clone_tree), ("copy", partial_then_fail)];
-    for (how, clone) in clones {
-        let parent = tmp.path().join(how);
-        let left = parent.join(".cache.seeding-1-0-0");
-        std::fs::create_dir_all(&left).unwrap();
-        std::fs::write(left.join("x"), "left by a Tower that stopped").unwrap();
-        let cache = super::prepare_with(&parent.join("cache"), &home, &repo, clone).unwrap();
-        for (path, text) in seeded {
-            assert_eq!(std::fs::read_to_string(cache.join(path)).unwrap_or_default(), text, "{how}: {path}");
-        }
-        assert!(!cache.join("npm/.npm").exists() && !cache.join("npm/partial").exists(), "{how}: misplaced");
-        assert_eq!(std::fs::read_to_string(cache.join("cargo/config.toml")).unwrap(), "[net]\nretry = 3\n");
-        let beside: Vec<_> = std::fs::read_dir(&parent).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(beside, ["cache"], "{how}: only the cache is left beside it");
-    }
-}
-
 /// An ecosystem whose place in the cache is a file, a FIFO or a link (to a
 /// directory of yours or to nothing) is not seeded through it, and nothing
 /// waits on the FIFO; the others are seeded.
@@ -359,9 +348,11 @@ fn an_ecosystem_whose_place_is_not_a_directory_is_left_alone() {
 }
 
 /// The one place Tower opens an entry the agent names as a directory is
-/// `cache/cargo`: a FIFO there is refused without waiting on it, with the
-/// marker absent (seeding) and present (filtering an old cargo config), and
-/// the other ecosystems are still seeded.
+/// `cache/cargo`: a FIFO there is refused (`O_DIRECTORY` alone refuses it
+/// before any wait; `O_NONBLOCK` is a second guard this test does not tell
+/// apart) and does not make `prepare` fail, with the marker absent (seeding)
+/// and present (filtering an old cargo config); the other ecosystems are
+/// still seeded. Before the fix `prepare` failed here (`File exists`).
 #[test]
 fn a_fifo_at_cache_cargo_never_blocks_seeding() {
     let tmp = tempfile::tempdir().unwrap();

@@ -351,3 +351,121 @@ fn tracked_paths_that_are_one_file_here_are_refused() {
     git.trusted_checkout(&repo, &pin, &fresh).unwrap();
     assert_eq!(one_file(git.checked_out(&fresh, &pin)), "test/Math.test.js = test/math.test.js");
 }
+
+/// Review round 1: a path not there as the revision tracks it, right after git checked it out (before any code ran),
+/// is refused when recorded: no file Tower could check. On a case-insensitive file system a revision that tracks
+/// `TEST/x.test.js` (strict) and a link `test` to `weak` puts the weak test at the strict path's place with no code at
+/// all (the reviewer's case; skipped where the temp directory tells case apart). Anywhere: a directory, or a file
+/// where a link is tracked, at a tracked path when recorded.
+#[test]
+fn a_path_not_there_as_tracked_is_refused_when_recorded() {
+    let not_as_tracked = |r: tower_git::Result<tower_git::CheckedOut>| match r {
+        Err(GitError::NotAsTracked { path, .. }) => path,
+        other => panic!("not refused: {other:?}"),
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("Probe"), "").unwrap();
+    if root.join("probe").exists() {
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        plain(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        for (k, v) in [("user.name", "Ada"), ("user.email", "ada@example.com"), ("core.ignorecase", "false")] {
+            plain(&repo, &["config", k, v]);
+        }
+        write(&repo, "TEST/x.test.js", STRICT);
+        plain(&repo, &["add", "."]);
+        plain(&repo, &["commit", "--quiet", "-m", "base"]);
+        let weak = plain_in(&repo, &["hash-object", "-w", "--stdin"], Some(WEAK));
+        let link = plain_in(&repo, &["hash-object", "-w", "--stdin"], Some("weak"));
+        plain(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{weak},weak/x.test.js")]);
+        plain(&repo, &["update-index", "--add", "--cacheinfo", &format!("120000,{link},test")]);
+        plain(&repo, &["commit", "--quiet", "-m", "pin"]);
+        let pin = plain(&repo, &["rev-parse", "HEAD"]);
+        let git = tower(&root);
+        let vdir = root.join("verify");
+        git.trusted_checkout(&repo, &pin, &vdir).unwrap();
+        assert_eq!(fs::read_to_string(vdir.join("TEST/x.test.js")).unwrap(), WEAK, "the strict path reads weak");
+        assert_eq!(not_as_tracked(git.checked_out(&vdir, &pin)), "TEST/x.test.js");
+    } else {
+        eprintln!("skipped the case-insensitive part: {} tells case apart", root.display());
+    }
+
+    let lab = Lab::new(&[], &[]);
+    fs::remove_file(lab.vdir.join("test/f.test.js")).unwrap();
+    fs::create_dir_all(lab.vdir.join("test/f.test.js")).unwrap();
+    assert_eq!(not_as_tracked(lab.git.checked_out(&lab.vdir, &lab.pin)), "test/f.test.js");
+    let lab = Lab::new(&[], &[]);
+    let ws = lab.vdir.with_file_name("ws");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("f.test.js", ws.join("test/link.test.js")).unwrap();
+    let pin = lab.git.snapshot(&ws, &lab.base).unwrap().pin;
+    lab.git.switch_to_pin(&lab.vdir, &ws, &pin).unwrap();
+    fs::remove_file(lab.vdir.join("test/link.test.js")).unwrap();
+    write(&lab.vdir, "test/link.test.js", STRICT);
+    assert_eq!(not_as_tracked(lab.git.checked_out(&lab.vdir, &pin)), "test/link.test.js");
+}
+
+/// Review round 1: the executable bit git records is compared. A tracked script made not executable and kept from
+/// the reset by its index entry is refused (a runner that picks tests by that bit would skip it); changed without
+/// that, the reset puts the bit back and passes, either way round.
+#[cfg(unix)]
+#[test]
+fn the_executable_bit_is_compared() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let chmod = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    let with_script = || {
+        let lab = Lab::new(&[], &[]);
+        let ws = lab.vdir.with_file_name("ws");
+        write(&ws, "test/run.sh", "exit 1\n");
+        chmod(&ws.join("test/run.sh"), 0o755);
+        let pin = lab.git.snapshot(&ws, &lab.base).unwrap().pin;
+        lab.git.switch_to_pin(&lab.vdir, &ws, &pin).unwrap();
+        let rec = lab.git.checked_out(&lab.vdir, &pin).unwrap();
+        assert_ne!(mode(&lab.vdir.join("test/run.sh")) & 0o100, 0, "checked out executable");
+        (lab, rec)
+    };
+    let (lab, rec) = with_script();
+    let script = lab.vdir.join("test/run.sh");
+    plain(&lab.vdir, &["update-index", "--skip-worktree", "test/run.sh"]);
+    chmod(&script, 0o644);
+    assert_eq!(not_as_checked_out(lab.git.reset_to(&lab.vdir, &rec)), "test/run.sh");
+    assert_eq!(mode(&script) & 0o100, 0, "what `reset --hard` alone left there");
+
+    let (lab, rec) = with_script();
+    let script = lab.vdir.join("test/run.sh");
+    chmod(&script, 0o644);
+    chmod(&lab.vdir.join("test/f.test.js"), 0o755);
+    lab.git.reset_to(&lab.vdir, &rec).unwrap();
+    assert_ne!(mode(&script) & 0o100, 0, "put back executable");
+    assert_eq!(mode(&lab.vdir.join("test/f.test.js")) & 0o100, 0, "put back not executable");
+}
+
+/// Review round 1: what a check reads is bounded by what git wrote. A tracked file kept from the reset by its index
+/// entry and grown into a sparse file of 64 GiB (no disk, and the sandbox allows it) is refused by its size, unread:
+/// read through, it held the check (and the verification) for about a minute per GiB/s. Skipped where the temp
+/// directory's file system does not keep sparse files.
+#[cfg(unix)]
+#[test]
+fn a_huge_file_in_a_tracked_files_place_is_refused_unread() {
+    use std::os::unix::fs::MetadataExt;
+    let lab = Lab::new(&[], &[]);
+    let rec = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
+    plain(&lab.vdir, &["update-index", "--skip-worktree", "test/f.test.js"]);
+    let path = lab.vdir.join("test/f.test.js");
+    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_len(1 << 30).unwrap();
+    if f.metadata().unwrap().blocks() * 512 >= 1 << 29 {
+        drop(f);
+        fs::remove_file(&path).unwrap();
+        eprintln!("skipped: {} does not keep sparse files", lab.vdir.display());
+        return;
+    }
+    f.set_len(64 << 30).unwrap();
+    drop(f);
+    let started = std::time::Instant::now();
+    assert_eq!(not_as_checked_out(lab.git.reset_to(&lab.vdir, &rec)), "test/f.test.js");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "the check read the file: {took:?}");
+}

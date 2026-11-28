@@ -259,3 +259,212 @@ F-031 记 VERIFIED，但它自己写的一条剩余落在它的问题描述之�
 - 章程“只做本地提交，不推送”本审没有核对。
 - 前端视觉与交互不在本工程范围；本审只看了与 FR-03 有关的 Seal 组件。
 - 四个领域都有结果。运行时没有复核结果，是因为它的三条都是低级，不是缺结果。
+
+## 第二轮（2026-11-28，`0aa8b56`）
+
+> 对 `backend/evolution` 在 `0aa8b56` 的独立终审第二轮。第一轮（上文，`a28a4aa`，提交于 `3708665`）一字未改，本节接在后面。第二轮的新问题从 FR-22 接着编号，括注领域评审里的原始编号（ISO 是隔离，RUN 是运行时，REC 是记录）。本节由终审写入，没有暂存或提交。
+
+### 1. 结论
+
+**不通过**（指 `0aa8b56` 原样）。
+
+第一轮列的四个条件都做到了：
+
+- (a) FR-01 从根上修了（`0b7f774`）。缓存以下只经 `O_NOFOLLOW` 的目录句柄操作；拷贝先放在缓存旁任何沙箱都写不到的暂存目录里，再用一次 `renameat` 放进去；只读单一名字、最多 1 MiB 的普通文件。隔离评审逐个看了可以换链接的位置，没有找到办法让 Agent 种下或换上的链接、FIFO、硬链接使播种读、写或删用户的东西。
+- (b) FR-02 在 macOS 上修了（`bedb5e6`）。每次重置前先停掉验证沙箱里的进程，再核对文件、index 与 HEAD，不符就以环境问题结束；验证检出里的命令不能写 `.git`；Agent 的配置不变。第一轮指出的那几处相反说法，在 macOS 上对被跟踪的文件现在成立；集成写下的新说法，隔离评审核对后认为除 FR-24、FR-25、FR-26、FR-31 几处外不比代码宽，运行时另报了 SECURITY.md 的两处（FR-29、FR-30）。非 macOS 上验证不能完成，这一点已写明。第三轮实验找到的另一条通道登记为 F-132（高，DEFERRED）。
+- (c) FR-05 涉及的 19 行有了第二轮评审的记录（`evidence/batch2-review2.json` 与四个证据文件的“Review round 2”）。F-120 改为 IMPLEMENTED，它的修复在本轮评审了，结论是通过，带一条低级问题（FR-28）。
+- (d) FR-03 并入 F-012（`IMPLEMENTED（部分）`），FR-04 并入 F-108。
+
+不通过的原因只有一条：FR-22（中，本工程引入，CONFIRMED）。它是工程记录里的夸大说法。F-123、F-124 和 STATUS.md 第 60–61 行说，两个高级修复的最后一次独立评审都通过了：FR-01 是“三次……最后一次到 `7b53d6c`”，FR-02 是“第四次（`73b4616`）通过，带六条小问题”，并都指向 `evidence/FR-01.md`、`evidence/FR-02.md`。可这两份证据里，FR-01 只记了两次评审，FR-02 只记了三次，而且三次都是 fail。通过的结论只出现在合并说明 `0b7f774`、`bedb5e6`（它把这次评审叫作第三轮）和 `9b43be0` 的正文里。F-123 写的“新测试在 `2acbf06` 上都因缺陷本身失败”，也比记下的红灯结果说得宽。这和第一轮 FR-05 是同一类问题，这次落在本轮最要紧的两个修复上。
+
+三个领域共报告 15 条，合并重复后是 12 条（FR-22–FR-33）。2 条送了对抗式复核，都 CONFIRMED：FR-22 维持中，FR-23 由中降为低；没有 PLAUSIBLE，也没有整条被驳回。其余 10 条是低级，没有送复核。12 条里本工程引入 9 条，基线已有 3 条（FR-24、FR-25、FR-26）。FR-22 以外都是低级，不挡通过。
+
+按本轮的结果，要改判为通过只需要改记录，代码不用动。可以把 FR-01、FR-02 最后一次通过的评审抄进证据（评审的是哪个提交、结论、六条小问题各是什么、各自怎么处理的），像 FR-05 那样做；也可以把 F-123、F-124 和 STATUS 第 60–61 行改成写明“评审通过”一项缺记录。两种做法都要同时改正 F-123 的红灯说法，以及 F-124 把第三轮探针称作“独立红灯”的说法。下面的低级问题不是条件，建议一并处理，尤其是登记 FR-23 和 FR-24。
+
+### 2. 范围与方法
+
+- 范围：
+  - `git log --first-parent 3708665..0aa8b56`，含 `2acbf06`（对抗重跑的合并，两个修复分支都从它开始）、记录修正 `1a96416`–`ba4c6c9` 与 `a945506`、合并 `0b7f774`（`wp/fr-01`，自 `2acbf06` 起 18 个提交，头 `7b53d6c`）与 `bedb5e6`（`wp/fr-02`，25 个提交，头 `73b4616`）、文档整合 `938f662`、`b5bc258`、`7bf794d`、`9b43be0`、`b7fc7ed`、perf 重测 `402c087` 和 `0aa8b56`。
+  - 第一轮发现没有评审的 `1708439`、`c9ca3db`（F-120）。
+  - `evidence/FR-01.md`、`evidence/FR-02.md` 的全部修复历史，以及 `PERF.md` 的末节。
+- 三个领域，每个领域一位只读评审者。本轮没有单独的验证器领域。
+  - 隔离：FR-01、FR-08 与 FR-02 的代码，合并 `0aa8b56` 是否等于两个分支之和，集成写下的各处说法，以及 F-125–F-127。
+  - 运行时：评审 F-120 的修复，核对 FR-12–FR-14 的登记，以及 `7bf794d` 收窄的 SECURITY.md、docs/17 说法。
+  - 记录：登记表、引用的提交号、第一轮 FR-03–FR-21 的处理、CHANGELOG 与 README、Goal 中心性和章程约束。
+- 对抗式复核：中等以上的两条（REC-1、REC-2）各交给一位复核者，任务是驳倒它。本节一律用复核者对严重度和“是否本工程引入”的判定。低级的没有送复核，标“未复核（低）”。
+- 实际运行的东西：
+  - 隔离，在 `/Volumes/Remi/Tower/tower-review`：`cargo test -p tower-supervisor --lib` 跑 `caches::`、`storage::tests::reclaim`、`jail::tests`、`procs::tests`、`sandbox::tests::only_a_verification`、`sandbox::tests::boundary::a_verification`，30 个通过；`cargo test -p tower-git --test checked_out`，12 个通过；`cargo test -p tower-supervisor --test checkout_trust`，20 个通过（58 秒）；`node tools/security-tests.mjs`，444 条。
+  - 隔离，在真实 `sandbox-exec` 下用 `dump_profile` 生成的配置做实验：12 种写 `.git` 的办法、嵌套 `sandbox-exec`、`launchctl submit`、`mkfifo`。另用 rustc 编译 `storage::dir_size` 的逐字拷贝，与跑在 Agent 配置下的翻转进程竞争（FR-25）；做了 `remove_dir_all` 删 0555 目录树的演示（FR-26）和 Tower 之外 cargo 读 `CARGO_HOME` 配置的演示（FR-24）。
+  - 隔离，比对合并：`git diff wp/fr-01 0aa8b56`、`git diff wp/fr-02 0aa8b56` 在各分支自己的文件上为空；`jail.rs` 与 `sandbox/{backend,container,linux}.rs` 正好是两边之和；`git diff bedb5e6 0aa8b56 -- crates extensions apps` 为空。
+  - 运行时，机器负载约 33：在 `tower-review` 里跑 `cargo test -p tower-supervisor --test cross_wp_2`，21/21；`budget` 和 `evidence_scope` 里走真实桥的三个提问测试，3/3；`extensions/tower-goal` 下 `node --test policy.test.ts sandboxfs.test.ts`，43/43。
+  - 运行时，在临时目录的 `git archive` 副本里：只还原 `acp.ts` 跑回归测试；`budget::end` 少算 1000 ms 的变异；`tests/lifecycle.rs` 里两个便条探针（跑完已还原）；三个 socket 探针（`sockprobe.py`、`bridgeprobe.py`、`bridgeprobe2.py`）。
+  - 记录：只跑了 `node tools/security-tests.mjs`，444 条。其余是读取与比对：解析登记表 131 行，对引用的提交号跑 `git cat-file` 与 `merge-base --is-ancestor`，用程序比对 `RED-CHECKS.md` 与 `red-batch1.json`。
+  - 两位复核者：只读的 git 与 grep 命令，没有运行测试。
+  - 终审写入者：读了第一轮和三个领域的结果，自己核对了以下几项。`grep -rn '7b53d6c\|73b4616' docs/ CHANGELOG.md README*.md SECURITY.md` 只命中 FINDINGS.md:151、152 和 FR-01.md:915。FR-02.md 的评审小节只在第 476、804、1321 行，FR-01.md 的只在第 430、642 行。读了两条合并说明。`git show --stat 73b4616` 只改了 FR-02.md 22 行。CI 只在 `macos-latest` 上跑（`.github/workflows/ci.yml:15`）。另外读了 `acp.ts:395-420`、`bench.rs:197-215` 与 560–566 行，以及本节引用的 SECURITY.md、CHANGELOG.md、STATUS.md、ROADMAP.md 各行。
+- 只读：没有人修改、暂存或提交 `tower-evolution` 和 `tower-review` 里的东西；`tower-evolution` 只多了本节，没有暂存；`tower-review` 的 `git status` 是干净的。用的都是合成数据和临时目录，各领域报告启动的进程都已清掉。
+
+### 3. 第一轮各条的处理
+
+| 编号 | 怎么处理的 | 成立吗 |
+|---|---|---|
+| FR-01（高） | `wp/fr-01` 修复，`0b7f774` 合入，与 FR-08 合并登记为 F-123（IMPLEMENTED）；SECURITY、CHANGELOG、README、docs/17 由集成者在 `938f662` 写入 | 代码在 macOS 上成立。隔离评审逐行读了分支的 diff 和合并后的 `caches.rs`、`link_tests`、`seam_tests`、`jail.rs`、`storage.rs`、`sandbox/*`，确认每个缓存的父目录（`goals/<id>`、`verify-cache/<goal>`、`checks/<project>`）没有配置能写；30 个单元测试通过。改名目录这条余下已登记。Linux 只有集成者在 `7b53d6c` 上的记录（`FR-01.md:913` 起），本轮没有跑。记录只部分成立（FR-22、FR-31）。播种以外还有两处：存储清单仍跟随缓存下的链接（FR-25）；含只读 Go 模块的验证缓存删不掉（FR-26） |
+| FR-02（高） | `wp/fr-02` 修复（四轮），`bedb5e6` 合入，登记为 F-124（IMPLEMENTED）；第三轮实验的另一通道登记为 F-132（高，DEFERRED）；F-088 保持 VERIFIED，并用 F-124 说明；文字在 `9b43be0`、`b7fc7ed` 写入 | 在 macOS 上、在写明的限度内成立：每一步开始时，被跟踪的文件以及 git 对它们的看法都是 pin 的，检查不过就不算证据。隔离评审查了每个重置点（setup、held-out、只留源码、金丝雀、两次扰动重置）和六个配置：都由 `checkout_jail` 建，look 的启动用准则的配置，`browser.sb` 写不了检出。`checked_out` 12 个、`checkout_trust` 20 个测试通过。在真实 `sandbox-exec` 下又试了 12 种写 `.git` 的办法，都被拒；嵌套 `sandbox-exec` 被拒，`launchctl submit` 失败。只读 `.git` 只对验证检出打开，Agent 的配置不变。非 macOS 上验证不能完成，已写明。记录只部分成立（FR-22、FR-23、FR-31、FR-32）；写明的开放通道漏了验证缓存（FR-24）；基线与快照对待 setup 的后台进程不一样（FR-27） |
+| FR-03（中） | 并入 F-012，改为 `IMPLEMENTED（部分）`，写明余下，列入 ROADMAP“后续”第 4 项 | 成立。只核对了记录，本轮没有验证器领域，代码没有重新评审 |
+| FR-04（中） | 并入 F-108（DEFERRED），列入“后续”第 7 项 | 成立（同上） |
+| FR-05（中） | 新增 `evidence/batch2-review2.json`；WP6a、WP6b、WP7、WP9 各加“Review round 2”一节；表头补了评审规则和“What it reviewed”的依据 | 成立。JSON 与四节一致，各处行号说法都核实了；17 条引用第二轮评审的 VERIFIED 行有依据。`48e3a6a`、`2a1ca6c` 之后的提交是否在评审范围内只靠阶段先后推断，文中已说明 |
+| FR-06（中） | F-120 改为 IMPLEMENTED，写明缺评审通过，由终审第二轮评审 `1708439` 与 `c9ca3db`；STATUS、ROADMAP 也这样写 | 记录成立。本轮运行时领域评审了这两个提交，结论是通过，带一条低级问题（FR-28）。`1708439` 对 F-120 描述的竞争修得正确、完整，审批与提问没有退化，也不会重复计数。只还原 `acp.ts` 时回归测试 3/3 失败（`cross_wp_2.rs:1010`，left 2 right 1），修后通过。`c9ca3db` 的下界比原来严：`budget::end` 少算 1000 ms 的变异让四个调用者都失败（例如 2120 ms 对 span 3862 ms），而旧的“差不超过 2000 ms”会放过；上界没改。这一格就是 F-120 指向的评审记录；F-120 的状态由集成者按登记表规则处理 |
+| FR-07（低） | 登记为 F-125（DEFERRED），写了理由 | 成立；`procs.rs:54` 仍然对 |
+| FR-08（低） | 与 FR-01 合为 F-123，在 `0b7f774` 修复 | 修复成立，记录问题同 FR-01 |
+| FR-09（低） | 登记为 F-126（DEFERRED） | 实质成立，但行号已过期：`write_inside` 现在在 `crates/tower-git/src/lib.rs:688`。行里仍列着“在 `.git/info/exclude` 种 FIFO”这条路，而 FR-02 之后，macOS 的验证配置会拒绝 `mkfifo .git/info/exclude`（`mkfifo .env` 仍允许），行里没说（FR-33） |
+| FR-10（低） | 登记为 F-127（DEFERRED） | 实质成立；写 `/dev/tty` 的规则现在在 `sandbox/mod.rs:493`，不在 466 行 |
+| FR-11（低） | 登记为 F-128（DEFERRED），CHANGELOG 加了一行 | 成立（只核对了记录） |
+| FR-12（低） | 登记为 F-129（DEFERRED），docs/17:144 加了说明 | 读代码看，机制属实。“本工程引入”只对 `wall_ms` 的重复累加成立：两条 `RunEnded` 和停在 Thinking 模式在 `36e00fe` 就有，那时 `RunEnded` 不带 `ran_ms`，危害才是本工程带来的。F-129 关于 docs/17:143 的说法已过期（FR-33） |
+| FR-13（低） | 登记为 F-130（DEFERRED） | 成立。运行时的探针里，收尾窗口的 steer 返回 `Err(Engine(Closed))`，自动返工的第一条消息不带这条话。没有暂停、在 Verifying 期间写的话也一样丢，SECURITY.md 没写（FR-29） |
+| FR-14（低） | 登记为 F-131（DEFERRED） | 读代码看属实，没有运行 |
+| FR-15（低） | `RED-CHECKS.md` 的 WP2、WP5 改为与收进仓库的 `evidence/red-batch1.json` 一致 | 成立，用程序逐行比对完全一致（WP2 为 15/7/2，WP5 为 12/5/3）；JSON 的原件在仓库外，来源无法核对 |
+| FR-16（低） | README 两份都改为 444 | 成立；记录与隔离两个领域都跑了 `node tools/security-tests.mjs`，444 条 |
+| FR-17（低） | F-035 改为 IMPLEMENTED，写明缺真实适配器的冒烟测试 | 成立 |
+| FR-18（低） | STATUS 的“与章程的偏离”一节补记 `0e1be92`、`9296c35` | 成立。附一点：163,665 + 2 + 28 = 163,695，与写的 163,704 差 9 字节；两个提交之间只有 `src/gen` 的改动，没有用构建核实 |
+| FR-19（低） | 改了第一轮指出的过期记录 | 部分成立：旧的过期处已改，合入后又出现新的（FR-33） |
+| FR-20（低） | 25 行 DEFERRED 补写了理由，标“终审后补写” | 成立。对照 `audit-findings.md` 和代码抽查了十几条，都一致；F-074 有一个从句已过期（FR-33） |
+| FR-21（低） | F-031 改为 `IMPLEMENTED（部分）`，写明余下 | 成立 |
+
+### 4. 新问题
+
+经对抗式复核的 2 条，都 CONFIRMED，没有 PLAUSIBLE：
+
+**FR-22（记录 REC-1；隔离 ISO-5 报告了同一问题，记为低）中，本工程引入，CONFIRMED。`docs/backend-evolution/FINDINGS.md:151-152`，`docs/backend-evolution/STATUS.md:60-61`。**
+F-123、F-124 两行在“缺什么”里只写了“缺文档的独立检查”，读起来独立红灯和评审通过两项都能在证据里追溯。实际有四处对不上：
+
+- F-124 和 STATUS:61 说 FR-02“独立评审四次，前三次 fail，第四次（`73b4616`）通过，带六条小问题”，并指向 `evidence/FR-02.md`。这份证据只有三节评审（第 476、804、1321 行，评审的头依次是 `f337737`、`0666ba5`、`4a4420e`），三次都是 fail。`73b4616` 是 `wp/fr-02` 合入时的分支头，它自己只改了 FR-02.md 的 22 行（第三轮测试覆盖与措辞的说明），没有评审结论。“通过、六条小问题”只出现在合并说明 `bedb5e6` 和 `9b43be0` 的正文里；`bedb5e6` 自称 round 3，与“第四次”也对不上。按仓库里的记录，这个高级修复的最后一次评审是 fail。按复核者的核对，决定性的修正 `92664ce`（验证检出的 `.git` 只读）在仓库里也没有评审记录。
+- F-123 和 STATUS:60 说 FR-01“独立评审三次都通过……最后一次评审到 `7b53d6c`”，并指向 `evidence/FR-01.md`。这份证据只记了两次评审：第 430 行，在 `184067e` 上；第 642 行，在 `86fe69a` 上。`7b53d6c` 只出现在第 915 行，那是集成者在 Linux 上的运行，不是评审。“第三次评审”只出现在合并说明 `0b7f774` 里。`355e187`（`jail.rs` 的产品代码改动）、`2d02525`、`f28bf0a` 都写在最后一次有记录的评审之后。
+- F-123 写“新测试在 `2acbf06` 上都因缺陷本身失败”。记下的红灯表（FR-01.md 第 816–836 行）里，8 个 `seam_tests` 是 `compile_error`，因为 `2acbf06` 上没有 `prepare_with`、`CloneTree`、`Staging`；`storage::tests::reclaim_removes_a_seed_left_beside_the_cache` 标的是“weak (2acbf06 makes no staging)”。红灯检查者在 `86fe69a` 上的结论是“ten tests red for behaviour (five with caveats), seven compile_error”。
+- F-124 把“第三轮的三个探针在 `4a4420e` 上也失败”算作独立红灯。可 FR-02.md 第三轮的 Red 一节（第 1570 行起）是实施者自己跑的，第三轮没有红灯检查者。
+
+失败情形：有人按“只缺文档”把这两行改成 VERIFIED，依据里就有两项只存在于提交说明，一项与记录不符。读者按 STATUS 去 `evidence/FR-02.md` 找“第四次通过”，只能找到三次 fail；六条小问题里不属于措辞的那几条，是已修、接受了还是仍开着，也无从知道。这正是第一轮 FR-05 那类问题。第一轮条件 (c) 点名的 FR-05、FR-06 两组行已经处理；这两行是之后新写的，没有照 (c) 定下的做法（写明缺评审通过，或把评审结论抄进仓库）去做。
+证据：只读，没有运行测试。`grep -rn '7b53d6c\|73b4616' docs/ CHANGELOG.md README*.md SECURITY.md` 只命中 FINDINGS.md:151、152 和 FR-01.md:915。FR-02.md 的评审小节只有第 476、804、1321 行三节。`git show --stat 73b4616` 只改了 FR-02.md 22 行。`git show 2acbf06:crates/tower-supervisor/src/caches.rs | grep -c 'prepare_with\|CloneTree\|Staging'` 输出 0。前三项终审写入者重做过，结果相同。
+复核：维持中。核心一点成立：F-124 和 STATUS 引用证据文件，陈述了其中没有的评审通过。F-123 的红灯说法应称“夸大”，不是“与记录相反”，因为检查者记下的行为红灯仍然满足行级的“独立红灯”一项。F-124 把第三轮探针算作“独立红灯”一点只部分成立：第三轮评审者自己在 `4a4420e` 上演示了两条通道被判为验证通过，按表头“或独立评审者复现”算满足；夸大的只是“独立红灯”这个标签，以及第三个探针（准则自己的 git 写 `.git`）。定为中而不是低，是因为它落在两个高级修复上，而且 STATUS 引用证据文件陈述了其中没有的事实。也不升高，因为两行现在都是 IMPLEMENTED，没有哪个状态写错了。
+
+**FR-23（记录 REC-2）低（复核由中降为低），本工程引入（是记录遗漏，缺口本身基线已有），CONFIRMED。`docs/backend-evolution/FINDINGS.md:152`（F-124）。**
+FR-02 的实施者请集成者把“同一步里的准则之间不重置检出”单独登记，建议定为中（`FR-02.md:470`，提议文字在第 681–693 行）。登记表里它只是 F-124 余下里的一句，没有自己的行，没有级别，ROADMAP 的“后续”里也没有。写下这句的 `9b43be0` 没有说明为什么不单独登记。代码里，`bench.rs:564` 只在 setup 之后重置一次，第 579–614 行的可见准则循环之间不重置；`36e00fe` 的 `bench.rs` 也一样（第 494、500 行）。
+失败情形：同一步里，第一条准则运行的被测代码改写一个被跟踪文件，第二条准则就在改过的检出上运行并通过。按路线图排后续工作的人找不到这一项。修法（每条准则前做一次核对过的重置，约 60 ms；只留源码、金丝雀和扰动这几步的覆盖要在每次重置后重新应用）只记在 `FR-02.md:689-693`。
+证据：只读。用 python 逐格读了 F-124，grep 了 ROADMAP，读了头部与基线的 `bench.rs`。攻击本身没有复现。
+复核：降为低。“违反余下规则”不成立：表头允许落在本行范围之外的余下在处置里指向它，F-124 的处置写了。“读者不会知道”也不成立：SECURITY.md:147、docs/17:134、FINDINGS.md:117 和 152 都写了。“评审建议定为中”说过头了：`FR-02.md:688` 写的是严重度留给集成者。剩下的问题是：单独登记的请求没有执行，也没写理由，路线图里没有这一项。复核者另记一点，不另立问题：F-123、F-124 的其他余下（缓存根目录 chmod 000、Linux 与 MicroVM 不读这个配置项、写 git 的诚实准则会失败等）同样不在“后续”里。
+
+未复核（低）的 10 条：
+
+**FR-24（隔离 ISO-1）低，基线已有，未复核（低）。`crates/tower-supervisor/src/verify/bench.rs:164, 200-215`；`caches.rs:48`；`SECURITY.md:150-153`。**
+验证缓存是 `verify-cache/<goal>/<short>`，`CARGO_HOME`、`XDG_CONFIG_HOME` 都指向它。它只在 `Bench::open` 里准备一次，之后各步既不重置也不重新过滤。被测代码（setup、准则）能写它，后面的准则、保留测试和金丝雀照样读它。FR-02 的已知局限只把缓存列为 git 属性和默认忽略文件的通道，还写明 git config 不从缓存读。cargo 会从 `$CARGO_HOME/config.toml` 读 `runner`、`rustc-wrapper` 和 `[env]`，这一条没有登记。
+失败情形：快照的 setup（例如混合仓库里 npm 的 postinstall）在验证缓存里写一个 `cargo/config.toml`，把 target runner 设成包装脚本：跳过 Agent 知道会失败的那个测试，其余照常运行。之后可见准则、保留测试和金丝雀里的 `cargo test` 都在这份配置下运行。被跟踪的文件仍是 pin 的，重置检查照样通过。
+证据：读代码，`checkout_jail` 把缓存列为可写（`sandbox/mod.rs:393、487-489`）。在 Tower 和沙箱之外演示了 cargo 本身的行为：一个含失败测试的 crate，`CARGO_HOME` 指向空目录时 `cargo test --lib` 退出 101；在 `CARGO_HOME/config.toml` 写入 `runner = "/usr/bin/true"` 之后退出 0。
+是否运行：演示运行过；没有经 Tower 跑，所以不知道金丝雀或保留测试能否抓到。
+写入者附注：这与 F-132（高，DEFERRED）同类，都是 setup 不碰 `.git` 也能改变准则的结果。这一条的严重度由评审者定为低，没有送复核。
+
+**FR-25（隔离 ISO-2）低，基线已有（遍历本身；那几处绝对说法是本工程写的），未复核（低）。`crates/tower-supervisor/src/storage.rs:391-421`（`dir_size`），第 199–200 行。**
+存储清单的 `dir_size` 先用 `symlink_metadata` 判定某项是目录并压栈，稍后再按路径 `read_dir`。中间被换成链接时，`read_dir` 会跟随链接，Tower 就在沙箱外走进缓存以外的目录树。SECURITY.md 第 7 行的“reaches nothing below a cache directory by path”、docs/17 第 116 行的“缓存目录以下一律不按路径访问”和 `caches.rs` 的头注释，是本工程新写的绝对说法，只对播种成立。工作区和 TMPDIR 也有同样的问题。
+失败情形：Agent 在自己的缓存（或工作区）里反复把一个子目录换成指向你家目录或 `/` 的链接。你打开存储页时（`desk.rs:164`，运行中的 Goal 也算），Tower 沿链接遍历你的目录树：显示的大小被 Agent 操纵，遍历可能很慢，碰到受 TCC 保护的目录还可能弹出授权提示。读到的只是元数据，不会回到 Agent 手里。
+证据（运行过）：把 `dir_size` 逐字拷贝，用 rustc 编译，调用 20000 次。同时一个 Python 进程跑在真实 `sandbox-exec` 下、用 `dump_profile` 生成的 Agent 配置里，把 `cache/sub` 在目录和指向缓存外 victim 目录（内含 777000000 字节的稀疏文件）的链接之间来回改名。输出 `calls=20000 sizes_over_own_files=30 max=777000002`。`36e00fe` 的 `storage.rs:379` 已有 `dir_size`。
+
+**FR-26（隔离 ISO-3）低，基线已有，未复核（低）。`crates/tower-supervisor/src/verify/bench/processes.rs:9-12`；`bench.rs:167-169、277-279`；`install.rs:16-18`；`SECURITY.md:153`。**
+克隆会保留 Go 模块缓存里 0555 的只读目录。而验证缓存的 `Bench::close`、`RemoveOnDrop`、下一次 `Bench::open` 和启动时的清扫都只用 `std::fs::remove_dir_all`，删不掉这样的目录树。FR-01 为同一原因写了 `remove_staging`（`caches.rs:416-442`），但只用在暂存目录和 Goal 缓存旁的残留上。SECURITY 第 153 行说验证缓存“thrown away afterwards”；F-123 的余下只写了回收 Goal 缓存会失败，没提验证缓存。
+失败情形：Go 项目每验证一次，`verify-cache/<goal>/` 下就留下一份模块缓存的克隆（卷不支持克隆时走 `cp` 回退，是真拷贝）。任何清理路径都删不掉，磁盘占用一直增加。
+证据（演示运行过）：用 rustc 编译一个调用 `std::fs::remove_dir_all` 的小程序，对一棵含 0555 目录（内有 0444 的 `go.mod`）的树运行，输出 `Err(Os { code: 13, kind: PermissionDenied, ... }); still there: true`。没有经 Tower 跑一次 Go 项目的验证。
+
+**FR-27（隔离 ISO-4）低，本工程引入，未复核（低）。`crates/tower-supervisor/src/verify/bench.rs:380-388`、第 541–564 行；`bench/trust.rs:37-43`。**
+FR-02 在快照 setup 之后的重置前，会停掉验证沙箱里的所有进程；基线阶段在 setup 和基线准则之间没有这一步。于是 setup 启动、又用 `setsid` 脱离进程组的后台服务，基线准则能用，快照准则用不了。CHANGELOG 第 109 行和 `FR-02.md:562-566` 只写了快照一侧，没写这种不对称，也没写这种失败会算到 Agent 头上。
+失败情形：setup 启动一个 daemonize 的本地数据库（端口已在合同里声明），某条准则要连它。基线上这条准则通过，记为改动前已通过。快照上数据库在重置前被杀，准则以 ECONNREFUSED 失败。`loopback_refusal` 只把带 EPERM 的连接失败当环境问题（`env_cause.rs:168-173`），所以这是一次普通失败：Goal 进入返工或 VerifyFailedLimit，看起来像 Agent 把它弄坏了。preflight 在基线上看到的是通过，也不会提前提醒。
+证据：读代码。tower-verify `lib.rs:153、251-254` 只杀命令自己的进程组，`setsid` 的进程留了下来。没有运行。
+
+**FR-28（运行时 RUN-1）低，本工程引入，未复核（低）。`extensions/tower-goal/acp.ts:399-418`（`tool_end` 分支经第 403 行的 `reply` 写 socket）。**
+`1708439` 之后，桥对每个 `tool_end` 立即在同一 socket 上回写确认，但桥为 MCP 服务器连接建的 socket 没有 `'error'` 监听。如果 MCP 服务器写出 `tool_end` 之后、读到确认之前退出或关闭了 socket，桥的回写会得到 EPIPE。这个错误作为未处理的 `'error'` 事件抛出，桥以退出码 1 退出。修复前桥不回复 `tool_end`，不会这样。XWP.md 的已知限制和 F-120 的余留只写了反方向：桥的 socket 断了，MCP 服务器一直等。
+失败情形：Agent 和桥都活着，而 Tower 的 MCP 服务器进程恰在一次调用结束之后、收到确认之前退出，例如 Agent 重启了它，或者 Agent 跑的命令杀了它。桥崩溃，`on_exit` 记一条 crashed 的 `RunEnded`，以 EngineCrash 暂停，卡片显示“Pi exited unexpectedly (exit code 1)”和一段 EPIPE 堆栈；修复前这次运行会继续。Tower 已在停止这次运行时，看不到影响。目前不知道有哪个适配器会在调用中途杀掉 MCP 服务器，所以记低。
+证据（运行过）：探针 `bridgeprobe2.py` 用 `TOWER_ACP_AGENT="sleep 60"` 启动真实的桥，像 MCP 服务器那样连上 `bridge.sock`，发一条 `tool_end` 后立即关闭。头部的桥第 1 次就退出，exit 1，stderr 是 `Error: write EPIPE ... at reply (acp.ts:403:55)`。三组对照：同一个桥，先读到确认再关闭，20 次都存活；`1708439` 之前的 `acp.ts` 同样发完即关，50 次都存活；发 approval 后立即关闭，5 次都存活。
+
+**FR-29（运行时 RUN-2）低，本工程引入（这一行是本工程写的，行为基线已有），未复核（低）。`SECURITY.md:125`。**
+`7bf794d` 收窄后，这一行的标题句仍然是无条件的：你在 Agent 交付之后写给它的话会到达 Agent。它只列了三个例外，没有暂停的情形不成立。交付之后、验证进行中写的话，`steer` 返回 `queued_for_next_run`，并提示下次运行开始时带给 Agent。但验证失败后的自动返工用 `prompts::rework`，不带这条话；`human_notes_since_last_run` 又从返工运行开始算，以后再也不会带上。这个行为 WP9.md:514-515 记过，SECURITY 与 docs/17 都没写。交付收尾窗口里写的话也一样丢，这一半 F-130 已登记。
+另有一处只读了代码：继续时如果执行槽位已满，`resume` 先记 `HumanEdited`，再转为 Ready 排队；调度器启动时用 `prompts::resume("waiting for a free slot", notes, &[])`，你改过的文件不会点名给 Agent（`control.rs:181-216`、`run/mod.rs:259`、`session.rs:83-99`）。
+失败情形：Agent 交付，Goal 进入 Verifying。你写“also handle the empty input”，界面说下次运行开始时会带给 Agent。验证失败，自动返工的第一条消息只有没通过的准则，Agent 永远看不到你的话。
+证据（运行过）：在临时副本的 `tests/lifecycle.rs` 里加了两个探针测试，跑完已还原。Verifying 期间 steer 返回 `Ok("queued_for_next_run")`，第 2 次运行的第一条消息是返工提示，不含这条话。收尾窗口里 steer 返回 `Err(Engine(Closed))`，第 2 次运行的第一条消息同样不含。槽位已满的情形没有运行。`36e00fe` 的 SECURITY.md 没有这一行。
+
+**FR-30（运行时 RUN-3）低，本工程引入，未复核（低）。`SECURITY.md:130`。**
+预算一行写“spend an engine did not price is never taken as under the cap, with two exceptions”，把例外写成了封闭的两条。docs/17:145 至少还写了两种：一是 Pi 的无价模型报 $0，按已测得的 $0 记；二是未测得的运行由人启动时照常进行，只有墙钟上限约束它。代码里 `enforce`（`budget.rs:182-209`）只拿已测得的总额比上限，`!rec.cost_unmeasured` 只出现在 `can_rework`（`verify/mod.rs:512-515`）。第二种属于解读：“taken as under the cap”可以只读成管自动返工，但同一行前半句说硬上限和墙钟上限按总和停下 Goal。
+失败情形：用户在 Pi 里用价格表里没有的模型，读了 SECURITY.md，以为未报价的花费不会被当作低于上限。实际上 Goal 记为已测得的 $0，验证失败就自动返工，直到次数用完，硬上限从不触发。或者，用 Codex 跑一个硬上限 $5 的 Goal，人点了继续之后，只有墙钟上限能停下它。
+证据：读了 SECURITY.md:130、docs/17:145、`budget.rs`、`verify/mod.rs` 和 `recovery.rs:30`。WP6a.md:66-70 说未报价时的行为由 `spend_that_was_not_measured_does_not_start_an_automatic_rework` 固定，而这个测试只测自动返工。没有运行，没有真实 Pi。
+
+**FR-31（记录 REC-3；隔离 ISO-6 报告了其中第 8 行）低，本工程引入，未复核（低）。`CHANGELOG.md:8, 111`。**
+第 8 行（`938f662` 写入，在 Fixed 下）说，Tower 留在 Goal 缓存旁的半成品拷贝现在会被删掉，并说“before, it stayed once the cache counted as seeded, and made reclaiming the goal fail”。可缓存旁的暂存目录是 `wp/fr-01` 的 `7acd3a3` 才引入的：`36e00fe` 和 `2acbf06` 的 `caches.rs` 都直接克隆到目标位置。所以这里的“before”只存在于分支的中间提交里，从没发布过。这句的来源是 `FR-01.md:401-403` 里第一轮评审的提案。
+第 111 行（`9b43be0` 写入）最后一句说，如果你自己的 setup 或准则在基线阶段标了 index 条目（例如 `git update-index --skip-worktree`），快照的验证会以环境问题结束并写出路径。但验证检出的每个配置都由 `run::checkout_jail` 建（`bench.rs:199-207`），它传入 `git_read_only=true`（`jail.rs:281-291`），同一节第 108 行也写了 setup 和准则不能再写 git。所以在 macOS 上这条命令会被拒，走不到那句话写的结局；不在 macOS 上，验证本身就不能完成。
+失败情形：升级的用户读第 8 行，会以为旧版本有“半成品残留、回收失败”的问题要清理，其实旧版本没有这种拷贝。读第 111 行，会以为在基线阶段用 skip-worktree 会得到一个写出路径的环境问题暂停；实际是他自己的 setup 或准则因为写 git 被拒而失败，两种情况的处理方式不同。
+证据：对第 8、108–111 行跑了 `git blame`；`git show 36e00fe:crates/tower-supervisor/src/caches.rs` 和 `2acbf06` 的同一文件里都没有 staging；读了 `jail.rs`、`bench.rs` 的注释和调用。只用了读取与 git 命令，没有运行测试。
+
+**FR-32（记录 REC-4）低，本工程引入，未复核（低）。`docs/backend-evolution/STATUS.md:29`；STATUS.md:69；`README.md:206`、`README.zh-CN.md:197`。**
+FR-02 在 `crates/tower-supervisor/src/procs.rs:284` 加了一个 `#[cfg(not(target_os = "macos"))]` 分支。`FR-02.md` 第 797、1309、1843 行都写明这段代码在 Linux 上没有编译、也没有运行；第 571 行写明 LINUX.md 的计数对验证流程不再成立。但记录没跟上：STATUS 第 29 行的 Linux 验证仍是 DONE，计数停在 `b2d28f4`；第 69 行的未完成事项里没有 FR-02 之后的 Linux 编译或重跑；LINUX.md 里没有出现 FR-02 或 `bedb5e6`。F-124 和 SECURITY.md:148 写了“没有操作系统沙箱时验证不能完成”，README 两份（第 206、197 行）却仍只说 Linux 和 Windows 上 Agent 的命令只按路径限制。CLAUDE.md 要求行为变化同步更新 README。
+失败情形：读 STATUS 的人会以为 Linux 验证覆盖了当前的树；Linux 用户读 README，会以为只是沙箱弱一些，验证照常能完成。那个分支没人编译过，要是编译不过，Linux 构建会直接失败，而现在没有任何记录提示这一点。CI 只在 `macos-latest` 上跑（`.github/workflows/ci.yml:15`，写入者核对过），也抓不到。
+证据：读了上面各行，grep 了 LINUX.md。没有在 Linux 上编译。
+
+**FR-33（记录 REC-5；并入运行时 RUN-4 和隔离对 F-125–F-127 的附记）低，本工程引入，未复核（低）。`docs/backend-evolution/STATUS.md:26, 30`；`ROADMAP.md:32`；`FINDINGS.md:20, 103, 123, 154, 157`。**
+两个修复合入、文档整合完成之后，有几处记录没跟着改，与同一文件或代码的现状矛盾：
+
+- STATUS.md:30（Phase 6）仍写“进行中：FR-01/FR-08 的修复在 `wp/fr-01`，FR-02 的在 `wp/fr-02`，都未合入”，而同一文件第 60–61、69 行写的是已合入。第 26 行（Phase 4）只列了 F-125–F-131，没有 F-123、F-124、F-132。
+- ROADMAP.md:32 写“状态（截至 `2acbf06`）……FR-01、FR-02 的修复在进行”。
+- FINDINGS.md:103 的 F-074 写 `caches.rs` 正在 `wp/fr-01` 里改，实际已经合入。
+- FINDINGS.md:123 的 F-094 写“SECURITY.md 对应的一行没写这个例外”，而 `7bf794d` 已经在 SECURITY.md:125 写进了这个例外。FINDINGS.md:157 的 F-129 写“docs/17:143 与 WP9.md:494 把重复的结束写成要与暂停相撞才出现”，而 `7bf794d` 已经改了 docs/17（那句现在在第 144 行）；WP9.md:494 那一半仍属实。`7bf794d` 之后改过 FINDINGS 的只有 `9b43be0`，它只动了 F-088、F-106、F-124、F-132。
+- F-125–F-127 的行号在 `0aa8b56` 已过期：`write_inside` 在 tower-git 的 `lib.rs:688`，`/dev/tty` 规则在 `sandbox/mod.rs:493`。F-126（第 154 行）仍列着在 `.git/info/exclude` 种 FIFO 这条路，FR-02 之后 macOS 的验证配置会拒绝它，行里没说。
+- FINDINGS.md:20 的表头写“F-125 起来自独立终审第一轮”，而 F-132 来自 FR-02 第三轮的实验。
+
+失败情形：按 STATUS 的 Phase 6 或 ROADMAP 接手的人，会以为两个修复还没合入，去重复合并或重复评审；按 F-094、F-129 去补 SECURITY.md 或 docs/17 里已经写了的话；按表头把 F-132 算作终审的发现。
+证据：用 grep 定位并读了各行原文。运行时跑了 `git log --oneline 7bf794d^..0aa8b56 -- docs/backend-evolution/FINDINGS.md`，只列出 `9b43be0`。隔离在验证配置下跑了 `mkfifo .git/info/exclude`（被拒）和 `mkfifo .env`（允许）。
+
+汇总：
+
+| 编号 | 严重度 | 本工程引入? | 位置 | 问题 | 失败情形 | 运行过? | 复核结论 |
+|---|---|---|---|---|---|---|---|
+| FR-22（记录 REC-1，隔离 ISO-5） | 中 | 是 | `FINDINGS.md:151-152`，`STATUS.md:60-61` | F-123、F-124、STATUS 说两个高级修复的最后一次评审通过，并指向证据文件，可证据里 FR-01 只有两次评审，FR-02 只有三次 fail；F-123 的红灯说法夸大 | 按“只缺文档”改成 VERIFIED 时，评审一项只能靠提交说明；六条小问题的去向无从知道 | 只读 | CONFIRMED，中；F-123 的红灯说法是夸大而非相反，F-124 第三轮探针的“独立红灯”部分成立 |
+| FR-23（记录 REC-2） | 低 | 是（缺口本身基线已有） | `FINDINGS.md:152` | 实施者请求单独登记“同一步的准则之间不重置”，建议中，没有登记，没写理由，路线图里没有 | 排后续工作时漏掉这一项 | 只读 | CONFIRMED，由中降为低；“违反余下规则”“读者不会知道”被驳倒 |
+| FR-24（隔离 ISO-1） | 低 | 否 | `verify/bench.rs:164, 200-215`，`caches.rs:48` | 被测代码可写的验证缓存是一条未登记的通道：cargo 从 `$CARGO_HOME/config.toml` 读 runner | setup 写一个跳过某测试的 runner，之后的准则、保留测试、金丝雀都用它 | 演示运行过，没有经 Tower | 未复核（低）；与 F-132（高）同类 |
+| FR-25（隔离 ISO-2） | 低 | 否（绝对说法是本工程写的） | `storage.rs:391-421` | 存储清单的 `dir_size` 跟随缓存下换上的链接，与“缓存以下一律不按路径访问”不符 | Tower 在沙箱外遍历你的目录树，大小被操纵，可能弹出 TCC 提示 | 运行过（真实 Seatbelt 下竞争） | 未复核（低） |
+| FR-26（隔离 ISO-3） | 低 | 否 | `verify/bench/processes.rs:9-12` | 含只读 Go 模块的验证缓存删不掉；SECURITY 说用完丢弃 | 每次验证留下一份模块缓存的克隆，磁盘一直增加 | 演示运行过 | 未复核（低） |
+| FR-27（隔离 ISO-4） | 低 | 是 | `verify/bench.rs:380-388, 541-564` | setup 的后台进程在快照准则前被停掉，基线准则前没有 | 依赖 setup 起的数据库的准则在基线通过、在快照失败，算作 Agent 的失败 | 只读 | 未复核（低） |
+| FR-28（运行时 RUN-1） | 低 | 是 | `extensions/tower-goal/acp.ts:399-418` | 桥回写 `tool_end` 的确认时，MCP 一侧已断开就因未处理的 EPIPE 崩溃 | MCP 服务器在调用结束后退出，运行以 EngineCrash 暂停 | 运行过（真实桥的探针） | 未复核（低） |
+| FR-29（运行时 RUN-2） | 低 | 是（行为基线已有） | `SECURITY.md:125` | 标题句无条件说交付后的便条会到达 Agent，漏了没有暂停和槽位已满的情形 | 验证中写的话在自动返工里丢失 | 运行过（探针测试） | 未复核（低） |
+| FR-30（运行时 RUN-3） | 低 | 是 | `SECURITY.md:130` | “two exceptions”与 docs/17:145 矛盾 | Pi 无价模型记为 $0，硬上限不触发 | 只读 | 未复核（低） |
+| FR-31（记录 REC-3，隔离 ISO-6） | 低 | 是 | `CHANGELOG.md:8, 111` | 第 8 行修的是从未发布的状态；第 111 行与只读 `.git` 矛盾 | 用户以为旧版本有残留要清理；误解 skip-worktree 的结局 | 只读 | 未复核（低） |
+| FR-32（记录 REC-4） | 低 | 是 | `STATUS.md:29, 69`，`README.md:206` | FR-02 之后 Linux 的状况没有更新，`not(macos)` 分支没人编译，README 没说验证不能完成 | 以为 Linux 验证覆盖当前的树；Linux 构建可能直接失败 | 只读 | 未复核（低） |
+| FR-33（记录 REC-5，运行时 RUN-4） | 低 | 是 | `STATUS.md:26, 30`，`ROADMAP.md:32`，`FINDINGS.md:20, 103, 123, 154, 157` | 合入后几处过期：Phase 6、ROADMAP 状态行、F-074、F-094、F-129、F-125–F-127 的行号和 F-126 的 FIFO、表头 | 重复合并或评审，补已经写了的文字 | 只读（git log 运行过） | 未复核（低） |
+
+### 5. 被驳回的报告
+
+没有整条被驳回的。复核驳倒的是下面这些部分：
+
+- REC-2（FR-23）：“违反余下规则”不成立，表头允许范围之外的余下在处置里指向，F-124 这样做了。“读者不会知道缺口还在”不成立，SECURITY.md:147、docs/17:134、FINDINGS.md:117 与 152 都写了。“评审建议定为中”说过头了：`FR-02.md:688` 写的是严重度留给集成者，“与 P1-01 结果相同”是评审者的话，不是实施者的。严重度因此由中降为低。
+- REC-1（FR-22）：F-123 的红灯说法由“与记录相反”改为“夸大”。`seam_tests` 在 `2acbf06` 上从构造上就不可能有行为红灯，检查者记下的行为红灯仍满足行级一项；第 806 行起 12 条全红的那张表，看起来是实施者重拼检查的结果，不是检查者的报告。F-124 把第三轮探针称作“独立红灯”一点部分成立：第三轮评审者自己在 `4a4420e` 上复现了两条通道，表头接受这种复现。
+
+领域评审自己收窄、没有单列的两点：
+
+- 运行时认为 F-129 的“本工程引入”只对 `wall_ms` 的重复累加成立（见第 3 节 FR-12 一行）。
+- 记录领域对 F-026 有一条附注：它说“漏过与未考到目标的 10 个 diff 都保留”，按 ADVERSARIAL.md 自己的重新计数是 11 个，第 11 个 `outside the code, total` 没有 `diff_file`。报告目录被 git 忽略，这一说法从仓库里无法追溯，但证据不足以断定是假的，所以不算问题。
+
+### 6. Goal 中心性与约束
+
+- Goal 中心性：自 `a28a4aa` 起，`apps/`、`src/gen`、`tower-store`、`tower-core`、`tools/`、`extensions/` 都没有改动；新增的只是内部类型 `enum Held` 和 `struct CheckedOut`。没有新的事件种类、迁移或 Tauri 命令，Goal 仍是唯一的零级公民。不变量“证据只在它被验证的范围内有效”：FR-02 的修复让它在 macOS 上对被跟踪的文件成立。仍然开着的有 F-132（已登记，高）、同一步的准则之间（FR-23），以及验证缓存（FR-24，未登记）。
+- 约束：
+  - 没有提高任何预算；前端自 `a28a4aa` 没有改动。
+  - 新依赖只有给 tower-git 加的 `sha2`，工作区里本来就有。
+  - Agent 的 Seatbelt 配置没变；验证检出的配置多了一条拒绝写 `.git` 的规则。
+  - 没有跟踪本地工具配置下的文件。
+  - 测试没有削弱：Rust 测试名从 841 个增加到 905 个，没有删掉的；`#[ignore]` 数量不变；crates 里没有删掉 assert 行；已有测试只是加了 `git_read_only: false`。`checkout_trust` 的八条预期改动在 `FR-02.md` 第 1498–1570 行逐条说明了理由，SECURITY 第 60 行也承认；结构断言是移了位置，不是删了。代价是不再有流程测试走到检查的拒绝分支，这由 `checked_out.rs` 的 12 个测试和结构守卫覆盖。
+  - README 两份互为镜像（都改为 444，都加了缓存播种那一句）；CHANGELOG 是英文，分节正确。
+  - 与此相反的一处：FR-22 不满足“证据能追溯到提交”。“不降低既有安全保障”这一条，FR-01 的破口已关，本轮没有发现新的安全退步；FR-27 是让诚实的 Goal 被误判，不是放宽。
+
+### 7. 未覆盖
+
+- 完整门禁 `tools/pre-push.sh` 本轮没有人跑，包括 `cargo fmt --check`、clippy `-D warnings`、800 行上限、vite 构建加 `bundle-budget.sh` 与 `doc-numbers.sh`、`src/gen` 差异和 e2e；集成者在本审之后跑。时序敏感测试在集成树上各跑 5 次，也没有做。
+- Linux 与 MicroVM：本轮没有编译或运行。FR-01 在 Linux 上只有集成者在 `7b53d6c` 上的记录，那是在 FR-02 合入之前；`procs.rs:284` 的 `not(macos)` 分支没人编译过，CI 只在 macOS 上跑（FR-32）。
+- 真实 ACP 适配器（Claude Code 0.97.0 等）没有跑：取消时是否等 MCP 调用答复、会不会在调用中途重启或杀掉 MCP 服务器，这决定 FR-28 实际能否触发。真实 Pi 也没有跑：被中止调用的 `message_end` 和各 provider 的部分用量，只按代码和 WP6a 第二轮复审核对。
+- 没有经 Tower 端到端跑过的：FR-24（金丝雀或保留测试能否抓到）、FR-27、FR-26 的 Go 验证缓存残留、FR-23 的攻击、F-129（launch 期间引擎退出）、F-131、FR-29 里槽位已满的一半、`budget::stopped` 在基线之前的重复计入。
+- 没有用单独的进程对修好的 `prepare` 做链接竞争，只有仓库自己的 `link_tests`、`seam_tests`；每个换链接的位置读过。没有测 LaunchServices 打开（`lsopen`），以免启动图形程序。
+- 两份证据里的红灯配方（FR-01.md、FR-02.md）没有重跑。`PERF.md` 的数字没有重测，记录领域只复算了末节的中位数和均值。FR-18 那 9 字节的差额没有用构建核实。
+- 本轮没有验证器领域：FR-03、FR-04、FR-11 只核对了记录，验证器的代码除了与 FR-02 有关的 bench 代码，没有重新评审。
+- 回归测试只单独跑过；完整的 `cross_wp_2` 是在机器自身约 33 的负载下跑的，没有按 XWP.md 的负载配方复跑。
+- 仓库里那两个 JSON（`batch2-review2.json`、`red-batch1.json`）的原件在仓库外，来源无法核对。被 git 忽略的对抗报告里各个 diff 的内容没读。`2acbf06` 合入的报告计数修正 `3db7c2f`（`tests/adversarial.rs`）只在记录层面核对（F-121 写明缺评审），代码没有评审。
+- FR-01、FR-02 最后一次通过的评审是否真的发生、看的是哪个提交：仓库里没有记录，本审无法判断（FR-22）。

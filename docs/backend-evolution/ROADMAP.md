@@ -1,6 +1,6 @@
 # 后端演进 · 路线图（ROADMAP）
 
-> 依据：`FINDINGS.md`（83 条合并后的发现）、`RESEARCH.md`（35 个调研候选）、`BASELINE.md`。本路线图只安排本工程实际要做的工作包（WP）；没有排进来的发现在登记表中标 `DEFERRED`，有原因的写明原因（25 行没有逐条原因，列在 `FINDINGS.md` 表下）。
+> 依据：`FINDINGS.md`（83 条合并后的发现）、`RESEARCH.md`（35 个调研候选）、`BASELINE.md`。本路线图只安排本工程实际要做的工作包（WP）；没有排进来的发现在登记表中标 `DEFERRED`，原因写在处置里（其中 25 行的原因是独立终审之后补写的判断，见 `FINDINGS.md` 表下）。
 
 ## 交付切分的规则
 

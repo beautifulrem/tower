@@ -288,3 +288,72 @@ fn seeding_holds_while_the_agent_swaps_any_component() {
     eprintln!("swaps: calls={calls} in {:?}; victim intact: {}", started.elapsed(), after == before);
     assert_eq!(after, before, "the victim changed after {calls} calls in {:?}", started.elapsed());
 }
+
+/// Seeding still works for every ecosystem, with the whole-tree clone and
+/// with the copy that follows a failed one. A clone that fails part-way, as
+/// `cp --reflink=always` does on a file system without reflinks, leaves its
+/// partial copy in Tower's staging directory, so the copy lands whole, not
+/// inside it (`npm/.npm/...`, F-114). Nothing is left beside the cache, and
+/// what a Tower that stopped mid-seed left there goes.
+#[test]
+fn every_ecosystem_is_seeded_with_the_clone_and_with_the_copy() {
+    fn partial_then_fail(_src: &Path, dst: &Path) -> bool {
+        std::fs::create_dir_all(dst.join("partial")).unwrap();
+        std::fs::write(dst.join("partial/half"), "half").unwrap();
+        false
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let seeded = [
+        ("npm/_cacache/x", "npm"),
+        ("pnpm-store/v3/x", "pnpm"),
+        ("yarn/v6/x", "yarn"),
+        ("cargo/registry/index/x", "registry"),
+        ("cargo/git/db/x", "git"),
+        ("gomod/cache/x", "gomod"),
+    ];
+    let clones: [(&str, super::CloneTree); 2] = [("clone", super::clone_tree), ("copy", partial_then_fail)];
+    for (how, clone) in clones {
+        let parent = tmp.path().join(how);
+        let left = parent.join(".cache.seeding-1-0-0");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("x"), "left by a Tower that stopped").unwrap();
+        let cache = super::prepare_with(&parent.join("cache"), &home, &repo, clone).unwrap();
+        for (path, text) in seeded {
+            assert_eq!(std::fs::read_to_string(cache.join(path)).unwrap_or_default(), text, "{how}: {path}");
+        }
+        assert!(!cache.join("npm/.npm").exists() && !cache.join("npm/partial").exists(), "{how}: misplaced");
+        assert_eq!(std::fs::read_to_string(cache.join("cargo/config.toml")).unwrap(), "[net]\nretry = 3\n");
+        let beside: Vec<_> = std::fs::read_dir(&parent).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(beside, ["cache"], "{how}: only the cache is left beside it");
+    }
+}
+
+/// An ecosystem whose place in the cache is a file, a FIFO or a link (to a
+/// directory of yours or to nothing) is not seeded through it, and nothing
+/// waits on the FIFO; the others are seeded.
+#[test]
+fn an_ecosystem_whose_place_is_not_a_directory_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, repo) = home_and_repo(tmp.path());
+    let target = victim(&tmp.path().join("victim"), &[]);
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("cargo"), "a file").unwrap();
+    nix::unistd::mkfifo(&cache.join("npm"), nix::sys::stat::Mode::from_bits_truncate(0o644)).unwrap();
+    symlink(&target, cache.join("gomod")).unwrap();
+    symlink(target.join("missing"), cache.join("yarn")).unwrap();
+    let before = (tree(&target), tree(&cache));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (c, h, r) = (cache.clone(), home.clone(), repo.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(prepare(&c, &h, &r).map_err(|e| e.to_string()));
+    });
+    let real = rx.recv_timeout(Duration::from_secs(10)).expect("prepare returned").unwrap();
+    assert_eq!(tree(&target), before.0, "nothing of yours changed");
+    let after = tree(&cache);
+    for place in ["cargo", "npm", "gomod", "yarn"] {
+        assert_eq!(after.get(place), before.1.get(place), "{place} is as the agent left it");
+    }
+    assert_eq!(std::fs::read_to_string(real.join("pnpm-store/v3/x")).unwrap(), "pnpm", "the others are seeded");
+}

@@ -984,9 +984,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
         sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
-        wait_until("the page still holds its port", || port_free(port));
+        // Taken as soon as the page lets it go, so no other test can take it in the meantime.
+        let mut taken = None;
+        wait_until("the page still holds its port", || {
+            taken = std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+            taken.is_some()
+        });
         std::thread::sleep(REBIND_WAIT);
-        let _taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
 
         let started = Instant::now();
         sup.save_settings(tower_core::view::Settings { remote_enabled: true, ..sup.settings() }).unwrap();

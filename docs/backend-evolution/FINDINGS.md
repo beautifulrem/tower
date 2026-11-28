@@ -17,7 +17,7 @@
 
 `WP1`–`WP5`（第一批）与 `WP4c`、`WP6a`、`WP6b`、`WP7`–`WP9`（第二批）见 `ROADMAP.md`。其余标 `DEFERRED`：有原因的写在处置里，审计登记时没有写原因、源材料里也没有逐条原因的 25 行列在表下；没有 `REJECTED` 的发现（被拒绝的是调研候选，见 `RESEARCH.md`）。状态随实施更新：`PENDING` → `IN_PROGRESS` → `IMPLEMENTED` → `VERIFIED`。
 
-`VERIFIED` 要四项都能追溯：独立检查者在基线上看到红灯（`behavioural_fail`）或独立评审者复现；评审通过或最后一次复审通过；文档经 `wp/docs-1`、`wp/docs-2` 或 `wp/docs-3` 合并；修复已合并进 `backend/evolution`。缺任何一项记 `IMPLEMENTED`，处置里写明缺哪一项；只修了一部分的记 `IMPLEMENTED（部分）` 并写明剩余。F-100 起是实施与集成期间登记的发现（`WP4c`、`WP6a`、`WP6b`、`WP7`、`WP8`、`WP9`、第一轮跨包 `XWP`、Linux 验证 `LINUX.md`）；F-121、F-122 来自工程结束时的真实模型对抗重跑（`evidence/ADVERSARIAL.md`），F-125 起来自独立终审第一轮（`FINAL_REVIEW.md`）。
+`VERIFIED` 要四项都能追溯：独立检查者在基线上看到红灯（`behavioural_fail`）或独立评审者复现；评审通过或最后一次复审通过；文档（CHANGELOG、docs/17、README、SECURITY.md 测试表等面向用户的文字）经文档整合分支（`wp/docs-1`、`wp/docs-2`、`wp/docs-3`、`wp/docs-5`）合并，实施者在修复分支上自己写、随修复合入的不算（F-120、F-121 就是这样）；修复已合并进 `backend/evolution`。缺任何一项记 `IMPLEMENTED`，处置里写明缺哪一项；只修了一部分的记 `IMPLEMENTED（部分）` 并写明剩余。F-100 起是实施与集成期间登记的发现（`WP4c`、`WP6a`、`WP6b`、`WP7`、`WP8`、`WP9`、第一轮跨包 `XWP`、Linux 验证 `LINUX.md`）；F-121、F-122 来自工程结束时的真实模型对抗重跑（`evidence/ADVERSARIAL.md`），F-125 起来自独立终审第一轮（`FINAL_REVIEW.md`）。
 
 两条判定规则：
 - **评审**：一个工作包的最后一次复审通过，对包里每一行都算评审通过；例外是某次评审 fail 并对这一行提出了问题，而它的修正之后没有复审覆盖，这样的行缺评审通过。WP4 的最后一次复审只看了第 2b 轮的提交（`c3f99a0..212ce6d`，`evidence/WP4c.md` 第 5 行），第一轮评审 fail；第一轮未对其提出问题的行按上一句算评审通过，第一轮对其提出问题、修正后没有复审的行（F-017、F-023、F-024）不算。第二批 WP6a、WP6b、WP7、WP9 的第一轮评审 fail、第二轮复审通过；第二轮复审原先只在评审输出里，终审第一轮（FR-05）之后抄进仓库：原文在 `evidence/batch2-review2.json`，摘要（复审的是哪个提交、怎么知道的，每个问题后来怎样）在各包 evidence 末尾的“Review round 2”。四次复审都在修正阶段之后对分支头进行，并重新检查了第一轮问题的修正，所以第一轮对其提出问题的行（F-031、F-033、F-035、F-036、F-039、F-055、F-058、F-087、F-088、F-094、F-104、F-105）也算评审通过。第二轮复审通过时另记的小问题不是 fail 的评审提出的，不属于这条例外；它们的去向写在那一节。

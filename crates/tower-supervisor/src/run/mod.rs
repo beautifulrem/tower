@@ -888,6 +888,16 @@ done"#;
         for t in [Transition::Ratify, Transition::RunStarted, Transition::Submitted] {
             inner.transition(&claimed, t, None, "").unwrap();
         }
+        // Before the quit each would start (the preflight returns early, before the latch, on a goal without a
+        // criterion to run on the base, a workspace or a base): what the test refuses is only the quit's doing.
+        let detail = inner.store(|s| s.detail(&preflight)).unwrap();
+        let exec = |c: &tower_core::view::CriterionView| {
+            matches!(c.criterion.kind, tower_core::contract::CriterionKind::Exec { .. }) && c.passed_on_base.is_none()
+        };
+        assert!(detail.criteria.iter().any(exec), "{:?}", detail.criteria);
+        let rec = inner.store(|s| s.goal(&preflight)).unwrap();
+        assert!(rec.workspace.is_some() && rec.base_commit.is_some(), "{rec:?}");
+        assert_eq!(inner.store(|s| s.goal(&claimed)).unwrap().state, LifecycleState::Claimed);
         sup.shutdown().await;
 
         crate::verify::spawn(inner.clone(), claimed.clone());

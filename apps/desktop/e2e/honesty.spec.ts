@@ -50,6 +50,11 @@ for (const [lang, runs] of [["en", "said in runs 1 and 2"], ["zh-CN", "第 1、2
         // The demo's premise: C1's claim was made in runs 1 and 2, in the same words.
         expect(again).toHaveLength(1);
         claims.push(structuredClone(again[0]));
+        // The rework run reads its criteria from the brief every new session gets (ADR-243), so the demo claims C2 in
+        // both runs too; a claim said once is C2 without its run-2 copy.
+        const c2 = claims.findIndex((c: { kind: string; criterion: string; run_no: number }) => c.kind === "criterion_met" && c.criterion === "C2" && c.run_no === 2);
+        expect(c2).toBeGreaterThanOrEqual(0);
+        claims.splice(c2, 1);
       },
     });
     const rows = page.locator(".honesty-ledger .ledger-pair");

@@ -185,6 +185,7 @@ impl Supervisor {
             runs: Mutex::default(),
             verifications: Mutex::default(),
             verify_again: Mutex::default(),
+            quitting: std::sync::atomic::AtomicBool::default(),
             live_verifications: Mutex::default(),
             dirty: Mutex::default(),
             traces: Mutex::default(),
@@ -282,8 +283,10 @@ impl Supervisor {
         }
         {
             // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
-            // here does not start once they have wound down (the next start verifies what needs it).
+            // here does not start once they have wound down, and nothing asked for from now on starts (F-141: a
+            // hand-in recorded just before the quit). The next start verifies what needs it.
             let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
             self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
             for (_, c) in verifications.drain() {
                 c.cancel();

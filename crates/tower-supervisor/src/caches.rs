@@ -707,3 +707,6 @@ keygen = "run --bin keygen"
 
 #[cfg(test)]
 mod link_tests;
+
+#[cfg(test)]
+mod seam_tests;

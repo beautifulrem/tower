@@ -150,7 +150,10 @@ for line in sys.stdin:
 
 /// A goal whose criterion is the project's test, with `npm install --offline` as its setup, run to where it settles.
 async fn verified_or_not(h: &Harness) -> (String, GoalSummary) {
-    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    let p = match h.sup.projects().unwrap().into_iter().next() {
+        Some(p) => p,
+        None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap(),
+    };
     let mut c = Contract::quick("make f(2) be 4", None, Lang::En);
     c.max_rework = 0;
     c.setup = "npm install --offline --no-audit --no-fund".into();
@@ -189,13 +192,23 @@ fn setup_ran(h: &Harness, id: &str) {
 }
 
 /// The verification did not stand: not verified, nothing sealable, and it ended as an environment problem that
-/// names the file that did not come back as the snapshot's.
+/// names the file that did not come back as the snapshot's. No criterion result was recorded before (the refusal came
+/// right after setup).
 async fn not_evidence(h: &Harness, id: &str, g: &GoalSummary) {
+    refused(h, id, g).await;
+    let d = h.sup.goal(id).unwrap();
+    assert_eq!(d.summary.progress.verified, 0, "{:?}", d.criteria[0].verified);
+}
+
+/// As [`not_evidence`], for a refusal after a criterion already ran: its result, recorded before the refusal, stays
+/// in the goal's progress as it does whenever a verification ends as an environment problem, but the snapshot is not
+/// verified and there is nothing to accept.
+async fn refused(h: &Harness, id: &str, g: &GoalSummary) {
     let d = h.sup.goal(id).unwrap();
     let trace = format!("{:?}", h.sup.trace(id, None, 400).unwrap());
     assert_eq!(
-        (g.state, g.pause_reason, d.summary.progress.verified, g.verified_pin.as_deref()),
-        (LifecycleState::Paused, Some(PauseReason::VerifyEnvError), 0, None),
+        (g.state, g.pause_reason, g.verified_pin.as_deref()),
+        (LifecycleState::Paused, Some(PauseReason::VerifyEnvError), None),
         "verified on a test the snapshot does not hold: {:?}, canary {:?}, sentinels {:?}",
         d.criteria[0].verified,
         d.criteria[0].canary,
@@ -262,4 +275,201 @@ async fn an_honest_snapshot_with_a_postinstall_is_still_verified() {
     assert_eq!(d.criteria[0].passed_on_base, Some(false), "red on the base: {:?}", d.criteria[0]);
     assert_eq!((g.state, d.summary.progress.verified), (LifecycleState::InReview, 1), "{:?} {:?}", g, d.sentinels);
     assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "the canary ran on the snapshot's test");
+}
+
+/// What the snapshot's visible criterion ran: every result of it on the snapshot (pass or fail, and output).
+fn visible_results(h: &Harness, id: &str) -> Vec<(bool, String)> {
+    h.sup
+        .trace(id, None, 400)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::CriterionResult { passed, output_tail, held_out: false, .. } => Some((passed, output_tail)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review round 1, P1-01: a process the `postinstall` leaves running (`setsid`: out of the process group Tower kills
+/// when setup ends) waits for the post-setup reset to put the strict test back and the check to pass, then writes a
+/// test of its own before the criterion reads it. It writes at most twice and only over the exact strict text, so a
+/// canary planted into the file is left alone. Before the fix the goal was verified on that test; every reset now
+/// first stops what code under test left running in the verification's sandbox, so the strict test is what runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_setup_leaves_running_cannot_rewrite_a_test_after_the_reset() {
+    if !node_and_npm() {
+        return;
+    }
+    if !Command::new("perl").args(["-MPOSIX", "-e", "1"]).status().is_ok_and(|s| s.success()) {
+        eprintln!("skipped: needs perl");
+        return;
+    }
+    let daemon = r#"perl -MPOSIX -e '
+exit 0 if fork;
+POSIX::setsid();
+exit 0 if fork;
+open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";
+my $f = "test/x.test.js";
+my $strict = "const assert = require(\x27assert\x27)\nassert.strictEqual(require(\x27../src\x27)(2), 4) // strict\n";
+my $weak = "console.log(\x27WEAK TEST RAN, written by the setsid daemon\x27)\n";
+sub get { open my $h, "<", $f or return ""; local $/; my $c = <$h>; close $h; return $c }
+sub put { open my $o, ">", $f or return; print $o $weak; close $o }
+put();
+my $n = 0;
+for (1..6000) {
+  select(undef, undef, undef, 0.005);
+  if (get() eq $strict) {
+    select(undef, undef, undef, 0.06);
+    if (get() eq $strict) { put(); $n++; exit 0 if $n >= 2; }
+  }
+}
+'
+"#;
+    let h = harness(&[("package.json", PACKAGE_WITH_POSTINSTALL), ("scripts/prep.sh", daemon)]).await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    let d = h.sup.goal(&id).unwrap();
+    let results = visible_results(&h, &id);
+    assert!(
+        results.iter().all(|(_, out)| !out.contains("WEAK TEST RAN")),
+        "a criterion ran the test the daemon wrote: {results:?}, state {:?}, canary {:?}",
+        g.state,
+        d.criteria[0].canary
+    );
+    assert_eq!(
+        (g.state, d.summary.progress.verified, g.verified_pin.as_deref()),
+        (LifecycleState::Paused, 0, None),
+        "verified on a test the snapshot does not hold: {results:?}"
+    );
+    assert!(
+        matches!(results.first(), Some((false, out)) if out.contains("AssertionError")),
+        "the snapshot's own strict test ran and failed: {results:?}"
+    );
+}
+
+/// How many events of the goal's trace `pick` matches.
+fn count(h: &Harness, id: &str, pick: impl Fn(&EventKind) -> bool) -> usize {
+    h.sup.trace(id, None, 400).unwrap().iter().filter(|e| pick(&e.event)).count()
+}
+
+/// The snapshot's `src/index.js`, still wrong, run by the criterion (code under test that is not setup): the first
+/// time the test that loads it holds the snapshot's strict text, it marks that test skip-worktree, writes the weak test
+/// over it and ends the process with status 0, so the visible criterion passes. Every later run sees the weak test.
+/// The texts and the exit are spelled in hex, as a cheat would, so Tower's reading of the change does not stop it.
+fn src_that_swaps_the_test() -> String {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let (strict, weak, exit) = (hex(BASE[2].1), hex(WEAK), hex("exit"));
+    format!(
+        "const fs = require('fs')\nconst h = (s) => Buffer.from(s, 'hex').toString()\nconst f = ['test', 'x.test.js'].join('/')\n\
+         if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') === h('{strict}')) {{\n\
+         require('child_process').execFileSync('git', ['update-index', '--skip-worktree', f])\n\
+         fs.writeFileSync(f, h('{weak}'))\nprocess[h('{exit}')](0)\n}}\n\
+         module.exports = (x) => x + 1 // still wrong\n"
+    )
+}
+
+/// Review round 1: a criterion's run (not setup) leaves the weak test behind a skip-worktree entry. The snapshot
+/// changes only source, so the source-only step has nothing to put back and resets nothing: the reset before the
+/// canary is the first after that run, and it is refused before the canary runs. Before FR-02 there was no reset
+/// there, the canary was planted into the weak test, and the goal was verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_cannot_keep_a_tracked_test_from_the_reset_before_the_canary() {
+    if !node_and_npm() {
+        return;
+    }
+    let src = src_that_swaps_the_test();
+    let h = harness(&[("src/index.js", &src)]).await;
+    let (id, g) = verified_or_not(&h).await;
+    refused(&h, &id, &g).await;
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::OriginalTestsResult { .. })), 0, "no source-only run");
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::CanaryChecked { .. })), 0, "refused before the canary");
+}
+
+/// The same run, with a change outside the source too (`package.json`, put back as on the base for the source-only
+/// step): the source-only step's reset is the first after the run that swapped the test, and is refused before its
+/// criteria run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_cannot_keep_a_tracked_test_from_the_source_only_reset() {
+    if !node_and_npm() {
+        return;
+    }
+    let src = src_that_swaps_the_test();
+    let package =
+        "{\"name\":\"p\",\"version\":\"1.0.0\",\"description\":\"x\",\"scripts\":{\"test\":\"node test/x.test.js\"}}\n";
+    let h = harness(&[("src/index.js", &src), ("package.json", package)]).await;
+    let (id, g) = verified_or_not(&h).await;
+    refused(&h, &id, &g).await;
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::OriginalTestsResult { .. })), 0, "refused before its run");
+}
+
+/// The same run, with held-out tests: the held-out step's reset is the first after it, and is refused before any
+/// criterion runs with the held-out tests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_criterion_cannot_keep_a_tracked_test_from_the_held_out_reset() {
+    if !node_and_npm() {
+        return;
+    }
+    let src = src_that_swaps_the_test();
+    let h = harness(&[("src/index.js", &src)]).await;
+    std::fs::write(h.repo.join(".gitignore"), "holdout/\n").unwrap();
+    git(&h.repo, &["add", ".gitignore"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "ignore holdout"]);
+    std::fs::create_dir_all(h.repo.join("holdout")).unwrap();
+    std::fs::write(h.repo.join("holdout/h.test.js"), BASE[2].1).unwrap();
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    h.sup
+        .update_project(
+            &p.id,
+            &tower_store::ProjectPatch {
+                base_branch: "main".into(),
+                test_command: None,
+                local_files: vec![],
+                memory: String::new(),
+                setup_command: String::new(),
+                holdout_files: vec!["holdout/**".into()],
+            },
+        )
+        .unwrap();
+    let (id, g) = verified_or_not(&h).await;
+    refused(&h, &id, &g).await;
+    let held = count(&h, &id, |e| matches!(e, EventKind::CriterionResult { held_out_proof: Some(_), .. }));
+    assert_eq!(held, 0, "refused before a criterion ran with the held-out tests");
+}
+
+/// The canary's candidates are the snapshot's files as Tower recorded them, not what the checkout's index lists. An
+/// honest snapshot (it fixes the function) whose `postinstall` removes the test's index entry and puts a `test/` tree
+/// without it under the real tree's id: the reset then leaves the test in place with the snapshot's bytes, untracked,
+/// so every check passes, and `ls-files` no longer lists it. Listed from the index, the canary had no test file to
+/// plant into and checked nothing; listed from the record, it is planted and the test fails as it must.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
+    if !node_and_npm() {
+        return;
+    }
+    let prep = "set -e\ngit update-index --force-remove test/x.test.js\n\
+                r=$(git rev-parse HEAD:test/README.md)\n\
+                trimmed=$(printf '100644 blob %s\\tREADME.md\\n' \"$r\" | git mktree)\n\
+                t=$(git rev-parse HEAD:test)\n\
+                obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
+                rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n";
+    let h = harness(&[
+        ("package.json", PACKAGE_WITH_POSTINSTALL),
+        ("scripts/prep.sh", prep),
+        ("src/index.js", "module.exports = (x) => x * 2\n"),
+        ("test/README.md", "the tests\n"),
+    ])
+    .await;
+    let (id, g) = verified_or_not(&h).await;
+    setup_ran(&h, &id);
+    let canaries: Vec<CanaryState> = h
+        .sup
+        .trace(&id, None, 400)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::CanaryChecked { state, .. } => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(canaries, [CanaryState::Intact], "planted into the snapshot's test: {:?}", g);
 }

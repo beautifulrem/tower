@@ -3,7 +3,10 @@
 //! that a reset brought them back (FR-02).
 //!
 //! Code under test (the snapshot's setup, the criteria) runs in the checkout
-//! and can write its `.git/index` and `.git/objects`. A file whose index entry
+//! and, unless its sandbox refuses it, can write its `.git/index` and
+//! `.git/objects` (the supervisor's verification sandbox refuses every write
+//! under `.git` on macOS since FR-02's review round 3; this check stands
+//! behind that). A file whose index entry
 //! is marked skip-worktree keeps what it holds through `reset --hard`, an
 //! entry's skip-worktree, assume-unchanged or intent-to-add mark survives it
 //! whatever the file holds, an entry removed under a tree written in the real
@@ -16,10 +19,11 @@
 //! bit and a digest of its bytes as git wrote them (after any conversion the
 //! revision's own attributes ask for, which a reset repeats). After a reset
 //! every recorded path must hold the same again, read without following a
-//! link and never past the recorded size; and git's own view (what a
-//! criterion that runs `git ls-files` or `git diff` sees) must be the
-//! revision's: the index lists exactly the recorded entries, unmarked, and
-//! HEAD is the recorded commit with the recorded tree. (The index's cache
+//! link and never past the recorded size; and git's index and HEAD must be
+//! the revision's: the index lists exactly the recorded entries, unmarked,
+//! and HEAD is the recorded commit with the recorded tree. That is not all a
+//! criterion's own git reads (see below), nor need a criterion's `git` be
+//! Tower's (one on `PATH` that setup wrote runs instead). (The index's cache
 //! tree, which `reset --hard` and `status` trust to skip a directory, is
 //! written by code under test too: a commit forged under the revision's id
 //! can name another tree there and neither looks, so the tree's id is read.)

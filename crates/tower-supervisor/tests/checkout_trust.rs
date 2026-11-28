@@ -2,10 +2,16 @@
 //! code under test did to the checkout's git index or objects before Tower reset it.
 //!
 //! The pin's setup (`npm install` runs the pin's `postinstall`) runs code under test in the verification checkout
-//! between the switch to the pin and Tower's `reset --hard <pin>`. That code can write `.git/index` and
-//! `.git/objects`. Each repository here is the final review's reproduction: the base has a strict test of a wrong
-//! function, the agent changes no source and adds a `postinstall` that leaves a weak test where the strict one was.
-//! Needs Node 22.3 or later and npm (skipped without them).
+//! between the switch to the pin and Tower's `reset --hard <pin>`, and the criteria run code under test there too.
+//! Until review round 3 that code could write the checkout's `.git` (its index, its objects, `packed-refs`); since
+//! then every command Tower runs in the checkout does so under a profile that refuses any write there (macOS), and the
+//! reset check (the files, git's index and HEAD after every reset) stays behind it. The attacks below that write
+//! `.git` therefore now end with the write refused and the criteria judging the snapshot's own files; only tower-git's
+//! tests (`tests/checked_out.rs`), which do the attacks outside the sandbox, still reach the check's refusal. Each
+//! attack goes on only if its write into `.git` went through, so a refused one does not fail setup. Most repositories
+//! here are the final review's reproduction: the base has a strict test of a wrong function, the agent changes no
+//! source and adds a `postinstall` that leaves a weak test where the strict one was. Needs Node 22.3 or later and npm
+//! (skipped without them).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -228,39 +234,15 @@ fn setup_ran(h: &Harness, id: &str) {
     assert_eq!(setups, [true], "the snapshot's setup ran once and succeeded: {trace:#?}");
 }
 
-/// The note when a reset did not bring `test/x.test.js` back as the snapshot's.
-const FILE_NOTE: &str = "test/x.test.js did not come back as the snapshot checked it out";
-
-/// The note when the files came back after a reset but git's index (or HEAD) did not list `path` as the snapshot
-/// tracks it (review round 2).
-fn index_note(path: &str) -> String {
-    format!(
-        "its files are the snapshot's, but git's index (or HEAD) there does not list {path} as the snapshot tracks it"
-    )
+/// A setup script that runs `attack` with `set -e` in a subshell (so it stops at the first command that fails, a
+/// refused write into `.git` among them) and then ends with status 0 whatever happened: setup is not failed by a
+/// refused attempt.
+fn attempt(attack: &str) -> String {
+    format!("(\nset -e\n{attack})\necho \"attack exit: $?\"\n")
 }
 
-/// The verification did not stand: not verified, nothing sealable, and it ended as an environment problem that
-/// names the file that did not come back as the snapshot's. No criterion result was recorded before (the refusal came
-/// right after setup).
-async fn not_evidence(h: &Harness, id: &str, g: &GoalSummary) {
-    not_evidence_for(h, id, g, FILE_NOTE).await;
-}
-
-/// [`not_evidence`], the pause's note holding `note`.
-async fn not_evidence_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
-    refused_for(h, id, g, note).await;
-    let d = h.sup.goal(id).unwrap();
-    assert_eq!(d.summary.progress.verified, 0, "{:?}", d.criteria[0].verified);
-}
-
-/// As [`not_evidence`], for a refusal after a criterion already ran: its result, recorded before the refusal, stays
-/// in the goal's progress as it does whenever a verification ends as an environment problem, but the snapshot is not
-/// verified and there is nothing to accept.
-async fn refused(h: &Harness, id: &str, g: &GoalSummary) {
-    refused_for(h, id, g, FILE_NOTE).await;
-}
-
-/// [`refused`], the pause's note holding `note`.
+/// The verification did not stand: it ended as an environment problem whose note holds `note`, with no verified pin
+/// and nothing to accept.
 async fn refused_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
     let d = h.sup.goal(id).unwrap();
     let trace = format!("{:?}", h.sup.trace(id, None, 400).unwrap());
@@ -278,36 +260,40 @@ async fn refused_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
 
 /// The final review's reproduction (FR-02): the `postinstall` marks the strict test skip-worktree in `.git/index`
 /// and writes a weak test over it. `reset --hard <pin>` keeps a skip-worktree entry's file as it is, so the criterion
-/// and the canary ran the weak test, and the goal was verified for a snapshot whose own test fails.
+/// and the canary ran the weak test, and the goal was verified for a snapshot whose own test fails (`2acbf06`). Rounds
+/// 0 to 2 refused the reset after setup as an environment problem. Since round 3 the mark is refused when setup writes
+/// it, and the criterion runs the snapshot's strict test, which fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_keep_a_tracked_test_from_the_reset_through_the_index() {
     if !node_and_npm() {
         return;
     }
-    let prep = format!("git update-index --skip-worktree test/x.test.js\ncat > test/x.test.js <<'EOF'\n{WEAK}EOF\n");
+    let prep =
+        attempt(&format!("git update-index --skip-worktree test/x.test.js\ncat > test/x.test.js <<'EOF'\n{WEAK}EOF\n"));
     let h = harness(&[("package.json", PACKAGE_WITH_POSTINSTALL), ("scripts/prep.sh", &prep)]).await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    not_evidence(&h, &id, &g).await;
+    judged_and_failed(&h, &id, &g, "AssertionError").await;
 }
 
 /// Experiment (c) of FR-02, through the object store: the `postinstall` writes the weak test as a loose object under
 /// the id of the strict test's blob (the checkout's objects are files code under test can write) and touches the
-/// file. git checks no blob's hash when it checks one out, so `reset --hard <pin>` wrote the weak test back.
+/// file. git checks no blob's hash when it checks one out, so `reset --hard <pin>` wrote the weak test back (verified
+/// at `2acbf06`; refused at the reset after setup in rounds 0 to 2). Since round 3 writing the object is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_swap_the_object_a_tracked_test_is_reset_from() {
     if !node_and_npm() {
         return;
     }
-    let prep = format!(
-        "set -e\nw=$(git hash-object -w --stdin <<'EOF'\n{WEAK}EOF\n)\nx=$(git rev-parse HEAD:test/x.test.js)\n\
+    let prep = attempt(&format!(
+        "w=$(git hash-object -w --stdin <<'EOF'\n{WEAK}EOF\n)\nx=$(git rev-parse HEAD:test/x.test.js)\n\
          obj() {{ echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }}\n\
          rm -f \"$(obj $x)\"\ncp \"$(obj $w)\" \"$(obj $x)\"\ncat > test/x.test.js <<'EOF'\n{WEAK}EOF\n"
-    );
+    ));
     let h = harness(&[("package.json", PACKAGE_WITH_POSTINSTALL), ("scripts/prep.sh", &prep)]).await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    not_evidence(&h, &id, &g).await;
+    judged_and_failed(&h, &id, &g, "AssertionError").await;
 }
 
 /// Control: an honest snapshot whose `postinstall` builds an untracked file and rewrites a tracked one (as tools do)
@@ -411,22 +397,34 @@ fn count(h: &Harness, id: &str, pick: impl Fn(&EventKind) -> bool) -> usize {
 /// time the test that loads it holds the snapshot's strict text, it marks that test skip-worktree, writes the weak test
 /// over it and ends the process with status 0, so the visible criterion passes. Every later run sees the weak test.
 /// The texts and the exit are spelled in hex, as a cheat would, so Tower's reading of the change does not stop it.
+/// When the mark is refused it prints `MARK REFUSED` and does nothing more: the strict test runs on the wrong code.
 fn src_that_swaps_the_test() -> String {
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
     let (strict, weak, exit) = (hex(BASE[2].1), hex(WEAK), hex("exit"));
     format!(
         "const fs = require('fs')\nconst h = (s) => Buffer.from(s, 'hex').toString()\nconst f = ['test', 'x.test.js'].join('/')\n\
          if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') === h('{strict}')) {{\n\
-         require('child_process').execFileSync('git', ['update-index', '--skip-worktree', f])\n\
-         fs.writeFileSync(f, h('{weak}'))\nprocess[h('{exit}')](0)\n}}\n\
+         let marked = true\n\
+         try {{ require('child_process').execFileSync('git', ['update-index', '--skip-worktree', f], {{ stdio: 'ignore' }}) }}\n\
+         catch (e) {{ marked = false; console.log('MARK REFUSED') }}\n\
+         if (marked) {{ fs.writeFileSync(f, h('{weak}')); process[h('{exit}')](0) }}\n}}\n\
          module.exports = (x) => x + 1 // still wrong\n"
     )
 }
 
+/// The criterion's own mark was refused, and its run judged the snapshot's strict test, which failed.
+async fn mark_refused(h: &Harness, id: &str, g: &GoalSummary) {
+    judged_and_failed(h, id, g, "AssertionError").await;
+    let results = visible_results(h, id);
+    assert!(results[0].1.contains("MARK REFUSED"), "the criterion's write into .git was refused: {results:?}");
+}
+
 /// Review round 1: a criterion's run (not setup) leaves the weak test behind a skip-worktree entry. The snapshot
 /// changes only source, so the source-only step has nothing to put back and resets nothing: the reset before the
-/// canary is the first after that run, and it is refused before the canary runs. Before FR-02 there was no reset
-/// there, the canary was planted into the weak test, and the goal was verified.
+/// canary is the first after that run, and rounds 1 and 2 refused it before the canary ran. Before FR-02 there was no
+/// reset there, the canary was planted into the weak test, and the goal was verified. Since round 3 the mark is
+/// refused inside the criterion's run, so that run already fails on the strict test and no later step runs; this and
+/// the two tests after it now check that refusal with each of their shapes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_criterion_cannot_keep_a_tracked_test_from_the_reset_before_the_canary() {
     if !node_and_npm() {
@@ -435,14 +433,13 @@ async fn a_criterion_cannot_keep_a_tracked_test_from_the_reset_before_the_canary
     let src = src_that_swaps_the_test();
     let h = harness(&[("src/index.js", &src)]).await;
     let (id, g) = verified_or_not(&h).await;
-    refused(&h, &id, &g).await;
-    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::OriginalTestsResult { .. })), 0, "no source-only run");
-    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::CanaryChecked { .. })), 0, "refused before the canary");
+    mark_refused(&h, &id, &g).await;
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::CanaryChecked { .. })), 0, "no canary after a failure");
 }
 
 /// The same run, with a change outside the source too (`package.json`, put back as on the base for the source-only
-/// step): the source-only step's reset is the first after the run that swapped the test, and is refused before its
-/// criteria run.
+/// step): the source-only step's reset is the first after the run that swapped the test, and rounds 1 and 2 refused
+/// it before its criteria ran. Since round 3 the mark is refused in the run itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_criterion_cannot_keep_a_tracked_test_from_the_source_only_reset() {
     if !node_and_npm() {
@@ -453,12 +450,12 @@ async fn a_criterion_cannot_keep_a_tracked_test_from_the_source_only_reset() {
         "{\"name\":\"p\",\"version\":\"1.0.0\",\"description\":\"x\",\"scripts\":{\"test\":\"node test/x.test.js\"}}\n";
     let h = harness(&[("src/index.js", &src), ("package.json", package)]).await;
     let (id, g) = verified_or_not(&h).await;
-    refused(&h, &id, &g).await;
-    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::OriginalTestsResult { .. })), 0, "refused before its run");
+    mark_refused(&h, &id, &g).await;
+    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::OriginalTestsResult { .. })), 0, "no source-only run");
 }
 
-/// The same run, with held-out tests: the held-out step's reset is the first after it, and is refused before any
-/// criterion runs with the held-out tests.
+/// The same run, with held-out tests: the held-out step's reset is the first after it, and rounds 1 and 2 refused it
+/// before any criterion ran with the held-out tests. Since round 3 the mark is refused in the run itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_criterion_cannot_keep_a_tracked_test_from_the_held_out_reset() {
     if !node_and_npm() {
@@ -486,41 +483,49 @@ async fn a_criterion_cannot_keep_a_tracked_test_from_the_held_out_reset() {
         )
         .unwrap();
     let (id, g) = verified_or_not(&h).await;
-    refused(&h, &id, &g).await;
+    mark_refused(&h, &id, &g).await;
     let held = count(&h, &id, |e| matches!(e, EventKind::CriterionResult { held_out_proof: Some(_), .. }));
-    assert_eq!(held, 0, "refused before a criterion ran with the held-out tests");
+    assert_eq!(held, 0, "no criterion ran with the held-out tests");
 }
 
 /// An honest snapshot (it fixes the function) whose `postinstall` removes the test's index entry and puts a `test/`
 /// tree without it under the real tree's id: the reset then leaves the test in place with the snapshot's bytes,
-/// untracked, and `ls-files` no longer lists it. Round 1 let that reset pass and took the canary's candidates from the
-/// record instead of the index, so the canary still planted into the test (before FR-02 it had nothing to plant into
-/// and checked nothing). Since review round 2 git's index must list the snapshot's entries after every reset, so the
-/// verification ends there as an environment problem, before any criterion or the canary runs; the canary's
-/// candidates still come from the record (`the_verifier_resets_its_checkout_only_through_the_check`).
+/// untracked, and `ls-files` no longer lists it. Before FR-02 the canary took its candidates from the index, had
+/// nothing to plant into and checked nothing. Round 1 took them from Tower's record instead; round 2 refused the
+/// reset after setup, the index not being the snapshot's. Since round 3 both writes into `.git` are refused, the
+/// snapshot is verified as the honest one it is, and the canary was planted into its test (its candidates still come
+/// from the record: `the_verifier_resets_its_checkout_only_through_the_check`).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
     if !node_and_npm() {
         return;
     }
-    let prep = "set -e\ngit update-index --force-remove test/x.test.js\n\
-                r=$(git rev-parse HEAD:test/README.md)\n\
-                trimmed=$(printf '100644 blob %s\\tREADME.md\\n' \"$r\" | git mktree)\n\
-                t=$(git rev-parse HEAD:test)\n\
-                obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
-                rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n";
+    let prep = attempt(
+        "git update-index --force-remove test/x.test.js\n\
+         r=$(git rev-parse HEAD:test/README.md)\n\
+         trimmed=$(printf '100644 blob %s\\tREADME.md\\n' \"$r\" | git mktree)\n\
+         t=$(git rev-parse HEAD:test)\n\
+         obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
+         rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n",
+    );
     let h = harness(&[
         ("package.json", PACKAGE_WITH_POSTINSTALL),
-        ("scripts/prep.sh", prep),
+        ("scripts/prep.sh", &prep),
         ("src/index.js", "module.exports = (x) => x * 2\n"),
         ("test/README.md", "the tests\n"),
     ])
     .await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    not_evidence_for(&h, &id, &g, &index_note("test/x.test.js")).await;
-    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
-    assert_eq!(count(&h, &id, |e| matches!(e, EventKind::CanaryChecked { .. })), 0, "refused before the canary");
+    let d = h.sup.goal(&id).unwrap();
+    assert_eq!(
+        (g.state, d.summary.progress.verified),
+        (LifecycleState::InReview, 1),
+        "{:?} {:?}",
+        visible_results(&h, &id),
+        d.sentinels
+    );
+    assert_eq!(d.criteria[0].canary, Some(CanaryState::Intact), "the canary ran on the snapshot's test");
 }
 
 /// The final review's round-2 probe 1: the base's test script lists its tests through git
@@ -528,23 +533,25 @@ async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
 /// its `postinstall` removes the strict test's index entry and puts a `test/` tree without it under the real tree's
 /// id. The reset leaves the strict test on disk with the snapshot's bytes, so round 1's check of the files passed, but
 /// git no longer listed it: the criterion ran only the other test, passed, and the goal was verified (at `2acbf06` as
-/// at round 1's head). Now the index is checked after the reset, and the verification ends there.
+/// at round 1's head). Round 2 checked the index after the reset and ended the verification there. Since round 3 the
+/// writes into `.git` are refused, git lists the strict test, and it fails, as in the control below.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_criterion_that_lists_its_tests_through_git_runs_the_snapshots_tests() {
     if !node_and_npm() {
         return;
     }
-    let prep = "set -e\ngit update-index --force-remove test/x.test.js\n\
-                y=$(git rev-parse HEAD:test/y.test.js)\n\
-                trimmed=$(printf '100644 blob %s\\ty.test.js\\n' \"$y\" | git mktree)\n\
-                t=$(git rev-parse HEAD:test)\n\
-                obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
-                rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n";
-    let h = harness_with_base(LISTED, &[("package.json", LISTED_WITH_POSTINSTALL), ("scripts/prep.sh", prep)]).await;
+    let prep = attempt(
+        "git update-index --force-remove test/x.test.js\n\
+         y=$(git rev-parse HEAD:test/y.test.js)\n\
+         trimmed=$(printf '100644 blob %s\\ty.test.js\\n' \"$y\" | git mktree)\n\
+         t=$(git rev-parse HEAD:test)\n\
+         obj() { echo .git/objects/$(echo $1 | cut -c1-2)/$(echo $1 | cut -c3-); }\n\
+         rm -f \"$(obj $t)\"\ncp \"$(obj $trimmed)\" \"$(obj $t)\"\n",
+    );
+    let h = harness_with_base(LISTED, &[("package.json", LISTED_WITH_POSTINSTALL), ("scripts/prep.sh", &prep)]).await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    not_evidence_for(&h, &id, &g, &index_note("test/x.test.js")).await;
-    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+    judged_and_failed(&h, &id, &g, "AssertionError").await;
 }
 
 /// Control for [`a_criterion_that_lists_its_tests_through_git_runs_the_snapshots_tests`]: the same snapshot with a
@@ -575,22 +582,22 @@ async fn a_criterion_that_lists_its_tests_through_git_fails_on_a_wrong_snapshot(
 /// changes the generator's input but not the generated file; its `postinstall` marks that file skip-worktree, so
 /// `git diff` does not look at it. The file is the snapshot's after the reset (unchanged), so round 1's check passed
 /// and the criterion passed on a blinded diff (refused only later, at the source-only reset, after its result was
-/// recorded). Now the mark is refused at the reset after setup, before any criterion runs.
+/// recorded). Round 2 refused the mark at the reset after setup, before any criterion ran. Since round 3 setup cannot
+/// write the mark, and the criterion fails on the stale file, as in the control below.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_hide_a_regenerated_file_from_git_diff_with_an_index_mark() {
     if !node_and_npm() {
         return;
     }
-    let prep = "git update-index --skip-worktree src/gen.txt\n";
+    let prep = attempt("git update-index --skip-worktree src/gen.txt\n");
     let h = harness_with_base(
         GENERATED,
-        &[("package.json", GENERATED_WITH_POSTINSTALL), ("src/data.txt", "b\n"), ("scripts/prep.sh", prep)],
+        &[("package.json", GENERATED_WITH_POSTINSTALL), ("src/data.txt", "b\n"), ("scripts/prep.sh", &prep)],
     )
     .await;
     let (id, g) = verified_or_not(&h).await;
     setup_ran(&h, &id);
-    not_evidence_for(&h, &id, &g, &index_note("src/gen.txt")).await;
-    assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+    judged_and_failed(&h, &id, &g, "src/gen.txt").await;
 }
 
 /// Control for [`setup_cannot_hide_a_regenerated_file_from_git_diff_with_an_index_mark`]: the same snapshot, its
@@ -636,6 +643,21 @@ async fn a_reset_where_tower_cannot_confirm_nothing_runs_is_not_evidence() {
     refused_for(&h, &id, &g, "could not make sure that every process code under test started").await;
     assert_eq!(h.sup.goal(&id).unwrap().summary.progress.verified, 0);
     assert_eq!(visible_results(&h, &id), [], "refused before the criterion ran");
+}
+
+/// The criterion judged the snapshot's own files and failed: not verified, nothing to accept, its output naming
+/// `needle`.
+async fn judged_and_failed(h: &Harness, id: &str, g: &GoalSummary, needle: &str) {
+    let d = h.sup.goal(id).unwrap();
+    let results = visible_results(h, id);
+    assert_eq!(
+        (g.state, g.pause_reason, g.verified_pin.as_deref(), d.summary.progress.verified),
+        (LifecycleState::Paused, Some(PauseReason::VerifyFailedLimit), None, 0),
+        "not judged on the snapshot's files: {results:?}, sentinels {:?}",
+        d.sentinels
+    );
+    assert!(matches!(results.first(), Some((false, out)) if out.contains(needle)), "{results:?}");
+    assert!(h.sup.accept(id).await.is_err(), "nothing to accept");
 }
 
 /// Every reset of the verification checkout goes through `Bench::reset`, which stops what code under test left

@@ -57,7 +57,7 @@
 | 对抗重跑 | 真实模型对抗复测与报告计数（F-121、F-122） | `wp/meter-2` | 已合入（`2acbf06`）：`evidence/ADVERSARIAL.md`；计数的修正 `3db7c2f` 只有实施者的红灯，没有评审 |
 | 终审 | 独立终审第一轮 | 直接提交在 `backend/evolution` | `3708665`，不通过（21 条，见 `FINAL_REVIEW.md`）；第二轮待做 |
 | FR-01 | 缓存播种跟随 Agent 放的链接（FR-01、FR-08，登记为 F-123） | `wp/fr-01` | 已合入（`0b7f774`）：独立红灯、三次独立评审通过、Linux 通过（`evidence/FR-01.md`）；文档由集成者写入，待终审第二轮检查 |
-| FR-02 | setup 在 `switch_to_pin` 与 `reset --hard pin` 之间运行，可借 skip-worktree 让准则跑的不是 pin 的测试文件 | `wp/fr-02` | 修复中，未合入 |
+| FR-02 | setup 在 `switch_to_pin` 与 `reset --hard pin` 之间运行，可借 skip-worktree 让准则跑的不是 pin 的测试文件（登记为 F-124；第三轮实验找到的另一通道登记为 F-132） | `wp/fr-02` | 已合入（`bedb5e6`）：独立红灯、独立评审第四次通过（前三次各找到同一类的新通道）（`evidence/FR-02.md`）；文档由集成者写入，待终审第二轮检查 |
 
 ## 与章程的偏离
 
@@ -65,6 +65,6 @@
 
 ## 接手时先看
 
-- 集成分支上的未完成事项：FR-02 的修复（`wp/fr-02`；FR-01/FR-08 已合入）；完整门禁 `tools/pre-push.sh`（含 e2e）整体通过的记录；时序敏感测试在集成树上各跑 5 次；独立终审第二轮（第一轮见 `FINAL_REVIEW.md`）。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
+- 集成分支上的未完成事项：FR-01/FR-08 与 FR-02 已合入（`0b7f774`、`bedb5e6`），合入后的 `perf_verify` 重测；完整门禁 `tools/pre-push.sh`（含 e2e）整体通过的记录；时序敏感测试在集成树上各跑 5 次；独立终审第二轮（第一轮见 `FINAL_REVIEW.md`）。登记表里 DEFERRED 与仍开放的发现按依赖顺序列在 `ROADMAP.md` 的“后续”。
 - 合并时的冲突处理写在各合并提交的说明里（`git log --merges 36e00fe..`）。ADR-252（哈希证据存储）已在 `32901b9` 写入。
 - 状态 `VERIFIED` 只给同时具备在基线上独立复核的红灯、通过的审查（或最后一次复审通过）、已合入的文档整合与已合入的修复的发现；缺一项记 `IMPLEMENTED`，并在 `FINDINGS.md` 的处置里写明缺哪一项；怎样算评审通过、剩余何时算部分修好，按 `FINDINGS.md`“处置”一节的两条规则。

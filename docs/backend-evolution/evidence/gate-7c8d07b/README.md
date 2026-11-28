@@ -16,11 +16,12 @@ corrections), before final review round 3's verdict. macOS; the machine was shar
 In the workspace rerun, `infra` passed (F-141's test among them). Two other tests failed:
 
 - `flow`'s `the_phone_page_answers_with_the_pairing_token_only` (`flow.rs:1234`): the phone page reported "Tailscale is
-  not connected" yet had links. Read in the code, only one interleaving gives both, and it is in the baseline: the
-  20-second phone page check applying old settings between the stop and the problem of the save's own apply. That
-  is F-143, registered and DEFERRED.
+  not connected" yet had links. Read in the code, at least two interleavings give both, and both are in the baseline: the
+  20-second phone page check applying old settings between the stop and the problem of the save's own apply, or
+  after the save's apply has finished, its start landing between `remote_info`'s read of the problem and its read
+  of the hosts. That is F-143, registered and DEFERRED.
 - `real_pi`'s `a_test_edited_to_pass_is_held_for_the_human`: no verdict within its 30 s wait, the goal still
-  Verifying (a scripted mock model, not a real one). It passed 2 of 2 in a rerun on the fix branch.
+  Verifying (a scripted mock model, not a real one). It passed in one rerun on the fix branch (`2239227`: `real_pi`'s two tests, 2 of 2).
 
 Every one of the 17 e2e failures is a timeout, a closed page or "Importing a module script failed" from the Vite
 server. None is a layout value that came out wrong. `apps/desktop/src` has not changed since `9296c35`. The full gate

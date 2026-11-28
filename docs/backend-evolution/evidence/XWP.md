@@ -1623,3 +1623,23 @@ bound and measure the lower bound without the end snapshot, then rerun the mutat
   in its work is no longer reminded to hand in and run again when the machine is busy, which spent its prompt a second
   time."
 - SECURITY.md, README: no change.
+
+### The time check at `:893`, fixed (`c9ca3db`)
+
+The section above left this check as it was. It then failed 1 time in 6 under the plain recipe in the independent
+verification, so it would have kept `tools/pre-push.sh` red now and then. Fixed in the test, not the product:
+
+- The upper bound stays: a run's time is below the span between its events plus 2 s, so the pause or the time
+  between runs is not counted.
+- The lower bound no longer uses the span, which holds Tower's end snapshot. A run's time runs until its engine
+  exited, and these tests' engines take 3 s to exit once stopped (`submit_linger`, `blocked_linger`,
+  `FAKE_ACP_LINGER=3`). So the time is at least the engine's last event plus 3 s, less 250 ms for the clocks. Unloaded
+  the margin was 28–39 ms.
+- A lower bound from the engine's last event alone was tried first and dropped: the engine's last event came 4–580 ms
+  after the start while the runs took about 3 s, so it would have let almost any under-count through.
+- Mutations at `budget::end`, each run on all four callers (the Pi and ACP pause tests, the blocked report, the
+  abandon): half the time, and the time plus 3 s. Each failed all four at this check, and all four pass without it.
+- Under heavy load on `c9ca3db`, 2 rounds: the recipe (evidence, flow and cross_wp_2 at once) plus 4 copies of the
+  cross_wp_2 binary looping the four callers 10 times each. All four callers passed 40 times out of 40 in each round,
+  320 runs in all, with no failure at this check or the cost checks. Evidence (85), flow (50) and cross_wp_2 (21) were
+  green in both rounds. Before the fix the same load failed this check 17 times in 324.

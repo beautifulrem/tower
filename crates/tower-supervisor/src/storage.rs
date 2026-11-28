@@ -286,13 +286,19 @@ pub fn reclaim_goal_sync(paths: &Paths, meta: &GoalStorageMeta) -> Result<Reclai
         return Err(ReclaimError::Refused { goal_id: meta.goal_id.clone(), reason });
     }
     let root_real = crate::paths::real(&paths.root);
+    let cache = paths.goal_dir(&meta.goal_id).join("cache");
+    // A seed that a Tower which stopped mid-seed left beside the cache (a
+    // clone of one of your caches) goes with the cache.
+    let leftovers = crate::caches::leftover_staging(&cache);
     let targets = [
         ws,
-        paths.goal_dir(&meta.goal_id).join("cache"),
+        cache,
         paths.tmp(&meta.goal_id),
         paths.tmp(&format!("{}-verify", meta.goal_id)),
         paths.verify(&meta.goal_id),
-    ];
+    ]
+    .into_iter()
+    .chain(leftovers);
     let mut freed_bytes = 0u64;
     let mut removed_paths = Vec::new();
     for dir in targets {
@@ -544,6 +550,24 @@ mod tests {
             assert!(paths.sessions(id).join("s.jsonl").exists(), "session history must stay");
             assert!(paths.goal_dir(id).join("contract.json").exists(), "contract metadata must stay");
         }
+    }
+
+    /// What a Tower that stopped mid-seed left beside a goal's cache (a clone
+    /// of one of your caches) is reclaimed with the cache: once the goal is
+    /// archived nothing would seed it again, and so nothing would remove it.
+    #[tokio::test]
+    async fn reclaim_removes_a_seed_left_beside_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("tower"));
+        paths.ensure().unwrap();
+        seed_goal_files(&paths, "g-left");
+        let left = paths.goal_dir("g-left").join(".cache.seeding-1-0-0");
+        std::fs::create_dir_all(left.join("clone")).unwrap();
+        std::fs::write(left.join("clone/x"), vec![b'g'; 600]).unwrap();
+        let res = reclaim_goal(paths.clone(), meta("g-left", LifecycleState::Archived)).await.unwrap();
+        assert!(!left.exists(), "the leftover seed is reclaimed");
+        assert_eq!(res.freed_bytes, 1000 + 2000 + 400 + 500 + 600);
+        assert!(paths.goal_dir("g-left").join("contract.json").exists(), "contract metadata must stay");
     }
 
     /// The dirty check runs git in the agent's workspace, outside the

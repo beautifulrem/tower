@@ -181,6 +181,11 @@ type CloneTree = fn(&Path, &Path) -> bool;
 /// reflinks does on Linux, to take the copy that follows).
 fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(cache)?;
+    // What a Tower that stopped mid-seed left beside the cache goes first,
+    // seeded or not: once the marker is there nothing else would remove it.
+    for left in leftover_staging(cache) {
+        let _ = std::fs::remove_dir_all(left);
+    }
     // The cache directory is Tower's own path and the agent cannot replace it;
     // a link there would still not be followed.
     let root = Dir::open(cache)?;
@@ -339,26 +344,52 @@ impl Dir {
 /// no sandbox may write: `goals/<id>`, `verify-cache/<goal>` or
 /// `checks/<project>`), where a seed is cloned or copied before it goes into
 /// the cache. Removed with whatever is left in it when dropped; ones a
-/// Tower that stopped mid-seed left are removed by the next.
+/// Tower that stopped mid-seed left are [`leftover_staging`].
 struct Staging(PathBuf);
 
 impl Staging {
     fn new(cache: &Path) -> Option<Staging> {
-        let parent = cache.parent()?;
-        let prefix = format!(".{}.seeding-", cache.file_name()?.to_string_lossy());
-        let ours = format!("{prefix}{}-", std::process::id());
-        // One Tower per data folder (`Paths::lock`): another process's are
-        // left over.
-        for e in std::fs::read_dir(parent).ok()?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&prefix) && !name.starts_with(&ours) {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
-        let path = parent.join(format!("{ours}{}", unique()));
+        let path = cache.parent()?.join(format!("{}{}", staging_prefix(cache, true)?, unique()));
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&path).ok()?;
         Some(Staging(path))
     }
+}
+
+/// How the name of every staging directory beside `cache` starts, or, when
+/// `ours`, of this process's: its id and when it first prepared a cache, so a
+/// later Tower given the same id does not take a dead one's for its own.
+fn staging_prefix(cache: &Path, ours: bool) -> Option<String> {
+    static PROCESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let all = format!(".{}.seeding-", cache.file_name()?.to_string_lossy());
+    if !ours {
+        return Some(all);
+    }
+    let process = PROCESS.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        format!("{}.{nanos}", std::process::id())
+    });
+    Some(format!("{all}{process}-"))
+}
+
+/// The staging directories beside `cache` that a Tower which stopped
+/// mid-seed left, each a clone of one of your caches (a real copy where the
+/// file system cannot clone): all but this process's, since one Tower runs
+/// per data folder (`Paths::lock`).
+pub(crate) fn leftover_staging(cache: &Path) -> Vec<PathBuf> {
+    let (Some(parent), Some(all), Some(ours)) =
+        (cache.parent(), staging_prefix(cache, false), staging_prefix(cache, true))
+    else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(&all) && !name.starts_with(&ours)
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 impl Drop for Staging {
@@ -433,6 +464,54 @@ mod tests {
         assert_eq!(std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap(), "pkg");
         assert!(!cache.join("cargo/registry").exists(), "no Cargo.toml, no cargo cache");
         assert!(env(&cache).iter().any(|(k, v)| k == "npm_config_cache" && v.ends_with("/npm")));
+    }
+
+    /// A Tower that stopped mid-seed leaves its staging directory beside the
+    /// cache, a clone of one of your caches (a real copy where the file system
+    /// cannot clone). The next `prepare` removes it, also once the cache is
+    /// seeded (when nothing else would), and whatever process id that Tower
+    /// had, this one's included (ids are reused). This process's own staging
+    /// directory, in use, and everything else beside the cache stay.
+    #[test]
+    fn a_seed_left_by_a_tower_that_stopped_goes_at_the_next_prepare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(home.join(".npm/_cacache")).unwrap();
+        std::fs::write(home.join(".npm/_cacache/x"), "pkg").unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("package.json"), "{}").unwrap();
+        let goal = tmp.path().join("goal");
+        let cache = goal.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(goal.join("contract.json"), "{}").unwrap();
+        let pid = std::process::id();
+        let leave = |names: &[String]| {
+            for name in names {
+                std::fs::create_dir_all(goal.join(name).join("clone")).unwrap();
+                std::fs::write(goal.join(name).join("clone/x"), "a clone of your cache").unwrap();
+            }
+        };
+        let in_use = Staging::new(&cache).unwrap();
+        for seeded in [true, false] {
+            let _ = std::fs::remove_file(cache.join(".seeded"));
+            if seeded {
+                std::fs::write(cache.join(".seeded"), "").unwrap();
+            }
+            let left = [
+                ".cache.seeding-1-0-0".to_string(),
+                format!(".cache.seeding-{pid}-0-0"),
+                format!(".cache.seeding-{pid}.1-0-0"),
+            ];
+            leave(&left);
+            prepare(&cache, &home, &repo).unwrap();
+            for name in &left {
+                assert!(!goal.join(name).exists(), "seeded: {seeded}: {name} is left");
+            }
+            assert!(in_use.0.is_dir(), "seeded: {seeded}: this process's own staging directory stays");
+            assert!(goal.join("contract.json").is_file(), "seeded: {seeded}: the rest stays");
+        }
+        assert_eq!(std::fs::read_to_string(cache.join("npm/_cacache/x")).unwrap(), "pkg");
     }
 
     /// The agent's git reads neither the system configuration (Homebrew's

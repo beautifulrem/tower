@@ -69,11 +69,13 @@ impl Supervisor {
     /// Starts or stops the phone page according to the settings. When it
     /// cannot start, the reason is kept for Settings (and returned).
     ///
-    /// A save and the 20-second check can both call this. Working out where
-    /// to listen can wait on Tailscale, so it runs before the lock; the
-    /// settings are read again under the lock, and a change in between
-    /// starts over. The page is so never started or stopped with settings
-    /// older than the last save (F-143).
+    /// A save and the 20-second check can both call this; they run one at a
+    /// time. Working out where to listen can wait on Tailscale, so it runs
+    /// before the lock; the settings are read again under the lock, and a
+    /// change in between starts over. Every start and stop so uses settings
+    /// read under the lock, and a save applies after it is stored: when a
+    /// save returns, the page follows it (an apply already under way may
+    /// first finish with the settings before it) (F-143).
     pub(crate) fn apply_remote(&self) -> Result<()> {
         loop {
             let s = self.inner.settings();

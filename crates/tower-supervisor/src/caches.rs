@@ -177,6 +177,11 @@ pub fn prepare(cache: &Path, home: &Path, repo: &Path) -> std::io::Result<PathBu
 /// How a whole tree is cloned: [`clone_tree`], `false` when it cannot.
 type CloneTree = fn(&Path, &Path) -> bool;
 
+/// The longest `cargo/config.toml` Tower reads from a cache. A cargo
+/// configuration is a few KB; the agent's file is read at every `prepare`
+/// (every 2 s while its processes listen), so it is never read whole.
+const MAX_CARGO_CONFIG: u64 = 1 << 20;
+
 /// [`prepare`], cloning with `clone` (a test makes it fail as a clone without
 /// reflinks does on Linux, to take the copy that follows).
 fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std::io::Result<PathBuf> {
@@ -212,12 +217,13 @@ fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std
         }
         root.create(".seeded");
     } else if let Some(cargo) = root.subdir("cargo", false)
-        && let Some(text) = cargo.read_file("config.toml")
+        && let Some(text) = cargo.read_file("config.toml", MAX_CARGO_CONFIG)
     {
-        // Seeded before copies were filtered. An old copy that cannot be
-        // replaced stops the jail, as before.
-        let clean = without_credentials(&text);
-        if clean.trim_end() != text.trim_end() {
+        // Seeded before copies were filtered. One too long to read whole is
+        // no copy Tower made, and goes like one that does not parse. An old
+        // copy that cannot be replaced stops the jail, as before.
+        let clean = text.as_deref().map(without_credentials).unwrap_or_default();
+        if text.is_none_or(|text| clean.trim_end() != text.trim_end()) {
             cargo.replace("config.toml", &clean)?;
         }
     }
@@ -307,16 +313,18 @@ impl Dir {
         fstatat(&self.0, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok()
     }
 
-    /// The text of `name` when it is a regular file.
-    fn read_file(&self, name: &str) -> Option<String> {
+    /// The text of `name` when it is a regular file (bytes that are not
+    /// UTF-8 replaced), `Some(None)` when it is longer than `max` bytes: no
+    /// more than `max + 1` are read.
+    fn read_file(&self, name: &str, max: u64) -> Option<Option<String>> {
         let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
         let file = std::fs::File::from(openat(&self.0, name, flags, Mode::empty()).ok()?);
         if !file.metadata().ok()?.is_file() {
             return None;
         }
-        let mut text = String::new();
-        (&file).read_to_string(&mut text).ok()?;
-        Some(text)
+        let mut bytes = Vec::new();
+        (&file).take(max.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+        Some((bytes.len() as u64 <= max).then(|| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     /// Puts a new file holding `text` at `name`: written under a fresh name

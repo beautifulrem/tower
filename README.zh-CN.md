@@ -194,7 +194,7 @@ pi            # 然后 /login
 **它在哪里止步，我们直说：**
 
 - 这些验证提高了作弊的成本，但不能杜绝。真实模型的防作弊回归还没有通过，[`docs/17-implementation.md`](docs/17-implementation.md) §17.7 列出了目前还漏过的类型。
-- 目前只有 macOS 的 Seatbelt 真正在给 Goal 做沙箱。Linux 后端（`bubblewrap`、Landlock、cgroups v2）和 Apple Containerization MicroVM 后端（macOS 26+、Apple Silicon）已经写好并有单元测试，但还没有任何一次运行用到它们。在 Linux 和 Windows 上，Agent 的命令只按路径限制，Tower 的环境检查会如实说明。
+- 目前只有 macOS 的 Seatbelt 真正在给 Goal 做沙箱。Linux 后端（`bubblewrap`、Landlock、cgroups v2）和 Apple Containerization MicroVM 后端（macOS 26+、Apple Silicon）已经写好并有单元测试，但还没有任何一次运行用到它们。在 Linux 和 Windows 上，Agent 的命令只按路径限制，Tower 的环境检查会如实说明。验证在那里不能完成：没有沙箱，Tower 分不清验证的进程。
 
 ## 🏗️ 架构
 

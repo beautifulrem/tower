@@ -6,7 +6,21 @@
 //! caches, seeded once from the user's caches with copy-on-write clones
 //! (APFS clonefile: near-instant, no extra space until modified),
 //! and only for the ecosystems the repository actually uses.
+//!
+//! Tower seeds outside any sandbox, while everything below the cache
+//! directory is the agent's to write: only the directory itself is pinned
+//! (`root_rules`), so any entry under it can be a link, a file or a FIFO, and
+//! can change between two steps (FR-01, FR-08). Tower therefore reaches
+//! nothing below the cache by path: it holds the cache open and goes through
+//! directory handles opened without following links ([`Dir`]), copies in a
+//! staging directory of its own that no sandbox can write ([`Staging`]), and
+//! puts the copy in place with one rename into a handle.
 
+use nix::fcntl::{AT_FDCWD, OFlag, openat, renameat};
+use nix::sys::stat::{Mode, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 /// (marker file in the repo, source under $HOME, destination under the cache)
@@ -153,54 +167,211 @@ fn carries_no_userinfo(text: &str) -> bool {
 
 /// Creates the goal's cache directory and seeds it once from the user's
 /// caches for the ecosystems found in `repo`. Seeding is best effort: a
-/// failed clone leaves an empty cache, which only costs downloads.
+/// failed clone leaves an empty cache, which only costs downloads, and so
+/// does an ecosystem whose place in the cache is not a plain directory
+/// (the agent's doing): Tower seeds nothing through it.
 pub fn prepare(cache: &Path, home: &Path, repo: &Path) -> std::io::Result<PathBuf> {
+    prepare_with(cache, home, repo, clone_tree)
+}
+
+/// How a whole tree is cloned: [`clone_tree`], `false` when it cannot.
+type CloneTree = fn(&Path, &Path) -> bool;
+
+/// [`prepare`], cloning with `clone` (a test makes it fail as a clone without
+/// reflinks does on Linux, to take the copy that follows).
+fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(cache)?;
-    let marker = cache.join(".seeded");
-    if !marker.exists() {
+    // The cache directory is Tower's own path and the agent cannot replace it;
+    // a link there would still not be followed.
+    let root = Dir::open(cache)?;
+    // Anything at the marker, a link included, means seeded: the agent can
+    // delete it or put it back whenever it likes, which only decides whether
+    // seeding runs again.
+    if !root.has(".seeded") {
         for (needs, from, to) in SEEDS {
             let src = home.join(from);
-            let dst = cache.join(to);
-            if !repo.join(needs).exists() || !src.is_dir() || dst.exists() {
-                continue;
-            }
-            if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            if !clone_tree(&src, &dst) {
-                // A clone that failed part-way (`cp --reflink=always` on a
-                // filesystem without reflinks) leaves `dst` behind, and `cp`
-                // would then copy into it (`npm/.npm/...`). It was absent
-                // above, so whatever is there now is that partial copy.
-                let _ = std::fs::remove_dir_all(&dst);
-                let copy_args: &[&str] = if cfg!(target_os = "macos") { &["-cR"] } else { &["--reflink=auto", "-a"] };
-                let _ = std::process::Command::new("/bin/cp")
-                    .args(copy_args)
-                    .arg(&src)
-                    .arg(&dst)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+            if repo.join(needs).exists() && src.is_dir() {
+                seed(&root, cache, &src, to, clone);
             }
         }
         // Cargo reads its configuration from CARGO_HOME; the agent reads
-        // the cache, so the copy keeps no credentials.
+        // the cache, so the copy keeps no credentials. Best effort like the
+        // rest: what fails here holds nothing of yours.
         let cargo_config = home.join(".cargo/config.toml");
-        if repo.join("Cargo.toml").exists() && cargo_config.is_file() {
-            std::fs::create_dir_all(cache.join("cargo"))?;
-            if let Ok(text) = std::fs::read_to_string(&cargo_config) {
-                std::fs::write(cache.join("cargo/config.toml"), without_credentials(&text))?;
-            }
+        if repo.join("Cargo.toml").exists()
+            && cargo_config.is_file()
+            && let Ok(text) = std::fs::read_to_string(&cargo_config)
+            && let Some(cargo) = root.subdir("cargo", true)
+        {
+            let _ = cargo.replace("config.toml", &without_credentials(&text));
         }
-        std::fs::write(&marker, "")?;
-    } else if let Ok(text) = std::fs::read_to_string(cache.join("cargo/config.toml")) {
-        // Seeded before copies were filtered.
+        root.create(".seeded");
+    } else if let Some(cargo) = root.subdir("cargo", false)
+        && let Some(text) = cargo.read_file("config.toml")
+    {
+        // Seeded before copies were filtered. An old copy that cannot be
+        // replaced stops the jail, as before.
         let clean = without_credentials(&text);
         if clean.trim_end() != text.trim_end() {
-            std::fs::write(cache.join("cargo/config.toml"), clean)?;
+            cargo.replace("config.toml", &clean)?;
         }
     }
     Ok(crate::paths::real(cache))
+}
+
+/// Seeds `to` (one or two components below the cache) from `src`, when
+/// nothing is there yet. The clone, or the copy when it fails, is made in a
+/// [`Staging`] directory and renamed into the handle of its parent: a link
+/// or a file the agent puts at `to` meanwhile makes the rename fail (a
+/// directory is never renamed over a non-directory), and an empty directory
+/// it puts there is replaced.
+fn seed(root: &Dir, cache: &Path, src: &Path, to: &str, clone: CloneTree) {
+    let sub;
+    let (parent, leaf) = match to.split_once('/') {
+        Some((dir, leaf)) => {
+            let Some(dir) = root.subdir(dir, true) else { return };
+            sub = dir;
+            (&sub, leaf)
+        }
+        None => (root, to),
+    };
+    if parent.has(leaf) {
+        return;
+    }
+    let Some(staging) = Staging::new(cache) else { return };
+    // A clone that failed part-way (`cp --reflink=always` on a filesystem
+    // without reflinks) leaves a partial copy behind (F-114); it stays in the
+    // staging directory, and the copy goes to a name of its own, so it lands
+    // whole (not at `npm/.npm/...`).
+    let cloned = staging.0.join("clone");
+    let staged = if clone(src, &cloned) {
+        cloned
+    } else {
+        let copied = staging.0.join("copy");
+        copy_tree(src, &copied);
+        copied
+    };
+    if std::fs::symlink_metadata(&staged).is_ok_and(|m| m.is_dir()) {
+        let _ = renameat(AT_FDCWD, &staged, &parent.0, leaf);
+    }
+}
+
+/// `cp`, when a whole-tree clone is not possible: file by file, still
+/// copy-on-write where the file system can.
+fn copy_tree(src: &Path, dst: &Path) {
+    let copy_args: &[&str] = if cfg!(target_os = "macos") { &["-cR"] } else { &["--reflink=auto", "-a"] };
+    let _ = std::process::Command::new("/bin/cp")
+        .args(copy_args)
+        .arg(src)
+        .arg(dst)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// A directory under the goal's cache, held open. Every step below it goes
+/// through this handle by a single name, and nothing it opens is followed
+/// if it is a link or waited on if it is a FIFO: whatever the agent swaps
+/// in meanwhile, the handle stays the directory Tower opened inside the
+/// cache. (The agent can rename that directory, but only to a place it can
+/// write itself.)
+struct Dir(OwnedFd);
+
+impl Dir {
+    const FLAGS: OFlag = OFlag::O_RDONLY
+        .union(OFlag::O_DIRECTORY)
+        .union(OFlag::O_NOFOLLOW)
+        .union(OFlag::O_NONBLOCK)
+        .union(OFlag::O_CLOEXEC);
+
+    fn open(path: &Path) -> std::io::Result<Dir> {
+        Ok(Dir(openat(AT_FDCWD, path, Self::FLAGS, Mode::empty())?))
+    }
+
+    /// The directory `name` in this one (made first when `create`), or
+    /// `None` when it is anything else, a link to a directory included.
+    fn subdir(&self, name: &str, create: bool) -> Option<Dir> {
+        if create {
+            let _ = mkdirat(&self.0, name, Mode::from_bits_truncate(0o755));
+        }
+        openat(&self.0, name, Self::FLAGS, Mode::empty()).ok().map(Dir)
+    }
+
+    /// Whether anything is at `name`, a link included (not followed).
+    fn has(&self, name: &str) -> bool {
+        fstatat(&self.0, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).is_ok()
+    }
+
+    /// The text of `name` when it is a regular file.
+    fn read_file(&self, name: &str) -> Option<String> {
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC;
+        let file = std::fs::File::from(openat(&self.0, name, flags, Mode::empty()).ok()?);
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        (&file).read_to_string(&mut text).ok()?;
+        Some(text)
+    }
+
+    /// Puts a new file holding `text` at `name`: written under a fresh name
+    /// and renamed over it, so a link there is replaced, not written through,
+    /// and no file already there is ever opened for writing.
+    fn replace(&self, name: &str, text: &str) -> std::io::Result<()> {
+        let fresh = format!(".{name}.{}", unique());
+        let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let mut file = std::fs::File::from(openat(&self.0, fresh.as_str(), flags, Mode::from_bits_truncate(0o644))?);
+        let done = file.write_all(text.as_bytes()).and_then(|()| Ok(renameat(&self.0, fresh.as_str(), &self.0, name)?));
+        if done.is_err() {
+            let _ = unlinkat(&self.0, fresh.as_str(), UnlinkatFlags::NoRemoveDir);
+        }
+        done
+    }
+
+    /// Creates an empty file at `name` unless anything is there.
+    fn create(&self, name: &str) {
+        let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let _ = openat(&self.0, name, flags, Mode::from_bits_truncate(0o644));
+    }
+}
+
+/// A fresh directory of Tower's own beside the cache (in its parent, which
+/// no sandbox may write: `goals/<id>`, `verify-cache/<goal>` or
+/// `checks/<project>`), where a seed is cloned or copied before it goes into
+/// the cache. Removed with whatever is left in it when dropped; ones a
+/// Tower that stopped mid-seed left are removed by the next.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new(cache: &Path) -> Option<Staging> {
+        let parent = cache.parent()?;
+        let prefix = format!(".{}.seeding-", cache.file_name()?.to_string_lossy());
+        let ours = format!("{prefix}{}-", std::process::id());
+        // One Tower per data folder (`Paths::lock`): another process's are
+        // left over.
+        for e in std::fs::read_dir(parent).ok()?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && !name.starts_with(&ours) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        let path = parent.join(format!("{ours}{}", unique()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&path).ok()?;
+        Some(Staging(path))
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A name no other call in this process uses.
+fn unique() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    format!("{}-{nanos}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Clones a whole directory tree in one call (APFS `clonefile`, which

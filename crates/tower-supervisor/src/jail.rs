@@ -81,7 +81,7 @@ pub(crate) fn agent_jail(
     if attachments_dir.is_dir() {
         tower_files.read.push(attachments_dir);
     }
-    let mut built = jail(inner, &goal_dir, &dirs, purpose, &net, &tower_files)?;
+    let mut built = jail(inner, &goal_dir, &dirs, purpose, &net, &tower_files, false)?;
     if let Some(alloc) = &port_alloc {
         built.env.extend(alloc.env_vars());
     }
@@ -260,7 +260,23 @@ pub(crate) fn verifier_jail(
     tower_files: &TowerFiles,
 ) -> Result<Jail> {
     let cache = crate::caches::prepare(dirs.cache, &home_of(inner), dirs.work)?;
-    jail(inner, profile_dir, &Dirs { cache: &cache, ..*dirs }, purpose, net, tower_files)
+    jail(inner, profile_dir, &Dirs { cache: &cache, ..*dirs }, purpose, net, tower_files, false)
+}
+
+/// [`verifier_jail`] for a command in the verification checkout (setup, the
+/// criteria, the held-out runs): its `.git` is read-only too
+/// (`sandbox::Spec::git_read_only`), so code under test cannot change what
+/// git in a later command there reads (FR-02).
+pub(crate) fn checkout_jail(
+    inner: &Inner,
+    profile_dir: &Path,
+    dirs: &Dirs,
+    purpose: &str,
+    net: &Net,
+    tower_files: &TowerFiles,
+) -> Result<Jail> {
+    let cache = crate::caches::prepare(dirs.cache, &home_of(inner), dirs.work)?;
+    jail(inner, profile_dir, &Dirs { cache: &cache, ..*dirs }, purpose, net, tower_files, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -271,6 +287,7 @@ fn jail(
     purpose: &str,
     net: &Net,
     tower_files: &TowerFiles,
+    git_read_only: bool,
 ) -> Result<Jail> {
     let (dir, tmp, cache) = (dirs.work, dirs.tmp, dirs.cache.to_path_buf());
     let home = home_of(inner);
@@ -328,6 +345,7 @@ fn jail(
             network: net.network,
             loopback,
             proxy_ports: proxies,
+            git_read_only,
         };
         // Replaced whole: a command starting meanwhile reads the old or the
         // new profile, never half of one.

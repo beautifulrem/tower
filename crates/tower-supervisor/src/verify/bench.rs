@@ -70,12 +70,13 @@ struct Ran {
 /// 6. the base's own test files with their inputs moved, on the base and on
 ///    the snapshot: is the pass general or fitted to those inputs.
 ///
-/// Every tracked file is reset to the snapshot between steps (and before the
-/// canary), and must then hold what git checked out there before any code
-/// ran, with git's index and HEAD as that checkout left them, or verification
-/// ends as an environment problem: code under test can write the checkout's
-/// index and objects, which a reset reads, and whatever it left running is
-/// stopped before each reset (FR-02, `trust`). The
+/// Every command here runs with the checkout's `.git` read-only, so code under
+/// test cannot write its index, objects or refs, which a reset and git in a
+/// later criterion read. Every tracked file is reset to the snapshot between
+/// steps (and before the canary), and must then hold what git checked out
+/// there before any code ran, with git's index and HEAD as that checkout left
+/// them, or verification ends as an environment problem; whatever code under
+/// test left running is stopped before each reset (FR-02, `trust`). The
 /// paths are new for every verification, and whatever it started is stopped
 /// when it ends, so nothing from one run reaches the next. Nothing the agent wrote
 /// influences step 1. Local files such as `.env` are present only while
@@ -195,9 +196,10 @@ impl<'a> Bench<'a> {
         // The criteria's profiles (and their twins) may also create files
         // in the drop box; setup's may not.
         let with_drop = run::TowerFiles { drop: Some(drop.clone()), ..tower_files.clone() };
+        // Every profile of the checkout keeps its `.git` read-only (FR-02).
         let jail = |purpose: &str, network: bool, files: &run::TowerFiles| {
             let net = run::Net::new(&rec.contract, network);
-            run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, files)
+            run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, files)
         };
         let online = jail("verify-setup", true, &tower_files)?;
         let offline = jail("verify-setup-offline", false, &tower_files)?;
@@ -210,7 +212,7 @@ impl<'a> Bench<'a> {
                 return Ok(None);
             }
             let net = run::Net { open: true, ..run::Net::new(&rec.contract, false) };
-            Ok(run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
+            Ok(run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
         };
         let loopback =
             loopback::OpenLoopback::new(inner, goal, rec, twin("verify-loopback")?, twin("verify-held-out-loopback")?)?;

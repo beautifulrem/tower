@@ -86,6 +86,7 @@ fn the_agents_own_ports_are_reached_over_tcp_only() {
         network: false,
         loopback: Loopback::Agent { ports: vec![declared_port], tcp: vec![port] },
         proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+        git_read_only: false,
     };
     let text = profile(&spec);
     assert!(text.contains(&format!("(remote tcp \"localhost:{port}\")")), "the agent's own port, over TCP");

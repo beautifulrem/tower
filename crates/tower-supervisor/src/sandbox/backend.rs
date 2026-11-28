@@ -326,6 +326,7 @@ mod tests {
             network: false,
             loopback: Loopback::Only(vec![20_000]),
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+            git_read_only: false,
         }
     }
 

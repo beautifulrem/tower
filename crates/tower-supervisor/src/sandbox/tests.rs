@@ -17,6 +17,7 @@ fn spec(root: &Path, home: &Path, network: bool) -> Spec {
         network,
         loopback: Loopback::Only(vec![]),
         proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+        git_read_only: false,
     }
 }
 

@@ -2,7 +2,10 @@
 //! (FR-02): every reset stops what that code left running, then must bring
 //! back each tracked file as git checked it out before any code ran there,
 //! and git's index and HEAD as that checkout left them. What it cannot vouch
-//! for is not evidence.
+//! for is not evidence. Every command Tower runs in the checkout does so with
+//! its `.git` read-only (`run::checkout_jail`), so code under test cannot
+//! change the index, objects or refs there in the first place; the check
+//! after each reset stands behind that refusal.
 
 use tower_core::tr;
 use tower_git::GitError;
@@ -15,10 +18,10 @@ impl Bench<'_> {
     /// git checked it out here before any code ran, or fails. First every
     /// process in this verification's sandbox is stopped: one that left its
     /// process group outlives the command that started it and could change a
-    /// file after the check. Then the reset, checked: code under test may
-    /// have changed the checkout's index or objects, which `reset --hard`
-    /// reads, and an index entry's mark survives the reset. The only way
-    /// verification resets its checkout.
+    /// file after the check. Then the reset, checked: had code under test
+    /// changed the checkout's index or objects (its sandbox refuses that),
+    /// `reset --hard` would read them, and an index entry's mark survives
+    /// the reset. The only way verification resets its checkout.
     pub(super) async fn reset(&self, rev: &str) -> Result<()> {
         let recorded = if rev == self.base { Some(&self.base_files) } else { self.pin_files.get() };
         let recorded = recorded

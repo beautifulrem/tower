@@ -2,8 +2,10 @@
 //! which seeds that cache outside any sandbox, anywhere else (FR-01, FR-08).
 //! The cache is in the agent's write set: only the cache directory itself
 //! is pinned (`root_rules`), so anything below it can be a link, a file, a
-//! FIFO or a directory the agent swaps at any moment. These tests use only
-//! [`prepare`], so they compile against the code before the fix.
+//! FIFO or a directory the agent swaps at any moment. These tests call only
+//! [`prepare`] (and `without_credentials`, which predates the fix), so they
+//! compile against the code before the fix: `caches.rs` and `storage.rs` of
+//! `2acbf06` with this module's `mod` line added.
 //!
 //! Every victim is a temporary directory made here; the one invariant is
 //! that its whole tree (paths, kinds and contents) is unchanged.

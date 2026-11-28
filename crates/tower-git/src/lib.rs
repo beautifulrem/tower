@@ -50,6 +50,13 @@ pub enum GitError {
         others(*.more)
     )]
     NotAsCheckedOut { rev: String, path: String, more: usize },
+    /// Two paths `rev` tracks are one file in a verification checkout (the
+    /// file system ignores case or Unicode normalization, FR-02): it holds
+    /// whichever git wrote last, so neither can be checked.
+    #[error(
+        "{first} and {second}, both tracked by {rev}, are one file in this checkout (the file system ignores case or Unicode normalization): Tower cannot check what either holds"
+    )]
+    OneFile { rev: String, first: String, second: String },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;

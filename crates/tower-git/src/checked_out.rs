@@ -15,8 +15,9 @@
 //! attributes ask for, which a reset repeats). After a reset every recorded
 //! path must hold those bytes again, read without following a link.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -75,7 +76,8 @@ impl Git {
     /// Records what `dir`, a verification checkout git has just checked
     /// `rev` out in, holds of `rev`'s tracked files. Only right after that
     /// checkout and before any code runs there: `ls-tree` reads the
-    /// checkout's objects, which code under test can rewrite.
+    /// checkout's objects, which code under test can rewrite. Two tracked
+    /// paths that are one file there are an error ([`GitError::OneFile`]).
     pub fn checked_out(&self, dir: &Path, rev: &str) -> Result<CheckedOut> {
         let out = self.ws_run(dir, &["ls-tree", "-r", "-z", "--full-tree", rev])?;
         // Read lossily: a path that is not UTF-8 would be recorded as missing, and never compared.
@@ -84,12 +86,23 @@ impl Git {
         }
         let mut dirs = HashSet::new();
         let mut files = Vec::new();
+        // Two tracked paths that are one file here (`Math.js` and `math.js` on
+        // APFS) hold whichever git wrote last, which can be the other path's
+        // bytes, and a reset can swap them: refused, as neither can be checked.
+        let mut seen: HashMap<(u64, u64), String> = HashMap::new();
         // `<mode> <type> <id>\t<path>`, each ended by a NUL.
         for entry in out.split('\0').filter(|e| !e.is_empty()) {
             let (meta, path) = entry
                 .split_once('\t')
                 .ok_or_else(|| GitError::Invalid(format!("unexpected ls-tree output: {entry}")))?;
             let held = if meta.starts_with("160000 ") { Held::Gitlink } else { held(dir, path, &mut dirs) };
+            if matches!(held, Held::File(_) | Held::Link(_)) {
+                let m = std::fs::symlink_metadata(dir.join(path))
+                    .map_err(|e| GitError::Invalid(format!("{path} in the verification checkout: {e}")))?;
+                if let Some(first) = seen.insert((m.dev(), m.ino()), path.to_string()) {
+                    return Err(GitError::OneFile { rev: rev.to_string(), first, second: path.to_string() });
+                }
+            }
             files.push((path.to_string(), held));
         }
         Ok(CheckedOut { rev: rev.to_string(), files })

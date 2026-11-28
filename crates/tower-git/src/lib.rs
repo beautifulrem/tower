@@ -8,6 +8,7 @@
 //! Only accepting a goal writes to the user's repository, and then only a new
 //! local branch (`ADR-133`: Tower never pushes in M1).
 
+mod checked_out;
 mod confine;
 pub mod diff;
 mod hashed;
@@ -17,6 +18,7 @@ mod satellite;
 mod seal_tests;
 pub mod timeline;
 
+pub use checked_out::CheckedOut;
 pub use timeline::MergeQueueCheckItem;
 
 use std::collections::BTreeSet;
@@ -40,9 +42,22 @@ pub enum GitError {
     /// (F-088): nothing is sealed.
     #[error("the snapshot holds tree {found} in the workspace, not {verified}, which was verified; not sealing it")]
     NotVerified { verified: String, found: String },
+    /// After a reset, a tracked file of a verification checkout does not hold
+    /// what it held when `rev` was checked out there (FR-02): code under test
+    /// changed the checkout's git index or objects.
+    #[error(
+        "{path}{} is not as {rev} checked it out, after a reset: the checkout's git index or objects were changed",
+        others(*.more)
+    )]
+    NotAsCheckedOut { rev: String, path: String, more: usize },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
+
+/// " and N other tracked file(s)", or nothing.
+fn others(n: usize) -> String {
+    if n == 0 { String::new() } else { format!(" (and {n} other tracked file(s))") }
+}
 
 /// Fixed date for snapshot commits so pins are content addressed.
 const SNAPSHOT_DATE: &str = "@0 +0000";

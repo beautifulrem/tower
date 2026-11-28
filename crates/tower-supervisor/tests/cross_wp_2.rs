@@ -824,8 +824,9 @@ async fn a_carry_whose_held_out_read_fails_is_paused_with_the_environment_proble
 
 // ---- 3. A pause while a hand-in finishes (WP9, F-094) against the goal's budget (WP6a) -----------------------------
 
-/// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms).
-fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64)> {
+/// Each run's end: (run, outcome, how long it ran, from its start event to its end event in ms, from its start event
+/// to the last event its engine gave in ms).
+fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64, i64)> {
     let trace = events(h, id);
     let started_at = |n: u32| {
         trace.iter().rev().find_map(|e| match &e.event {
@@ -833,15 +834,28 @@ fn run_ends(h: &Harness, id: &str) -> Vec<(u32, String, Option<u64>, i64)> {
             _ => None,
         })
     };
-    trace
-        .iter()
-        .filter_map(|e| match &e.event {
-            EventKind::RunEnded { run_no, outcome, ran_ms, .. } => {
-                Some((*run_no, outcome.clone(), *ran_ms, e.at - started_at(*run_no).unwrap_or(e.at)))
-            }
-            _ => None,
-        })
-        .collect()
+    // What the engine said or did: recorded while the run still ran, so before its time was taken. Tower's own entries
+    // can land later (the end's snapshot is taken after the time and before the end is recorded).
+    let from_engine = |e: &TraceEntry| {
+        matches!(
+            e.event,
+            EventKind::ToolStarted { .. }
+                | EventKind::ToolEnded { .. }
+                | EventKind::AssistantMessage { .. }
+                | EventKind::Submitted { .. }
+                | EventKind::AgentBlocked { .. }
+                | EventKind::Claim { .. }
+                | EventKind::CostUpdated { .. }
+        )
+    };
+    let mut ends = Vec::new();
+    for (i, e) in trace.iter().enumerate() {
+        let EventKind::RunEnded { run_no, outcome, ran_ms, .. } = &e.event else { continue };
+        let started = started_at(*run_no).unwrap_or(e.at);
+        let engine = trace[..i].iter().rev().find(|x| x.at >= started && from_engine(x)).map_or(started, |x| x.at);
+        ends.push((*run_no, outcome.clone(), *ran_ms, e.at - started, engine - started));
+    }
+    ends
 }
 
 /// Waits for whatever a hand-in's end still does after the stop returned (on a regression: a second run end, an
@@ -882,17 +896,23 @@ fn wall_ms(h: &Harness, id: &str) -> u64 {
     tower_store::Store::open(&h.db()).unwrap().goal(id).unwrap().wall_ms
 }
 
+/// How long the engines of these tests take to exit once Tower stops them after a hand-in: `submit_linger` and
+/// `blocked_linger` in fake_pi.py, `FAKE_ACP_LINGER=3` in fake_acp.py.
+const LINGER_MS: i64 = 3_000;
+
 /// Each run's time counts once on the goal: one end per run, each with its own time (from its start to its end, not
-/// the pause or the time between runs), and the goal's wall clock is their sum.
-fn assert_counted_once(ends: &[(u32, String, Option<u64>, i64)], wall: u64, runs: u32) {
+/// the pause or the time between runs), and the goal's wall clock is their sum. A run's time runs until its engine
+/// exited, at least `LINGER_MS` after the engine's last event, and is taken before Tower snapshots what the run left
+/// and records its end (that snapshot alone took up to 3 s under load), so it lies between those two.
+fn assert_counted_once(ends: &[(u32, String, Option<u64>, i64, i64)], wall: u64, runs: u32) {
     let numbers: Vec<u32> = ends.iter().map(|e| e.0).collect();
     assert_eq!(numbers, (1..=runs).collect::<Vec<_>>(), "one end per run: {ends:?}");
     let mut sum = 0;
-    for (n, _, ran, span) in ends {
+    for (n, _, ran, span, engine) in ends {
         let ran = ran.unwrap_or_else(|| panic!("run {n} ended without its time: {ends:?}"));
         assert!(
-            (ran as i64 - span).abs() < 2_000,
-            "run {n} counts its own time ({ran} ms, {span} ms between its events)"
+            engine + LINGER_MS - 250 <= ran as i64 && (ran as i64) < span + 2_000,
+            "run {n} counts its own time ({ran} ms; its engine's last event at {engine} ms, its end at {span} ms)"
         );
         sum += ran;
     }

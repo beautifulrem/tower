@@ -1547,7 +1547,7 @@ A product bug in the ACP bridge, not in the accounting. The engine really spent 
   before the hand-in's `tool_execution_start`/`end`.
 - Tower read a settle with no hand-in and reminded the agent once (`run/events.rs:509–513`). That is correct for what
   it read. The agent handed in again, and the fake prices each prompt, so the bridge's count was $0.50 for run 1. The
-  same race in run 2 gives the `:944` failure.
+  `:944` failure was not seen here; the same race in run 2 would give it (inferred, not observed).
 
 The test's expectation is right: the agent handed in during its first prompt, and nothing should have prompted it
 again.
@@ -1574,6 +1574,8 @@ the MCP server's messages on that much later, in order, and the bridge's answers
 
 ### Runs on `1708439`
 
+Run on the working tree just before that commit, with the same content.
+
 - The recipe 6 times: cross_wp_2 21/21 each time (both tests), evidence and flow green.
 - With the recipe plus 4 looping copies of both tests, 2 rounds:
   - No cost failure in 78 runs of the ACP pause test.
@@ -1593,7 +1595,10 @@ the MCP server's messages on that much later, in order, and the bridge's answers
 With the 4 extra copies, `assert_counted_once` sometimes fails with, for example, "run 1 counts its own time
 (16540 ms, 19472 ms between its events)". It is not the bridge:
 
-- The Pi tests fail the same way: the Pi pause test 5 times in 82 runs, the abandon test 3 times in 82.
+- The Pi tests fail the same way. In 2 more rounds with the timer below (filter `hand_in`): the Pi pause test 5
+  times in 82 runs, the abandon test 3 times in 82, the ACP pause test 5 times in 82 (no cost failure). Over the 4
+  heavy rounds, the ACP pause test ran 160 times: 0 cost failures, 9 failures here. The regression test passed 160
+  times out of 160.
 - A temporary timer in `control::end_run` showed that each failure's gap equals the end snapshot, to within 1 ms
   (2060–2932 ms in the failures).
 - `ran_ms` is taken in `budget::end` before `end_run` snapshots the workspace (`control.rs:290`) and appends

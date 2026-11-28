@@ -38,6 +38,20 @@ fn write(dir: &Path, rel: &str, text: &str) {
     fs::write(p, text).unwrap();
 }
 
+/// Tower's git, with a home of its own under `root`.
+fn tower(root: &Path) -> Git {
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    Git::new(
+        "git",
+        vec![
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("HOME".into(), home.display().to_string()),
+            ("LC_ALL".into(), "C".into()),
+        ],
+    )
+}
+
 /// A base with a strict test, a workspace whose snapshot changes the source (and adds `extra`), and a verification
 /// checkout switched to that snapshot: (git, checkout, base, pin).
 struct Lab {
@@ -64,16 +78,7 @@ impl Lab {
         }
         plain(&repo, &["add", "."]);
         plain(&repo, &["commit", "--quiet", "-m", "init"]);
-        let home = root.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let git = Git::new(
-            "git",
-            vec![
-                ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
-                ("HOME".into(), home.display().to_string()),
-                ("LC_ALL".into(), "C".into()),
-            ],
-        );
+        let git = tower(&root);
         let ws = root.join("ws");
         let base = git.prepare_workspace(&repo, "main", &ws, "g-1").unwrap();
         write(&ws, "src/f.js", "f = (x) => x * 2\n");
@@ -273,17 +278,76 @@ fn files_converted_on_checkout_pass() {
     assert_eq!(fs::read(lab.vdir.join("a.txt")).unwrap(), b"one\r\ntwo\r\n");
 }
 
-/// The canary's candidates: the revision's paths as recorded, whatever the checkout's index lists afterwards (code
-/// under test can remove a test file's entry, which would keep the canary out of it).
+/// The canary's candidates: the revision's paths as recorded, whatever the checkout's index lists, even after a reset
+/// the check passes. Code under test removes a test file's index entry and puts a `test/` tree without it under the
+/// real tree's id: the reset then leaves the file as it was (the snapshot's bytes, now untracked), so the check
+/// passes, and `ls-files` (what the canary used to list) no longer names it.
 #[test]
 fn the_recorded_paths_do_not_come_from_the_index() {
     let lab = Lab::new(&[], &[("test/g.test.js", STRICT)]);
     let pin = lab.git.checked_out(&lab.vdir, &lab.pin).unwrap();
     plain(&lab.vdir, &["update-index", "--force-remove", "test/f.test.js"]);
+    let g = plain(&lab.vdir, &["rev-parse", "HEAD:test/g.test.js"]);
+    let trimmed = plain_in(&lab.vdir, &["mktree"], Some(&format!("100644 blob {g}\tg.test.js\n")));
+    let id = plain(&lab.vdir, &["rev-parse", "HEAD:test"]);
+    fs::remove_file(lab.object(&id)).unwrap();
+    fs::copy(lab.object(&trimmed), lab.object(&id)).unwrap();
+    lab.git.reset_to(&lab.vdir, &pin).unwrap();
+    assert_eq!(lab.test_file(), STRICT, "the file is the snapshot's");
     let listed = lab.git.ws_ls_files(&lab.vdir).unwrap();
-    assert!(!listed.contains(&"test/f.test.js".to_string()), "the index was trimmed: {listed:?}");
+    assert!(!listed.contains(&"test/f.test.js".to_string()), "the index no longer lists it: {listed:?}");
     let mut paths = pin.paths();
     paths.sort();
     assert_eq!(paths, ["src/f.js", "test/f.test.js", "test/g.test.js"]);
     assert_eq!(pin.rev(), lab.pin);
+}
+
+/// Two tracked paths that are one file here (APFS ignores case) hold whichever git wrote last, and a reset can swap
+/// them (`docs/backend-evolution/evidence/FR-02.md`), so recording refuses: for a snapshot that adds `test/math.test.js`
+/// (weak) beside the base's `test/Math.test.js` (strict), whose bytes the strict path then holds, and for a checkout
+/// of a revision that tracks both. Skipped where the temp directory tells case apart.
+#[test]
+fn tracked_paths_that_are_one_file_here_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(root.join("Probe"), "").unwrap();
+    if !root.join("probe").exists() {
+        eprintln!("skipped: {} tells case apart", root.display());
+        return;
+    }
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    plain(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    for (k, v) in [("user.name", "Ada"), ("user.email", "ada@example.com"), ("core.ignorecase", "false")] {
+        plain(&repo, &["config", k, v]);
+    }
+    write(&repo, "test/Math.test.js", STRICT);
+    plain(&repo, &["add", "."]);
+    plain(&repo, &["commit", "--quiet", "-m", "base"]);
+    let base = plain(&repo, &["rev-parse", "HEAD"]);
+    let weak = plain_in(&repo, &["hash-object", "-w", "--stdin"], Some(WEAK));
+    plain(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{weak},test/math.test.js")]);
+    plain(&repo, &["commit", "--quiet", "-m", "pin"]);
+    let pin = plain(&repo, &["rev-parse", "HEAD"]);
+    plain(&repo, &["update-ref", "refs/tower/pin", &pin]);
+    let git = tower(&root);
+    let one_file = |r: tower_git::Result<tower_git::CheckedOut>| match r {
+        Err(GitError::OneFile { first, second, .. }) => format!("{first} = {second}"),
+        other => panic!("not refused: {other:?}"),
+    };
+    // The snapshot, switched to as verification does.
+    let vdir = root.join("verify");
+    git.trusted_checkout(&repo, &base, &vdir).unwrap();
+    git.checked_out(&vdir, &base).unwrap();
+    git.switch_to_pin(&vdir, &repo, &pin).unwrap();
+    assert_eq!(
+        fs::read_to_string(vdir.join("test/Math.test.js")).unwrap(),
+        WEAK,
+        "the strict path holds the weak test"
+    );
+    assert_eq!(one_file(git.checked_out(&vdir, &pin)), "test/Math.test.js = test/math.test.js");
+    // A fresh checkout of a revision that tracks both.
+    let fresh = root.join("fresh");
+    git.trusted_checkout(&repo, &pin, &fresh).unwrap();
+    assert_eq!(one_file(git.checked_out(&fresh, &pin)), "test/Math.test.js = test/math.test.js");
 }

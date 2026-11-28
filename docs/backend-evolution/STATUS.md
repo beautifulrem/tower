@@ -42,11 +42,11 @@
 | XWP | 第一轮跨工作包测试与 F-100 | 直接提交在 `backend/evolution` | 已提交（`fda8eab`…`203c48b`，没有合并提交）；审查通过；Verify 表单的问题后来在 `9296c35` 修 |
 | docs-1 | WP1–WP5 的文档整合 | `wp/docs-1` | 已合入（`54f8ad4`） |
 | WP4c | WP4 第二轮审查的余项（F-102、F-103） | `wp/4c-residuals` · `../tower-wp4` | 已合入（`1ecfce4`），ADR-251；审查通过，红灯只有实施者自测 |
-| WP6a | ACP 桥与预算（F-033、F-035、F-039） | `wp/6a-acp-budget` · `../tower-wp2` | 已合入（`94ea54e`），ADR-246/247；第二轮审查通过 |
-| WP6b | 存储与基础设施（F-031、F-036–F-038） | `wp/6b-store-infra` · `../tower-wp6b` | 已合入（`cb826a9`），ADR-245；第二轮审查通过 |
-| WP7 | Tower 的 git 只写仓库之内（F-085–F-089，ADR-244） | `wp/7-git-confine` · `../tower-wp1` | 已合入（`a229492`），ADR-248/249，ADR-252 在 `32901b9` 补记；第二轮审查通过 |
+| WP6a | ACP 桥与预算（F-033、F-035、F-039） | `wp/6a-acp-budget` · `../tower-wp2` | 已合入（`94ea54e`），ADR-246/247；第二轮审查通过（记录见 `evidence/WP6a.md` 末尾） |
+| WP6b | 存储与基础设施（F-031、F-036–F-038） | `wp/6b-store-infra` · `../tower-wp6b` | 已合入（`cb826a9`），ADR-245；第二轮审查通过（记录见 `evidence/WP6b.md` 末尾） |
+| WP7 | Tower 的 git 只写仓库之内（F-085–F-089，ADR-244） | `wp/7-git-confine` · `../tower-wp1` | 已合入（`a229492`），ADR-248/249，ADR-252 在 `32901b9` 补记；第二轮审查通过（记录见 `evidence/WP7.md` 末尾） |
 | WP8 | 验证器余项（F-066、F-091、F-092） | `wp/8-verifier-residuals` · `../tower-wp3` | 已合入（`9131e1c`），第 3、4 轮修正再合入（`60ad74b`），修订 ADR-242；四轮独立审查都不通过（WP8.md 615、841、1029、1280 行），第 4 轮撤回第 3 轮的放行规则，之后没有复审 |
-| WP9 | 运行生命周期（F-032、F-034、F-055、F-093、F-094） | `wp/9-run-lifecycle` · `../tower-wp5` | 已合入（`5d87a5a`），ADR-250；第二轮审查通过 |
+| WP9 | 运行生命周期（F-032、F-034、F-055、F-093、F-094） | `wp/9-run-lifecycle` · `../tower-wp5` | 已合入（`5d87a5a`），ADR-250；第二轮审查通过（记录见 `evidence/WP9.md` 末尾） |
 | docs-2 | 第二批（WP8 以外）与 XWP 的文档整合，ADR-245–251 | `wp/docs-2` | 已合入（`e4eff29`） |
 | docs-3 | WP8 的文档整合 | `wp/docs-3` | 已合入（`3a90f86`），经独立文档审查 |
 | Linux | 后端 crate 的 Linux 验证（F-113–F-115） | Modal | DONE（`evidence/LINUX.md`）；修复 `c8040e9`、`88ad2d7`，测试修正 `292019c` |

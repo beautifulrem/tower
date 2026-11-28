@@ -1,0 +1,14 @@
+start 00:59:24 load: 99.83 136.80 122.68
+
+Running 8 tests using 1 worker
+
+[1/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs open)
+[2/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs settled)
+[3/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs nopr)
+[4/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (en, PRs stress)
+[5/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs open)
+[6/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs settled)
+[7/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs nopr)
+[8/8] [webkit] › e2e/flows.spec.ts:713:5 › the live and identity columns give way by measure and cut nothing (zh-CN, PRs stress)
+  8 passed (3.5m)
+exit=0 end 01:02:54 load: 25.45 79.52 100.94

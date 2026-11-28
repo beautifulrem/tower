@@ -784,3 +784,64 @@ On `2a1ca6c` (after the late-note fix in `control.rs`): `--lib` 191 passed, `flo
   added to the locales.
 - **Test fixture**: `fake_pi.py` gained an opt-in start marker (`$HOME/fake_pi_starts`). Nothing else in it changed.
 - **Test time**: `tests/lifecycle.rs` now has 20 tests, about 80–100 s under load.
+
+## Review round 2
+
+This record was copied on 2026-11-28 from the review's output file (`batch2-result.json`, kept outside the
+repository), after the final review's first round found no record of this review in the repository (FR-05 in
+`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is in
+`batch2-review2.json`, entry `WP9`. What follows summarises it; where a line says what happened later, that comes
+from the repository at `2acbf06`, not from the review.
+
+**Verdict:** pass, with five minor issues and nothing under "findings not actually fixed".
+
+**What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
+after the fix stage, whose last commit, `1000daa` (this file only), is the branch head that `5d87a5a` merged (its
+second parent). `fix2` is empty, so nothing was committed on the branch after round 2. The review has `2a1ca6c`, the
+last code commit, in front of it: it swaps `control.rs` back to `8599acf`'s version to show the late-note test red.
+It quotes line 529 of this file ("the four rows above"), which reads so from `3d6a535` on. That it also had
+`1000daa` in front of it rests on the order of the stages alone.
+
+**Round-1 fixes it checked again.** Red runs used a `git archive 9dd1105` scratch copy with HEAD's `lifecycle.rs`,
+`fake_pi.py` and `cancel.rs`: `a_cancel_while_a_command_starts_still_stops_it` (round 1's issue 4, `0b267a8`),
+`a_note_written_while_a_hand_in_is_paused_reaches_the_agent` (issue 1), `a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent`
+(issue 2, both `8599acf`) and `a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict` (issue 3,
+`f5a48d9`) failed there; the control `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in`
+passed. With `control.rs` at `8599acf`, `a_note_written_while_a_hand_in_finishes_reaches_the_agent` failed at
+`lifecycle.rs:630` (`2a1ca6c`). At HEAD: lifecycle 20/20 (it holds round 1's tests for issues 5 and 7), flow 50,
+`--lib` 191, identity 12, evidence_scope 10, tower-git `prepare_recovery` 6, tower-verify 16 + 2, clippy and fmt
+clean, `tools/line-limit.sh` and `tools/security-tests.mjs` (118) OK. By reading: every `spawn_asked` caller, and on
+base `VerifyStarted` is illegal from Running, so `claim()`'s new refusal drops nothing base could do; every canceller
+moves the goal out of Verifying or verifies it again, so the new early returns strand no goal. This covers round 1's
+issues 1–5 and 7, which were on WP9's fixes for F-055, F-094 and F-105 and on the tests for F-055 and F-058.
+
+**Issues, and what happened to them**
+
+1. By reading, not run: proposed SECURITY row 5 (a note after the hand-in, or a file changed while it is paused,
+   reaches the agent) does not hold in three cases. When the hand-in's end-pin snapshot failed, `human_edits` finds
+   no pin from after the run and returns no edits, so `kept_submission` keeps the hand-in and the resume verifies
+   your edits with the agent's work (reachable: the no-machine-criterion test fails the end pin with a held
+   `pin.lock`); the `VerifyEnvError` branch of resume returns before notes are read; and "verify again" from the
+   paused card after a note goes to rework without it. The last two were so on base. Not fixed and not registered in
+   FINDINGS.md: at `2acbf06` `human_edits` and `kept_submission` (`control.rs`) read a missing end pin as no edits,
+   and SECURITY.md's row for these tests states the property without the exceptions. This record does not change
+   SECURITY.md.
+2. By reading, not run: no test isolates the new guards. Nothing reaches `claim()` with `starting` held (its
+   `started` clause, `f5a48d9`, and `65db42c`'s paused-and-starting refusal), and removing either of the two new
+   cancel checks in `verify/mod.rs` alone keeps the no-machine-criterion test green. Not followed up: at `2acbf06`
+   that test still asserts nothing about `Pinned` or `VerifyStarted`.
+3. `a_note_written_while_a_hand_in_finishes_reaches_the_agent` tells `2a1ca6c` from `8599acf` only when the steer
+   lands between `Submitted` and `RunEnded`, and it does not assert that it did. It reproduced red on `8599acf` in
+   the review. Not changed (`lifecycle.rs` 618–631 at `2acbf06`).
+4. Lines 482–485 ("The same pin": a resume after edits verifies the agent's work plus yours) and 529 ("the four rows
+   above") of this file are stale after `8599acf` and round 1's five rows. Left as written.
+5. Carried from round 1: two English-only `GitError` texts can reach the pause card. Registered as F-111 (DEFERRED).
+
+**Findings not actually fixed:** none.
+
+**Tests that would not fail without the fix:** all by reading, not run. `claim()`'s `started` clause and `65db42c`'s
+refusal (no test reaches them; `retry_verify` refuses first); each of the two new cancel checks taken alone (the
+no-machine-criterion test returns at the first and never reaches the second); and the late-note test, which depends
+on timing as in issue 3.
+
+**Weakened tests:** none.

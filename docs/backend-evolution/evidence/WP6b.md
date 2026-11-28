@@ -905,3 +905,58 @@ What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sou
   "1 passed; 2 failed" at the same asserts as above (`infra.rs:426` left `(Verifying, None)` right
   `(Paused, Some(Human))`; `infra.rs:661` "nothing verified it after the quit"). Only `tests/infra.rs` and this file
   changed after the full two-crate run at `3685b35`; the whole infra suite passed at `3b0a67c` (20 passed).
+
+## Review round 2
+
+This record was copied on 2026-11-28 from the review's output file (`batch2-result.json`, kept outside the
+repository), after the final review's first round found no record of this review in the repository (FR-05 in
+`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is in
+`batch2-review2.json`, entry `WP6b`. What follows summarises it; where a line says what happened later, that comes
+from the repository at `2acbf06`, not from the review.
+
+**Verdict:** pass, with four minor issues and nothing under "findings not actually fixed".
+
+**What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
+after the fix stage, whose last commit, `3277313`, is the branch head that `cb826a9` merged (its second parent).
+`fix2` is empty, so nothing was committed on the branch after round 2. The review names no commit after `3685b35`.
+The lines of this file it quotes (461–462, and 819 for "all 132 tests") read so from `48e3a6a` on; at `cf41d80` the
+"all 132" line is 809. So it read this file after `3b0a67c`. That it also had `9d90135` (tests only) and `3277313`
+(this file) in front of it rests on the order of the stages alone.
+
+**Round-1 fixes it checked again:** it reran round 1's red tests on `ac9c4e9`'s sources with HEAD's `tests/infra.rs`
+in a scratch copy. From-pause, amendment, crash-window, preflight-quit, queue-check, quit-left-retesting,
+keeps-folder and the wait test failed there; the control `work_sent_back_after_acceptance_is_reworked_as_before`
+passed. HEAD's infra suite passed 20/20. This covers round 1's issues on F-031 (issues 1–6; RT-13 is one of F-031's
+aliases) and on F-036 (issue 7). Not rerun: clippy; the flow, evidence and evidence_scope suites (no non-test source
+changed after `3685b35`); the `058de75` red of the RT-13 pause test, which rests on the fixer's run and on reading.
+
+**Issues, and what happened to them**
+
+1. `passed()` re-reads the goal and then fires `AcceptanceCarried` in a separate store call, so an amendment can
+   still land between the two (`4d42fef` narrowed round 1's issue 2 but did not close it). Not fixed: at `2acbf06`
+   `passed()` in `verify/mod.rs` still checks and transitions in two steps. Recorded in F-031's 处置 and in
+   ROADMAP.md "后续" 3.
+2. When "verify again" errors before `VerifyStarted`, the goal stays Accepted with a toast, and `after_verification`
+   calls `check()`, which sets a Retesting entry Ready on git's word alone. Not fixed (`merge_queue.rs`,
+   `after_verification`). It is F-031's remainder; F-031 is `IMPLEMENTED（部分）` for it since the final review (FR-21).
+3. A later Tower in the same process takes over a quit Tower's data folder at once, without waiting for the quit
+   one's work to wind down: one writer holds across processes, not within one. No code change; docs/17 §17.6 says
+   that a Tower started in the same process after another quits takes the folder over at once (tests, an in-process
+   restart) and that the app does not do this, which is the reviewer's first suggestion.
+4. The "Gates" line of this file (462) still says the three rows give 129 tests; after round 1's rewording they name
+   14 tests and the total is 132 (line 819). Left as written.
+
+**Findings not actually fixed:** none.
+
+**Tests that would not fail without the fix:** the controls the fixer kept are controls by design;
+`a_tower_started_while_the_last_one_ends_waits_for_it` is red on `ac9c4e9` but would pass on `058de75`, which has no
+lock, so it is a control for the new wait, not a red against the base;
+`a_pause_drops_the_verification_queued_behind_the_one_it_cancels` passes on `ac9c4e9` because RT-13 was fixed in
+`44b4dc1`, and its `058de75` red was not rerun; `a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting`
+failed on `ac9c4e9` only by timing and is deterministic on HEAD.
+
+**Weakened tests:** none.
+
+The reviewer also checked that `db-backups/` and `tower.lock` are outside what the agent's sandbox may read, and that
+migration 26 sets no `verified_version` for goals that existed before it, so reading `contract_version` out of
+`verify_finished` regresses nothing.

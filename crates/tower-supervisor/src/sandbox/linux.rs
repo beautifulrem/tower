@@ -1,5 +1,6 @@
 //! Linux sandbox backend: `bwrap --unshare-all` + Landlock ABI v3+ + cgroups v2
-//! `cgroup.kill` + Btrfs/XFS reflink cache seeding (`docs/18` §18.5 P2.1).
+//! `cgroup.kill` (`docs/18` §18.5 P2.1). Caches are seeded by `caches`, with
+//! Btrfs/XFS reflinks where the file system has them.
 //!
 //! Pure Rust profile/invocation generation and environment diagnostics so every
 //! rule generator and Ubuntu 24.04+ AppArmor userns check is unit-tested on
@@ -598,21 +599,6 @@ impl SandboxBackend for LinuxSandboxBackend {
         // Fallback: stop by open files inside sandbox probe dirs (pidns dies with parent).
         crate::procs::stop_by_open_files(&target.probes);
         Ok(0)
-    }
-
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool> {
-        if !self.probe.is_linux {
-            return Ok(false);
-        }
-        let ok = std::process::Command::new("cp")
-            .args(["--reflink=always", "-a"])
-            .arg(src)
-            .arg(dst)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        Ok(ok)
     }
 }
 

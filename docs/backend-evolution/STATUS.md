@@ -8,6 +8,7 @@
 |---|---|
 | worktree | `/Volumes/Remi/Tower/tower-evolution` |
 | 分支 | `backend/evolution`（本地，不推送） |
+| 其他 worktree | 2026-11-29 收尾时删掉了本工程建的 15 个 worktree（每个都干净，头部都已在 `backend/evolution` 里，没有用 `--force`），卷上可用空间从 170 GiB 变为 248 GiB；分支都保留，下表里的 `../tower-*` 路径只是记录 |
 | 集成分支起点 | `36e00fe`（基线树加上本工程的文档与一次纯搬移的重构 `5ae4627`） |
 | 基线提交 | `a3062b5`（`main`，PR #56 的合并提交；树 `8579256`）。工程开始时 worktree 建在 `2cedd27` 上，用户随后改写了提交身份（`origin/backup/main-before-identity-rewrite`），新旧提交的树完全相同；本分支在没有任何提交时已 `reset --soft` 到新的 `main`，基线测量全部有效 |
 | 用户的其他工作 | `/Volumes/Remi/Tower/tower-microvm` 上的 `fix/microvm-tier-honest`（`3e04e54`，界面不再提供 MicroVM 档位）——不在本分支重做，记为依赖 |

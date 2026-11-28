@@ -47,15 +47,7 @@ impl Supervisor {
         }
         self.inner.store(|s| s.save_settings(&settings))?;
         *self.inner.models.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let remote_changed =
-            (before.remote_enabled, before.remote_port, &before.remote_token, before.remote_local_network)
-                != (
-                    settings.remote_enabled,
-                    settings.remote_port,
-                    &settings.remote_token,
-                    settings.remote_local_network,
-                );
-        if remote_changed {
+        if remote_fields(&before) != remote_fields(&settings) {
             // Saved either way; Settings shows why the page is not served.
             let _ = self.apply_remote();
         }
@@ -76,15 +68,37 @@ impl Supervisor {
 
     /// Starts or stops the phone page according to the settings. When it
     /// cannot start, the reason is kept for Settings (and returned).
+    ///
+    /// A save and the 20-second check can both call this; they run one at a
+    /// time. Working out where to listen can wait on Tailscale, so it runs
+    /// before the lock; the settings are read again under the lock, and a
+    /// change in between starts over. Every start and stop so uses settings
+    /// read under the lock, and a save applies after it is stored: when a
+    /// save returns, the page follows it (an apply already under way may
+    /// first finish with the settings before it) (F-143).
     pub(crate) fn apply_remote(&self) -> Result<()> {
-        let s = self.inner.settings();
+        loop {
+            let s = self.inner.settings();
+            let hosts = if s.remote_enabled {
+                remote::listen_hosts(&self.inner.env, s.remote_local_network)
+            } else {
+                Vec::new()
+            };
+            let _one_at_a_time = self.inner.remote_apply.lock().unwrap_or_else(PoisonError::into_inner);
+            if remote_fields(&self.inner.settings()) == remote_fields(&s) {
+                return self.apply_remote_with(&s, hosts);
+            }
+        }
+    }
+
+    /// `apply_remote` with the settings and hosts it read, under its lock.
+    fn apply_remote_with(&self, s: &Settings, hosts: Vec<String>) -> Result<()> {
         let lang = self.inner.lang();
         if !s.remote_enabled {
             self.inner.remote.stop();
             self.inner.remote.set_problem(None);
             return Ok(());
         }
-        let hosts = remote::listen_hosts(&self.inner.env, s.remote_local_network);
         if hosts.is_empty() {
             self.inner.remote.stop();
             let problem = tr!(
@@ -95,7 +109,7 @@ impl Supervisor {
             self.inner.remote.set_problem(Some(problem.clone()));
             return Err(invalid(problem));
         }
-        if self.inner.remote.hosts() == hosts && !self.remote_settings_changed(&s) {
+        if self.inner.remote.hosts() == hosts && !self.remote_settings_changed(s) {
             return Ok(());
         }
         self.inner.remote.start(&self.inner, &hosts, s.remote_port, s.remote_token.clone()).map_err(|e| {
@@ -198,4 +212,9 @@ impl Supervisor {
         let s = self.inner.settings();
         self.save_settings(Settings { remote_token: remote::new_token(), ..s })
     }
+}
+
+/// What the phone page is started with: a change to any of these starts or stops it again.
+fn remote_fields(s: &Settings) -> (bool, bool, u16, &str) {
+    (s.remote_enabled, s.remote_local_network, s.remote_port, &s.remote_token)
 }

@@ -20,9 +20,10 @@
 //! - Privilege-widening decisions (`answerable_away == false`) are strictly refused.
 
 use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -43,12 +44,16 @@ const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 const SSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Keepalive comment interval so mobile Safari and Tailscale NAT keep the stream open.
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// How long after the page stops it still waits, starting again, for an address it released (F-144).
+const REBIND_WAIT: Duration = Duration::from_secs(2);
 
 /// The running server, kept so it can be stopped, with the address it
 /// listens on, why it is not running when it should be, and an event bus
 /// that wakes connected SSE phone clients immediately on state changes.
 pub struct Remote {
     servers: Mutex<Vec<Arc<tiny_http::Server>>>,
+    /// When the servers last stopped, and where they listened (see `bind`).
+    released: Mutex<Option<(Instant, Vec<SocketAddr>)>>,
     hosts: Mutex<Vec<String>>,
     problem: Mutex<Option<String>>,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
@@ -61,6 +66,7 @@ impl Default for Remote {
         let (events_tx, _) = broadcast::channel(32);
         Self {
             servers: Mutex::default(),
+            released: Mutex::default(),
             hosts: Mutex::default(),
             problem: Mutex::default(),
             shutdown: Mutex::default(),
@@ -168,9 +174,16 @@ impl Remote {
         if let Some(tx) = self.shutdown.lock().unwrap_or_else(PoisonError::into_inner).take() {
             let _ = tx.send(true);
         }
-        for s in self.servers.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-            s.unblock();
+        let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !servers.is_empty() {
+            let mut released = Vec::new();
+            for s in servers.drain(..) {
+                s.unblock();
+                released.extend(s.server_addr().to_ip());
+            }
+            *self.released.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), released));
         }
+        drop(servers);
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
@@ -192,9 +205,14 @@ impl Remote {
     /// running servers.
     pub fn start(&self, inner: &Arc<Inner>, hosts: &[String], port: u16, token: String) -> io::Result<()> {
         self.stop();
+        // One deadline for every host, counted from the stop that released them.
+        let (released, until) = match self.released.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            Some((at, released)) => (released, at + REBIND_WAIT),
+            None => (Vec::new(), Instant::now()),
+        };
         let mut servers = Vec::new();
         for host in hosts {
-            match tiny_http::Server::http((host.as_str(), port)) {
+            match bind(host, port, &released, until) {
                 Ok(s) => servers.push(Arc::new(s)),
                 Err(e) => {
                     for s in &servers {
@@ -481,6 +499,32 @@ fn acted(lang: tower_core::Lang, r: Option<crate::Result<()>>) -> Response {
     }
 }
 
+/// Binds the page at `host:port`. tiny_http closes a stopped server's listener on its own thread a moment after the
+/// server is dropped, so an address the page released when it last stopped can still be taken when it starts again
+/// on the same port (a new token, the local network turned on or off, the page turned off and on): "address in use"
+/// there is tried again until `until`, `REBIND_WAIT` after that stop (F-144). Any other failure, an address that stop
+/// did not release, and one released longer ago, fails at once.
+fn bind(
+    host: &str,
+    port: u16,
+    released: &[SocketAddr],
+    until: Instant,
+) -> Result<tiny_http::Server, Box<dyn std::error::Error + Send + Sync>> {
+    let mine = host.parse::<IpAddr>().is_ok_and(|ip| released.contains(&SocketAddr::new(ip, port)));
+    loop {
+        match tiny_http::Server::http((host, port)) {
+            Err(e)
+                if mine
+                    && Instant::now() < until
+                    && e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::AddrInUse) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            bound => return bound,
+        }
+    }
+}
+
 const SSE_RESPONSE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
 Content-Type: text/event-stream; charset=utf-8\r\n\
 Cache-Control: no-cache, no-store\r\n\
@@ -613,11 +657,11 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tower_core::view::{InboxItem, InboxKind};
 
-    use super::{Remote, answerable_away, new_token, same};
+    use super::{REBIND_WAIT, Remote, answerable_away, new_token, same};
 
     fn item(kind: InboxKind) -> InboxItem {
         InboxItem {
@@ -778,5 +822,240 @@ mod tests {
         writer.join().unwrap();
         let json = read.expect("state read while the writer is busy").unwrap().unwrap();
         assert!(json.contains("\"goals\"") && json.contains("\"max_running\""), "{json}");
+    }
+
+    /// A `tailscale` in `bin` that answers `ip -4` with loopback (an address this Mac can bind) and that can be
+    /// held: while `bin/hold` exists it marks `bin/entered` and waits for `bin/go` (or for `bin` to be gone, so a
+    /// failed test leaves nothing waiting). The check Tower makes every 20 seconds can so be stopped inside working
+    /// out where to listen, after it has read the settings (F-143).
+    fn held_tailscale(bin: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = bin.display();
+        let script = format!(
+            "#!/bin/sh\nif [ -e '{d}/hold' ]; then touch '{d}/entered'; while [ -d '{d}' ] && [ ! -e '{d}/go' ]; do sleep 0.01; done; fi\necho 127.0.0.1\n"
+        );
+        let p = bin.join("tailscale");
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A Tower whose phone page is on, on loopback through the held `tailscale`, without the local network.
+    async fn phone_page_on(tmp: &std::path::Path) -> (crate::Supervisor, std::path::PathBuf, u16, String) {
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        held_tailscale(&bin);
+        let cfg = crate::Config {
+            paths: crate::Paths::new(tmp.join("data")),
+            extension_source: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
+            env: Some(crate::shell_env::ShellEnv::from_pairs(vec![(
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin", bin.display()),
+            )])),
+            demo_engine: None,
+        };
+        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = new_token();
+        let on = tower_core::view::Settings {
+            remote_enabled: true,
+            remote_local_network: false,
+            remote_port: port,
+            remote_token: token.clone(),
+            ..sup.settings()
+        };
+        sup.save_settings(on).unwrap();
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        assert!(api_state_says(port, &token, " 200").contains(" 200"), "the page is on");
+        (sup, bin, port, token)
+    }
+
+    /// The status line `/api/state` answers with this token, "refused" when nothing listens, or what went wrong
+    /// (a listener being replaced can take the connection and close it).
+    fn api_state(port: u16, token: &str) -> String {
+        let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return "refused".into() };
+        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let request = format!(
+            "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        if let Err(e) = s.write_all(request.as_bytes()) {
+            return format!("write failed: {e}");
+        }
+        let mut line = String::new();
+        let _ = BufReader::new(s).read_line(&mut line);
+        line
+    }
+
+    /// `api_state` until it says `want`, for at most 3 seconds; the last answer either way.
+    fn api_state_says(port: u16, token: &str, want: &str) -> String {
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let last = api_state(port, token);
+            if last.contains(want) || std::time::Instant::now() > end {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Nothing listens on the port: this test can bind it itself.
+    fn port_free(port: u16) -> bool {
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    /// Saves on a blocking thread for at most 10 seconds: a save that waited for the held check would fail the test
+    /// instead of hanging it (the check is let go as the failing test unwinds).
+    async fn save_within(sup: &crate::Supervisor, settings: tower_core::view::Settings) {
+        let saver = crate::Supervisor { inner: sup.inner.clone() };
+        let saving = tokio::task::spawn_blocking(move || saver.save_settings(settings));
+        let Ok(saved) = tokio::time::timeout(Duration::from_secs(10), saving).await else {
+            panic!("the save waited for the check's look at Tailscale");
+        };
+        saved.unwrap().unwrap();
+    }
+
+    /// Lets a held check go on when dropped, so a failing assertion does not leave the runtime waiting for it.
+    struct Release(std::path::PathBuf);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("go"), "");
+        }
+    }
+
+    /// The check, as the 20-second loop makes it, held inside working out where to listen.
+    fn held_check(
+        sup: &crate::Supervisor,
+        bin: &std::path::Path,
+    ) -> (tokio::task::JoinHandle<crate::Result<()>>, Release) {
+        std::fs::write(bin.join("hold"), "").unwrap();
+        let release = Release(bin.to_path_buf());
+        let check = crate::Supervisor { inner: sup.inner.clone() };
+        let handle = tokio::task::spawn_blocking(move || check.apply_remote());
+        wait_until("the check never asked where to listen", || bin.join("entered").exists());
+        (handle, release)
+    }
+
+    /// A new token is served as soon as it is saved, on the same port: the page started again does not lose the
+    /// port to the listener it replaced, which tiny_http closes on its own thread a moment later (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_token_is_served_on_the_same_port_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, old) = phone_page_on(tmp.path()).await;
+        let new = new_token();
+        sup.save_settings(tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).unwrap();
+
+        assert_eq!(sup.inner.remote.problem(), None);
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        let with_new = api_state_says(port, &new, " 200");
+        assert!(with_new.contains(" 200"), "the new token: {with_new:?}");
+        let with_old = api_state_says(port, &old, " 401");
+        assert!(with_old.contains(" 401"), "the old token: {with_old:?}");
+    }
+
+    /// A port another program holds is not waited for: only an address the page itself just released is (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_port_another_program_holds_fails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = taken.local_addr().unwrap().port();
+        let started = Instant::now();
+        let saved = sup.save_settings(tower_core::view::Settings { remote_port: other, ..sup.settings() });
+        assert!(saved.is_ok(), "saved either way: {saved:?}");
+        assert!(started.elapsed() < REBIND_WAIT, "waited {:?} for a port the page never had", started.elapsed());
+        let problem = sup.inner.remote.problem().unwrap_or_default();
+        assert!(problem.contains(&other.to_string()), "{problem}");
+        assert!(sup.inner.remote.hosts().is_empty());
+        wait_until("the page still holds its old port", || port_free(port));
+    }
+
+    /// An address the page released longer than `REBIND_WAIT` ago, and another program holds now, is not waited for
+    /// when the page is turned on again (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_port_taken_after_the_page_stopped_fails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
+        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        // Taken as soon as the page lets it go, so no other test can take it in the meantime.
+        let mut taken = None;
+        wait_until("the page still holds its port", || {
+            taken = std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+            taken.is_some()
+        });
+        std::thread::sleep(REBIND_WAIT);
+
+        let started = Instant::now();
+        sup.save_settings(tower_core::view::Settings { remote_enabled: true, ..sup.settings() }).unwrap();
+        assert!(started.elapsed() < REBIND_WAIT, "waited {:?} for a port another program holds", started.elapsed());
+        let problem = sup.inner.remote.problem().unwrap_or_default();
+        assert!(problem.contains(&port.to_string()), "{problem}");
+        assert!(sup.inner.remote.hosts().is_empty());
+    }
+
+    /// The page turned off and at once on again comes back on its port with its token (F-144).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_page_turned_off_and_on_again_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, token) = phone_page_on(tmp.path()).await;
+        sup.save_settings(tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).unwrap();
+        sup.save_settings(tower_core::view::Settings { remote_enabled: true, ..sup.settings() }).unwrap();
+
+        assert_eq!(sup.inner.remote.problem(), None);
+        assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        let answer = api_state_says(port, &token, " 200");
+        assert!(answer.contains(" 200"), "{answer}");
+    }
+
+    /// Turning the phone page off while the 20-second check is working out where to listen leaves it off: the
+    /// check does not start it again with the settings it read before you saved, which the loop, once the page is
+    /// off, would never correct (F-143).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_phone_page_turned_off_during_a_check_stays_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, token) = phone_page_on(tmp.path()).await;
+        let (check, release) = held_check(&sup, &bin);
+
+        save_within(&sup, tower_core::view::Settings { remote_enabled: false, ..sup.settings() }).await;
+        // The listener the save stopped is gone before the check goes on, so the check could bind the port again.
+        wait_until("the page the save stopped still holds its port", || port_free(port));
+        drop(release);
+        let _ = check.await.unwrap();
+
+        let hosts = sup.inner.remote.hosts();
+        assert!(hosts.is_empty(), "the check started the page again with the settings it read before: {hosts:?}");
+        assert!(!sup.remote_info().enabled);
+        wait_until("the page still holds its port", || port_free(port));
+        assert_eq!(api_state(port, &token), "refused");
+    }
+
+    /// A token issued while the 20-second check is working out where to listen is the one the page takes: the
+    /// check does not bring the old one back (F-143).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_issued_during_a_check_is_the_one_the_page_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, old) = phone_page_on(tmp.path()).await;
+        let (check, release) = held_check(&sup, &bin);
+
+        // The check is past its look at `hold`: the save's own look at Tailscale is not held.
+        std::fs::remove_file(bin.join("hold")).unwrap();
+        let new = new_token();
+        save_within(&sup, tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).await;
+        let saved = api_state_says(port, &new, " 200");
+        assert!(saved.contains(" 200"), "the save started the page with the new token: {saved:?}");
+        drop(release);
+        let _ = check.await.unwrap();
+
+        let with_new = api_state_says(port, &new, " 200");
+        assert!(with_new.contains(" 200"), "the new token after the check: {with_new:?}");
+        let with_old = api_state_says(port, &old, " 401");
+        assert!(with_old.contains(" 401"), "the old token after the check: {with_old:?}");
     }
 }

@@ -193,6 +193,7 @@ impl Supervisor {
             keep_awake: Mutex::default(),
             remote: remote::Remote::default(),
             remote_applied: Mutex::default(),
+            remote_apply: Mutex::default(),
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),

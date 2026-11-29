@@ -887,10 +887,10 @@ does not change what the verifier checks out (the fetch fails instead)".
 
 ## Review round 2
 
-This record was copied on 2026-11-28 from the review's output file (`batch2-result.json`, kept outside the
-repository), after the final review's first round found no record of this review in the repository (FR-05 in
-`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is in
-`batch2-review2.json`, entry `WP7`. What follows summarises it; where a line says what happened later, that comes
+This record was copied on 2026-11-28 from the review's output, kept outside the
+repository, after the final review's first round found no record of this review in the repository (FR-05 in
+`../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is kept
+outside the repository. What follows summarises it; where a line says what happened later, that comes
 from the repository at `2acbf06`, not from the review.
 
 **Verdict:** pass, with four minor issues and nothing under "findings not actually fixed".

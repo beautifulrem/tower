@@ -1,6 +1,6 @@
 # 独立红灯复核记录（第二批、XWP-2 与第一批的 WP2、WP5）
 
-每个工作包实现、审查、修正之后，由一位独立的复核者做同一件事：在工作包分支上，把分支改过的非测试源文件恢复到工作包的基线（测试、fixture、文档与 `src/gen` 不恢复），再跑新加的回归测试，记录结果，然后恢复。本文件把这些结果从评审输出里原样抄进仓库，供 `FINDINGS.md` 的 VERIFIED 判定追溯（第一批 WP4 的结果已抄在 `FINDINGS.md` 表下；WP2、WP5 的在本文件末尾，终审第一轮之后补抄；第一批五个包的原始结果都在 `red-batch1.json`）。
+每个工作包实现、审查、修正之后，由一位独立的复核者做同一件事：在工作包分支上，把分支改过的非测试源文件恢复到工作包的基线（测试、fixture、文档与 `src/gen` 不恢复），再跑新加的回归测试，记录结果，然后恢复。本文件把这些结果从评审输出里原样抄进仓库，供 `FINDINGS.md` 的 VERIFIED 判定追溯（第一批 WP4 的结果已抄在 `FINDINGS.md` 表下；WP2、WP5 的在本文件末尾，终审第一轮之后补抄）。
 
 结果的含义：`behavioural_fail` = 能编译、能运行、且一条关于缺陷的断言失败（这才算独立复核到的红灯）；`pass` = 在基线上也通过（这条测试不能单独证明缺陷，多为诚实使用的对照）；`compile_error` = 测试用到修复新加的接口，基线上编译不了；`not_run` = 没有运行（原因见备注）。
 
@@ -234,7 +234,7 @@
 
 ## WP2（第一批）
 
-来源：第一批评审输出（`batch1-result.json`，不在仓库里）第 2 项的 `red`，2026-11-28 在终审第一轮（FR-15）之后抄进仓库，原文在 `red-batch1.json`（`n` 为 2）。基线是 `36e00fe`。复核者恢复到基线的非测试源文件：`Cargo.lock`、`crates/tower-core/src/i18n.rs`、`crates/tower-supervisor/Cargo.toml`、`crates/tower-supervisor/src/jail.rs`、`crates/tower-supervisor/src/lib.rs`、`crates/tower-supervisor/src/ports_pool.rs`、`crates/tower-supervisor/src/run/mod.rs`、`crates/tower-supervisor/src/sandbox/linux.rs`、`crates/tower-supervisor/src/sandbox/mod.rs`、`crates/tower-supervisor/src/seatbelt_base.sbpl`、`crates/tower-supervisor/src/verify/mod.rs`、`crates/tower-supervisor/src/instructions.rs`（deleted: absent at 36e00fe）；复核后工作区干净（`worktree_clean_after`）。
+来源：第一批评审输出（不在仓库里）第 2 项的 `red`，2026-11-28 在终审第一轮（FR-15）之后抄进本文件。基线是 `36e00fe`。复核者恢复到基线的非测试源文件：`Cargo.lock`、`crates/tower-core/src/i18n.rs`、`crates/tower-supervisor/Cargo.toml`、`crates/tower-supervisor/src/jail.rs`、`crates/tower-supervisor/src/lib.rs`、`crates/tower-supervisor/src/ports_pool.rs`、`crates/tower-supervisor/src/run/mod.rs`、`crates/tower-supervisor/src/sandbox/linux.rs`、`crates/tower-supervisor/src/sandbox/mod.rs`、`crates/tower-supervisor/src/seatbelt_base.sbpl`、`crates/tower-supervisor/src/verify/mod.rs`、`crates/tower-supervisor/src/instructions.rs`（deleted: absent at 36e00fe）；复核后工作区干净（`worktree_clean_after`）。
 
 复核在 `e684b0a` 上做（最后一行备注的 `git status`），那是第一轮评审修正之后、第二轮修正之前：F-090 的修复 `ffbc8eb` 与它的测试都在之后，所以 F-090 没有独立红灯。表里的评审第 1 项是 F-095，第 9 项是 F-096，第 4 项是 F-008 的一部分，第 2、3、7、8 项是 F-009 的一部分。第 2、3、8 项在基线上的失败只说明基线没有 F-009 的检查（第 7 项的测试在基线上编译不了），这几项自己的红灯只有实施者在 `5a94637` 上的记录，复核者没有测。评审第 6 项与 `.git` 的纵深防御没有单独的登记行。备注照评审输出原样抄录（英文）。
 
@@ -269,7 +269,7 @@
 
 ## WP5（第一批）
 
-来源：第一批评审输出（`batch1-result.json`，不在仓库里）第 5 项的 `red`，2026-11-28 在终审第一轮（FR-15）之后抄进仓库，原文在 `red-batch1.json`（`n` 为 5）。输出没有写在哪个提交上做；基线 `36e00fe` 来自合并 `01604a1` 的说明（“independent red check on 36e00fe”）。备注里 `identity.rs:536` 的 `HumanEdited` 断言从 `62931c4` 起才在这一行，`62931c4` 之后的 `f0d0476` 只改文档，所以复核用的是 WP5 最终的测试。复核者恢复到基线的非测试源文件：`crates/tower-core/src/event.rs`、`crates/tower-store/src/events.rs`、`crates/tower-supervisor/src/control.rs`、`crates/tower-supervisor/src/prompts.rs`、`crates/tower-supervisor/src/recovery.rs`、`crates/tower-supervisor/src/run/asks.rs`、`crates/tower-supervisor/src/run/events.rs`、`crates/tower-supervisor/src/run/mod.rs`、`extensions/tower-goal/acp.ts`、`crates/tower-supervisor/src/run/config.rs`（new at HEAD, absent at base: removed with rm, restored by checkout）、`crates/tower-supervisor/src/run/session.rs`（new at HEAD, absent at base: removed with rm, restored by checkout）；复核后工作区干净（`worktree_clean_after`）。备注照评审输出原样抄录（英文）。
+来源：第一批评审输出（不在仓库里）第 5 项的 `red`，2026-11-28 在终审第一轮（FR-15）之后抄进本文件。输出没有写在哪个提交上做；基线 `36e00fe` 来自合并 `01604a1` 的说明（“independent red check on 36e00fe”）。备注里 `identity.rs:536` 的 `HumanEdited` 断言从 `62931c4` 起才在这一行，`62931c4` 之后的 `f0d0476` 只改文档，所以复核用的是 WP5 最终的测试。复核者恢复到基线的非测试源文件：`crates/tower-core/src/event.rs`、`crates/tower-store/src/events.rs`、`crates/tower-supervisor/src/control.rs`、`crates/tower-supervisor/src/prompts.rs`、`crates/tower-supervisor/src/recovery.rs`、`crates/tower-supervisor/src/run/asks.rs`、`crates/tower-supervisor/src/run/events.rs`、`crates/tower-supervisor/src/run/mod.rs`、`extensions/tower-goal/acp.ts`、`crates/tower-supervisor/src/run/config.rs`（new at HEAD, absent at base: removed with rm, restored by checkout）、`crates/tower-supervisor/src/run/session.rs`（new at HEAD, absent at base: removed with rm, restored by checkout）；复核后工作区干净（`worktree_clean_after`）。备注照评审输出原样抄录（英文）。
 
 合计：behavioural_fail 12，compile_error 5，pass 3
 

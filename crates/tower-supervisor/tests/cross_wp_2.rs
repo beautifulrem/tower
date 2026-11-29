@@ -383,6 +383,39 @@ async fn a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_c
     assert_eq!(seals, 1, "nothing sealed again");
 }
 
+/// A held-out test is edited in your repository while a verification runs, after it read its inputs, so that it
+/// would fail, and put back before the goal is accepted. The verification runs the held-out tests it read when it
+/// began: every copy it makes (the held-out step, the base run, the canary) is written from that read, never read
+/// again. So the edit never runs, the pass it records is of the tests that ran, under the key of what it read, and
+/// accept takes it once the file is as it was. Before, the held-out step copied the edited file in and failed while
+/// the result carried the key of the content read at the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_out_test_edited_while_a_verification_runs_is_not_what_it_runs() {
+    let h = harness("pass").await;
+    held_out_project(&h).await;
+    let original = std::fs::read_to_string(h.repo.join("holdout/a.sh")).unwrap();
+    // The marker only on the agent's snapshot (it has done.txt): the run on the base checks first and must not count.
+    let c1 = exec("C1", &format!("test -f done.txt && touch {STARTED} && sleep 3"));
+    let id = create(&h, contract(vec![c1, exec("C2", "sh holdout/a.sh")])).await;
+
+    wait_criterion_started(&h, &id).await;
+    // The case this is about: the verification is under way and has read its inputs.
+    assert_eq!(summary(&h, &id).state, LifecycleState::Verifying);
+    std::fs::write(h.repo.join("holdout/a.sh"), "exit 1\n").unwrap();
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    std::fs::write(h.repo.join("holdout/a.sh"), &original).unwrap();
+
+    let (_, passed, inputs, _) = last_finished(&h, &id);
+    let held = h.sup.goal(&id).unwrap().criteria[1].verified.clone();
+    let accepted = h.sup.accept(&id).await;
+    h.sup.shutdown().await;
+    assert_eq!(g.state, LifecycleState::InReview, "{:#?}", names(&events(&h, &id)));
+    assert!(passed && inputs.is_some());
+    let held = held.expect("C2 ran with the held-out tests");
+    assert!(held.passed && held.held_out, "the held-out test it read at the start ran: {held:?}");
+    accepted.expect("the pass is of the held-out tests you have, so accept takes it");
+}
+
 /// The project's setup command (in effect: the contract has none) changes while "verify again" runs. The pass ran
 /// with the old setup; it does not carry the acceptance.
 #[tokio::test(flavor = "multi_thread")]

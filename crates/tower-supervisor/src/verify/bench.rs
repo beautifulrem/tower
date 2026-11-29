@@ -17,6 +17,7 @@ mod env_error;
 pub(crate) mod guard;
 mod held_out;
 pub(crate) use held_out::read_held_out_digest;
+use held_out::{HeldOutFiles, read_held_out};
 #[allow(dead_code)]
 pub mod holdout_synth;
 mod identity;
@@ -101,6 +102,8 @@ pub(super) struct Bench<'a> {
     setup: Option<String>,
     /// The project's held-out test patterns.
     holdout: Vec<String>,
+    /// The held-out tests as this verification read them when it began: every copy it makes is of these.
+    held_out_files: Arc<HeldOutFiles>,
     /// The key of what this verification runs with besides the snapshot and the contract (F-092,
     /// `tower_store::inputs`), on every result it records.
     pub(super) inputs: Option<String>,
@@ -225,8 +228,9 @@ impl<'a> Bench<'a> {
         let project = inner.store(|s| s.project(&rec.project_id))?;
         let holdout: Vec<String> = project.holdout_files.iter().filter(|p| !p.trim().is_empty()).cloned().collect();
         // What it runs with besides the snapshot and the contract, read once, here (F-092): the setup in effect, the
-        // held-out patterns, and the held-out tests' content, read in your repository, out of the agent's reach.
-        let digest = read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+        // held-out patterns, and the held-out tests' content, read in your repository, out of the agent's reach. The
+        // held-out tests it copies in are the ones read here, so the key names what ran.
+        let (digest, held_out_files) = read_held_out(inner, &rec.project_id, &rec.project_root, &holdout).await?;
         let inputs = tower_store::inputs::key(&rec.contract.setup, &project.setup_command, &holdout, digest.as_deref());
         // A detected setup reads the base checkout only: the base commit, which the snapshot names, decides it.
         let setup = match tower_store::inputs::effective_setup(&rec.contract.setup, &project.setup_command) {
@@ -249,6 +253,7 @@ impl<'a> Bench<'a> {
             held_out_profile: held_out.profile,
             setup,
             holdout,
+            held_out_files: Arc::new(held_out_files),
             inputs,
             guard,
             cancel,
@@ -343,16 +348,25 @@ impl<'a> Bench<'a> {
         Ok(files)
     }
 
+    /// Writes the held-out tests this verification read when it began into the checkout (never a fresh read of
+    /// your repository), named nowhere else in it: code under test there can read all of it, and the agent must not
+    /// learn their names. Returns the paths written, sorted.
     async fn copy_held_out(&self) -> Result<Vec<String>> {
-        if self.holdout.is_empty() {
+        if self.held_out_files.is_empty() {
             return Ok(Vec::new());
         }
-        let git = self.inner.git.clone();
-        let (root, dest, patterns) =
-            (std::path::PathBuf::from(&self.rec.project_root), self.dir.clone(), self.holdout.clone());
-        let held = tokio::task::spawn_blocking(move || git.copy_held_out_files(&root, &dest, &patterns))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let (dest, files) = (self.dir.clone(), self.held_out_files.clone());
+        let held = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+            let mut written = Vec::with_capacity(files.len());
+            for (path, bytes) in files.iter() {
+                tower_git::write_inside(&dest, path, bytes)?;
+                written.push(path.clone());
+            }
+            written.sort();
+            Ok(written)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         Ok(held)
     }
 

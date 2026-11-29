@@ -91,6 +91,9 @@ impl Marks {
     }
 }
 
+/// The held-out tests as one read of your repository found them: each file's path and content.
+pub(crate) type HeldOutFiles = Vec<(String, Vec<u8>)>;
+
 /// Reads the project's held-out tests where they live, in your repository (which no sandbox Tower starts may read),
 /// the same selection a verification copies, and records the digest of their content on the project: what its
 /// goals' verification inputs are now (F-092). `None` when there are no held-out patterns.
@@ -100,21 +103,34 @@ pub(crate) async fn read_held_out_digest(
     root: &str,
     patterns: &[String],
 ) -> Result<Option<String>> {
+    Ok(read_held_out(inner, project, root, patterns).await?.0)
+}
+
+/// [`read_held_out_digest`], with the files it read. A verification reads them once, when it opens its bench, and
+/// writes every copy it makes from this read, so the digest it records is of the tests it ran: an edit in your
+/// repository while it runs, even one undone before it ends, never reaches a copy.
+pub(crate) async fn read_held_out(
+    inner: &crate::Inner,
+    project: &str,
+    root: &str,
+    patterns: &[String],
+) -> Result<(Option<String>, HeldOutFiles)> {
     if patterns.iter().all(|p| p.trim().is_empty()) {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let (git, root, patterns) = (inner.git.clone(), std::path::PathBuf::from(root), patterns.to_vec());
-    let digest = tokio::task::spawn_blocking(move || {
+    let files = tokio::task::spawn_blocking(move || {
         let mut files = Vec::new();
-        git.read_held_out_files(&root, &patterns, |path, bytes| {
-            files.push((path.to_string(), tower_store::inputs::file_digest(bytes)));
-        })
-        .map(|()| tower_store::inputs::held_out_digest(files))
+        git.read_held_out_files(&root, &patterns, |path, bytes| files.push((path.to_string(), bytes.to_vec())))
+            .map(|()| files)
     })
     .await
     .map_err(|e| crate::invalid(e.to_string()))??;
+    let digest = tower_store::inputs::held_out_digest(
+        files.iter().map(|(path, bytes)| (path.clone(), tower_store::inputs::file_digest(bytes))),
+    );
     inner.store(|s| s.set_held_out_digest(project, Some(&digest)))?;
-    Ok(Some(digest))
+    Ok((Some(digest), files))
 }
 
 /// The line that proves `file` ran: it creates `<drop>/<token>` when loaded.

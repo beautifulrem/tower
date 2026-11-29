@@ -403,17 +403,10 @@ impl Git {
         Ok(copied)
     }
 
-    /// Copies held-out tests as [`Git::copy_local_files`] copies local
-    /// files, but names them nowhere else in `dest` (no `.git/info/exclude`
-    /// line): code under test there can read all of it, and the agent must
-    /// not learn their names. Snapshots are never taken where they go.
-    pub fn copy_held_out_files(&self, project_root: &Path, dest: &Path, patterns: &[String]) -> Result<Vec<String>> {
-        self.copy_ignored(project_root, dest, patterns)
-    }
-
-    /// Reads the held-out tests [`Git::copy_held_out_files`] would copy, one by one, in place: `each` gets every
-    /// file's path and content. What a verification records of the held-out set it ran with is read this way, so
-    /// it is the same selection the verification copies.
+    /// Reads the held-out tests, the git-ignored files matching `patterns` (the selection
+    /// [`Git::copy_local_files`] makes), one by one, in place: `each` gets every file's path and content. A
+    /// verification reads them this way once and writes its copies (with [`write_inside`], named nowhere else in
+    /// the checkout) from what it read, so what it records of the held-out set is what ran.
     pub fn read_held_out_files(
         &self,
         project_root: &Path,

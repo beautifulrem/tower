@@ -888,7 +888,14 @@ true"#,
 
     let leaves_no_trace = |sup: &Supervisor, run: &str| {
         let d = sup.goal(&id).unwrap();
-        assert_eq!(d.summary.state, LifecycleState::InReview, "{run}: {:?}", d.sentinels);
+        assert_eq!(
+            d.summary.state,
+            LifecycleState::InReview,
+            "{run}: {:?}\n{:#?}\ntrace: {:#?}",
+            d.sentinels,
+            d.summary,
+            sup.trace(&id, None, 80).unwrap()
+        );
         assert_eq!(d.summary.progress.verified, 2, "{run}: {:#?}", d.summary);
         let c1 = d.criteria[0].verified.clone().unwrap();
         let proof = c1.held_out_proof.clone().expect("run with the held-out test present");

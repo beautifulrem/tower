@@ -371,7 +371,45 @@ const MIGRATIONS: &[&str] = &[
           OR (json_extract(events.payload, '$.response') = 'Replaced by a newer one'
             AND i.response = '(replaced by a newer one)')));
     "#,
+    // 26: evidence keeps the scope it was verified in (ADR-242, backend evolution WP3): the contract version a
+    // verification judged (the goal's verified state is of that version), the command a result ran (for the record
+    // only), whether a later verification or run has superseded a result, and the snapshot and contract version a
+    // human check judged. Results, verified states and checks written before have none of these, so they count for
+    // no contract and no snapshot: a goal verified by an older Tower is verified (and its human criteria checked)
+    // again before accept.
+    r#"
+    ALTER TABLE goals ADD COLUMN verified_version INTEGER;
+    ALTER TABLE criterion_results ADD COLUMN contract_version INTEGER;
+    ALTER TABLE criterion_results ADD COLUMN command TEXT;
+    ALTER TABLE criterion_results ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE human_checks ADD COLUMN pin TEXT;
+    ALTER TABLE human_checks ADD COLUMN contract_version INTEGER;
+    "#,
+    // 27: the goal's budget across its runs (F-039, backend evolution WP6a): the wall-clock time its runs took
+    // together (from each run end's `ran_ms`; ends written before it count for nothing), and whether a run spent what
+    // its engine could not price, which makes `cost_usd` a lower bound for good.
+    r#"
+    ALTER TABLE goals ADD COLUMN wall_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE goals ADD COLUMN cost_unmeasured INTEGER NOT NULL DEFAULT 0;
+    "#,
+    // 28: evidence keeps what it was verified with besides the snapshot and the contract (F-092, an amendment to
+    // ADR-242, backend evolution WP8): the key of a verification's inputs (the setup in effect, the held-out
+    // patterns and the held-out tests' content) on each result and on the goal's verified state, and the digest of
+    // the held-out tests' content as Tower last read it, per project. Results and verified states written before
+    // have no key, so a goal verified by an older Tower and not yet accepted is verified again before accept.
+    r#"
+    ALTER TABLE goals ADD COLUMN verified_inputs TEXT;
+    ALTER TABLE criterion_results ADD COLUMN inputs TEXT;
+    ALTER TABLE projects ADD COLUMN held_out_digest TEXT;
+    "#,
 ];
+
+/// The schema an existing database is at, when a migration will run on it (`None`: a new database, one that is up
+/// to date, or one a newer Tower wrote, which `migrate` refuses).
+pub fn pending(conn: &Connection) -> crate::Result<Option<usize>> {
+    let current: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    Ok((current > 0 && current < MIGRATIONS.len()).then_some(current))
+}
 
 /// Brings the schema up to date. A database a newer Tower wrote (a schema
 /// version this Tower does not know) is refused and left untouched: read
@@ -596,6 +634,118 @@ mod tests {
         assert_eq!(version, MIGRATIONS.len());
     }
 
+    /// Migration 26 (ADR-242): a goal an older Tower (schema 25) verified and left ready to accept. Its result and
+    /// verified state carry no contract version, so after the upgrade they count for no contract: the board shows
+    /// nothing verified and the goal is not verified for its contract until it is verified again.
+    #[test]
+    fn a_goal_verified_before_contract_versions_is_verified_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tower.db");
+        v1_database(&path);
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_to(&mut conn, 25);
+        conn.execute_batch(
+            "UPDATE goals SET state = 'in_review', pause_reason = NULL, pin = 'p1', verified_pin = 'p1'
+             WHERE id = 'G-0001';
+             INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);
+             INSERT INTO human_checks (goal_id, criterion, checked, at) VALUES ('G-0001', 'C2', 1, 3000);",
+        )
+        .unwrap();
+        let before: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, 25);
+        drop(conn);
+
+        let s = Store::open(&path).unwrap();
+        let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+        assert_eq!(version, MIGRATIONS.len());
+        let g = s.goal("G-0001").unwrap();
+        assert_eq!(
+            (g.state, g.verified_pin.as_deref(), g.verified_version),
+            (LifecycleState::InReview, Some("p1"), None)
+        );
+        let summary = s.summary("G-0001").unwrap();
+        assert_eq!(summary.progress.verified, 0);
+        assert_eq!(summary.verified_pin, None, "not verified for its contract");
+        assert_eq!(summary.progress.human_done, 0, "a check that kept no snapshot judged none of them");
+        let d = s.detail("G-0001").unwrap();
+        let v = d.criteria[0].verified.as_ref().expect("the result is still shown");
+        assert!(v.passed && v.stale, "{v:?}");
+        assert!(!d.criteria[1].human_checked);
+    }
+
+    /// Migration 26, the other side: a goal an older Tower verified and accepted (its seal, `Tower-Verified`, is
+    /// written in your repository) is shown as it was accepted, not as unverified history. Nothing is backfilled;
+    /// what is read is what that Tower recorded, and only while the goal stays accepted.
+    #[test]
+    fn a_goal_accepted_before_contract_versions_keeps_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tower.db");
+        v1_database(&path);
+        let mut conn = Connection::open(&path).unwrap();
+        migrate_to(&mut conn, 25);
+        conn.execute_batch(
+            "UPDATE goals SET state = 'accepted', pause_reason = NULL, pin = 'p1', verified_pin = 'p1'
+             WHERE id = 'G-0001';
+             INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+             VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000);
+             INSERT INTO human_checks (goal_id, criterion, checked, at) VALUES ('G-0001', 'C2', 1, 3000);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let s = Store::open(&path).unwrap();
+        let summary = s.summary("G-0001").unwrap();
+        assert_eq!(summary.verified_pin.as_deref(), Some("p1"), "accepted as verified");
+        assert_eq!((summary.progress.verified, summary.progress.human_done), (1, 1));
+        let d = s.detail("G-0001").unwrap();
+        let v = d.criteria[0].verified.as_ref().expect("the result");
+        assert!(v.passed && !v.stale, "{v:?}");
+        assert!(d.criteria[1].human_checked);
+    }
+
+    /// Migration 28 (F-092): a goal an older Tower (schema 27) verified for its contract version and left ready to
+    /// accept. Its result and verified state carry no key of the verification inputs, so after the upgrade they
+    /// count for none: it is verified again before accept. One that Tower accepted keeps its record.
+    #[test]
+    fn a_goal_verified_before_verification_inputs_is_verified_again_unless_accepted() {
+        for (state, kept) in [("in_review", false), ("accepted", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_to(&mut conn, 27);
+            conn.execute(
+                "UPDATE goals SET state = ?1, pause_reason = NULL, pin = 'p1', verified_pin = 'p1', verified_version = 1
+                 WHERE id = 'G-0001'",
+                [state],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO criterion_results
+                    (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at, contract_version)
+                 VALUES ('G-0001', 'C1', 'p1', 1, 0, 5, 'ok', 3000, 1);",
+            )
+            .unwrap();
+            drop(conn);
+
+            let s = Store::open(&path).unwrap();
+            let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            assert_eq!(version, MIGRATIONS.len());
+            let g = s.goal("G-0001").unwrap();
+            assert_eq!(
+                (g.verified_pin.as_deref(), g.verified_version, g.verified_inputs.as_deref()),
+                (Some("p1"), Some(1), None)
+            );
+            assert_eq!(g.verified_now().is_some(), kept, "{state}");
+            let summary = s.summary("G-0001").unwrap();
+            assert_eq!(summary.verified_pin.is_some(), kept, "{state}");
+            assert_eq!(summary.progress.verified, u32::from(kept), "{state}");
+            let v = s.detail("G-0001").unwrap().criteria[0].verified.clone().expect("the result is still shown");
+            assert_eq!((v.passed, v.stale), (true, !kept), "{state}");
+        }
+    }
+
     #[test]
     fn a_database_from_a_newer_tower_is_not_opened() {
         let dir = tempfile::tempdir().unwrap();
@@ -609,5 +759,24 @@ mod tests {
         assert!(matches!(err, StoreError::NewerDatabase { .. }), "{err:?}");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, newer, "left as the newer Tower wrote it");
+        assert!(!dir.path().join("db-backups").exists(), "a database that is not migrated is not copied");
+    }
+
+    /// F-037: a database of every schema this Tower has had opens, with a copy of it as it was taken first.
+    #[test]
+    fn every_older_schema_opens_after_a_copy_is_taken() {
+        for n in 1..MIGRATIONS.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            migrate_to(&mut Connection::open(&path).unwrap(), n);
+
+            let s = Store::open(&path).unwrap_or_else(|e| panic!("schema {n}: {e}"));
+
+            assert_eq!(s.summaries().unwrap().len(), 1, "schema {n}");
+            let copy = Connection::open(dir.path().join(format!("db-backups/pre-migrate-v{n}.db"))).unwrap();
+            let version: usize = copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            assert_eq!(version, n);
+        }
     }
 }

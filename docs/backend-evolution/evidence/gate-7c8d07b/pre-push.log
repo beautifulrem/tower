@@ -1,0 +1,38 @@
+pre-push: rustfmt, clippy, types, unit, flow and end-to-end tests
+failures:
+
+---- a_verification_queued_behind_a_preflight_does_not_start_after_quit stdout ----
+
+thread 'a_verification_queued_behind_a_preflight_does_not_start_after_quit' (56310265) panicked at crates/tower-supervisor/tests/infra.rs:669:5:
+nothing verified it after the quit: [
+    StateChanged {
+        from: Claimed,
+        to: Verifying,
+        reason: None,
+        note: "",
+    },
+    ModeChanged {
+        mode: Verifying,
+    },
+    Pinned {
+        pin: "706143c0afad1bf989d8710a10eaef85a6104d34",
+        files: 1,
+        additions: 1,
+        deletions: 0,
+    },
+    VerifyStarted {
+        pin: "706143c0afad1bf989d8710a10eaef85a6104d34",
+        contract_version: Some(
+            1,
+        ),
+    },
+    BaselineResult {
+--
+failures:
+    a_verification_queued_behind_a_preflight_does_not_start_after_quit
+
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 59.87s
+
+error: test failed, to rerun pass `-p tower-supervisor --test infra`
+tools/pre-push.sh < /dev/null  2048.65s user 1183.41s system 232% cpu 23:10.39 total
+exit=1

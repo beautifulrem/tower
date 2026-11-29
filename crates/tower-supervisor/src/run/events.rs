@@ -41,8 +41,12 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
     match e {
         PiEvent::AgentStart | PiEvent::TurnStart => {
             // A new turn is a new request: an earlier turn's provider error
-            // is no longer why the agent might stop.
-            run.flags().last_error = None;
+            // is no longer why the agent might stop. It may be spending.
+            {
+                let mut f = run.flags();
+                f.last_error = None;
+                f.ledger.begin();
+            }
             // Thinking, unless a question is open (it waits on you until answered) or a call is still at work: under
             // the mode's lock, like every write of the mode beside the engine's events (review 20, record only).
             settle_mode(inner, run)?
@@ -79,7 +83,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
                 // Cost is known once a message ends; checking here rather than
                 // at the end of the turn stops the run before its tool calls
                 // (and the next request) when a cap is reached.
-                check_budget(inner, run).await?;
+                budget::check_budget(inner, run).await?;
             }
         }
         PiEvent::ToolStart { call_id, tool, args } => on_tool_start(inner, run, call_id, tool, args)?,
@@ -197,7 +201,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             }
             settle_mode(inner, run)?
         }
-        PiEvent::TurnEnd => check_budget(inner, run).await?,
+        PiEvent::TurnEnd => budget::check_budget(inner, run).await?,
         PiEvent::UiRequest(req) => on_ui_request(inner, run, req)?,
         PiEvent::ExtensionError { extension, event, error } => {
             let message = tr!(
@@ -449,48 +453,16 @@ fn same_command(ran: &str, criterion: &str) -> bool {
     norm(&parts.join(" && ")) == norm(criterion)
 }
 
-async fn check_budget(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
-    let g = run.goal_id.as_str();
-    let Ok(stats) = run.engine.session_stats().await else { return Ok(()) };
-    let Some(cost) = stats.get("cost").and_then(Value::as_f64) else { return Ok(()) };
-    let rec = inner.store(|s| s.goal(g))?;
-    if (cost - rec.cost_usd).abs() > 1e-9 {
-        inner.append(g, EventKind::CostUpdated { total_usd: cost })?;
-    }
-    let budget = rec.contract.budget;
-    let reason = if cost >= budget.hard_usd {
-        Some(PauseReason::BudgetHardCap)
-    } else if cost >= budget.soft_usd {
-        Some(PauseReason::BudgetSoftCap)
-    } else {
-        None
-    };
-    let first = reason.is_some() && {
-        let mut f = run.flags();
-        f.stopping.is_none()
-            && !f.submitted
-            && f.blocked_report.is_none()
-            && !std::mem::replace(&mut f.over_budget, true)
-    };
-    if let Some(reason) = reason
-        && first
-    {
-        let inner = inner.clone();
-        let g = g.to_string();
-        let detail = tower_core::i18n::PauseNote::Spent { cents: (cost * 100.0).round() as u64 }.encode();
-        tokio::spawn(async move {
-            let r = pause(&inner, &g, reason, &detail).await;
-            report(&inner, &g, r).await;
-        });
-    }
-    Ok(())
-}
-
 /// The run is stopping, settled: under the mode's lock, so a settle already under way lands before it, and none after.
-pub(super) fn settle_on(inner: &Inner, run: &Run, why: Stop) -> Result<()> {
+/// False when another stop came first: that one owns the run's end.
+pub(super) fn settle_on(inner: &Inner, run: &Run, why: Stop) -> Result<bool> {
     let _mode = run.lock_mode();
+    if run.flags().stopping.is_some() {
+        return Ok(false);
+    }
+    inner.set_mode(&run.goal_id, Mode::Settled)?;
     run.flags().stopping = Some(why);
-    inner.set_mode(&run.goal_id, Mode::Settled)
+    Ok(true)
 }
 
 async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
@@ -503,25 +475,27 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
         return Ok(());
     }
     if let Some(blocked) = blocked_report {
-        settle_on(inner, run, Stop::Pause(AGENT_REPORTED_BLOCKED_PAUSE_REASON))?;
-        let inner = inner.clone();
-        let run = run.clone();
-        tokio::spawn(async move {
-            run.engine.shutdown(Duration::from_secs(5)).await;
-            let r = finish_blocked(&inner, &run, &blocked).await;
-            report(&inner, &run.goal_id, r).await;
-        });
+        if settle_on(inner, run, Stop::Pause(AGENT_REPORTED_BLOCKED_PAUSE_REASON))? {
+            let (inner, run) = (inner.clone(), run.clone());
+            tokio::spawn(async move {
+                let end = EndOwner(run.clone());
+                run.engine.shutdown(Duration::from_secs(5)).await;
+                let r = finish_blocked(&inner, &run, &blocked).await;
+                ended(&inner, end, r).await;
+            });
+        }
         return Ok(());
     }
     if submitted {
-        settle_on(inner, run, Stop::Submitted)?;
-        let inner = inner.clone();
-        let run = run.clone();
-        tokio::spawn(async move {
-            run.engine.shutdown(Duration::from_secs(5)).await;
-            let r = finish_submitted(&inner, &run).await;
-            report(&inner, &run.goal_id, r).await;
-        });
+        if settle_on(inner, run, Stop::Submitted)? {
+            let (inner, run) = (inner.clone(), run.clone());
+            tokio::spawn(async move {
+                let end = EndOwner(run.clone());
+                run.engine.shutdown(Duration::from_secs(5)).await;
+                let r = finish_submitted(&inner, &run).await;
+                ended(&inner, end, r).await;
+            });
+        }
         return Ok(());
     }
     if let Some(err) = last_error {
@@ -534,8 +508,9 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     }
     if !nudged {
         run.flags().nudged = true;
-        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into() })?;
+        inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into(), brief: None })?;
         run.engine.prompt(prompts::NUDGE).await?;
+        run.flags().ledger.begin();
         return Ok(());
     }
     let inner = inner.clone();
@@ -547,13 +522,26 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     Ok(())
 }
 
+/// The end of a run the agent ended (a hand-in, a blocked report): recorded, and the run let go even when recording
+/// failed; then whoever waits on the end goes on, before a failure is reported (its pause would wait on it too).
+async fn ended(inner: &Arc<Inner>, end: EndOwner, r: Result<()>) {
+    if r.is_err() {
+        remove_run(inner, &end.0);
+    }
+    let goal = end.0.goal_id.clone();
+    drop(end);
+    report(inner, &goal, r).await;
+}
+
+/// The run stays the goal's until its end is recorded and the goal's state changed: a pause meanwhile finds it and
+/// waits for this end (`stop_engine`), one after it finds the goal paused with its card (F-094).
 async fn finish_blocked(inner: &Arc<Inner>, run: &Arc<Run>, blocked: &BlockedReport) -> Result<()> {
     let g = run.goal_id.as_str();
-    remove_run(inner, run);
-    inner.append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "blocked".into() })?;
-    let _ = repin(inner, g).await;
+    stop_leftovers(inner, run);
+    budget::end(inner, run, "blocked").await?;
     let detail = format_blocked_detail(blocked, inner.lang());
     pause_after_stop(inner, g, AGENT_REPORTED_BLOCKED_PAUSE_REASON, &detail)?;
+    forget_run(inner, run);
     schedule(inner).await;
     Ok(())
 }
@@ -572,12 +560,29 @@ pub(crate) fn format_blocked_detail(blocked: &BlockedReport, lang: tower_core::L
     }
 }
 
+/// As `finish_blocked`: a pause while the hand-in finishes waits for it, then pauses the claimed goal; one after it
+/// finds the goal claimed. Either way the submission is kept, and a resume verifies it (`control::resume`). A goal no
+/// longer running when the hand-in is recorded keeps it the same way.
 async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
     let g = run.goal_id.as_str();
-    remove_run(inner, run);
-    inner.append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "submitted".into() })?;
-    inner.transition(g, Transition::Submitted, None, "")?;
-    verify::spawn(inner.clone(), g.to_string());
+    stop_leftovers(inner, run);
+    // What the run left, for a pause before its verification pins it.
+    budget::end(inner, run, "submitted").await?;
+    let claimed = inner.store(|s| {
+        if s.goal(g)?.state != LifecycleState::Running {
+            return Ok(None);
+        }
+        s.transition(g, Transition::Submitted, None, "").map(Some)
+    })?;
+    if let Some(entry) = &claimed {
+        inner.traces.lock().unwrap_or_else(PoisonError::into_inner).push(entry.clone());
+        inner.flush_traces();
+        inner.emit_goal_now(g);
+    }
+    forget_run(inner, run);
+    if claimed.is_some() {
+        verify::spawn(inner.clone(), g.to_string());
+    }
     schedule(inner).await;
     Ok(())
 }
@@ -598,15 +603,29 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
     };
     let tail = if tail.is_empty() { String::new() } else { format!("\n{tail}") };
     let detail = tr!(lang, "pi 意外退出（{how}）{tail}", "Pi exited unexpectedly ({how}){tail}");
-    let r = inner
-        .append(g, EventKind::RunEnded { run_no: run.run_no, outcome: "crashed".into() })
-        .and_then(|_| inner.append(g, EventKind::EngineError { message: detail.clone() }))
-        .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail));
+    // What the crashed run left is its own: pinned before the pause, so a
+    // resume tells the human's later edits from the agent's (F-030).
+    // A call it was making when it died was never priced (F-039).
+    let r = match budget::crashed(inner, run) {
+        Ok(()) => budget::end(inner, run, "crashed").await,
+        Err(e) => Err(e),
+    };
+    let r = match r {
+        Ok(()) => inner
+            .append(g, EventKind::EngineError { message: detail.clone() })
+            .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
+        Err(e) => Err(e),
+    };
     report(inner, g, r).await;
     schedule(inner).await;
 }
 
 fn remove_run(inner: &Inner, run: &Run) {
+    forget_run(inner, run);
+    stop_leftovers(inner, run);
+}
+
+fn forget_run(inner: &Inner, run: &Run) {
     {
         let mut runs = inner.runs.lock().unwrap_or_else(PoisonError::into_inner);
         if runs.get(&run.goal_id).is_some_and(|r| r.run_no == run.run_no) {
@@ -620,6 +639,9 @@ fn remove_run(inner: &Inner, run: &Run) {
     // the same lock).
     drop(run.profile.lock().unwrap_or_else(PoisonError::into_inner));
     inner.update_keep_awake();
+}
+
+fn stop_leftovers(inner: &Inner, run: &Run) {
     // Nothing the agent started outlives its run (submitted, paused,
     // abandoned or crashed): a server or watcher it left in the background
     // would keep running agent code while nobody watches.
@@ -636,26 +658,36 @@ fn remove_run(inner: &Inner, run: &Run) {
 
 pub(crate) async fn stop_engine(inner: &Arc<Inner>, run: &Arc<Run>, why: Stop) {
     // Marked under the mode's lock: a settle under way finishes before it, and none after it writes a mode or a running
-    // live line over the stop's (review 21, record only: a pause beside a settle read idle, then working).
-    {
+    // live line over the stop's (review 21, record only: a pause beside a settle read idle, then working). The first
+    // stop owns the run's end; a later one (a pause while the hand-in finishes, or beside another pause) waits for
+    // that end to be recorded and records none of its own (F-094).
+    let first = {
         let _mode = run.lock_mode();
-        run.flags().stopping = Some(why);
+        let mut flags = run.flags();
+        let first = flags.stopping.is_none();
+        if first {
+            flags.stopping = Some(why);
+        }
+        first
+    };
+    if !first {
+        run.ended().await;
+        return;
     }
+    let _end = EndOwner(run.clone());
     let _ = tokio::time::timeout(Duration::from_secs(3), run.engine.abort()).await;
+    // What it spent up to the stop, before its input closes (F-039).
+    budget::stopped(inner, run).await;
     run.engine.shutdown(Duration::from_secs(5)).await;
     remove_run(inner, run);
-    let _ = inner.append(
-        &run.goal_id,
-        EventKind::RunEnded {
-            run_no: run.run_no,
-            outcome: match why {
-                Stop::Pause(_) => "paused",
-                Stop::Submitted => "submitted",
-                Stop::Abandon => "abandoned",
-            }
-            .into(),
-        },
-    );
+    let outcome = match why {
+        Stop::Pause(_) => "paused",
+        Stop::Submitted => "submitted",
+        Stop::Abandon => "abandoned",
+    };
+    if let Err(e) = budget::end(inner, run, outcome).await {
+        tracing::warn!(goal = %run.goal_id, error = %e, "could not record the end of a run");
+    }
 }
 
 fn tail(s: &str, n: usize) -> &str {

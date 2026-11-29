@@ -243,7 +243,7 @@ export const zhLater = {
     sandboxBackendHint: "每次运行都在系统内核沙箱里，MicroVM 尚未接入运行。",
     sandboxAuto: "系统默认（Seatbelt / Landlock）",
     flakyRerun: "失败标准重跑一次（不稳定检测）",
-    flakyRerunHint: "重跑通过记为不稳定，不消耗返工次数。",
+    flakyRerunHint: "重跑通过记为不稳定；基线上通过的标准才算数。",
   },
   contract: {
     defaultCriterion: "现有测试全部通过",

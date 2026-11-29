@@ -14,11 +14,11 @@ vi.mock("../../../lib/store", async () => {
     env: { issues: [] as Array<{ kind: string }> },
     now: Date.now(),
   });
-  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p) };
+  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
 });
 
 const { AcceptPanel, VerifyPanel } = await import("../panels");
-const { __setEnvIssues, __setProgress } = (await import("../../../lib/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void };
+const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../lib/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
 
 const detail = {
   criteria: [
@@ -31,6 +31,30 @@ const detail = {
 } as unknown as GoalDetail;
 
 describe("VerifyPanel", () => {
+  it("with machine criteria and no verified pin (your edit in review moved it), says not machine-verified, never that there are none", () => {
+    __setPin(null);
+    try {
+      const { container } = render(() => <VerifyPanel id="G-0001" detail={detail} loading={false} onClose={() => {}} />);
+      const head = container.querySelector(".verify-head")!.textContent!;
+      expect(head).not.toContain("no machine criteria");
+      expect(head).toContain("Not machine-verified");
+    } finally {
+      __setPin("a4a90b2deadbeef");
+    }
+  });
+
+  it("with no machine criteria, says accepting rests on your judgement", () => {
+    __setPin(null);
+    __setProgress({ verified: 0, observed: 0, machine: 0, human: 1, human_done: 0 });
+    try {
+      const { container } = render(() => <VerifyPanel id="G-0001" detail={detail} loading={false} onClose={() => {}} />);
+      expect(container.querySelector(".verify-head")!.textContent).toContain("no machine criteria");
+    } finally {
+      __setPin("a4a90b2deadbeef");
+      __setProgress({ verified: 2, observed: 1, machine: 2, human: 1, human_done: 0 });
+    }
+  });
+
   it("puts the pictures first: look criteria stand above the output tails, each row keeping its id", () => {
     const withLook = {
       ...detail,

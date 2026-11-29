@@ -39,6 +39,10 @@ pub(crate) struct Inner {
     /// whether you asked (an answer, a resume, "verify again"): yours is run
     /// whatever state the winding-down one left the goal in, short of its end.
     pub verify_again: Mutex<HashMap<String, bool>>,
+    /// Set once, by the quit (`Supervisor::shutdown`), under the verifications' lock that every start takes: no
+    /// verification or preflight starts after it (F-141). A hand-in recorded just before the quit leaves its goal
+    /// claimed, and the next start verifies it (`recovery`).
+    pub(crate) quitting: std::sync::atomic::AtomicBool,
     pub(crate) dirty: Mutex<HashSet<String>>,
     /// Trace entries not yet sent to the interface.
     pub(crate) traces: Mutex<Vec<TraceEntry>>,
@@ -55,6 +59,10 @@ pub(crate) struct Inner {
     pub(crate) push_status: Arc<Mutex<Option<tower_core::view::PushStatus>>>,
     /// The port and token the phone page was last started with.
     pub(crate) remote_applied: Mutex<Option<(u16, String)>>,
+    /// Held while the phone page is started or stopped by the settings (`apply_remote`, F-143).
+    pub(crate) remote_apply: Mutex<()>,
+    /// The data folder, held until this process ends (`Paths::lock`, F-036).
+    pub(crate) data_lock: crate::paths::DataLock,
 }
 
 impl Inner {

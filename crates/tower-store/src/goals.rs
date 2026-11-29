@@ -39,13 +39,80 @@ pub struct GoalRecord {
     pub base_commit: Option<String>,
     pub pin: Option<String>,
     pub verified_pin: Option<String>,
+    /// The contract version `verified_pin` was verified for (ADR-242); `None` before contract versions were kept.
+    pub verified_version: Option<u32>,
+    /// The key of the verification inputs `verified_pin` was verified with (F-092, [`crate::inputs`]); `None`
+    /// before Tower kept them.
+    pub verified_inputs: Option<String>,
+    /// The key of the verification inputs the project has now: `None` while the held-out tests' content has not
+    /// been read since there were held-out patterns.
+    pub inputs_now: Option<String>,
     pub branch: Option<String>,
     pub session_file: Option<String>,
     pub submit_summary: Option<String>,
     pub run_no: u32,
     pub rework_cycles: u32,
     pub cost_usd: f64,
+    /// A run spent what its engine could not price: `cost_usd` is a lower bound (F-039).
+    pub cost_unmeasured: bool,
     pub run_started_at: Option<Millis>,
+    /// What the goal's ended runs took together, in milliseconds (F-039): the wall-clock budget is the goal's.
+    pub wall_ms: u64,
+}
+
+impl GoalRecord {
+    /// Whether evidence recorded under contract `version` (a result's, a verification's) is of the contract as it
+    /// is now (ADR-242). Evidence an older Tower recorded has none: it stands as recorded only for a goal that Tower
+    /// accepted, and for no contract otherwise.
+    pub(crate) fn of_this_contract(&self, version: Option<u32>) -> bool {
+        match version {
+            Some(v) => v == self.contract.version,
+            None => self.accepted_before_versions(),
+        }
+    }
+
+    /// Whether evidence recorded with the verification inputs `inputs` (a result's, a verification's) is of the
+    /// inputs the project has now (F-092): the setup in effect, the held-out patterns and the held-out tests'
+    /// content. Evidence with no key (an older Tower's) is of none. A contract with no machine criteria runs nothing
+    /// with them; an accepted goal's record stands as it was accepted (accept required the inputs to be current).
+    pub fn of_these_inputs(&self, inputs: Option<&str>) -> bool {
+        matches!(self.state, LifecycleState::Accepted | LifecycleState::Integrated)
+            || self.contract.machine_criteria().next().is_none()
+            || inputs.is_some_and(|i| self.inputs_now.as_deref() == Some(i))
+    }
+
+    /// Whether a criterion result counts now: of this snapshot, of the contract as it is and of the verification
+    /// inputs as they are, from the latest verification (ADR-242, F-092). Every reader of `criterion_results`
+    /// asks this.
+    pub(crate) fn result_counts(
+        &self,
+        pin: &str,
+        version: Option<u32>,
+        inputs: Option<&str>,
+        superseded: bool,
+    ) -> bool {
+        self.pin.as_deref() == Some(pin)
+            && self.of_this_contract(version)
+            && self.of_these_inputs(inputs)
+            && !superseded
+    }
+
+    /// The snapshot verified for the contract and the verification inputs as they are now: none once the contract
+    /// was amended (ADR-242) or the project's setup, held-out patterns or held-out tests changed (F-092) since.
+    pub fn verified_now(&self) -> Option<&str> {
+        self.verified_pin.as_deref().filter(|_| {
+            self.of_this_contract(self.verified_version) && self.of_these_inputs(self.verified_inputs.as_deref())
+        })
+    }
+
+    /// Accepted by a Tower that kept no contract versions: its seal is written, and the history is shown as it was
+    /// accepted. Only while it stays accepted (or integrated): sent back, it is verified again like any other. A goal
+    /// accepted since has a verified version (accept requires one), and an amendment clears both.
+    fn accepted_before_versions(&self) -> bool {
+        matches!(self.state, LifecycleState::Accepted | LifecycleState::Integrated)
+            && self.verified_pin.is_some()
+            && self.verified_version.is_none()
+    }
 }
 
 pub(crate) fn parse_state(s: &str) -> rusqlite::Result<LifecycleState> {
@@ -89,10 +156,19 @@ pub(crate) fn enum_str<T: serde::Serialize>(v: &T) -> String {
 }
 
 pub(crate) const RECORD_SQL: &str =
-    "SELECT g.*, p.root AS project_root, p.base_branch AS base_branch, p.name AS project_name
+    "SELECT g.*, p.root AS project_root, p.base_branch AS base_branch, p.name AS project_name,
+        p.setup_command AS project_setup, p.holdout_files AS project_holdout, p.held_out_digest AS project_held_out
      FROM goals g JOIN projects p ON p.id = g.project_id";
 
 pub(crate) fn row_to_record(r: &Row<'_>) -> rusqlite::Result<GoalRecord> {
+    let contract: Contract = json_col(r, "contract")?;
+    let holdout: Vec<String> = json_col(r, "project_holdout")?;
+    let inputs_now = crate::inputs::key(
+        &contract.setup,
+        &r.get::<_, String>("project_setup")?,
+        &holdout,
+        r.get::<_, Option<String>>("project_held_out")?.as_deref(),
+    );
     Ok(GoalRecord {
         id: r.get("id")?,
         project_id: r.get("project_id")?,
@@ -102,18 +178,23 @@ pub(crate) fn row_to_record(r: &Row<'_>) -> rusqlite::Result<GoalRecord> {
         state: parse_state(&r.get::<_, String>("state")?)?,
         pause_reason: opt_enum_col(r, "pause_reason")?,
         mode: enum_col(r, "mode")?,
-        contract: json_col(r, "contract")?,
+        contract,
         workspace: r.get("workspace")?,
         base_commit: r.get("base_commit")?,
         pin: r.get("pin")?,
         verified_pin: r.get("verified_pin")?,
+        verified_version: r.get("verified_version")?,
+        verified_inputs: r.get("verified_inputs")?,
+        inputs_now,
         branch: r.get("branch")?,
         session_file: r.get("session_file")?,
         submit_summary: r.get("submit_summary")?,
         run_no: r.get("run_no")?,
         rework_cycles: r.get("rework_cycles")?,
         cost_usd: r.get("cost_usd")?,
+        cost_unmeasured: r.get("cost_unmeasured")?,
         run_started_at: r.get("run_started_at")?,
+        wall_ms: u64::try_from(r.get::<_, i64>("wall_ms")?).unwrap_or(0),
     })
 }
 
@@ -201,8 +282,14 @@ impl Store {
         Ok(())
     }
 
+    /// A human's check of a criterion, on the goal's snapshot and contract now: it counts only while they are.
     pub fn set_human_check(&mut self, goal_id: &str, criterion: &str, checked: bool) -> Result<()> {
-        self.append(goal_id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
+        let rec = self.goal(goal_id)?;
+        let contract_version = Some(rec.contract.version);
+        self.append(
+            goal_id,
+            EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin, contract_version },
+        )?;
         Ok(())
     }
 
@@ -214,6 +301,37 @@ impl Store {
             .conn
             .execute("UPDATE goals SET touched = ?2 WHERE id = ?1 AND touched != ?2", rusqlite::params![goal, json])?;
         Ok(n > 0)
+    }
+
+    /// The criteria a human has checked on the goal's current snapshot, as the current contract words them
+    /// (ADR-242): a check of another snapshot or version, or of none (made before checks kept theirs), is not a
+    /// judgement of this one.
+    pub(crate) fn human_checks(&self, rec: &GoalRecord) -> Result<std::collections::HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT criterion, checked, pin, contract_version FROM human_checks WHERE goal_id = ?1")?;
+        let rows = stmt.query_map([&rec.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<u32>>(3)?,
+            ))
+        })?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            let (c, checked, pin, version) = row?;
+            let judged = match (pin, version) {
+                (Some(pin), Some(_)) => rec.pin.as_deref() == Some(pin.as_str()) && rec.of_this_contract(version),
+                // Made before checks kept their snapshot and version.
+                (None, None) => rec.of_this_contract(None),
+                _ => false,
+            };
+            if checked && judged {
+                out.insert(c);
+            }
+        }
+        Ok(out)
     }
 
     /// Each criterion's baseline as stored: the command it ran, whether it
@@ -234,13 +352,19 @@ impl Store {
 
         let mut results = std::collections::HashMap::new();
         let mut stmt = self.conn.prepare(
-            "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky
+            "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky,
+                contract_version, superseded, inputs
              FROM criterion_results WHERE goal_id = ?1",
         )?;
         for row in stmt.query_map([id], |r| {
             let flaky_int: i64 = r.get(9)?;
             Ok((
-                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<u32>>(10)?,
+                    r.get::<_, bool>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                ),
                 CriterionResultView {
                     pin: r.get(1)?,
                     passed: r.get(2)?,
@@ -259,8 +383,10 @@ impl Store {
                 },
             ))
         })? {
-            let (c, mut v) = row?;
-            v.stale = rec.pin.as_deref() != Some(v.pin.as_str());
+            let ((c, version, superseded, inputs), mut v) = row?;
+            // Of another snapshot, of another contract version or other verification inputs, or of a verification
+            // after which another started (ADR-242, F-092): it needs verifying again.
+            v.stale = !rec.result_counts(&v.pin, version, inputs.as_deref(), superseded);
             results.insert(c, v);
         }
         // Only a baseline of the command the criterion has now counts.
@@ -339,12 +465,7 @@ impl Store {
         }
         // Loopback opened for a criterion's command, and why.
         let opened = self.loopback_opened(id)?;
-        let mut checks = std::collections::HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT criterion, checked FROM human_checks WHERE goal_id = ?1")?;
-        for row in stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-            let (c, v) = row?;
-            checks.insert(c, v);
-        }
+        let checks = self.human_checks(&rec)?;
 
         let criteria = rec
             .contract
@@ -381,7 +502,7 @@ impl Store {
                     CriterionKind::Human | CriterionKind::Look { .. } => None,
                 },
                 observed: observed.get(&c.id).cloned(),
-                human_checked: checks.get(&c.id).copied().unwrap_or(false),
+                human_checked: checks.contains(&c.id),
             })
             .collect();
 
@@ -418,11 +539,15 @@ impl Store {
                         // summary: a claim that says the test machinery was
                         // changed is never shown as agreeing with a pass.
                         let admitted = admits_changing_test_machinery(&text) || admits_in_summary;
-                        let consistency = judge_criterion_claim(
-                            f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }),
-                            rec.pin.as_deref(),
-                            admitted,
-                        );
+                        let consistency = match f {
+                            // A pass outside the scope it was verified in confirms nothing now.
+                            Some(f) if f.passed && f.stale => Consistency::Stale,
+                            f => judge_criterion_claim(
+                                f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }),
+                                rec.pin.as_deref(),
+                                admitted,
+                            ),
+                        };
                         let evidence = f.map(|f| {
                             let (id, pin) = (criterion.as_deref().unwrap_or(""), short(&f.pin));
                             match (lang, f.passed) {
@@ -608,6 +733,10 @@ pub(crate) mod tests {
                 output_tail: String::new(),
                 held_out: false,
                 held_out_proof: None,
+                contract_version: Some(1),
+                command: None,
+                flaky: None,
+                inputs: crate::inputs::key("", "", &[], None),
             },
         )
         .unwrap();
@@ -618,6 +747,83 @@ pub(crate) mod tests {
         assert_eq!(s.summary(&id).unwrap().progress.verified, 0);
         let d = s.detail(&id).unwrap();
         assert!(d.criteria[0].verified.as_ref().unwrap().stale);
+    }
+
+    /// F-092: a result and the verified state count only for the verification inputs they were recorded with. A
+    /// change of the project's setup or held-out patterns, or of the held-out tests' content as Tower last read it,
+    /// leaves them stale; changing it back makes them count again, as nothing they ran with differs.
+    #[test]
+    fn evidence_counts_only_for_the_verification_inputs_it_ran_with() {
+        let (mut s, _, id) = seeded();
+        let project = s.goal(&id).unwrap().project_id;
+        let patch = |s: &Store| {
+            let p = s.project(&project).unwrap();
+            crate::ProjectPatch {
+                base_branch: p.base_branch,
+                test_command: p.test_command,
+                local_files: p.local_files,
+                memory: p.memory,
+                setup_command: p.setup_command,
+                holdout_files: p.holdout_files,
+            }
+        };
+        let inputs = crate::inputs::key("", "", &[], None);
+        s.append(&id, EventKind::Pinned { pin: "aaa".into(), files: 1, additions: 2, deletions: 0 }).unwrap();
+        let result = EventKind::CriterionResult {
+            criterion: "C1".into(),
+            pin: "aaa".into(),
+            passed: true,
+            exit_code: Some(0),
+            duration_ms: 5,
+            output_tail: String::new(),
+            held_out: false,
+            held_out_proof: None,
+            contract_version: Some(1),
+            command: None,
+            flaky: None,
+            inputs: inputs.clone(),
+        };
+        s.append(&id, result).unwrap();
+        let finished = EventKind::VerifyFinished {
+            pin: "aaa".into(),
+            passed: true,
+            env_error: false,
+            contract_version: Some(1),
+            tree: None,
+            inputs: inputs.clone(),
+        };
+        s.append(&id, finished).unwrap();
+        let counts = |s: &Store| {
+            let (sum, d) = (s.summary(&id).unwrap(), s.detail(&id).unwrap());
+            let stale = d.criteria[0].verified.as_ref().unwrap().stale;
+            assert_eq!(s.goal(&id).unwrap().verified_now().is_some(), !stale);
+            assert_eq!(sum.verified_pin.is_some(), !stale);
+            (sum.progress.verified, stale)
+        };
+        assert_eq!(counts(&s), (1, false));
+
+        let mut p = patch(&s);
+        p.setup_command = "pnpm install".into();
+        s.update_project(&project, &p).unwrap();
+        assert_eq!(counts(&s), (0, true), "another setup");
+        p.setup_command = String::new();
+        s.update_project(&project, &p).unwrap();
+        assert_eq!(counts(&s), (1, false), "the same inputs again");
+
+        p.holdout_files = vec!["holdout/**".into()];
+        s.update_project(&project, &p).unwrap();
+        assert_eq!(counts(&s), (0, true), "held-out patterns whose content Tower has not read");
+        s.set_held_out_digest(&project, Some("d1")).unwrap();
+        assert_eq!(counts(&s), (0, true), "held-out tests it did not run with");
+        p.holdout_files = Vec::new();
+        s.update_project(&project, &p).unwrap();
+        assert_eq!(counts(&s), (1, false), "a digest without patterns is no input");
+
+        // A result an older Tower wrote has no key: it counts for no inputs.
+        let mut old = s.goal(&id).unwrap();
+        assert!(old.of_these_inputs(inputs.as_deref()) && !old.of_these_inputs(None));
+        old.state = LifecycleState::Accepted;
+        assert!(old.of_these_inputs(None), "an accepted goal's record stands as it was accepted");
     }
 
     #[test]
@@ -647,6 +853,10 @@ pub(crate) mod tests {
                 output_tail: "1 failed".into(),
                 held_out: false,
                 held_out_proof: None,
+                contract_version: Some(1),
+                command: None,
+                flaky: None,
+                inputs: crate::inputs::key("", "", &[], None),
             },
         )
         .unwrap();
@@ -679,6 +889,10 @@ pub(crate) mod tests {
             output_tail: String::new(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(1),
+            command: None,
+            flaky: None,
+            inputs: crate::inputs::key("", "", &[], None),
         };
         s.append(&id, result).unwrap();
         let claim = &s.detail(&id).unwrap().claims[0];

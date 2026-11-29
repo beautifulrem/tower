@@ -104,8 +104,10 @@ impl Default for Cancel {
 }
 
 impl Cancel {
+    /// Holds from now on, whether or not a command is running to hear it: `send` would drop the value when no
+    /// receiver exists (between two commands), and the verification would go on.
     pub fn cancel(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -125,6 +127,9 @@ impl Cancel {
 pub async fn run(spec: &RunSpec, cancel: &Cancel) -> RunResult {
     let started = Instant::now();
     let elapsed = |s: Instant| s.elapsed().as_millis() as i64;
+    // Listening before the first look: a cancel that lands while the command starts is still heard (`wait_for` sees
+    // the value as it is, not only a later change).
+    let mut cancel_rx = cancel.subscribe();
     if cancel.is_cancelled() {
         return RunResult {
             termination: Termination::Cancelled,
@@ -189,14 +194,13 @@ pub async fn run(spec: &RunSpec, cancel: &Cancel) -> RunResult {
         (tail, truncated)
     });
 
-    let mut cancel_rx = cancel.subscribe();
     let termination = tokio::select! {
         status = child.wait() => match status {
             Ok(s) => s.code().map(Termination::Exited).unwrap_or(Termination::Signaled),
             Err(e) => Termination::SpawnFailed(e.to_string()),
         },
         _ = tokio::time::sleep(spec.timeout) => Termination::TimedOut,
-        _ = async { while cancel_rx.changed().await.is_ok() { if *cancel_rx.borrow() { break; } } } => Termination::Cancelled,
+        Ok(_) = cancel_rx.wait_for(|cancelled| *cancelled) => Termination::Cancelled,
     };
     // Whatever happened, nothing the command started may survive it.
     kill_group(pid);

@@ -19,7 +19,9 @@ mod desk;
 mod edits;
 mod environment;
 pub mod fs_helper;
+mod goal_contract;
 mod inner;
+mod instructions;
 mod jail;
 mod learning;
 pub mod look;
@@ -31,6 +33,7 @@ mod pr;
 mod procs;
 mod project_check;
 pub mod prompts;
+mod recovery;
 mod remote;
 mod run;
 pub mod sandbox;
@@ -54,7 +57,7 @@ use tower_core::view::{
     EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, InboxKind, ModelInfo, ProjectView, ReviewView, Settings,
     SnapshotPoint, TraceEntry,
 };
-use tower_core::{EventKind, LifecycleState, PauseReason, tr};
+use tower_core::{EventKind, PauseReason, tr};
 use tower_git::{Git, GitError};
 use tower_pi::EngineError;
 use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError};
@@ -76,6 +79,11 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    /// Another process holds the data folder's lock (F-036).
+    #[error(
+        "Another Tower is already using the data folder {0}: quit it first, or start this one with TOWER_HOME set to another folder"
+    )]
+    InUse(PathBuf),
 }
 
 impl Serialize for Error {
@@ -125,11 +133,33 @@ impl std::fmt::Debug for Supervisor {
     }
 }
 
+/// How long a Tower starting waits for its data folder: an update's restart starts the new Tower a moment before the
+/// old one's process has ended, and the folder is free only then (F-036).
+const FOLDER_WAIT: Duration = Duration::from_secs(5);
+
+/// Takes the data folder, waiting up to [`FOLDER_WAIT`] for a Tower that is ending; `Error::InUse` if another one
+/// keeps it.
+async fn take_folder(paths: &Paths) -> Result<paths::DataLock> {
+    let until = std::time::Instant::now() + FOLDER_WAIT;
+    loop {
+        if let Some(lock) = paths.lock()? {
+            return Ok(lock);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(Error::InUse(paths.root.clone()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 impl Supervisor {
     /// Opens the store, installs the extension, recovers goals interrupted
     /// by the last exit and starts the background loops.
     pub async fn start(config: Config, sink: Arc<dyn UiSink>) -> Result<Self> {
         config.paths.ensure()?;
+        // One Tower per data folder, before anything in it is touched: a second one would stop the first one's
+        // agents, remove its checkouts and recover the goals it is running (F-036).
+        let data_lock = take_folder(&config.paths).await?;
         install_extension(&config.extension_source, &config.paths.extension_dir())?;
         if let Some(src) = config.demo_engine.as_deref().filter(|p| p.is_file()) {
             install_demo_engine(src, &config.paths.demo_engine())?;
@@ -155,6 +185,7 @@ impl Supervisor {
             runs: Mutex::default(),
             verifications: Mutex::default(),
             verify_again: Mutex::default(),
+            quitting: std::sync::atomic::AtomicBool::default(),
             live_verifications: Mutex::default(),
             dirty: Mutex::default(),
             traces: Mutex::default(),
@@ -162,9 +193,11 @@ impl Supervisor {
             keep_awake: Mutex::default(),
             remote: remote::Remote::default(),
             remote_applied: Mutex::default(),
+            remote_apply: Mutex::default(),
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
+            data_lock,
         });
         let sup = Self { inner };
         sup.spawn_loops();
@@ -241,46 +274,6 @@ impl Supervisor {
         schedule::spawn_scheduler(self.inner.clone());
     }
 
-    /// Brings goals left mid-flight by the previous exit back to a defined
-    /// state (`docs/06` §6.1.6).
-    async fn recover(&self) {
-        let inner = &self.inner;
-        let running = inner.store(|s| s.goals_in_state(LifecycleState::Running)).unwrap_or_default();
-        let lang = inner.lang();
-        for g in running {
-            // The process that ran it is gone (crash or forced quit): close the run.
-            let _ = inner.append(&g.id, EventKind::RunEnded { run_no: g.run_no, outcome: "interrupted".into() });
-            // Cards, mode and the pause in one write: a refused transition
-            // leaves the goal as it was, for the next start to recover.
-            let cards: &[InboxKind] = &[InboxKind::Question, InboxKind::Approval];
-            let why = tr!(lang, "Tower 重新启动", "Tower restarted");
-            let note = tr!(lang, "上次退出时仍在运行", "Still running when Tower last quit");
-            let pause = Transition::Pause { reason: PauseReason::AppQuit };
-            if let Err(e) = control::settle(inner, &g.id, &[(cards, why)], pause, &note, None) {
-                tracing::warn!(goal = %g.id, "could not pause a goal left running: {e}");
-            }
-        }
-        // What verifications cut short by the last quit left: their guard
-        // transcripts stay undeletable until their flag is cleared.
-        verify::remove_guard_leftovers(&inner.paths.root);
-        for state in [LifecycleState::Claimed, LifecycleState::Verifying] {
-            for g in inner.store(|s| s.goals_in_state(state)).unwrap_or_default() {
-                verify::spawn(inner.clone(), g.id);
-            }
-        }
-        let quit: Vec<_> = inner
-            .store(|s| s.goals_in_state(LifecycleState::Paused))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|g| g.pause_reason == Some(PauseReason::AppQuit))
-            .collect();
-        for g in quit {
-            let r = run::resume(inner, &g.id).await;
-            run::report(inner, &g.id, r).await;
-        }
-        run::schedule(inner).await;
-    }
-
     /// Pauses every running goal so it resumes on next launch (`ADR-017`).
     pub async fn shutdown(&self) {
         let runs: Vec<String> =
@@ -289,12 +282,22 @@ impl Supervisor {
         for id in runs {
             let _ = run::pause(&self.inner, &id, PauseReason::AppQuit, &note).await;
         }
-        for (_, c) in self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).drain() {
-            c.cancel();
+        {
+            // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
+            // here does not start once they have wound down, and nothing asked for from now on starts (F-141: a
+            // hand-in recorded just before the quit). The next start verifies what needs it.
+            let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            for (_, c) in verifications.drain() {
+                c.cancel();
+            }
         }
         // Nothing an agent or a verification started outlives Tower.
         let paths = self.inner.paths.clone();
         let _ = tokio::task::spawn_blocking(move || procs::stop_all_leftovers(&paths)).await;
+        // Not free for another process before this one ends: what is winding down may still write (F-036).
+        self.inner.data_lock.quit();
     }
 
     // ---- reads --------------------------------------------------------------
@@ -337,7 +340,7 @@ impl Supervisor {
         let rev = if old { base } else { pin.or(rec.pin).ok_or_else(|| invalid("no snapshot"))? };
         let git = self.inner.git.clone();
         let path = path.to_string();
-        let text = tokio::task::spawn_blocking(move || git.file_at(Path::new(&ws), &rev, &path))
+        let text = tokio::task::spawn_blocking(move || git.ws_file_at(Path::new(&ws), &rev, &path))
             .await
             .map_err(|e| invalid(e.to_string()))?;
         if text.as_ref().is_some_and(|t| t.len() > 2 * 1024 * 1024) {
@@ -531,6 +534,8 @@ impl Supervisor {
         if let Some(c) = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).get(id) {
             c.cancel();
         }
+        // Nothing queued behind it starts once it has wound down (RT-13).
+        self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         for _ in 0..200 {
             let running = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
                 || self.inner.live_verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id);
@@ -588,53 +593,6 @@ impl Supervisor {
         contract.sandbox_tier = settings.default_sandbox_tier;
         let title = tower_core::text::title_from_intent(intent);
         self.create_goal(NewGoalInput { project_id: project_id.into(), title, contract, ratify: true }).await
-    }
-
-    pub fn update_draft(&self, id: &str, title: &str, contract: &Contract) -> Result<()> {
-        self.inner.store(|s| s.update_draft(id, title, contract))?;
-        self.inner.emit_goal_now(id);
-        Ok(())
-    }
-
-    pub async fn ratify(&self, id: &str) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        let lang = self.inner.lang();
-        if rec.state != LifecycleState::Draft {
-            return Err(invalid(tr!(lang, "只有草稿可以批准", "Only a draft can be ratified")));
-        }
-        let issues = rec.contract.validate(lang);
-        if let Some(ContractIssue::Error { message, .. }) =
-            issues.iter().find(|i| matches!(i, ContractIssue::Error { .. }))
-        {
-            return Err(invalid(tr!(
-                lang,
-                "合同还不能批准：{message}",
-                "The contract cannot be ratified yet: {message}"
-            )));
-        }
-        self.inner.append(id, EventKind::ContractRatified { contract: rec.contract })?;
-        self.inner.transition(id, Transition::Ratify, None, "")?;
-        run::schedule(&self.inner).await;
-        Ok(())
-    }
-
-    /// Amends a ratified contract (new version). Takes effect on the next run.
-    pub fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        if rec.state == LifecycleState::Draft {
-            return self.update_draft(id, &rec.title, &contract);
-        }
-        let lang = self.inner.lang();
-        if rec.state.is_terminal() {
-            return Err(invalid(tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended")));
-        }
-        if !contract.is_ratifiable() {
-            return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
-        }
-        contract.version = rec.contract.version + 1;
-        self.inner.append(id, EventKind::ContractRatified { contract })?;
-        self.inner.emit_goal_now(id);
-        Ok(())
     }
 
     pub async fn pause(&self, id: &str) -> Result<()> {
@@ -697,24 +655,6 @@ impl Supervisor {
         actions::answer_assumption(&self.inner, inbox_id, approved, note).await
     }
 
-    pub async fn retry_verify(&self, id: &str) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        let lang = self.inner.lang();
-        if !matches!(rec.state, LifecycleState::InReview | LifecycleState::Paused | LifecycleState::Claimed) {
-            return Err(invalid(tr!(lang, "现在不能重新验证", "This goal cannot be verified again right now")));
-        }
-        if self.inner.run_of(id).is_some() {
-            return Err(invalid(tr!(lang, "Agent 正在运行，先暂停", "The agent is running; pause it first")));
-        }
-        self.inner.withdraw(
-            id,
-            &[InboxKind::Paused, InboxKind::ReviewReady],
-            &tr!(lang, "重新验证", "Verifying again"),
-        );
-        verify::spawn_asked(self.inner.clone(), id.to_string());
-        Ok(())
-    }
-
     pub async fn request_changes(&self, id: &str, summary: &str, comments: Vec<ReviewComment>) -> Result<()> {
         actions::request_changes(&self.inner, id, summary, comments).await
     }
@@ -775,12 +715,6 @@ impl Supervisor {
     /// request with the GitHub CLI. Returns the PR URL when one was opened.
     pub async fn push(&self, id: &str, open_pr: bool) -> Result<Option<String>> {
         pr::push(&self.inner, id, open_pr).await
-    }
-
-    pub fn human_check(&self, id: &str, criterion: &str, checked: bool) -> Result<()> {
-        self.inner.append(id, EventKind::HumanCheck { criterion: criterion.into(), checked })?;
-        self.inner.emit_goal_now(id);
-        Ok(())
     }
 
     pub async fn review_claim(&self, id: &str, claim_id: &str, approved: bool, note: &str) -> Result<()> {

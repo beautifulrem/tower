@@ -18,9 +18,11 @@ use crate::paths::real;
 use crate::{Inner, Result, invalid, prompts};
 
 pub(crate) use crate::control::{
-    abandon, answer_dialog, pause, pause_after_stop, pause_failed_start, paused_item, repin, report, resume, steer,
+    abandon, answer_dialog, end_run, pause, pause_after_stop, pause_failed_start, paused_item, repin, report, resume,
+    steer,
 };
-pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, verifier_jail};
+pub(crate) use crate::jail::{Dirs, Net, TowerFiles, agent_jail, checkout_jail, verifier_jail};
+pub(crate) use budget::ran_ms_from_trace;
 
 /// The same failing call this many times in one run raises a stall (S1).
 const REPEATED_FAILURES: u32 = 4;
@@ -143,12 +145,39 @@ pub struct Flags {
     nudged: bool,
     /// A budget pause is already on its way (checked at message and turn end).
     over_budget: bool,
+    /// The run's share of the goal's spend (`budget`).
+    ledger: budget::Ledger,
     last_error: Option<String>,
     tools: HashMap<String, ToolCall>,
     stream: String,
     last_stream: Option<Instant>,
     /// Engine dialog id -> (inbox id, dialog method).
     pub dialogs: HashMap<String, (String, String)>,
+    /// The contract version of the brief the engine took with the run's first
+    /// message (it accepted the message), recorded on the run's end.
+    briefed: Option<u32>,
+    /// Set once the stop that owns the run's end (see `stopping`) has recorded it.
+    ended: Ended,
+}
+
+/// Whether a run's end is recorded: its outcome and what it did to the goal's state. A stop that finds another under
+/// way (a pause while the hand-in finishes) waits for it instead of ending the run a second time (F-094).
+#[derive(Debug)]
+struct Ended(tokio::sync::watch::Sender<bool>);
+
+impl Default for Ended {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+}
+
+/// Owns a run's end: marks it recorded when dropped, however the step that ends the run finishes.
+pub(crate) struct EndOwner(pub(crate) Arc<Run>);
+
+impl Drop for EndOwner {
+    fn drop(&mut self) {
+        self.0.flags().ended.0.send_replace(true);
+    }
 }
 
 impl Flags {
@@ -181,6 +210,12 @@ pub struct Run {
 impl Run {
     pub fn flags(&self) -> std::sync::MutexGuard<'_, Flags> {
         self.flags.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until the stop that owns this run's end has recorded it.
+    pub(crate) async fn ended(&self) {
+        let mut ended = self.flags().ended.0.subscribe();
+        let _ = ended.wait_for(|e| *e).await;
     }
 }
 
@@ -216,28 +251,12 @@ async fn schedule_inner(inner: &Arc<Inner>) {
                 continue;
             }
         }
-        let goal_dir = inner.paths.goal_dir(&g.id);
-        let prompt_atts: Vec<prompts::PromptAttachment> = g
-            .contract
-            .attachments
-            .iter()
-            .map(|a| prompts::PromptAttachment {
-                path: a.path.clone(),
-                mime_type: a.mime.clone(),
-                label: Some(a.name.clone()),
-            })
-            .collect();
-        let (purpose, message, images) = if g.run_no == 0 {
-            let msg = prompts::initial_with_attachments(&g.title, &agent_contract(inner, &g), &prompt_atts);
-            let att_dir = goal_dir.join("attachments");
-            let imgs = prompts::load_image_attachments(&prompt_atts, &[&att_dir, &goal_dir]);
-            ("initial", msg, imgs)
+        // The goal brief (and the contract's images) go before this message
+        // whenever the run's session does not know the contract (`launch`).
+        let (purpose, message) = if g.run_no == 0 {
+            ("initial", prompts::first_run(&[]))
         } else {
-            (
-                "resume",
-                prompts::resume("waiting for a free slot", &human_notes_since_last_run(inner, &g.id), &[]),
-                Vec::new(),
-            )
+            ("resume", prompts::resume("waiting for a free slot", &human_notes_since_last_run(inner, &g.id), &[]))
         };
         // Re-read: the goal may have been paused or abandoned since the list
         // was taken, and the scheduler must never start what a human stopped.
@@ -249,7 +268,7 @@ async fn schedule_inner(inner: &Arc<Inner>) {
         let inner = inner.clone();
         tokio::spawn(async move {
             let id = g.id;
-            let r = start_scheduled(&inner, &id, purpose, message, images, starting).await;
+            let r = start_scheduled(&inner, &id, purpose, message, starting).await;
             if let Err(e) = &r {
                 tracing::warn!(goal = %id, error = %e, "could not start run");
             }
@@ -271,129 +290,6 @@ pub(crate) fn human_notes_since_last_run(inner: &Inner, goal: &str) -> Vec<Strin
             _ => None,
         })
         .collect()
-}
-
-/// The contract as the agent sees it: without the criteria that run
-/// held-out tests (their commands would say where the tests live).
-pub(crate) fn agent_contract(inner: &Inner, goal: &tower_store::GoalRecord) -> tower_core::Contract {
-    let holdout = inner.store(|s| s.project(&goal.project_id)).map(|p| p.holdout_files).unwrap_or_default();
-    let mut c = goal.contract.clone();
-    c.criteria.retain(|cr| match &cr.kind {
-        tower_core::CriterionKind::Exec { command, .. } => !crate::verify::names_held_out(&holdout, command),
-        _ => true,
-    });
-    c
-}
-
-fn engine_config(inner: &Inner, goal: &tower_store::GoalRecord, ws: &Path) -> Result<EngineConfig> {
-    let engine_id = inner.engine_of(goal);
-    let program = if crate::acp_adapter::is_acp(&engine_id)
-        && !Path::new(&goal.project_root).starts_with(real(&inner.paths.demo_projects()))
-    {
-        let bridge = inner.paths.extension_dir().join("acp.ts");
-        bridge.is_file().then_some(bridge).ok_or_else(|| {
-            invalid(tr!(
-                inner.lang(),
-                "找不到 Tower 的 ACP 桥接脚本（extensions/tower-goal/acp.ts）",
-                "Tower's ACP bridge script (extensions/tower-goal/acp.ts) was not found"
-            ))
-        })?
-    } else {
-        inner.engine_program(goal).ok_or_else(|| {
-            invalid(tr!(inner.lang(), "没有找到 pi，请在设置中指定路径", "Pi was not found; set its path in Settings"))
-        })?
-    };
-    let settings = inner.settings();
-    let goal_dir = inner.paths.goal_dir(&goal.id);
-    let tmp = inner.paths.tmp(&goal.id);
-    let attachments_dir = goal_dir.join("attachments");
-    std::fs::create_dir_all(&goal_dir)?;
-    std::fs::create_dir_all(&tmp)?;
-    std::fs::create_dir_all(&attachments_dir)?;
-    std::fs::create_dir_all(inner.paths.sessions(&goal.id))?;
-    let contract_path = goal_dir.join("contract.json");
-    let visible = agent_contract(inner, goal);
-    std::fs::write(&contract_path, serde_json::to_vec_pretty(&visible).map_err(|e| invalid(e.to_string()))?)?;
-
-    let ws_real = real(ws);
-    let tmp_real = real(&tmp);
-    let attachments_real = real(&attachments_dir);
-    let trust = crate::acp_adapter::trust_level(&engine_id);
-    let acp_agent =
-        crate::acp_adapter::resolve_acp_command(inner, &engine_id).unwrap_or_else(|| inner.claude_acp_command());
-    let mut env = inner.env.pairs();
-    env.extend([
-        ("TOWER_GOAL_ID".to_string(), goal.id.clone()),
-        ("TOWER_WORKSPACE".into(), ws_real.display().to_string()),
-        ("TOWER_CONTRACT".into(), contract_path.display().to_string()),
-        ("TOWER_TMP".into(), tmp_real.display().to_string()),
-        ("TOWER_ATTACHMENTS_DIR".into(), attachments_real.display().to_string()),
-        // The language of the extension's approval reasons and options.
-        ("TOWER_LANG".into(), settings.lang().code().into()),
-        // Whether the agent's shell keeps proxy variables (off: stripped).
-        ("TOWER_NETWORK".into(), if goal.contract.network { "1" } else { "0" }.into()),
-        // Generic ACP engine selection & Trust Gate tier (ignored by Pi).
-        ("TOWER_ENGINE".into(), engine_id),
-        ("TOWER_ENGINE_TRUST".into(), trust.as_str().into()),
-        ("TOWER_ACP_AGENT".into(), acp_agent),
-        ("PI_OFFLINE".into(), "1".into()),
-    ]);
-    if let Ok(helper) = std::env::var(crate::fs_helper::ENV_FS_HELPER)
-        && !helper.trim().is_empty()
-    {
-        env.push((crate::fs_helper::ENV_FS_HELPER.into(), helper));
-    }
-    let jail = agent_jail(inner, goal, ws, &tmp, "agent", goal.contract.network)?;
-    // Record dynamically allocated port block once per allocation.
-    let current_port = inner.read_store(|s| s.summary(&goal.id)).ok().and_then(|s| s.port_base);
-    if let Some(alloc) = crate::ports_pool::get_for_root(&inner.paths.root, &goal.id)
-        && current_port != Some(alloc.base)
-    {
-        let _ = inner.append(&goal.id, EventKind::PortBlockAllocated { base: alloc.base, count: alloc.count });
-    }
-    // The agent's shell and file tools inherit the private caches.
-    env.extend(jail.env.into_iter().filter(|(k, _)| k != "TMPDIR"));
-    if let Some(profile) = jail.profile {
-        env.push(("TOWER_SANDBOX_PROFILE".into(), profile.display().to_string()));
-    }
-    let (model, escalated) = inner.effective_model_for(goal, goal.rework_cycles);
-    let current_escalated = inner.read_store(|s| s.detail(&goal.id)).ok().and_then(|d| d.escalated_model);
-    if escalated
-        && let Some(ref to_model) = model
-        && current_escalated.as_deref() != Some(to_model.as_str())
-    {
-        let from_model = if !goal.contract.model.trim().is_empty() {
-            goal.contract.model.clone()
-        } else {
-            settings.default_model.clone()
-        };
-        let _ = inner.append(
-            &goal.id,
-            EventKind::ModelEscalated { from_model, to_model: to_model.clone(), rework_cycle: goal.rework_cycles },
-        );
-    }
-    let thinking = Some(goal.contract.thinking.clone())
-        .filter(|m| !m.is_empty())
-        .or_else(|| Some(settings.default_thinking.clone()).filter(|m| !m.is_empty()));
-    Ok(EngineConfig {
-        program,
-        cwd: ws.to_path_buf(),
-        session_dir: inner.paths.sessions(&goal.id),
-        resume_session: goal.session_file.as_ref().map(PathBuf::from).filter(|p| p.exists()),
-        extensions: inner.extensions(&settings),
-        load_user_extensions: settings.load_user_extensions,
-        model,
-        thinking,
-        append_system_prompt: Some({
-            let project = inner.store(|s| s.project(&goal.project_id))?;
-            prompts::system_section(
-                &goal.id,
-                &[("User memory", settings.user_memory.as_str()), ("Project memory", project.memory.as_str())],
-                settings.agent_language(),
-            )
-        }),
-        env,
-    })
 }
 
 /// Prepares the workspace if needed, starts the engine and sends the first message.
@@ -449,10 +345,9 @@ fn start_scheduled<'a>(
     goal_id: &'a str,
     purpose: &'a str,
     message: String,
-    images: Vec<ImageAttachment>,
     starting: Starting,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    Box::pin(start_run_inner(inner, goal_id, purpose, message, images, true, starting))
+    Box::pin(start_run_inner(inner, goal_id, purpose, message, Vec::new(), true, starting))
 }
 
 /// `only_if_ready`: the scheduler's starts, which must not start a goal that
@@ -474,6 +369,11 @@ async fn start_run_inner(
     if only_if_ready && goal.state != LifecycleState::Ready {
         return Ok(());
     }
+    // Taken out of the start's hands meanwhile (a "verify again" took the goal into verifying before a resume
+    // claimed its start): no run begins from there, and no engine is spawned for one (F-055).
+    if !matches!(goal.state, LifecycleState::Ready | LifecycleState::Paused | LifecycleState::Running) {
+        return Ok(());
+    }
     // The state this start began from; see `begin`.
     let seen = goal.state;
 
@@ -483,9 +383,14 @@ async fn start_run_inner(
         let git = inner.git.clone();
         let (root, branch, ws2, id) =
             (PathBuf::from(&goal.project_root), goal.base_branch.clone(), ws.clone(), goal.id.clone());
-        let prepared = tokio::task::spawn_blocking(move || git.prepare_workspace(&root, &branch, &ws2, &id))
-            .await
-            .map_err(|e| invalid(e.to_string()))?;
+        // No workspace is recorded, so no agent has run here: what is at its
+        // path is a preparation that did not get recorded (F-032).
+        let prepared = tokio::task::spawn_blocking(move || {
+            tower_git::Git::clear_unrecorded_workspace(&ws2)?;
+            git.prepare_workspace(&root, &branch, &ws2, &id)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))?;
         match prepared {
             Ok(base) => {
                 inner.append(
@@ -517,6 +422,11 @@ async fn start_run_inner(
         goal = inner.store(|s| s.goal(goal_id))?;
     }
 
+    // Instruction files that arrived since Tower last looked: the engine would read them (F-009).
+    if crate::instructions::stop_before_run(inner, &goal, &ws).await? {
+        return Ok(());
+    }
+
     // Lockfile-verified ACP adapter installation for any bundled ACP engine.
     let engine_id = inner.engine_of(&goal);
     if crate::acp_adapter::is_acp(&engine_id)
@@ -526,13 +436,14 @@ async fn start_run_inner(
         return Err(e);
     }
 
-    let cfg = match engine_config(inner, &goal, &ws) {
+    let cfg = match engine_config(inner, &goal, &ws, &engine_id) {
         Ok(c) => c,
         Err(e) => {
             fail_to_start(inner, goal_id, &e.to_string())?;
             return Err(e);
         }
     };
+    let session = session::Session { engine: engine_id, resume: cfg.resume_session.clone() };
     let (engine, rx) = match Engine::spawn(&cfg) {
         Ok(x) => x,
         Err(e) => {
@@ -563,6 +474,7 @@ async fn start_run_inner(
     };
     let mut initial_flags = Flags::default();
     initial_flags.probe.last_progress_pin = start_pin.clone().or_else(|| goal.pin.clone());
+    initial_flags.ledger = budget::Ledger::new(goal.cost_usd);
 
     let run = Arc::new(Run {
         goal_id: goal_id.into(),
@@ -586,7 +498,7 @@ async fn start_run_inner(
         inner.append(goal_id, EventKind::tower_note(text))?;
         return Ok(());
     }
-    launch(inner, &goal, &run, rx, message, &images).await
+    launch(inner, &goal, &run, rx, message, images, session).await
 }
 
 /// A run that has begun: its engine gets its readers and its first message.
@@ -596,7 +508,8 @@ async fn launch(
     run: &Arc<Run>,
     rx: tokio::sync::mpsc::UnboundedReceiver<tower_pi::EngineOutput>,
     message: String,
-    images: &[ImageAttachment],
+    images: Vec<ImageAttachment>,
+    session: session::Session,
 ) -> Result<()> {
     let (goal_id, lang) = (goal.id.as_str(), inner.lang());
     // A pause or abandon from here on finds the run and stops it, marking it
@@ -616,16 +529,18 @@ async fn launch(
         drop(flags);
     }
 
-    if let Ok(state) = run.engine.state().await
-        && let Some(file) = state.get("sessionFile").and_then(Value::as_str)
-        && goal.session_file.as_deref() != Some(file)
-    {
-        inner.append(goal_id, EventKind::SessionAttached { session_file: file.into() })?;
-    }
+    // Which session the engine runs: the one it was asked to resume, or a new
+    // one (it could not load that one, or was asked for none).
+    let state = run.engine.state().await.ok();
+    let reported = state.as_ref().and_then(|s| s.get("sessionFile")).and_then(Value::as_str);
+    let resumed = session::attach(inner, goal, &session, reported)?;
+    // The engine's count before anything is sent: this run's spend is what it grows by.
+    budget::baseline(run).await;
     if run.flags().stopping.is_some() {
         return Ok(());
     }
-    inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone() })?;
+    let (message, images, brief) = session::opening(inner, goal, resumed, message, images);
+    inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone(), brief })?;
     // The run thinks from the moment its message goes. Written before it is sent: written after, it landed over a call
     // the engine had already started (iteration 20, one flow run in ten). Under the mode's lock, like every write of
     // the mode once the engine runs, and not over a stop recorded first, nor over a question an extension opened while
@@ -637,7 +552,17 @@ async fn launch(
             inner.set_mode(goal_id, Mode::Thinking)?;
         }
     }
-    if let Err(e) = run.engine.prompt_with_images(&message, images).await {
+    let sent = run.engine.prompt_with_images(&message, &images).await;
+    if sent.is_ok() {
+        let mut f = run.flags();
+        // The engine may be spending from here (F-039).
+        f.ledger.begin();
+        if brief.is_some() {
+            // Taken: a session that resumes this one knows the contract.
+            f.briefed = brief;
+        }
+    }
+    if let Err(e) = sent {
         if run.flags().stopping.is_some() {
             // Stopped while the message was on its way: whoever stopped it
             // has recorded why.
@@ -713,15 +638,19 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
 /// a long time, or the wall-clock cap passing (`docs/07` §7.6).
 async fn watchdog(inner: Arc<Inner>, run: Arc<Run>) {
     const QUIET: Duration = Duration::from_secs(10 * 60);
-    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    // The first look is 30 s in, never at the start: a goal already past its wall clock (it sums the runs before)
+    // still has its run's opening message (a rework's failures, the human's notes) sent before it is paused.
+    let every = Duration::from_secs(30);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     loop {
         tick.tick().await;
         if run.flags().stopping.is_some() || inner.run_of(&run.goal_id).is_none_or(|r| r.run_no != run.run_no) {
             break;
         }
         let Ok(goal) = inner.store(|s| s.goal(&run.goal_id)) else { break };
+        // The goal's wall clock: what its runs before this one ran, and this one (F-039).
         let cap = Duration::from_secs(u64::from(goal.contract.budget.wall_minutes.max(1)) * 60);
-        if run.started.elapsed() > cap {
+        if Duration::from_millis(goal.wall_ms) + run.started.elapsed() > cap {
             let inner2 = inner.clone();
             let g = run.goal_id.clone();
             let minutes = goal.contract.budget.wall_minutes;
@@ -780,10 +709,15 @@ fn fail_to_start(inner: &Arc<Inner>, goal_id: &str, detail: &str) -> Result<()> 
 }
 
 mod asks;
+mod budget;
+mod config;
 mod events;
+mod session;
 mod slots;
 pub(crate) use asks::{between, settle_held, settle_mode};
 use asks::{on_ui_request, report_mode};
+pub(crate) use config::agent_contract;
+use config::engine_config;
 use events::pump;
 pub(crate) use events::{sandbox_denied, stop_engine};
 pub(crate) use slots::{Starting, already_starting};
@@ -928,6 +862,60 @@ done"#;
         panic!("the next ready goal never started");
     }
 
+    /// Tower quits between a hand-in's record and its verification's start (`finish_submitted` claims the goal, then
+    /// starts the verification; F-141): nothing asked for after the quit starts in the Tower that quit, a verification
+    /// or a preflight alike. The claimed goal stays claimed, for the next start to verify (`recovery`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_asked_for_after_the_quit_starts_a_verification() {
+        let (tmp, sup, _) = fake_engine_goal("cat", false).await;
+        let inner = &sup.inner;
+        let project = sup.projects().unwrap().remove(0).id;
+        let repo = tmp.path().join("repo");
+        let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap();
+        let base = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        let mut goals = Vec::new();
+        for title in ["Claimed", "Preflight"] {
+            // Slow enough that one that did start is still running when looked at.
+            let contract = tower_core::Contract::quick(title, Some("sleep 5".into()), tower_core::Lang::En);
+            let input =
+                crate::NewGoalInput { project_id: project.clone(), title: title.into(), contract, ratify: false };
+            let id = sup.create_goal(input).await.unwrap().id;
+            let workspace = repo.display().to_string();
+            inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base.clone() }).unwrap();
+            goals.push(id);
+        }
+        let (claimed, preflight) = (goals[0].clone(), goals[1].clone());
+        for t in [Transition::Ratify, Transition::RunStarted, Transition::Submitted] {
+            inner.transition(&claimed, t, None, "").unwrap();
+        }
+        // Before the quit each would start (the preflight returns early, before the latch, on a goal without a
+        // criterion to run on the base, a workspace or a base): what the test refuses is only the quit's doing.
+        let detail = inner.store(|s| s.detail(&preflight)).unwrap();
+        let exec = |c: &tower_core::view::CriterionView| {
+            matches!(c.criterion.kind, tower_core::contract::CriterionKind::Exec { .. }) && c.passed_on_base.is_none()
+        };
+        assert!(detail.criteria.iter().any(exec), "{:?}", detail.criteria);
+        let rec = inner.store(|s| s.goal(&preflight)).unwrap();
+        assert!(rec.workspace.is_some() && rec.base_commit.is_some(), "{rec:?}");
+        assert_eq!(inner.store(|s| s.goal(&claimed)).unwrap().state, LifecycleState::Claimed);
+        sup.shutdown().await;
+
+        crate::verify::spawn(inner.clone(), claimed.clone());
+        crate::verify::preflight(inner.clone(), preflight.clone());
+        let started: Vec<&String> = [&claimed, &preflight]
+            .into_iter()
+            .filter(|id| {
+                inner.verifications.lock().unwrap().contains_key(*id)
+                    || inner.live_verifications.lock().unwrap().contains_key(*id)
+            })
+            .collect();
+        assert!(
+            started.is_empty(),
+            "started after the quit: {started:?} (of {claimed} claimed, {preflight} preflight)"
+        );
+        assert_eq!(inner.store(|s| s.goal(&claimed)).unwrap().state, LifecycleState::Claimed);
+    }
+
     /// A pause that lands right after the run began (it finds the run and
     /// stops it) ends the start: no preflight on the paused goal, no mode
     /// over the pause's, and the engine is stopped once.
@@ -949,7 +937,10 @@ done"#;
         let workspace = repo.display().to_string();
         inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base }).unwrap();
         let goal = inner.store(|s| s.goal(&id)).unwrap();
-        let (engine, rx) = Engine::spawn(&engine_config(inner, &goal, &repo).unwrap()).unwrap();
+        let engine_id = inner.engine_of(&goal);
+        let cfg = engine_config(inner, &goal, &repo, &engine_id).unwrap();
+        let session = session::Session { engine: engine_id, resume: cfg.resume_session.clone() };
+        let (engine, rx) = Engine::spawn(&cfg).unwrap();
         let run = Arc::new(Run {
             goal_id: id.clone(),
             run_no: 1,
@@ -962,7 +953,7 @@ done"#;
         });
         assert!(begin(inner, &run, LifecycleState::Ready, "initial", None).unwrap());
         pause(inner, &id, PauseReason::Human, "").await.unwrap();
-        launch(inner, &goal, &run, rx, "go".into(), &[]).await.unwrap();
+        launch(inner, &goal, &run, rx, "go".into(), Vec::new(), session).await.unwrap();
 
         let rec = inner.store(|s| s.goal(&id)).unwrap();
         assert_eq!((rec.state, rec.mode), (LifecycleState::Paused, Mode::Idle));

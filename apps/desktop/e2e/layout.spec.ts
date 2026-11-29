@@ -57,6 +57,9 @@ test("the trace runs down, never sideways, at every desktop width", async ({ pag
         e(9, "system", { kind: "sentinel_hit", sentinel: "secrets", severity: 3, title: `A key in ${token}`, detail: `line 3: ${token}` }),
         e(8, "system", { kind: "stalled", detector: "silence", detail: `No output since ${token}` }),
         e(7, "system", { kind: "loopback_opened", criterion: "C1", command: "npm test", why: `It read ${token}` }),
+        // A message whose first line is too long for the row: its fold is cut with an ellipsis. (The demo's messages
+        // open with the brief's short title line since every new session is briefed, ADR-243.)
+        e(5, "system", { kind: "injected", channel: "prompt", text: `Continue from where you stopped; the lockfile pins ${token} and the cache key must match it\n\nMore below.` }),
         e(4, "human", { kind: "inbox_resolved", item_id: "y", response: `Use ${token}` }),
         e(3, "system", { kind: "note", text: `The engine read ${token}` }),
         e(2, "system", { kind: "note", text: `Tower retried: ${token} could not be read`, tower: true }),

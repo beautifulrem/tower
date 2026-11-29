@@ -105,6 +105,13 @@ impl Store {
         self.project(id)
     }
 
+    /// Records the digest of the project's held-out tests' content as Tower just read it ([`crate::inputs`]): what
+    /// the verification inputs of its goals are now (F-092).
+    pub fn set_held_out_digest(&mut self, id: &str, digest: Option<&str>) -> Result<()> {
+        self.conn.execute("UPDATE projects SET held_out_digest = ?2 WHERE id = ?1", params![id, digest])?;
+        Ok(())
+    }
+
     /// Opens (or closes) loopback for a project's goals.
     pub fn set_project_loopback_open(&mut self, id: &str, open: bool) -> Result<()> {
         self.conn.execute("UPDATE projects SET loopback_open = ?2 WHERE id = ?1", params![id, open])?;

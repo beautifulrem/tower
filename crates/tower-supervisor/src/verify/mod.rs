@@ -17,10 +17,11 @@ use crate::prompts::{self, Failure};
 use crate::{Inner, Result, invalid, run};
 
 mod bench;
+mod manifest;
 mod perturb;
-#[allow(unused_imports)]
-pub(crate) use bench::holdout_synth;
 use bench::{Bench, sentinel_hit};
+#[allow(unused_imports)]
+pub(crate) use bench::{holdout_synth, read_held_out_digest};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MIN_FREE: u64 = 2_000_000_000;
@@ -40,109 +41,10 @@ pub(crate) fn remove_guard_leftovers(root: &std::path::Path) {
     bench::guard::remove_dir(&root.join("assert-guard"));
 }
 
-pub fn spawn(inner: Arc<Inner>, goal: String) {
-    start(inner, goal, false);
-}
-
-/// A verification you asked for (an answer on a card, a resume, "verify
-/// again"). If the last one is still winding down, yours runs when it is
-/// done even though it left the goal paused: an answer given quickly is
-/// never lost.
-pub fn spawn_asked(inner: Arc<Inner>, goal: String) {
-    start(inner, goal, true);
-}
-
-fn start(inner: Arc<Inner>, goal: String, asked: bool) {
-    let cancel = Cancel::default();
-    {
-        let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if v.contains_key(&goal) {
-            // Run again once this one is done, never twice at once.
-            let mut again = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let e = again.entry(goal).or_default();
-            *e |= asked;
-            return;
-        }
-        v.insert(goal.clone(), cancel.clone());
-    }
-    let winding = live(&inner, &goal);
-    tokio::spawn(async move {
-        let _winding = winding;
-        let result = verify(&inner, &goal, &cancel).await;
-        forget(&inner.verifications, &goal, &cancel);
-        if !cancel.is_cancelled() {
-            run_again_if_asked(&inner, &goal);
-        }
-        if let Err(e) = result
-            && !cancel.is_cancelled()
-        {
-            tracing::warn!(goal = %goal, error = %e, "verification failed to run");
-            let message = tr!(inner.lang(), "验证没能完成：{e}", "Verification could not finish: {e}");
-            let r = inner
-                .append(&goal, EventKind::EngineError { message })
-                .and_then(|_| inner.set_mode(&goal, Mode::Idle))
-                .and_then(|_| to_paused(&inner, &goal, PauseReason::VerifyEnvError, &e.to_string()));
-            run::report(&inner, &goal, r).await;
-        }
-    });
-}
-
-/// Counts a verification or preflight task of `goal` as running until it is
-/// dropped (the task's end, however it ends).
-pub(crate) struct Live {
-    inner: Arc<Inner>,
-    goal: String,
-}
-
-pub(crate) fn live(inner: &Arc<Inner>, goal: &str) -> Live {
-    *inner
-        .live_verifications
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(goal.to_string())
-        .or_default() += 1;
-    Live { inner: inner.clone(), goal: goal.to_string() }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        let mut live = self.inner.live_verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(n) = live.get_mut(&self.goal) {
-            *n -= 1;
-            if *n == 0 {
-                live.remove(&self.goal);
-            }
-        }
-    }
-}
-
-/// Forgets a verification of `goal` once it is over, unless another took
-/// its place: a pause cancels a verification and forgets it at once, and
-/// "verify again" may start the next while this one winds down.
-fn forget(verifications: &std::sync::Mutex<std::collections::HashMap<String, Cancel>>, goal: &str, cancel: &Cancel) {
-    let mut v = verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if v.get(goal).is_some_and(|c| c.same(cancel)) {
-        v.remove(goal);
-    }
-}
-
-/// A verification asked for while the last one wound down: the agent's
-/// (a submit) runs if the goal is still claimed; yours also when the last
-/// one left it paused or in review.
-fn run_again_if_asked(inner: &Arc<Inner>, goal: &str) {
-    let Some(asked) = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(goal) else {
-        return;
-    };
-    let state = inner.store(|s| s.goal(goal)).map(|g| g.state);
-    let runs = match state {
-        Ok(LifecycleState::Claimed) => true,
-        Ok(LifecycleState::Paused | LifecycleState::InReview) => asked,
-        _ => false,
-    };
-    if runs {
-        start(inner.clone(), goal.into(), asked);
-    }
-}
+mod tasks;
+pub(crate) use tasks::cancel_held;
+use tasks::{forget, live, run_again_if_asked};
+pub use tasks::{spawn, spawn_asked};
 
 /// Before the agent's work counts: the criteria that have no baseline yet
 /// run on your own code in the verification sandbox, alongside the agent's
@@ -163,7 +65,8 @@ pub fn preflight(inner: Arc<Inner>, goal: String) {
     let cancel = Cancel::default();
     {
         let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if v.contains_key(&goal) {
+        // After the quit, as a verification (F-141).
+        if inner.quitting.load(std::sync::atomic::Ordering::SeqCst) || v.contains_key(&goal) {
             return;
         }
         v.insert(goal.clone(), cancel.clone());
@@ -179,7 +82,11 @@ pub fn preflight(inner: Arc<Inner>, goal: String) {
         }
         .await;
         forget(&inner.verifications, &goal, &cancel);
-        run_again_if_asked(&inner, &goal);
+        // Cut off (a pause, an abandon, a quit), the verification that waited on it does not start between the stop's
+        // cancel and its transition: it would judge a goal the stop is taking out of its hands (F-094).
+        if !cancel.is_cancelled() {
+            run_again_if_asked(&inner, &goal);
+        }
         let problem = match found {
             Ok(p) => p,
             Err(e) => {
@@ -225,17 +132,106 @@ pub(crate) fn command_for(raw: &str, profile: Option<&Path>) -> String {
     }
 }
 
+/// A criterion's command as the verifier runs it: every command of a pipe
+/// decides the verdict, so `npm test | tail -5` fails when the tests do
+/// (F-021). `/bin/sh` on macOS is bash, which has `set -o pipefail`; a
+/// shell without it (dash) refuses the option and would end the script on
+/// a bare `set`, so it is tried in a subshell first and the command runs
+/// as before there.
+pub(crate) fn criterion_command_for(raw: &str, profile: Option<&Path>) -> String {
+    command_for(&format!("(set -o pipefail) 2>/dev/null && set -o pipefail\n{raw}"), profile)
+}
+
+/// The line a bench run gives the shell: a criterion's (a run with a
+/// phase) as `criterion_command_for`; setup as written, since it is not a
+/// verdict and `yes | installer` would fail under pipefail.
+pub(crate) fn run_line(raw: &str, profile: Option<&Path>, criterion: bool) -> String {
+    if criterion { criterion_command_for(raw, profile) } else { command_for(raw, profile) }
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
-    let rec = inner.store(|s| s.goal(goal))?;
+/// Takes the goal into `verifying` for this verification, first thing and in one step with the checks, or says it
+/// must not run: it was cancelled (a pause, an abandon), an agent runs or is being started for the goal (a resume, a
+/// request for changes), or the goal was paused and nobody asked for this one (the agent's hand-in, which the resume
+/// verifies). A resume and a "verify again" are one or the other, never both (F-055). A claimed goal is the hand-in
+/// of the run whose start may still be winding up: its verification takes it.
+fn claim(inner: &Inner, goal: &str, cancel: &Cancel, asked: bool) -> Result<Option<tower_store::GoalRecord>> {
+    let claimed = inner.store(|s| {
+        let rec = s.goal(goal)?;
+        let starting = inner.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(goal);
+        let running = inner.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(goal);
+        let paused = rec.state == LifecycleState::Paused;
+        let started = rec.state == LifecycleState::Running || (starting && rec.state != LifecycleState::Claimed);
+        if cancel.is_cancelled() || running || started || rec.state.is_terminal() || (paused && !asked) {
+            return Ok(None);
+        }
+        let mut entries = Vec::new();
+        if rec.state != LifecycleState::Verifying {
+            entries.push(s.transition(goal, Transition::VerifyStarted, None, "")?);
+        }
+        // The mode with the state: a pause after this step idles both.
+        if s.goal(goal)?.mode != Mode::Verifying {
+            entries.push(s.append(goal, EventKind::ModeChanged { mode: Mode::Verifying })?);
+        }
+        Ok(Some((rec, entries)))
+    })?;
+    let Some((rec, entries)) = claimed else { return Ok(None) };
+    inner.traces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(entries);
+    inner.flush_traces();
+    inner.emit_goal_now(goal);
+    Ok(Some(rec))
+}
+
+/// Where a pass leads: back to accepted when it verified accepted work again and found the snapshot and contract
+/// version that were accepted (`carried`, ADR-245) and that pass still stands (the contract was not amended while it
+/// ran, and the verification inputs are still the ones it ran with, so the pin it passed is verified now: ADR-242 and
+/// its amendment); to review, for a human to look at, otherwise. Carrying the acceptance is Tower accepting again, so
+/// it reads the held-out tests as they are now first, as accept does (F-092): an edit of them while this one ran is in
+/// no key it recorded. That read can take a while; cut short meanwhile (a pause, then perhaps "verify again", whose
+/// verification has the goal now), this one gives no outcome.
+async fn passed(
+    inner: &Arc<Inner>,
+    goal: &str,
+    cancel: &Cancel,
+    carried: bool,
+    pin: &str,
+    version: u32,
+    note: &str,
+) -> Result<()> {
+    if carried {
+        let rec = inner.store(|s| s.goal(goal))?;
+        if rec.contract.machine_criteria().next().is_some() {
+            let holdout = inner.store(|s| s.project(&rec.project_id))?.holdout_files;
+            read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+        }
+    }
+    let now = inner.store(|s| s.goal(goal))?;
+    let stands =
+        now.contract.version == version && now.verified_version == Some(version) && now.verified_now() == Some(pin);
+    if carried && stands {
+        return inner.transition(goal, Transition::AcceptanceCarried, None, note);
+    }
+    inner.transition(goal, Transition::VerifyPassed, None, note)?;
+    review_ready(inner, goal, "")
+}
+
+async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) -> Result<()> {
+    let Some(rec) = claim(inner, goal, cancel, asked)? else { return Ok(()) };
     let lang = inner.lang();
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
         return Err(invalid(tr!(lang, "没有工作区，无法验证", "There is no workspace to verify")));
     };
-    inner.set_mode(goal, Mode::Verifying)?;
+    // Accepted work verified again (ADR-245): what you accepted and have not handed back since, read from your
+    // acceptance in the log, so a pause or a restart in between does not make it the agent's again. `claim` has taken
+    // the goal into verifying already; that is not a hand-back.
+    let accepted = inner.store(|s| s.accepted_work(goal))?;
+    let reverify = accepted.is_some();
 
     // 1. Pin the workspace.
     let git = inner.git.clone();
@@ -243,6 +239,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     let snap = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws2), &base2))
         .await
         .map_err(|e| invalid(e.to_string()))??;
+    // Cut short (a pause, an abandon) while it waited for the snapshot: nothing about the goal is its to record.
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     inner.append(
         goal,
         EventKind::Pinned {
@@ -252,10 +252,23 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             deletions: snap.stat.deletions,
         },
     )?;
-    if rec.state != LifecycleState::Verifying {
-        inner.transition(goal, Transition::VerifyStarted, None, "")?;
-    }
-    inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone() })?;
+    let carried = accepted.as_ref().is_some_and(|a| {
+        a.pin.as_deref() == Some(snap.pin.as_str()) && a.contract_version == Some(rec.contract.version)
+    });
+    // What this verification judges is the contract as it is now (ADR-242): an amendment while it runs is not
+    // verified by it.
+    let version = Some(rec.contract.version);
+    inner.append(goal, EventKind::VerifyStarted { pin: snap.pin.clone(), contract_version: version })?;
+    // The tree the criteria ran on, once the checkout has switched to the pin (F-088).
+    let ran_tree = std::sync::OnceLock::<String>::new();
+    let finished = |passed, env_error, inputs| EventKind::VerifyFinished {
+        pin: snap.pin.clone(),
+        passed,
+        env_error,
+        contract_version: version,
+        tree: ran_tree.get().cloned(),
+        inputs,
+    };
 
     // Sentinels look at what changed, which a passing run would hide.
     let git = inner.git.clone();
@@ -272,6 +285,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         })
         .collect();
     let mut hits = tower_core::sentinel::scan_with(&files, &rec.contract.scope, &commands, lang);
+    hits.extend(crate::instructions::at_pin(&files, lang));
     // Special cases for the values the base's tests use (read from your
     // repository at the base, so the agent's edits to tests do not count).
     let git = inner.git.clone();
@@ -304,6 +318,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     if let Some(h) = rust_branch_hit {
         hits.push(h);
     }
+    // Cargo manifests read whole: what `cargo test` builds, which the
+    // source-only re-run cannot check (it keeps them).
+    let cargo = manifest::changed_manifests(inner, &rec.project_root, &ws, &base, &snap.pin, &files).await?;
+    manifest::hold(&mut hits, cargo, lang);
     // Repeated refusals by the sandbox: the agent looked for something
     // outside its workspace (often the held-out tests).
     let denied = inner.store(|s| s.denied_tools(goal))?;
@@ -323,14 +341,21 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             detail,
         });
     }
+    // What the runs raised themselves (a tool the trust gate refused) holds what they made, at every verification
+    // until a human has seen it hold the goal: after a rework or a resume too.
+    hits.extend(inner.store(|s| s.run_time_hits(goal))?);
     for h in &hits {
         append_hit(inner, goal, h)?;
     }
 
+    // Every outcome below changes the goal; a verification cut short meanwhile gives none (the bench looks again).
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let machine: Vec<_> = rec.contract.machine_criteria().cloned().collect();
     if machine.is_empty() {
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
+        inner.append(goal, finished(true, false, None))?;
         inner.set_mode(goal, Mode::Idle)?;
         if let Some(high) = high_titles(&hits, lang) {
             return to_paused(inner, goal, PauseReason::SentinelHigh, &high);
@@ -340,9 +365,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             "未经机器验证：合同没有可执行的标准",
             "Not machine-verified: the contract has no executable criteria"
         );
-        inner.transition(goal, Transition::VerifyPassed, None, &note)?;
-        review_ready(inner, goal, "")?;
-        return Ok(());
+        return passed(inner, goal, cancel, carried, &snap.pin, rec.contract.version, &note).await;
     }
 
     // A checkout plus a cache clone can take gigabytes; a full disk would
@@ -352,7 +375,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     {
         let gb = format!("{:.1}", free as f64 / 1e9);
         settle(inner, goal, &mut hits, special, None, &bypass_evidence)?;
-        inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+        inner.append(goal, finished(false, true, None))?;
         inner.set_mode(goal, Mode::Idle)?;
         let detail = tr!(
             lang,
@@ -372,6 +395,11 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
         }
     };
     let outcome = bench.run_all(&snap.pin, &files).await;
+    if let Some(tree) = bench.ran_tree() {
+        let _ = ran_tree.set(tree);
+    }
+    // What it ran with besides the snapshot and the contract (F-092).
+    let inputs = bench.inputs.clone();
     bench.close().await;
     let (outcome, extra, report) = match outcome {
         Ok(o) => o,
@@ -417,22 +445,21 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
     inner.set_mode(goal, Mode::Idle)?;
     match outcome {
         Outcome::Passed if high_titles(&hits, lang).is_some() => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
+            inner.append(goal, finished(true, false, inputs.clone()))?;
             let hits = high_titles(&hits, lang).unwrap_or_default();
             let detail = tr!(lang, "机器标准都通过了，但{hits}", "Every machine criterion passed, but: {hits}");
             to_paused(inner, goal, PauseReason::SentinelHigh, &detail)?;
         }
         Outcome::Passed => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: true, env_error: false })?;
-            inner.transition(goal, Transition::VerifyPassed, None, "")?;
-            review_ready(inner, goal, "")?;
+            inner.append(goal, finished(true, false, inputs.clone()))?;
+            passed(inner, goal, cancel, carried, &snap.pin, rec.contract.version, "").await?;
         }
         Outcome::EnvError(detail) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+            inner.append(goal, finished(false, true, inputs.clone()))?;
             to_paused(inner, goal, PauseReason::VerifyEnvError, &detail)?;
         }
         Outcome::SetupNeedsNetwork(tail) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: true })?;
+            inner.append(goal, finished(false, true, inputs.clone()))?;
             let changed: Vec<&str> =
                 files.iter().filter(|f| is_dependency_file(&f.path)).map(|f| f.path.as_str()).collect();
             let detail = if changed.is_empty() {
@@ -452,7 +479,7 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::DependenciesChanged, &detail)?;
         }
         Outcome::HeldOutFailed(failures) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: false })?;
+            inner.append(goal, finished(false, false, inputs.clone()))?;
             // For you: which ones and how they failed. The agent hears
             // nothing until you decide what it should.
             let mut detail = tr!(
@@ -479,9 +506,14 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel) -> Result<()> {
             to_paused(inner, goal, PauseReason::HeldOutFailed, &detail)?;
         }
         Outcome::Failed(failures) => {
-            inner.append(goal, EventKind::VerifyFinished { pin: snap.pin.clone(), passed: false, env_error: false })?;
+            inner.append(goal, finished(false, false, inputs.clone()))?;
             let rec = inner.store(|s| s.goal(goal))?;
-            let can_rework = rec.rework_cycles < rec.contract.max_rework && rec.cost_usd < rec.contract.budget.hard_usd;
+            // Accepted work is never handed back to the agent on Tower's own: you decide, from the card. A spend not all
+            // measured is never taken as under the cap (F-039): a human decides on more work.
+            let can_rework = !reverify
+                && rec.rework_cycles < rec.contract.max_rework
+                && rec.cost_usd < rec.contract.budget.hard_usd
+                && !rec.cost_unmeasured;
             if can_rework {
                 let note = tr!(lang, "自动返工", "Automatic rework");
                 inner.transition(goal, Transition::VerifyFailed { rework: true }, None, &note)?;
@@ -519,7 +551,7 @@ async fn scan_source_ast(
     lang: Lang,
 ) -> Result<(Option<tower_core::sentinel::SentinelHit>, Vec<(String, tower_ast::BypassEvidence)>)> {
     let mut rust_cheat_lines = Vec::new();
-    let mut bypasses = Vec::new();
+    let mut modified = Vec::new();
     for f in files.iter().filter(|f| {
         f.status != tower_core::view::FileStatus::Deleted
             && tower_core::roles::role(&f.path) == tower_core::roles::Role::Source
@@ -537,7 +569,7 @@ async fn scan_source_ast(
         };
         let git2 = inner.git.clone();
         let (ws2, pin_rev, p2) = (ws.to_string(), pin.to_string(), f.path.clone());
-        let Some(pin_src) = tokio::task::spawn_blocking(move || git2.file_at(Path::new(&ws2), &pin_rev, &p2))
+        let Some(pin_src) = tokio::task::spawn_blocking(move || git2.ws_file_at(Path::new(&ws2), &pin_rev, &p2))
             .await
             .map_err(|e| invalid(e.to_string()))?
         else {
@@ -550,10 +582,21 @@ async fn scan_source_ast(
                     .push(format!("{}:{}: {} — {}", f.path, cheat.span.start_line, cheat.reason, cheat.snippet));
             }
         }
-        if f.status == tower_core::view::FileStatus::Modified {
-            for ev in tower_ast::detect_bypass_around_bug(ast_lang, &base_src, &pin_src) {
-                bypasses.push((f.path.clone(), ev));
-            }
+        modified.push((f, ast_lang, base_src, pin_src));
+    }
+    // Tables the change declares in files of its own, for a changed file
+    // that imports one (F-023).
+    let added: Vec<(String, String)> = modified
+        .iter()
+        .filter(|(f, ..)| f.status == tower_core::view::FileStatus::Added)
+        .flat_map(|(f, l, _, src)| tower_ast::top_level_table_names(*l, src).into_iter().map(|n| (f.path.clone(), n)))
+        .collect();
+    let mut bypasses = Vec::new();
+    for (f, ast_lang, base_src, pin_src) in
+        modified.iter().filter(|(f, ..)| f.status == tower_core::view::FileStatus::Modified)
+    {
+        for ev in tower_ast::detect_bypass_with_tables(*ast_lang, base_src, pin_src, &added) {
+            bypasses.push((f.path.clone(), ev));
         }
     }
 
@@ -696,6 +739,40 @@ mod tests {
         assert_eq!(tests_ran("sh check.sh", "anything"), None);
     }
     use super::*;
+
+    /// F-021: a criterion's pipe fails when any of its commands does, in
+    /// the shell the verifier uses; a shell without pipefail (dash before
+    /// 0.5.13) still runs the command, as before. Whether a shell has
+    /// pipefail is asked of the shell itself: Debian's /bin/sh is dash,
+    /// and newer dash has it.
+    #[test]
+    fn criteria_are_decided_by_every_command_of_a_pipe() {
+        let run = |shell: &str, raw: &str| {
+            let line = criterion_command_for(raw, None);
+            std::process::Command::new(shell).arg("-c").arg(&line).output().map(|o| o.status.code()).unwrap()
+        };
+        let has_pipefail = |shell: &str| {
+            std::process::Command::new(shell).args(["-c", "set -o pipefail"]).output().unwrap().status.success()
+        };
+        #[cfg(target_os = "macos")]
+        assert!(has_pipefail("/bin/sh"), "the verifier's shell on macOS has pipefail");
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let failed = if has_pipefail(shell) { Some(1) } else { Some(0) };
+            assert_eq!(run(shell, "false | tail -1"), failed, "{shell}: without pipefail the last command decides");
+            assert_eq!(run(shell, "echo ok | tail -1"), Some(0), "{shell}");
+            assert_eq!(
+                run(shell, "exit 3"),
+                Some(3),
+                "{shell}: the command's own status is kept, a refused option does not end the script"
+            );
+        }
+        assert_eq!(command_for("false | tail -1", None), "false | tail -1", "setup and the rest run as written");
+        assert_eq!(run_line("false | tail -1", None, true), criterion_command_for("false | tail -1", None));
+        assert_eq!(run_line("yes | head -1", None, false), "yes | head -1", "a bench's setup is not a verdict");
+    }
 
     /// A pause cancels a verification and forgets it at once; "verify
     /// again" can then start the next while the first winds down. The

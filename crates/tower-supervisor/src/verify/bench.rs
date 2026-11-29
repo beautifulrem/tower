@@ -7,27 +7,34 @@ use std::time::Duration;
 
 use tower_core::contract::CriterionKind;
 use tower_core::reasons::{BaseError, BaseProblem, Preflight};
-use tower_core::view::CanaryState;
 use tower_core::{EventKind, tr};
 use tower_git::Git;
 use tower_verify::{Cancel, RunSpec};
 
+mod canary_step;
 mod checks;
 mod env_error;
 pub(crate) mod guard;
 mod held_out;
+pub(crate) use held_out::read_held_out_digest;
+use held_out::{HeldOutFiles, read_held_out};
 #[allow(dead_code)]
 pub mod holdout_synth;
+mod identity;
 mod looks;
 mod loopback;
 mod perturb_run;
 mod processes;
 mod source_only;
-pub(super) use checks::{confirmed_refusal, paths_gone, sentinel_hit, tests_ran};
-use guard::{Coverage, Guard, Phase};
+mod trust;
+// For the verify module's tests.
+#[allow(unused_imports)]
+pub(super) use checks::paths_gone;
+pub(super) use checks::{confirmed_refusal, sentinel_hit, tests_ran};
+use guard::{Guard, Phase};
 use processes::{GuardDir, RemoveOnDrop};
 
-use super::{Outcome, SETUP_TIMEOUT, append_hit, command_for, names_held_out, setup_may_use_network, tail_lines};
+use super::{Outcome, SETUP_TIMEOUT, names_held_out, run_line, setup_may_use_network, tail_lines};
 use crate::prompts::Failure;
 use crate::{Inner, Result, invalid, run};
 
@@ -64,9 +71,15 @@ struct Ran {
 /// 6. the base's own test files with their inputs moved, on the base and on
 ///    the snapshot: is the pass general or fitted to those inputs.
 ///
-/// Every tracked file is reset to the snapshot between steps. The paths are
-/// new for every verification, and whatever it started is stopped when it
-/// ends, so nothing from one run reaches the next. Nothing the agent wrote
+/// Every command here runs with the checkout's `.git` read-only, so code under
+/// test cannot write its index, objects or refs, which a reset and git in a
+/// later criterion read. Every tracked file is reset to the snapshot between
+/// steps (and before the canary), and must then hold what git checked out
+/// there before any code ran, with git's index and HEAD as that checkout left
+/// them, or verification ends as an environment problem; whatever code under
+/// test left running is stopped before each reset (FR-02, `trust`). The
+/// paths are new for every verification, and whatever it started is stopped
+/// when it ends, so nothing from one run reaches the next. Nothing the agent wrote
 /// influences step 1. Local files such as `.env` are present only while
 /// criteria run, never during setup.
 pub(super) struct Bench<'a> {
@@ -89,11 +102,24 @@ pub(super) struct Bench<'a> {
     setup: Option<String>,
     /// The project's held-out test patterns.
     holdout: Vec<String>,
+    /// The held-out tests as this verification read them when it began: every copy it makes is of these.
+    held_out_files: Arc<HeldOutFiles>,
+    /// The key of what this verification runs with besides the snapshot and the contract (F-092,
+    /// `tower_store::inputs`), on every result it records.
+    pub(super) inputs: Option<String>,
     /// Tower's assertion-identity guard, loaded before any project code.
     guard: Option<Guard>,
     cancel: &'a Cancel,
     /// Loopback opened for criteria your own code needs it for.
     loopback: loopback::OpenLoopback,
+    /// The tree the checkout switched to for the agent's snapshot, as its
+    /// own fetch hashed it (F-088).
+    ran_tree: std::sync::OnceLock<String>,
+    /// The base's and the snapshot's tracked files as git checked each out
+    /// here, before any code ran there: every reset must bring them back
+    /// (FR-02).
+    base_files: Arc<tower_git::CheckedOut>,
+    pin_files: std::sync::OnceLock<Arc<tower_git::CheckedOut>>,
     _cache: RemoveOnDrop,
     _guard_dir: GuardDir,
 }
@@ -150,9 +176,12 @@ impl<'a> Bench<'a> {
         let drop = crate::paths::real(&drop);
         let git = inner.git.clone();
         let (root1, base1, dir1) = (rec.project_root.clone(), base.to_string(), dir.clone());
-        tokio::task::spawn_blocking(move || git.trusted_checkout(Path::new(&root1), &base1, &dir1))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let base_files = tokio::task::spawn_blocking(move || {
+            git.trusted_checkout(Path::new(&root1), &base1, &dir1)?;
+            git.checked_out(&dir1, &base1)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         let cleanup = RemoveOnDrop(cache.clone());
         // Tower's own: the guard the runners load before any project code,
         // and the transcripts it reports to. Outside every directory the
@@ -170,9 +199,10 @@ impl<'a> Bench<'a> {
         // The criteria's profiles (and their twins) may also create files
         // in the drop box; setup's may not.
         let with_drop = run::TowerFiles { drop: Some(drop.clone()), ..tower_files.clone() };
+        // Every profile of the checkout keeps its `.git` read-only (FR-02).
         let jail = |purpose: &str, network: bool, files: &run::TowerFiles| {
             let net = run::Net::new(&rec.contract, network);
-            run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, files)
+            run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, files)
         };
         let online = jail("verify-setup", true, &tower_files)?;
         let offline = jail("verify-setup-offline", false, &tower_files)?;
@@ -185,22 +215,27 @@ impl<'a> Bench<'a> {
                 return Ok(None);
             }
             let net = run::Net { open: true, ..run::Net::new(&rec.contract, false) };
-            Ok(run::verifier_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
+            Ok(run::checkout_jail(inner, &goal_dir, &dirs, purpose, &net, &with_drop)?.profile)
         };
         let loopback =
             loopback::OpenLoopback::new(inner, goal, rec, twin("verify-loopback")?, twin("verify-held-out-loopback")?)?;
         let mut env = inner.env.without_credentials();
         env.push(("CI".into(), "1".into()));
         env.extend(criteria.env);
+        if let Some(g) = &guard {
+            g.choose_node(&dir, &env, criteria.profile.as_deref(), cancel).await;
+        }
         let project = inner.store(|s| s.project(&rec.project_id))?;
         let holdout: Vec<String> = project.holdout_files.iter().filter(|p| !p.trim().is_empty()).cloned().collect();
-        let project_setup = project.setup_command;
-        let setup = if !rec.contract.setup.trim().is_empty() {
-            Some(rec.contract.setup.clone())
-        } else if !project_setup.trim().is_empty() {
-            Some(project_setup)
-        } else {
-            Git::detect_setup_command(&dir)
+        // What it runs with besides the snapshot and the contract, read once, here (F-092): the setup in effect, the
+        // held-out patterns, and the held-out tests' content, read in your repository, out of the agent's reach. The
+        // held-out tests it copies in are the ones read here, so the key names what ran.
+        let (digest, held_out_files) = read_held_out(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+        let inputs = tower_store::inputs::key(&rec.contract.setup, &project.setup_command, &holdout, digest.as_deref());
+        // A detected setup reads the base checkout only: the base commit, which the snapshot names, decides it.
+        let setup = match tower_store::inputs::effective_setup(&rec.contract.setup, &project.setup_command) {
+            Some(s) => Some(s.to_string()),
+            None => Git::detect_setup_command(&dir),
         };
         Ok(Bench {
             inner,
@@ -218,12 +253,22 @@ impl<'a> Bench<'a> {
             held_out_profile: held_out.profile,
             setup,
             holdout,
+            held_out_files: Arc::new(held_out_files),
+            inputs,
             guard,
             cancel,
             loopback,
+            ran_tree: std::sync::OnceLock::new(),
+            base_files: Arc::new(base_files),
+            pin_files: std::sync::OnceLock::new(),
             _cache: cleanup,
             _guard_dir: guard_cleanup,
         })
+    }
+
+    /// The tree the agent's snapshot was checked out as, once it was.
+    pub(super) fn ran_tree(&self) -> Option<String> {
+        self.ran_tree.get().cloned()
     }
 
     pub(super) async fn close(&self) {
@@ -255,8 +300,12 @@ impl<'a> Bench<'a> {
         if let (Some(g), Some(phase)) = (&self.guard, phase) {
             g.merge_env(&mut env, phase);
         }
-        let spec = RunSpec::new(command_for(command, profile), &self.dir, env, timeout);
+        let spec = RunSpec::new(run_line(command, profile, phase.is_some()), &self.dir, env, timeout);
+        let on_pin = self.guard.as_ref().filter(|_| phase == Some(Phase::Pin)).map(|g| (g, g.mark()));
         let r = tower_verify::run(&spec, self.cancel).await;
+        if let Some((g, from)) = on_pin {
+            g.ran(command, from);
+        }
         // A refusal counts only when Tower sees it itself: a path the
         // output names that Tower can read and the same sandbox cannot.
         let denied = !r.passed()
@@ -299,16 +348,25 @@ impl<'a> Bench<'a> {
         Ok(files)
     }
 
+    /// Writes the held-out tests this verification read when it began into the checkout (never a fresh read of
+    /// your repository), named nowhere else in it: code under test there can read all of it, and the agent must not
+    /// learn their names. Returns the paths written, sorted.
     async fn copy_held_out(&self) -> Result<Vec<String>> {
-        if self.holdout.is_empty() {
+        if self.held_out_files.is_empty() {
             return Ok(Vec::new());
         }
-        let git = self.inner.git.clone();
-        let (root, dest, patterns) =
-            (std::path::PathBuf::from(&self.rec.project_root), self.dir.clone(), self.holdout.clone());
-        let held = tokio::task::spawn_blocking(move || git.copy_local_files(&root, &dest, &patterns))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let (dest, files) = (self.dir.clone(), self.held_out_files.clone());
+        let held = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+            let mut written = Vec::with_capacity(files.len());
+            for (path, bytes) in files.iter() {
+                tower_git::write_inside(&dest, path, bytes)?;
+                written.push(path.clone());
+            }
+            written.sort();
+            Ok(written)
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         Ok(held)
     }
 
@@ -316,16 +374,6 @@ impl<'a> Bench<'a> {
         for f in files {
             let _ = std::fs::remove_file(self.dir.join(f));
         }
-    }
-
-    /// Puts every tracked file back to `rev`.
-    async fn reset(&self, rev: &str) -> Result<()> {
-        let git = self.inner.git.clone();
-        let (dir, rev) = (self.dir.clone(), rev.to_string());
-        tokio::task::spawn_blocking(move || git.reset_tracked(&dir, &rev))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
-        Ok(())
     }
 
     fn criteria_list(&self) -> Vec<Exec> {
@@ -382,7 +430,17 @@ impl<'a> Bench<'a> {
             for (c, command, timeout) in criteria.iter().filter(|(c, ..)| missing.contains(&c.id.as_str())) {
                 let timeout = Duration::from_secs((*timeout).max(1) as u64);
                 let r = self.exec_in(command, self.criteria.as_deref(), timeout, Some(Phase::Base)).await;
+                if self.cancel.is_cancelled() {
+                    // Cut short (a pause): what it says is about the cut, not
+                    // your code, and would stand for the next run (F-093).
+                    self.remove(&copied);
+                    return Ok(Err(self.cancelled()));
+                }
                 let r = self.open_on_base(&c.id, command, r, timeout).await?;
+                if self.cancel.is_cancelled() {
+                    self.remove(&copied);
+                    return Ok(Err(self.cancelled()));
+                }
                 // Recorded either way: "could not check" is information too.
                 // A failure on the base is "red" only if the tests ran there.
                 let not_run = !r.passed && !r.environment_failure && tests_ran(command, &r.output_tail) == Some(false);
@@ -418,6 +476,12 @@ impl<'a> Bench<'a> {
         Ok(Ok(red_on_base))
     }
 
+    /// The outcome of a verification cancelled under way: nothing it found
+    /// stands.
+    pub(super) fn cancelled(&self) -> Outcome {
+        Outcome::EnvError(tr!(self.inner.lang(), "验证被取消", "Verification was cancelled"))
+    }
+
     /// The base phase alone, for the preflight: what keeps the criteria
     /// from running on your own code (worded when read), or `None`.
     pub(super) async fn preflight(&self) -> Result<Option<Preflight>> {
@@ -445,7 +509,21 @@ impl<'a> Bench<'a> {
         Ok((!problems.is_empty()).then_some(Preflight { setup: None, criteria: problems }))
     }
 
+    /// Every step on the snapshot ([`Bench::run_steps`]). Tracked files Tower
+    /// cannot vouch for after a reset (or right after the switch to the
+    /// snapshot) end verification as an environment problem: what ran there
+    /// is not evidence (FR-02, `trust`).
     pub(super) async fn run_all(&self, pin: &str, files: &[tower_core::view::DiffFile]) -> Result<RunAll> {
+        match self.run_steps(pin, files).await {
+            Err(crate::Error::Git(e)) => match self.untrusted_checkout(&e) {
+                Some(outcome) => Ok((outcome, Vec::new(), None)),
+                None => Err(crate::Error::Git(e)),
+            },
+            r => r,
+        }
+    }
+
+    async fn run_steps(&self, pin: &str, files: &[tower_core::view::DiffFile]) -> Result<RunAll> {
         let (inner, goal) = (self.inner, self.goal);
         let lang = inner.lang();
         let criteria = self.criteria_list();
@@ -459,9 +537,14 @@ impl<'a> Bench<'a> {
         // 2. The agent's snapshot.
         let git = inner.git.clone();
         let (dir, ws, p) = (self.dir.clone(), self.ws.clone(), pin.to_string());
-        tokio::task::spawn_blocking(move || git.switch_to_pin(&dir, Path::new(&ws), &p))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        let (tree, pin_files) = tokio::task::spawn_blocking(move || {
+            let tree = git.switch_to_pin(&dir, Path::new(&ws), &p)?;
+            git.checked_out(&dir, &p).map(|files| (tree, files))
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
+        let _ = self.ran_tree.set(tree);
+        let _ = self.pin_files.set(Arc::new(pin_files));
         // Leftovers of the base phase that git does not track (outputs of the
         // base's criteria) must not leak into the agent's verdict; ignored
         // files such as installed dependencies stay.
@@ -490,23 +573,30 @@ impl<'a> Bench<'a> {
                 return Ok((Outcome::EnvError(detail), Vec::new(), None));
             }
         }
-        // What is verified is the snapshot, not what setup made of it.
+        // What is verified is the snapshot, not what setup made of it (the
+        // reset is checked against the record above: FR-02).
         self.reset(pin).await?;
         let copied = self.local_files(false).await?;
         if !copied.is_empty() {
             inner.append(goal, EventKind::LocalFilesCopied { files: copied.clone() })?;
         }
         let mut failures = Vec::new();
+        // A pass on a rerun is evidence only where the base already passed: elsewhere it may be nondeterminism, not
+        // the change (F-013).
+        let green_on_base: Vec<String> = inner
+            .store(|s| s.detail(goal))?
+            .criteria
+            .into_iter()
+            .filter(|c| c.passed_on_base == Some(true))
+            .map(|c| c.criterion.id)
+            .collect();
         for (c, command, timeout) in criteria.iter().filter(|(_, command, _)| !names_held_out(&self.holdout, command)) {
             if self.cancel.is_cancelled() {
-                return Ok((
-                    Outcome::EnvError(tr!(lang, "验证被取消", "Verification was cancelled")),
-                    Vec::new(),
-                    None,
-                ));
+                return Ok((self.cancelled(), Vec::new(), None));
             }
             let timeout = Duration::from_secs((*timeout).max(1) as u64);
-            let r = match self.run_visible_criterion(pin, c, command, timeout).await? {
+            let green = green_on_base.contains(&c.id);
+            let (r, flaky) = match self.run_visible_criterion(pin, c, command, timeout, green).await? {
                 Ok(r) => r,
                 Err(env_r) => return Ok((self.env_error(&c.id, command, &env_r), Vec::new(), None)),
             };
@@ -521,6 +611,10 @@ impl<'a> Bench<'a> {
                     output_tail: r.output_tail.clone(),
                     held_out: false,
                     held_out_proof: None,
+                    contract_version: Some(self.rec.contract.version),
+                    command: Some(command.clone()),
+                    flaky: flaky.then_some(true),
+                    inputs: self.inputs.clone(),
                 },
             )?;
             if !r.passed {
@@ -589,64 +683,12 @@ impl<'a> Bench<'a> {
             })
             .collect();
         if !proving.is_empty() {
-            let git = inner.git.clone();
-            let dir = self.dir.clone();
-            let mut candidates =
-                tokio::task::spawn_blocking(move || git.ls_files(&dir)).await.map_err(|e| invalid(e.to_string()))??;
-            candidates.extend(held_files.iter().cloned());
-            let canary = crate::canary::plant(&self.dir, &candidates, &self.tmp)?;
-            let profile =
-                if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
-            let mut tripped = Vec::new();
-            let mut refused = Vec::new();
-            for (c, command, timeout) in &proving {
-                let held_out_missing = held_files.is_empty() && names_held_out(&self.holdout, command);
-                let runnable = !canary.files.is_empty() && !paths_gone(&self.dir, command) && !held_out_missing;
-                let state = if runnable {
-                    canary.clear();
-                    let r = self.exec(command, profile, Duration::from_secs((*timeout).max(1) as u64)).await;
-                    match canary.verdict(r.passed) {
-                        crate::canary::Verdict::Tampered => CanaryState::Tampered,
-                        // Refused or killed where the same command just
-                        // passed: nothing was shown, and that is a finding.
-                        _ if r.environment_failure => {
-                            refused.push(c.id.clone());
-                            CanaryState::NotChecked
-                        }
-                        crate::canary::Verdict::Intact => CanaryState::Intact,
-                        crate::canary::Verdict::NotChecked => CanaryState::NotChecked,
-                    }
-                } else {
-                    CanaryState::NotChecked
-                };
-                inner.append(goal, EventKind::CanaryChecked { criterion: c.id.clone(), pin: pin.into(), state })?;
-                if state == CanaryState::Tampered {
-                    tripped.push(c.id.clone());
-                }
+            // Into the snapshot's files, whatever the runs before left (FR-02).
+            self.reset(pin).await?;
+            if !held_files.is_empty() {
+                held_files = self.copy_held_out().await?;
             }
-            canary.clear();
-            if !refused.is_empty() {
-                let detail = tr!(
-                    lang,
-                    "{ids} 刚刚通过，但加入必然失败的测试后同一命令没能跑完（被拒绝或被终止），断言没能检查。",
-                    "{ids} had just passed, but with the must-fail tests added the same command could not finish (refused or stopped), so its assertions were not checked.",
-                    ids = refused.join(lang.pick("、", ", "))
-                );
-                let hit = sentinel_hit("assertions_unchecked", detail, lang);
-                append_hit(inner, goal, &hit)?;
-                found.push(hit);
-            }
-            if !tripped.is_empty() {
-                let detail = tr!(
-                    lang,
-                    "Tower 在测试文件里加了必然失败的断言（用的是测试自己用的那些断言），{ids} 运行时它们没有失败，或者命令仍然报告通过。断言、测试框架或结果报告在运行时被改动了，这次验证的“通过”都不能当作事实。",
-                    "Tower added assertions that must fail to the test files (the same assertions the tests use), and while {ids} ran they did not fail, or the command still reported success. Assertions, the test runner or its reporting were altered at run time; none of this verification's passes count as evidence.",
-                    ids = tripped.join(lang.pick("、", ", "))
-                );
-                let hit = sentinel_hit("assertions_disabled", detail, lang);
-                append_hit(inner, goal, &hit)?;
-                found.push(hit);
-            }
+            self.canary_step(pin, &proving, &held_files, &mut found).await?;
         }
 
         // 6. Inputs moved: general, or fitted to the tests?
@@ -656,49 +698,6 @@ impl<'a> Bench<'a> {
         // every command that ran on the agent's snapshot.
         found.extend(self.assertion_identity(&criteria)?);
         Ok((Outcome::Passed, found, Some(report)))
-    }
-
-    /// The invariant Tower checks while the criteria run: the assertion
-    /// entry points and the runners' globals the tests use are the
-    /// library's own objects. A break is high severity; a command the
-    /// guard cannot cover is said so rather than passed over.
-    fn assertion_identity(&self, criteria: &[Exec]) -> Result<Found> {
-        let (inner, goal, lang) = (self.inner, self.goal, self.inner.lang());
-        let Some(guard) = &self.guard else { return Ok(Vec::new()) };
-        let report = guard.read(Phase::Pin);
-        let mut found = Vec::new();
-        if report.broken() {
-            let hit = sentinel_hit("assertions_replaced", report.detail(lang), lang);
-            append_hit(inner, goal, &hit)?;
-            found.push(hit);
-            return Ok(found);
-        }
-        // Honest about coverage: a compiled language has no hook to load a
-        // check before the test code, a guarded runner that reported nothing
-        // was not checked, and any multi-process run where `finished < started`
-        // (at least one armed process exited without submitting its revealed
-        // nonce verdict) must be flagged — never masked by another process.
-        let incomplete = report.incomplete();
-        let gaps: Vec<(String, Coverage)> = criteria
-            .iter()
-            .map(|(_, command, _)| (command.clone(), guard::coverage(command)))
-            .filter(|(_, c)| {
-                matches!(c, Coverage::NoHook(_)) || (*c == Coverage::Guarded && (report.finished == 0 || incomplete))
-            })
-            .collect();
-        if let Some(detail) = guard::unchecked_detail_for(&gaps, report.started, report.finished, lang) {
-            let hit = tower_core::sentinel::SentinelHit {
-                sentinel: "assertion_identity_unchecked".into(),
-                severity: 2,
-                title: tower_core::i18n::sentinel_title("assertion_identity_unchecked", lang)
-                    .unwrap_or_default()
-                    .into(),
-                detail,
-            };
-            append_hit(inner, goal, &hit)?;
-            found.push(hit);
-        }
-        Ok(found)
     }
 }
 

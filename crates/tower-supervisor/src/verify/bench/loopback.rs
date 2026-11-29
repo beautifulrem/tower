@@ -102,6 +102,11 @@ impl Bench<'_> {
         }
         self.loopback.opened.lock().unwrap_or_else(PoisonError::into_inner).push(command.to_string());
         let again = self.exec_in(command, self.criteria.as_deref(), timeout, Some(super::Phase::Base)).await;
+        if self.cancel.is_cancelled() {
+            // Cut short: it shows nothing about what loopback needs.
+            self.loopback.opened.lock().unwrap_or_else(PoisonError::into_inner).retain(|c| c != command);
+            return Ok(again);
+        }
         if again.environment_failure && crate::sandbox::loopback_refusal(&again.output_tail).is_some() {
             // Still refused (a port someone else held at the start): not a
             // need opening loopback meets.

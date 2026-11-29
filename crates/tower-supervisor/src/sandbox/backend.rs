@@ -4,8 +4,9 @@
 //! ABI v3+ + cgroups v2 ([`super::linux::LinuxSandboxBackend`]), and macOS 26+
 //! Apple Containerization MicroVM ([`super::container::AppleContainerBackend`])
 //! behind one trait covering profile generation, command wrapping, persistent
-//! FS helper spawning, atomic process-tree cleanup, COW cache seeding, and
-//! typed capability/diagnostic reporting.
+//! FS helper spawning, atomic process-tree cleanup, and typed
+//! capability/diagnostic reporting. Caches are seeded by `caches` alone,
+//! which reaches nothing below a goal's cache by path (FR-01).
 
 use std::path::{Path, PathBuf};
 
@@ -152,14 +153,10 @@ pub trait SandboxBackend: Send + Sync + std::fmt::Debug {
 
     /// Atomically stops every process spawned in this sandbox.
     fn cleanup_process_tree(&self, target: &CleanupTarget) -> std::io::Result<usize>;
-
-    /// Copy-on-write seeds `dst` from `src`. Returns `Ok(true)` if COW cloning
-    /// succeeded, or `Ok(false)` when the caller should fall back to copy.
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool>;
 }
 
-/// macOS Seatbelt backend wrapping `/usr/bin/sandbox-exec`, `sandbox_check`,
-/// and APFS `clonefile`.
+/// macOS Seatbelt backend wrapping `/usr/bin/sandbox-exec` and
+/// `sandbox_check`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacSeatbeltBackend;
 
@@ -246,10 +243,6 @@ impl SandboxBackend for MacSeatbeltBackend {
         let id = crate::procs::Identity::new(&target.probes, &crate::procs::marker(&target.tower_root));
         Ok(id.stop_all())
     }
-
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool> {
-        Ok(crate::caches::clone_tree(src, dst))
-    }
 }
 
 /// Returns the default OS sandbox backend for the current host platform.
@@ -326,6 +319,7 @@ mod tests {
             network: false,
             loopback: Loopback::Only(vec![20_000]),
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+            git_read_only: false,
         }
     }
 

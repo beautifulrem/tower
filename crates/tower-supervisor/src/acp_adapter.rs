@@ -292,11 +292,6 @@ pub fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
     if id.eq_ignore_ascii_case("claude-code") {
         return Some(inner.claude_acp_command());
     }
-    // Optional explicit per-engine env override (e.g. `TOWER_ACP_COMMAND_CODEX`).
-    let env_key = format!("TOWER_ACP_COMMAND_{}", id.to_ascii_uppercase().replace('-', "_"));
-    if let Some(cmd) = inner.env.get(&env_key).map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(cmd.to_string());
-    }
     let prof = profile(id)?;
     for bin in prof.binary_candidates {
         if let Some(found) = inner.env.which(bin) {
@@ -424,6 +419,8 @@ pub async fn ensure_for(inner: &Arc<Inner>, engine_id: &str) -> Result<()> {
         .current_dir(&adapter_dir)
         .env_clear()
         .envs(inner.env.pairs())
+        // tokio's `output()` leaves standard input inherited: npm never needs yours.
+        .stdin(std::process::Stdio::null())
         .output()
         .await?;
     if !out.status.success() || !entry_for(&inner.paths, prof.id).is_some_and(|e| e.is_file()) {

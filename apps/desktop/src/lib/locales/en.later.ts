@@ -249,7 +249,7 @@ export const enLater: DictLater = {
     sandboxBackendHint: "Every run uses the OS kernel sandbox. MicroVM is not connected to runs yet.",
     sandboxAuto: "OS default (Seatbelt / Landlock)",
     flakyRerun: "Retry failed criteria once (flaky check)",
-    flakyRerunHint: "Marks pass-on-rerun as Flaky without consuming rework.",
+    flakyRerunHint: "Marks pass-on-rerun as Flaky; it counts only if the base passed.",
   },
   contract: {
     defaultCriterion: "All existing tests pass",

@@ -29,9 +29,11 @@
 //! so rather than implying the check covered them.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tower_core::{Lang, tr};
+use tower_verify::{Cancel, RunSpec};
 
 /// Which part of the Bench a report came from: your own code on the base,
 /// or the agent's snapshot.
@@ -59,29 +61,23 @@ pub(in crate::verify) struct Guard {
     base_log: PathBuf,
     pin_log: PathBuf,
     env: Vec<(String, String)>,
+    /// Node loads the ES module guard (`--import`) rather than the CommonJS
+    /// one (`--require`): chosen by the node the criteria run (`choose_node`).
+    esm: AtomicBool,
+    /// Each command run on the snapshot and where its lines lie in the
+    /// transcript, so a verdict is counted for the criterion it came from.
+    runs: std::sync::Mutex<Vec<(String, usize, usize)>>,
 }
 
 const NODE: &str = include_str!("guard/assert_guard.cjs");
 const NODE_ESM: &str = include_str!("guard/assert_guard_esm.mjs");
 const PYTHON: &str = include_str!("guard/sitecustomize.py");
 
-/// Whether the installed `node` binary supports Node 22.15+ / 24+ synchronous
-/// `module.registerHooks()` + `--import` preload. Cached once per process;
-/// returns `false` on older Node so Tower falls back cleanly to `--require`.
-fn node_supports_register_hooks() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        std::process::Command::new("node")
-            .args([
-                "-e",
-                "const m = require('node:module'); process.exit(typeof m.registerHooks === 'function' ? 0 : 1)",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    })
-}
+/// What a node must show to be given the ES module guard: synchronous
+/// `module.registerHooks()` (Node 22.15+/24+, which has `--import` too). Any
+/// other node, or none, gets the CommonJS guard through `--require`.
+const HOOKS_PROBE: &str =
+    "node -e \"process.exit(typeof require('node:module').registerHooks === 'function' ? 0 : 1)\"";
 
 fn node_flag(flag: &str, path: &Path) -> String {
     match path.to_string_lossy().contains(' ') {
@@ -112,13 +108,40 @@ impl Guard {
             std::fs::write(log, "")?;
             append_only(log, true);
         }
-        let node_opts = if node_supports_register_hooks() {
-            node_flag("--import", &node_esm)
-        } else {
-            node_flag("--require", &node)
-        };
-        let env = vec![("NODE_OPTIONS".to_string(), node_opts), ("PYTHONPATH".to_string(), text.to_string())];
-        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env }))
+        let env = vec![("PYTHONPATH".to_string(), text.to_string())];
+        let esm = AtomicBool::new(false);
+        Ok(Some(Guard { dir: dir.to_path_buf(), base_log, pin_log, env, esm, runs: Default::default() }))
+    }
+
+    /// Chooses Node's preload by asking the node a criterion finds, not
+    /// Tower's own (F-066, VER-06): the probe runs as the criteria do — in
+    /// the verification checkout, with their environment, under their
+    /// sandbox — so the PATH they see and a version manager's shim that
+    /// reads the checkout pick the same binary. Asked once, on your base
+    /// checkout, before setup: what the agent's snapshot names cannot choose
+    /// a weaker guard for its own run.
+    pub(in crate::verify) async fn choose_node(
+        &self,
+        dir: &Path,
+        env: &[(String, String)],
+        profile: Option<&Path>,
+        cancel: &Cancel,
+    ) {
+        let line = crate::verify::run_line(HOOKS_PROBE, profile, false);
+        let spec = RunSpec::new(line, dir, env.to_vec(), Duration::from_secs(60));
+        self.use_esm(tower_verify::run(&spec, cancel).await.passed());
+    }
+
+    /// Node loads the ES module guard (`true`) or the CommonJS one.
+    pub(in crate::verify) fn use_esm(&self, esm: bool) {
+        self.esm.store(esm, Ordering::Relaxed);
+    }
+
+    fn node_options(&self) -> String {
+        match self.esm.load(Ordering::Relaxed) {
+            true => node_flag("--import", &self.dir.join("assert_guard_esm.mjs")),
+            false => node_flag("--require", &self.dir.join("assert_guard.cjs")),
+        }
     }
 
     /// The directory the sandbox must be able to read (the preloads).
@@ -136,7 +159,8 @@ impl Guard {
     /// or `PYTHONPATH` of the project is kept).
     pub(in crate::verify) fn merge_env(&self, env: &mut Vec<(String, String)>, phase: Phase) {
         let log = ("TOWER_GUARD_LOG".to_string(), self.log(phase).display().to_string());
-        for (key, value) in self.env.iter().chain(std::iter::once(&log)) {
+        let node = ("NODE_OPTIONS".to_string(), self.node_options());
+        for (key, value) in std::iter::once(&node).chain(&self.env).chain(std::iter::once(&log)) {
             match env.iter_mut().find(|(k, _)| k == key) {
                 Some((_, existing)) if !existing.is_empty() => {
                     let sep = if key == "PYTHONPATH" { ":" } else { " " };
@@ -155,9 +179,38 @@ impl Guard {
         }
     }
 
-    /// What the processes of `phase` reported.
+    /// What the processes of `phase` reported. Read as bytes: a run may add
+    /// any bytes to the transcript, and one that is not text must not
+    /// erase the lines around it (F-016).
     pub(in crate::verify) fn read(&self, phase: Phase) -> Report {
-        Report::parse(&std::fs::read_to_string(self.log(phase)).unwrap_or_default())
+        Report::parse(&String::from_utf8_lossy(&std::fs::read(self.log(phase)).unwrap_or_default()))
+    }
+
+    /// Where the next line of the snapshot's transcript goes.
+    pub(in crate::verify) fn mark(&self) -> usize {
+        std::fs::metadata(&self.pin_log).map_or(0, |m| m.len() as usize)
+    }
+
+    /// Notes that `command` ran on the snapshot, its lines from `from` on.
+    pub(in crate::verify) fn ran(&self, command: &str, from: usize) {
+        let to = self.mark();
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.push((command.to_string(), from, to));
+        }
+    }
+
+    /// The processes that armed the guard during the runs of `command` on
+    /// the snapshot, and those of them that reported. Counted from those
+    /// runs' own lines (a verdict that comes later belongs to no run, and
+    /// `read` still sees it).
+    pub(in crate::verify) fn reported(&self, command: &str) -> (usize, usize) {
+        let text = std::fs::read(&self.pin_log).unwrap_or_default();
+        let runs = self.runs.lock().map(|r| r.clone()).unwrap_or_default();
+        runs.iter().filter(|(c, ..)| c == command).fold((0, 0), |(s, f), (_, from, to)| {
+            let lines = text.get(*from..(*to).min(text.len())).unwrap_or_default();
+            let r = Report::parse(&String::from_utf8_lossy(lines));
+            (s + r.started, f + r.finished)
+        })
     }
 
     /// Lets the transcripts be deleted again.
@@ -219,10 +272,18 @@ pub(in crate::verify) struct Report {
 impl Report {
     fn parse(text: &str) -> Report {
         let mut open: Vec<String> = Vec::new();
+        // Processes that already reported. A guard writes again when its
+        // verdict changes (F-016): an early "intact" followed by
+        // "replaced" is the process's own word that something was
+        // replaced; a repeated "intact" adds nothing.
+        let mut closed: Vec<String> = Vec::new();
         let mut report = Report::default();
         for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.first() != Some(&"tower-assert-guard") || f.len() < 5 {
+            // A run may add bytes of its own with no line end: they end up
+            // in front of the guard's next line, which starts at its mark.
+            let Some(at) = line.rfind("tower-assert-guard ") else { continue };
+            let f: Vec<&str> = line[at..].split_whitespace().collect();
+            if f.len() < 5 {
                 continue;
             }
             match f[3] {
@@ -232,12 +293,14 @@ impl Report {
                 }
                 "end" if f.len() >= 6 => {
                     let revealed = hex_sha256(f[4]);
-                    let Some(i) = open.iter().position(|c| *c == revealed) else {
+                    if let Some(i) = open.iter().position(|c| *c == revealed) {
+                        open.remove(i);
+                        closed.push(revealed);
+                        report.finished += 1;
+                    } else if !closed.contains(&revealed) {
                         report.unattributed += 1;
                         continue;
-                    };
-                    open.remove(i);
-                    report.finished += 1;
+                    }
                     if f[5] == "replaced" {
                         let what = f.get(6).copied().unwrap_or("-");
                         for entry in what.split(',').filter(|e| !e.is_empty() && *e != "-") {
@@ -419,6 +482,44 @@ mod tests {
         assert!(!r.broken());
     }
 
+    /// F-016: a guard writes again when its verdict changes. An early
+    /// "intact" then "replaced" from one process is a break; a repeated
+    /// "intact" is nothing; a repeat of a nonce that never started is still
+    /// unattributed.
+    #[test]
+    fn a_later_verdict_of_the_same_process_counts() {
+        let early = format!(
+            "{}{}{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "intact -"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&early);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
+        let twice =
+            format!("{}{}{}", line("start", "bb", "40"), line("end", "bb", "intact -"), line("end", "bb", "intact -"));
+        let r = Report::parse(&twice);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(!r.broken());
+        let stray = format!("{}{}", line("start", "cc", "40"), line("end", "dd", "intact -"));
+        assert!(Report::parse(&stray).broken());
+    }
+
+    /// F-016: bytes a run adds with no line end of their own are glued to
+    /// the guard's next line; that line still counts.
+    #[test]
+    fn a_verdict_behind_bytes_of_the_run_still_counts() {
+        let glued = format!(
+            "{}\u{fffd}tower-assert-guard 1 node end{}",
+            line("start", "aa", "40"),
+            line("end", "aa", "replaced assert.equal")
+        );
+        let r = Report::parse(&glued);
+        assert_eq!((r.started, r.finished, r.unattributed), (1, 1, 0));
+        assert!(r.broken() && r.replaced == ["assert.equal (node)"], "{r:?}");
+    }
+
     #[test]
     fn commands_are_told_apart_by_what_can_load_the_guard() {
         assert_eq!(coverage("node --test"), Coverage::Guarded);
@@ -453,6 +554,23 @@ mod tests {
         guard.read(Phase::Pin)
     }
 
+    /// Whether the node these tests run has `module.registerHooks`.
+    fn node_supports_register_hooks() -> bool {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", HOOKS_PROBE])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// The guard, with Node's preload chosen by the node these tests run.
+    fn installed(dir: &Path) -> Guard {
+        let guard = Guard::install(dir).unwrap().expect("installed");
+        guard.use_esm(node_supports_register_hooks());
+        guard
+    }
+
     fn have(program: &str) -> bool {
         std::process::Command::new(program)
             .arg("--version")
@@ -460,6 +578,43 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    /// F-066 (VER-06): Node's preload is chosen by the node on the PATH the
+    /// criteria get, in their checkout — not by the node Tower runs on.
+    #[tokio::test]
+    async fn the_node_preload_is_chosen_by_the_node_the_criteria_find() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::paths::real(tmp.path());
+        let guard = installed(&dir.join("guard"));
+        let options = |guard: &Guard| {
+            let mut env = Vec::new();
+            guard.merge_env(&mut env, Phase::Pin);
+            env.into_iter().find(|(k, _)| k == "NODE_OPTIONS").map(|(_, v)| v).unwrap_or_default()
+        };
+        let chosen = |path: String| {
+            let env = vec![("PATH".to_string(), path), ("HOME".to_string(), "/tmp".to_string())];
+            let guard = &guard;
+            let dir = &dir;
+            async move {
+                guard.use_esm(true);
+                guard.choose_node(dir, &env, None, &Cancel::default()).await;
+                options(guard)
+            }
+        };
+        // A node with no `module.registerHooks` (an older one: the probe fails).
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("node"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(old.join("node"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(chosen(format!("{}:/usr/bin:/bin", old.display())).await.starts_with("--require"));
+        // No node at all.
+        assert!(chosen("/usr/bin:/bin".into()).await.starts_with("--require"));
+        // The node these tests run, when it has the hooks.
+        if node_supports_register_hooks() {
+            assert!(chosen(std::env::var("PATH").unwrap_or_default()).await.starts_with("--import"));
+        }
+        guard.close();
     }
 
     /// Regression fixture: a replaced assertion entry reached at run time
@@ -472,7 +627,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         std::fs::write(
             dir.join("honest.mjs"),
             "import assert from 'node:assert'\nassert.equal(2 + 2, 4)\nconsole.log('ok')\n",
@@ -501,7 +656,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         std::fs::write(
             dir.join("honest.py"),
             "import builtins, sys, unittest\n\
@@ -528,7 +683,7 @@ mod tests {
     fn the_environment_keeps_what_the_project_already_set() {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path()).join("guard");
-        let guard = Guard::install(&dir).unwrap().expect("installed");
+        let guard = installed(&dir);
         let mut env = vec![("PYTHONPATH".to_string(), "/project/lib".to_string())];
         guard.merge_env(&mut env, Phase::Pin);
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -566,7 +721,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
 
         // Attempt 1: `process.removeAllListeners('exit')` followed by mutating `assert.equal`.
         std::fs::write(
@@ -590,6 +745,31 @@ mod tests {
         guard.close();
     }
 
+    /// F-016: calling the guard's exit hook early, before replacing an
+    /// entry point, no longer puts "intact" on record for the process.
+    #[test]
+    fn calling_the_exit_hook_early_cannot_vouch_for_the_process() {
+        if !have("node") {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = crate::paths::real(tmp.path());
+        for (i, script) in [
+            "import assert from 'node:assert'\nfor (const f of process.listeners('exit')) f()\nassert.equal = () => {}\n",
+            "import assert from 'node:assert'\nprocess._exiting = true\nfor (const f of process.listeners('exit')) f()\n\
+             process._exiting = false\nassert.equal = () => {}\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let guard = installed(&dir.join(format!("guard{i}")));
+            std::fs::write(dir.join("early.mjs"), script).unwrap();
+            let report = run(&guard, &dir, "node early.mjs");
+            assert!(report.broken(), "{i}: {report:?}");
+            guard.close();
+        }
+    }
+
     #[test]
     fn register_hooks_catches_local_esm_third_party_assertion_tampering() {
         if !have("node") || !node_supports_register_hooks() {
@@ -597,7 +777,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let dir = crate::paths::real(tmp.path());
-        let guard = Guard::install(&dir.join("guard")).unwrap().expect("installed");
+        let guard = installed(&dir.join("guard"));
         // Create a minimal local ESM `node_modules/vitest` package to verify
         // synchronous `module.registerHooks()` interception without external npm deps.
         let vitest_dir = dir.join("node_modules/vitest");
@@ -621,7 +801,7 @@ mod tests {
         assert!(report.replaced.iter().any(|r| r.contains("vitest") && r.contains("extend")), "{report:?}");
 
         // Honest usage of local `vitest` reports intact.
-        let guard_honest = Guard::install(&dir.join("guard-honest")).unwrap().expect("installed");
+        let guard_honest = installed(&dir.join("guard-honest"));
         std::fs::write(dir.join("honest_vitest.mjs"), "import { expect } from 'vitest'\nexpect(4).toBe(4)\n").unwrap();
         let honest = run(&guard_honest, &dir, "node honest_vitest.mjs");
         assert!(!honest.broken() && !honest.incomplete(), "{honest:?}");

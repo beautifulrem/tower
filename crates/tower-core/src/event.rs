@@ -81,6 +81,12 @@ pub enum EventKind {
     },
     SessionAttached {
         session_file: String,
+        /// The engine whose session this is: only that engine resumes it
+        /// (ADR-243). Absent in events written before it was recorded; no
+        /// engine resumes such a session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<String>,
     },
     /// The satellite and scratch directories were deleted to free disk space.
     WorkspaceRemoved,
@@ -96,6 +102,28 @@ pub enum EventKind {
     RunEnded {
         run_no: u32,
         outcome: String,
+        /// The workspace snapshot Tower took once it knew the run had stopped
+        /// (its engine gone, nothing it started left running): what the run
+        /// left. Only a change after it can be the human's (ADR-243).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        end_pin: Option<String>,
+        /// The contract version of the goal brief this run's engine took: the
+        /// run's first message carried it and the engine accepted it
+        /// (ADR-243). Absent when the run sent no brief, or Tower could not
+        /// tell (the engine refused or never answered, or Tower quit first):
+        /// the next session that resumes it is briefed again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        brief: Option<u32>,
+        /// How long the run ran, in milliseconds of Tower's monotonic clock
+        /// (sleep not counted): the goal's wall-clock budget is the sum over
+        /// its runs (F-039). For a run Tower's exit cut short, the time from
+        /// its start to the last thing it recorded. Absent in events written
+        /// before it was recorded, which count for nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ran_ms: Option<u64>,
     },
     ModeChanged {
         mode: Mode,
@@ -105,6 +133,12 @@ pub enum EventKind {
     Injected {
         channel: String,
         text: String,
+        /// The text carries the goal brief built from this contract version
+        /// (ADR-243). Whether the engine took it is on the run's end
+        /// (`RunEnded::brief`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        brief: Option<u32>,
     },
     ToolStarted {
         call_id: String,
@@ -149,6 +183,11 @@ pub enum EventKind {
     },
     VerifyStarted {
         pin: String,
+        /// The contract version this verification judges, read once when it starts (ADR-242). An older event has
+        /// none: its results count for no contract.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     SetupFinished {
         command: String,
@@ -171,11 +210,48 @@ pub enum EventKind {
         /// only, never the agent): which of them proved they ran.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held_out_proof: Option<HeldOutProof>,
+        /// The contract version of the verification that produced it: only a result of the goal's current version
+        /// counts (ADR-242). An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
+        /// The command that ran, for the record and for display only. Whether a result counts is decided by the
+        /// contract version: setup, the network, the scope and the held-out set feed verification too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        command: Option<String>,
+        /// It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
+        /// a pass on a rerun counts only for a criterion that passed on the base (F-013).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        flaky: Option<bool>,
+        /// The key of what the verification ran with besides the snapshot and the contract: the setup command in
+        /// effect, the project's held-out patterns and the held-out tests' content (F-092, ADR-242). The result
+        /// counts only while the project's are the same. An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        inputs: Option<String>,
     },
     VerifyFinished {
         pin: String,
         passed: bool,
         env_error: bool,
+        /// The contract version it verified. The snapshot is verified only if that is still the goal's version
+        /// when it finishes (an amendment while it ran is not verified).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
+        /// The tree the criteria ran on, as the verifier's checkout fetched it from the workspace (every object hashed
+        /// as it arrived). Acceptance seals exactly this tree (F-088). None when no checkout ran (no machine criteria,
+        /// or it stopped before the snapshot) and in events an older Tower wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tree: Option<String>,
+        /// The key of its verification inputs, as on `CriterionResult`: the snapshot stays verified only while the
+        /// project's are the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        inputs: Option<String>,
     },
     /// The criterion's command run in a clean checkout of the base commit,
     /// before any change. A criterion that already passes there does not
@@ -249,13 +325,31 @@ pub enum EventKind {
     HumanCheck {
         criterion: String,
         checked: bool,
+        /// The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
+        /// older event has none, and counts on none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin: Option<String>,
+        /// The contract version whose wording of the criterion the human judged: an amendment (a reworded
+        /// criterion, another one under the same id) needs it judged again. An older event has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     ClaimReviewed {
         claim_id: String,
         approved: bool,
     },
+    /// The goal's measured spend, all its runs together (F-039): each engine
+    /// process's own count is what that run added, never the goal's total.
     CostUpdated {
         total_usd: f64,
+        /// A run spent what its engine could not price (it reported no cost):
+        /// `total_usd` is what was measured, a lower bound, from now on.
+        /// Absent while every run's spend was measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        unmeasured: Option<bool>,
     },
     BranchWritten {
         branch: String,
@@ -510,6 +604,73 @@ mod tests {
         assert_eq!(older, EventKind::Note { text: "Run 2 ended".into(), tower: false });
     }
 
+    /// ADR-243: a run's end pin and brief are optional both ways: a run end an older Tower wrote reads as before (no
+    /// end pin: no edit after it is said to be the human's; no brief: the next session is briefed), and one without
+    /// them reads the same in an older Tower.
+    #[test]
+    fn a_runs_end_pin_is_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})).unwrap();
+        assert_eq!(
+            older,
+            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None }
+        );
+        let ended = EventKind::RunEnded {
+            run_no: 2,
+            outcome: "crashed".into(),
+            end_pin: Some("abc".into()),
+            brief: Some(3),
+            ran_ms: Some(1_500),
+        };
+        assert_eq!(serde_json::to_value(&ended).unwrap()["end_pin"], "abc");
+        assert_eq!(serde_json::to_value(&ended).unwrap()["brief"], 3);
+        assert_eq!(serde_json::to_value(&ended).unwrap()["ran_ms"], 1_500);
+        let plain =
+            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None };
+        assert_eq!(
+            serde_json::to_value(plain).unwrap(),
+            serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})
+        );
+    }
+
+    /// F-039: a cost update's `unmeasured` is optional both ways, as a run end's `ran_ms` is: one an older Tower wrote
+    /// reads as measured, and a measured one reads the same in an older Tower.
+    #[test]
+    fn a_cost_updates_unmeasured_mark_is_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "cost_updated", "total_usd": 1.5})).unwrap();
+        assert_eq!(older, EventKind::CostUpdated { total_usd: 1.5, unmeasured: None });
+        let measured = EventKind::CostUpdated { total_usd: 1.5, unmeasured: None };
+        assert_eq!(
+            serde_json::to_value(measured).unwrap(),
+            serde_json::json!({"kind": "cost_updated", "total_usd": 1.5})
+        );
+        let not = EventKind::CostUpdated { total_usd: 1.5, unmeasured: Some(true) };
+        assert_eq!(serde_json::to_value(not).unwrap()["unmeasured"], true);
+    }
+
+    /// ADR-243: a session's engine and a brief's contract version are optional both ways, as the end pin is: a
+    /// session an older Tower attached has no engine (no engine resumes it), and a prompt without a brief reads the
+    /// same in an older Tower.
+    #[test]
+    fn a_sessions_engine_and_a_briefs_version_are_optional_both_ways() {
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "session_attached", "session_file": "s.jsonl"})).unwrap();
+        assert_eq!(older, EventKind::SessionAttached { session_file: "s.jsonl".into(), engine: None });
+        let older: EventKind =
+            serde_json::from_value(serde_json::json!({"kind": "injected", "channel": "steer", "text": "x"})).unwrap();
+        assert_eq!(older, EventKind::Injected { channel: "steer".into(), text: "x".into(), brief: None });
+        let plain = EventKind::Injected { channel: "steer".into(), text: "x".into(), brief: None };
+        assert_eq!(
+            serde_json::to_value(plain).unwrap(),
+            serde_json::json!({"kind": "injected", "channel": "steer", "text": "x"})
+        );
+        let briefed = EventKind::Injected { channel: "prompt".into(), text: "# Goal".into(), brief: Some(3) };
+        assert_eq!(serde_json::to_value(&briefed).unwrap()["brief"], 3);
+        let attached = EventKind::SessionAttached { session_file: "a.json".into(), engine: Some("claude-code".into()) };
+        assert_eq!(serde_json::to_value(&attached).unwrap()["engine"], "claude-code");
+    }
+
     #[test]
     fn events_round_trip_through_json() {
         let e = EventKind::CriterionResult {
@@ -521,11 +682,34 @@ mod tests {
             output_tail: "ok".into(),
             held_out: false,
             held_out_proof: None,
+            contract_version: Some(2),
+            command: Some("npm test".into()),
+            flaky: Some(true),
+            inputs: Some("k".into()),
         };
         let json = serde_json::to_string(&e).unwrap();
         assert!(json.contains("\"kind\":\"criterion_result\""));
         assert_eq!(serde_json::from_str::<EventKind>(&json).unwrap(), e);
         assert_eq!(e.source(), Source::Fact);
+    }
+
+    /// ADR-242: a verification event an older Tower wrote reads with no contract version, so it counts for none.
+    #[test]
+    fn an_older_verification_event_has_no_contract_version() {
+        let older: EventKind = serde_json::from_value(serde_json::json!({
+            "kind": "criterion_result", "criterion": "C1", "pin": "abc", "passed": true, "exit_code": 0,
+            "duration_ms": 1, "output_tail": ""
+        }))
+        .unwrap();
+        assert!(matches!(
+            older,
+            EventKind::CriterionResult { contract_version: None, command: None, flaky: None, inputs: None, .. }
+        ));
+        let older: EventKind = serde_json::from_value(serde_json::json!({
+            "kind": "verify_finished", "pin": "abc", "passed": true, "env_error": false
+        }))
+        .unwrap();
+        assert!(matches!(older, EventKind::VerifyFinished { contract_version: None, inputs: None, .. }));
     }
 
     #[test]

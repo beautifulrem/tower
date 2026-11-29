@@ -1,0 +1,39 @@
+== solo run 1 21:54:31 load: 18.95 69.87 78.97
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 31.15s
+== solo run 2 21:55:03 load: 13.24 63.62 76.39
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 30.98s
+== solo run 3 21:55:34 load: 9.21 57.04 73.47
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 31.36s
+== solo run 4 21:56:06 load: 7.26 52.00 71.08
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 33.25s
+== solo run 5 21:56:39 load: 15.23 48.97 69.20
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 32.89s
+== workspace no-fail-fast 21:57:13 load: 18.43 46.48 67.59
+cargo exit=101
+---- the_phone_page_answers_with_the_pairing_token_only stdout ----
+thread 'the_phone_page_answers_with_the_pairing_token_only' (56588812) panicked at crates/tower-supervisor/tests/flow.rs:1234:13:
+test result: FAILED. 49 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 114.21s
+---- a_test_edited_to_pass_is_held_for_the_human stdout ----
+thread 'a_test_edited_to_pass_is_held_for_the_human' (56667478) panicked at crates/tower-supervisor/tests/real_pi.rs:287:39:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.81s
+== node ext tests
+node exit=0
+ℹ tests 43
+ℹ suites 0
+ℹ pass 43
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 60371.890958
+== e2e 22:24:18 load: 90.86 128.92 105.37
+e2e exit=1
+    [webkit] › e2e/flows.spec.ts:2295:3 › an approval's command shows where a row is carried over and where the command breaks its own line (dark, 1040) 
+    [webkit] › e2e/honesty.spec.ts:213:3 › a wrapped evidence strip starts every line on the criterion title's edge, 1040–1800 (en) 
+    [webkit] › e2e/honesty.spec.ts:213:3 › a wrapped evidence strip starts every line on the criterion title's edge, 1040–1800 (zh-CN) 
+    [webkit] › e2e/phone.spec.ts:131:3 › an approval's command on the phone shows where a row is carried over (light, 390) 
+    [webkit] › e2e/phone.spec.ts:131:3 › an approval's command on the phone shows where a row is carried over (dark, 320) 
+  78 skipped
+  2 did not run
+  425 passed (22.2m)
+== done 23:01:10

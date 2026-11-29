@@ -10,6 +10,7 @@ soft_usd: number,
  */
 hard_usd: number, 
 /**
- * Wall-clock soft cap for a single run, in minutes.
+ * Wall-clock cap of the goal, in minutes: the time its runs take together
+ * (sleep not counted), however often it is resumed or reworked (F-039).
  */
 wall_minutes: number, };

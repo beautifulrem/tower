@@ -51,11 +51,11 @@ Tower 换了四个问题来组织一切：**让 Agent 做什么、它现在在�
 Agent 声称完成时，Tower 把成果固定成快照，在一份新的、不带凭据的检出里自己检查，分六步：
 
 1. **基线运行**：在基础提交上就已经通过的标准，证明不了任何事。
-2. **可见标准**：在 Goal 的沙箱规则下运行；合同不允许联网时，就离线运行。
-3. **保留测试**：Agent 从来看不到，Tower 还会核对每个文件确实运行了。
-4. **只留源码重跑**：撤销所有非源码改动（测试、fixture、配置、脚本）后再跑一遍。
-5. **防篡改检查**：插入一个必须失败的测试并改动期望值，抓出永远通过的测试框架。
-6. **扰动与不稳定检查**：改动输入，抓出一部分写死的答案；再跑一次，分清不稳定的测试和真正的失败。
+2. **可见标准**：在 Goal 的沙箱规则下运行；合同不允许联网时，就离线运行。管道里任何一个命令失败，整条就算失败。
+3. **保留测试**：Agent 从来看不到，Tower 还会核对每个文件确实运行了。验证之后改了它们、它们的模式或项目的 setup 命令（合同没有自己的 setup 时），要重新验证。
+4. **只留源码重跑**：撤销所有非源码改动（测试、fixture、配置、脚本）后再跑一遍。`Cargo.toml` 保留 Agent 的版本，所以改了决定哪些测试被构建的设置，Goal 会停下等你看。
+5. **防篡改检查**：插入一个必须失败的测试并改动期望值，抓出永远通过的测试框架。通过还要有测试确实运行了的证据。
+6. **扰动与不稳定检查**：改动输入，抓出一部分写死的答案；再跑一次，分清不稳定的测试和真正的失败。重跑才通过的，只对基线上就已通过的标准算数，这类标准本来只能说明没有改坏东西；其他标准必须第一次就通过。
 
 界面类的改动用 `look` 标准：在桌面和手机两种尺寸下截取改动前后的截图，并附上页面的控制台错误。
 
@@ -90,10 +90,10 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 
 在 macOS 上，每个 Goal 跑在自己的 Seatbelt 配置下，默认一律拒绝：
 
-- **你的机密碰不到**：主目录、其他项目、`~/.ssh`、`~/.aws`、`~/.config/gh`，以及所有 `*_API_KEY` 变量。
-- **只能写 Goal 自己的工作区**，外加一份写时复制的包缓存，你自己的缓存不会被污染。
-- **Agent 改不了自己的指令**：任何深度的 `AGENTS*.md`、`CLAUDE*.md`、`.pi/`、`.agents/` 都是只读的，硬链接也建不了。
-- **网络默认关闭**，合同打开才有。每个 Goal 有自己的 10 个回环端口。其他 Unix socket 一直关着，包括 `docker.sock` 和 ssh-agent。
+- **你的机密碰不到**：主目录、其他项目、你的其他终端窗口、`~/.ssh`、`~/.aws`、`~/.config/gh`，以及所有 `*_API_KEY` 变量。工作区里只有你基线分支的历史，没有你的其他分支和标签。
+- **只能写 Goal 自己的工作区**，外加一份写时复制的包缓存，你自己的缓存不会被污染。Tower 在沙箱外播种这份缓存，不跟随 Agent 放在里面的任何链接。Agent 不能挪走或替换这些文件夹；Tower 自己的 git 在 Agent 的工作区或验证检出里运行时，也只能写那个仓库。
+- **Agent 改不了自己的指令**：任何深度的 `AGENTS*.md`、`CLAUDE*.md`、`.pi/`、`.agents/` 都是只读的，硬链接也建不了。改名带进来的也会让 Goal 停下并点名。
+- **网络默认关闭**，合同打开才有。每个 Goal 有自己的 10 个回环端口。这些端口只走 TCP；你之后在 Agent 先占的端口上启动的服务，几秒内就会与它隔开。其他 Unix socket 一直关着，包括 `docker.sock` 和 ssh-agent。
 - **收尾干净**：一次运行结束时，内核认定在这个沙箱里的进程全部结束，你自己的进程一个不碰。
 
 ### 🔌 引擎随你选
@@ -103,7 +103,7 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 | **[Pi](https://github.com/earendil-works/pi)**（默认） | 原生 JSONL RPC | 完整 | 固定 7 个工具：`read` `bash` `edit` `write` `ask_user` `log` `submit` |
 | **Claude Code** | ACP | 完整 | 只有 Tower 在沙箱里提供的 MCP 工具；内置工具、hooks 和其他 MCP 都去掉 |
 | **Codex CLI · Gemini CLI · OpenCode** | ACP | 受限 | 申请 Tower 以外的工具一律拒绝并记录 |
-| **任意 ACP 适配器** | ACP | 实验 | 出现的地方都标明是实验性的 |
+| **其他引擎** | — | — | 不运行。Goal 以“启动引擎失败”暂停；Tower 从不换用别的引擎的适配器。 |
 
 每条 `bash` 命令都先经过真正的 POSIX shell 解析器。无法撤回的命令会停下来等你。Agent 真的卡住时，可以用 `submit(outcome: "blocked")` 直说，不必假装通过。
 
@@ -114,7 +114,7 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 - **风险优先**：改动切成每份最多 300 行，风险高的在前；只挪了位置的代码和只改格式的部分折叠起来。
 - **快照时间线**：看全部改动、上次审阅以来的改动、最后一轮，或任意两次运行的对比。
 - **就地引导**：行评论合成一条消息发回给 Agent（`⌘↩`），也可以把某一块标为已读（`A`）或撤回。
-- **接受盖章**（`⌘⇧↩`）：检查快照是新鲜的、没有高严重度哨兵、你自己的检查都做完了、合并预测没有冲突，然后以你为作者写一个提交，放到本地分支 `tower/<goal>-<slug>`。
+- **接受盖章**（`⌘⇧↩`）：检查快照是新鲜的、已在当前合同版本、setup 与保留测试下通过验证、没有高严重度哨兵、你自己的检查都在这个快照上做完了、合并预测没有冲突，然后以你为作者写一个提交，放到本地分支 `tower/<goal>-<slug>`。提交里写明 Goal、合同版本，以及你为这次验收覆盖的哨兵。
 - **推送由你决定**：按下“推送”才会把这个分支推到 `origin`，并可以顺手开一个 PR。之后 Tower 跟踪它的检查；CI 失败会变成一张卡片，你可以把它交回给 Agent。
 
 ### 🗂️ 甲板上的其他东西
@@ -189,12 +189,12 @@ pi            # 然后 /login
 
 ## 🔐 安全
 
-[`SECURITY.md`](SECURITY.md) 里有威胁模型和 **118 个安全测试**，CI 每次推送都会用真实的 `sandbox-exec` 和真实的 git 跑一遍；已知的局限也写在里面。发现漏洞请按其中的说明私下报告。
+[`SECURITY.md`](SECURITY.md) 里有威胁模型和 **446 个安全测试**，CI 每次推送都会用真实的 `sandbox-exec` 和真实的 git 跑一遍；已知的局限也写在里面。发现漏洞请按其中的说明私下报告。
 
 **它在哪里止步，我们直说：**
 
 - 这些验证提高了作弊的成本，但不能杜绝。真实模型的防作弊回归还没有通过，[`docs/17-implementation.md`](docs/17-implementation.md) §17.7 列出了目前还漏过的类型。
-- 目前只有 macOS 的 Seatbelt 真正在给 Goal 做沙箱。Linux 后端（`bubblewrap`、Landlock、cgroups v2）和 Apple Containerization MicroVM 后端（macOS 26+、Apple Silicon）已经写好并有单元测试，但还没有任何一次运行用到它们。在 Linux 和 Windows 上，Agent 的命令只按路径限制，Tower 的环境检查会如实说明。
+- 目前只有 macOS 的 Seatbelt 真正在给 Goal 做沙箱。Linux 后端（`bubblewrap`、Landlock、cgroups v2）和 Apple Containerization MicroVM 后端（macOS 26+、Apple Silicon）已经写好并有单元测试，但还没有任何一次运行用到它们。在 Linux 和 Windows 上，Agent 的命令只按路径限制，Tower 的环境检查会如实说明。有可执行标准的合同，验证在那里不能完成：没有沙箱，Tower 分不清验证的进程。
 
 ## 🏗️ 架构
 
@@ -235,11 +235,10 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 
 | 变量 | 作用 |
 |---|---|
-| `TOWER_HOME` | 数据目录。默认 `~/.tower`，设成空值也是默认；相对路径会被拒绝。 |
+| `TOWER_HOME` | 数据目录。默认 `~/.tower`，设成空值也是默认；相对路径会被拒绝。同一数据目录同一时间只能运行一个 Tower，第二个要用另一个目录。数据库升级迁移前 Tower 会先复制一份到 `db-backups/`（保留最新三份），损坏的数据库不会被打开。 |
 | `TOWER_OPEN` | 启动时打开的视图：`goal/G-0001`、`review/G-0001`、`inbox`…… |
 | `TOWER_LANG` | 设置里选定语言之前，监督进程用的语言：`zh…` 为中文，其他为英文。 |
 | `TOWER_FLAKY_RERUN` | `1`/`true`/`on`/`yes` 或 `0`/`false`/`off`/`no` 覆盖设置里“失败的测试重跑一次”的选项。 |
-| `TOWER_ACP_COMMAND_<ENGINE>` | 启动某个 ACP 引擎的命令，例如 `TOWER_ACP_COMMAND_CODEX`。 |
 | `TOWER_CDP_DEBUG` | 设上就会记录截图浏览器的 DevTools 通信。 |
 
 其他 `TOWER_*` 变量由 Tower 自己设置。如果你的模型来自某个 Pi 扩展包，把它加到 **设置 → 额外加载的 Pi 扩展**。Tower 会把 `*_API_KEY` 传给 Pi，但绝不传给 Agent 的 shell。
@@ -256,7 +255,7 @@ TOWER_HOME=/tmp/tower-live cargo run -p tower-supervisor --example run_goal -- \
 | [`docs/19-anti-chat-console-design.md`](docs/19-anti-chat-console-design.md) · [`docs/12-visual-design-system.md`](docs/12-visual-design-system.md) | 界面设计的完整说明 |
 | [`ROADMAP.md`](ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md) | 已经做了什么、接下来做什么 |
 
-完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 240 条决策记录。上手不需要先读它。
+完整的设计规格在 [`docs/`](docs/) 里（中文），其中 [`docs/15-decision-log.md`](docs/15-decision-log.md) 有 252 条决策记录。上手不需要先读它。
 
 ## 🤝 参与贡献
 

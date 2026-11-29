@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| worktree | `/Volumes/Remi/Tower/tower-evolution` |
+| worktree | 工程期间在 `/Volumes/Remi/Tower/tower-evolution`，合入 `main` 后已删除 |
 | 分支 | `backend/evolution`，经 pull request 以合并提交合入 `main`（提交号不变）；下表的 `wp/*` 分支与 worktree 已删除，各包的合并提交仍在历史里 |
 | 其他 worktree | 2026-11-29 收尾时删掉了本工程建的 15 个 worktree（每个都干净，头部都已在 `backend/evolution` 里，没有用 `--force`），卷上可用空间从 170 GiB 变为 248 GiB；分支都保留，下表里的 `../tower-*` 路径只是记录 |
 | 集成分支起点 | `36e00fe`（基线树加上本工程的文档与一次纯搬移的重构 `5ae4627`） |

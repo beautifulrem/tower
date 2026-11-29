@@ -17,7 +17,9 @@ pub mod moved;
 pub mod rust_tests;
 
 pub use bash::{BashAstSummary, BashCommand, BashRedirect, parse_bash_commands};
-pub use bypass::{BypassEvidence, BypassKind, detect_bypass_around_bug};
+pub use bypass::{
+    BypassEvidence, BypassKind, detect_bypass_around_bug, detect_bypass_with_tables, top_level_table_names,
+};
 pub use moved::{FormattingHunk, MovedBlock, SemanticDiffSummary, semantic_moved_hunks};
 pub use rust_tests::{
     RustCheatKind, RustTestCheat, detect_rust_test_branch_cheat, restore_rust_test_regions, rust_test_spans,

@@ -212,7 +212,8 @@ pub struct Budget {
     pub soft_usd: f64,
     /// Never spend beyond this (USD).
     pub hard_usd: f64,
-    /// Wall-clock soft cap for a single run, in minutes.
+    /// Wall-clock cap of the goal, in minutes: the time its runs take together
+    /// (sleep not counted), however often it is resumed or reworked (F-039).
     pub wall_minutes: u32,
 }
 
@@ -398,6 +399,16 @@ impl Contract {
                         tr!(lang, "标准 {id} 的超时必须大于 0", "Criterion {id} needs a timeout above 0"),
                     ));
                 }
+                if pipes_output(command) {
+                    issues.push(warn(
+                        "criteria",
+                        tr!(
+                            lang,
+                            "标准 {id} 的命令用管道传递输出：管道里每个命令都决定结果（pipefail），提前停止读取的命令（`head`、`grep -q`）会让它失败；shell 没有 pipefail 时只由最后一个命令决定",
+                            "In criterion {id}, the command pipes its output: every command in the pipe decides the verdict (pipefail), so one that stops reading early (`head`, `grep -q`) can fail it; where the shell has no pipefail, only the last command decides"
+                        ),
+                    ));
+                }
                 if let Some(part) = text_only_check(command) {
                     issues.push(warn(
                         "criteria",
@@ -510,6 +521,27 @@ pub fn text_only_check(command: &str) -> Option<String> {
                 || ((first == "test" || first == "[") && matches!(second, "-f" | "-e" | "-d" | "-s"))
         })
         .map(String::from)
+}
+
+/// Whether a command sends one command's output to another (`a | b`,
+/// `a |& b`), outside quotes and escapes; `||` is not a pipe.
+fn pipes_output(command: &str) -> bool {
+    let (mut quote, mut escaped, mut prev) = (None, false, ' ');
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match (quote, c) {
+            _ if escaped => escaped = false,
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('"') | None, '\\') => escaped = true,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|') if prev != '|' && next != Some('|') => return true,
+            _ => {}
+        }
+        prev = c;
+    }
+    false
 }
 
 #[cfg(test)]

@@ -4716,6 +4716,7 @@ dependencies = [
  "globset",
  "nix",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tower-core",
@@ -4770,6 +4771,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tower-core",
@@ -4783,6 +4785,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "globset",
+ "nix",
  "qrcode",
  "serde",
  "serde_json",

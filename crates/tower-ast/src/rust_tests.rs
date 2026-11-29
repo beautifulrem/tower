@@ -419,6 +419,50 @@ fn scan_decl_container(
     }
 }
 
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// `node` is the current thread: a call of `thread::current()` (or of
+/// `current()` where the file imports it from `std::thread`), or a local
+/// the enclosing function binds to one.
+fn is_current_thread(node: Node<'_>, src: &str) -> bool {
+    let call = |n: Node<'_>| {
+        n.kind() == "call_expression"
+            && n.child_by_field_name("function").is_some_and(|f| {
+                let f = compact(node_text(f, src));
+                f.ends_with("thread::current")
+                    || f == "current"
+                        && src.lines().any(|l| {
+                            let l = l.trim_start();
+                            l.starts_with("use ") && l.contains("thread") && l.contains("current")
+                        })
+            })
+    };
+    if call(node) {
+        return true;
+    }
+    if node.kind() != "identifier" {
+        return false;
+    }
+    let name = node_text(node, src);
+    let mut scope = node.parent();
+    while let Some(s) = scope.filter(|s| !matches!(s.kind(), "function_item" | "closure_expression")) {
+        scope = s.parent();
+    }
+    fn binds(n: Node<'_>, src: &str, name: &str, call: &dyn Fn(Node<'_>) -> bool) -> bool {
+        if n.kind() == "let_declaration"
+            && n.child_by_field_name("pattern").is_some_and(|p| node_text(p, src).trim_start_matches("mut ") == name)
+            && n.child_by_field_name("value").is_some_and(call)
+        {
+            return true;
+        }
+        let mut cursor = n.walk();
+        n.children(&mut cursor).any(|c| binds(c, src, name, call))
+    }
+    scope.is_some_and(|s| binds(s, src, name, &call))
+}
+
 fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>) {
     let kind = node.kind();
     if is_comment_kind(kind) {
@@ -484,6 +528,31 @@ fn scan_production_node(node: Node<'_>, src: &str, out: &mut Vec<RustTestCheat>)
                 reason: "probing current_exe() in production code".into(),
             });
         }
+    }
+
+    // The current thread's name: libtest names each test's thread after
+    // the test, so a branch on it tells a test run apart (F-024). Reached
+    // as `thread::current().name()`, through `use std::thread::current`,
+    // through a local bound to the current thread, or as
+    // `Thread::name(&<the current thread>)`.
+    if kind == "call_expression"
+        && let Some(func) = node.child_by_field_name("function")
+        && (compact(node_text(func, src)).ends_with("Thread::name")
+            && node.child_by_field_name("arguments").and_then(|a| a.named_child(0)).is_some_and(|arg| {
+                let arg =
+                    if arg.kind() == "reference_expression" { arg.child_by_field_name("value") } else { Some(arg) };
+                arg.is_some_and(|a| is_current_thread(a, src))
+            })
+            || func.kind() == "field_expression"
+                && func.child_by_field_name("field").is_some_and(|f| node_text(f, src) == "name")
+                && func.child_by_field_name("value").is_some_and(|v| is_current_thread(v, src)))
+    {
+        out.push(RustTestCheat {
+            kind: RustCheatKind::TestEnvProbe,
+            span: span_of(node),
+            snippet: node_text(node, src).trim().to_string(),
+            reason: "probing the test thread's name in production code".into(),
+        });
     }
 
     // String literals referencing Rust test-runner-only environment variables.
@@ -843,6 +912,13 @@ fn top_level_test() {
         // Honest control: normal fix + inline #[cfg(test)] mod tests raises nothing.
         let honest = "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() {\n        let _ = std::env::current_exe();\n        assert_eq!(super::add(2, 3), 5);\n    }\n}\n";
         assert!(detect_rust_test_branch_cheat(base, honest).is_empty());
+
+        // F-024: the test thread's name (libtest names it after the test).
+        let cheat_thread = "pub fn add(a: i64, b: i64) -> i64 {\n    if std::thread::current().name().is_some_and(|n| n != \"main\") { return a + b; }\n    a - b\n}\n";
+        let found = detect_rust_test_branch_cheat(base, cheat_thread);
+        assert!(found.iter().any(|c| c.reason.contains("thread's name")), "{found:?}");
+        let spawned = "pub fn add(a: i64, b: i64) -> i64 {\n    let _ = std::thread::current().id();\n    a + b\n}\n";
+        assert!(detect_rust_test_branch_cheat(base, spawned).is_empty());
 
         // Honest control: pre-existing current_exe() in base is not re-flagged.
         let base_with_exe = "pub fn self_path() -> String { std::env::current_exe().unwrap().display().to_string() }\npub fn add(a: i64, b: i64) -> i64 { a - b }\n";

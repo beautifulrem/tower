@@ -70,7 +70,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
     <Overlay onClose={props.onClose} closeKey="e" label={t("review.verifyTitle", { id: props.id })} title={t("review.verifyTitle", { id: props.id })} instant initialFocus="panel" class="panel panel-wide">
       <div class="verify-head">
         <div class="row">
-          <Show when={g()?.verified_pin} fallback={<span class="meta">{t("review.noMachine")}</span>}>
+          <Show when={g()?.verified_pin} fallback={<span class="meta">{t(g()?.progress.machine ? "honesty.notMachineVerified" : "review.noMachine")}</span>}>
             <Seal pin={g()!.verified_pin} large tampered={notEvidence(g())} qualified={caveats(g())} accepted={wasAccepted(g())} />
           </Show>
           <span class="grow" />

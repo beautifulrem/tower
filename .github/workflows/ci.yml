@@ -61,6 +61,8 @@ jobs:
 
       - name: Rust tests
         run: |
+          # The evidence-diff prefix test needs git 2.45+ and fails under CI on an older one: say which ran.
+          git --version
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
           cargo test --workspace

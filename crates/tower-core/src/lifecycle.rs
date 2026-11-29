@@ -159,6 +159,11 @@ pub enum Transition {
     Withdrawn,
     VerifyStarted,
     VerifyPassed,
+    /// A verification of accepted work (the merge queue's "verify again")
+    /// passed on the very snapshot and contract version that were accepted,
+    /// with nothing that holds it: the human's acceptance stands
+    /// (`docs/03` I2, acceptance carried over; ADR-245).
+    AcceptanceCarried,
     /// Verification failed. `rework` is true when the supervisor decided to
     /// hand the failure evidence back to the agent automatically.
     VerifyFailed {
@@ -208,6 +213,7 @@ pub fn apply(from: LifecycleState, t: Transition) -> Result<LifecycleState, Tran
         (S::Claimed, T::Pause { .. }) => S::Paused,
 
         (S::Verifying, T::VerifyPassed) => S::InReview,
+        (S::Verifying, T::AcceptanceCarried) => S::Accepted,
         (S::Verifying, T::VerifyFailed { rework: true }) => S::Running,
         (S::Verifying, T::VerifyFailed { rework: false }) => S::Paused,
         (S::Verifying, T::Pause { .. }) => S::Paused,
@@ -218,6 +224,8 @@ pub fn apply(from: LifecycleState, t: Transition) -> Result<LifecycleState, Tran
         (S::InReview, T::VerifyStarted) => S::Verifying,
         (S::InReview, T::Archive) => S::Archived,
 
+        // Accepted work verified again (the merge queue): it comes back accepted, or goes to review or a pause.
+        (S::Accepted, T::VerifyStarted) => S::Verifying,
         (S::Accepted, T::Integrated) => S::Integrated,
         (S::Accepted, T::RequestChanges) => S::Running,
         (S::Accepted, T::Archive) => S::Archived,
@@ -261,6 +269,20 @@ mod tests {
         assert!(apply(S::Claimed, T::Accept).is_err());
         assert!(apply(S::Claimed, T::VerifyPassed).is_err());
         assert!(apply(S::Running, T::VerifyPassed).is_err());
+    }
+
+    /// F-031: accepted work can be verified again; only that verification
+    /// can bring it back to accepted, and nothing else reaches accepted
+    /// without a human's accept.
+    #[test]
+    fn accepted_work_verified_again_comes_back_accepted_or_goes_to_review() {
+        assert_eq!(walk(S::Accepted, &[T::VerifyStarted, T::AcceptanceCarried]), Ok(S::Accepted));
+        assert_eq!(walk(S::Accepted, &[T::VerifyStarted, T::VerifyPassed]), Ok(S::InReview));
+        assert_eq!(walk(S::Accepted, &[T::VerifyStarted, T::VerifyFailed { rework: false }]), Ok(S::Paused));
+        for s in [S::Draft, S::Ready, S::Running, S::Paused, S::Claimed, S::InReview, S::Accepted, S::Integrated] {
+            assert!(apply(s, T::AcceptanceCarried).is_err(), "from {s:?}");
+        }
+        assert!(apply(S::Verifying, T::Accept).is_err(), "acceptance itself is still a human's, from review only");
     }
 
     #[test]

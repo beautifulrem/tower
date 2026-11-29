@@ -1,0 +1,12 @@
+diff --git a/crates/tower-supervisor/src/run/events.rs b/crates/tower-supervisor/src/run/events.rs
+index e1f0c98..ddbbcb3 100644
+--- a/crates/tower-supervisor/src/run/events.rs
++++ b/crates/tower-supervisor/src/run/events.rs
+@@ -581,6 +581,7 @@ async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
+     }
+     forget_run(inner, run);
+     if claimed.is_some() {
++        tokio::time::sleep(std::time::Duration::from_millis(1500)).await; // EXPERIMENT: widen the window
+         verify::spawn(inner.clone(), g.to_string());
+     }
+     schedule(inner).await;

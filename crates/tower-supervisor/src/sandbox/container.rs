@@ -314,10 +314,6 @@ impl SandboxBackend for AppleContainerBackend {
             .status();
         Ok(usize::from(stopped))
     }
-
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool> {
-        Ok(crate::caches::clone_tree(src, dst))
-    }
 }
 
 #[cfg(test)]
@@ -337,6 +333,7 @@ mod tests {
             network: false,
             loopback: Loopback::Only(vec![]),
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+            git_read_only: false,
         }
     }
 

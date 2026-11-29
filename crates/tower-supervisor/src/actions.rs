@@ -389,7 +389,21 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         return Err(invalid(tr!(lang, "没有可验收的快照", "There is no snapshot to accept")));
     };
     let has_machine = rec.contract.machine_criteria().next().is_some();
-    if has_machine && rec.verified_pin.as_deref() != Some(pin.as_str()) {
+    // The held-out tests as they are now, read where they live (F-092): a verification that ran with others has
+    // not verified the snapshot for these.
+    let rec = if has_machine {
+        let holdout = inner.store(|s| s.project(&rec.project_id))?.holdout_files;
+        crate::verify::read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
+        inner.store(|s| s.goal(goal))?
+    } else {
+        rec
+    };
+    // Verified for this contract as it is now: an amendment since the verification (or a verification an older
+    // Tower recorded, with no version) has verified nothing of it, criteria or not (ADR-242). The same for the
+    // verification inputs: the setup in effect, the held-out patterns and the held-out tests (F-092).
+    let this_contract = rec.verified_version == Some(rec.contract.version);
+    let these_inputs = rec.of_these_inputs(rec.verified_inputs.as_deref());
+    if !this_contract || !these_inputs || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
         return Err(invalid(tr!(
             lang,
             "当前快照没有通过验证，请重新验证",
@@ -401,13 +415,25 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     let now = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws2), &base2))
         .await
         .map_err(|e| invalid(e.to_string()))??;
-    if now.pin != pin {
-        return Err(invalid(tr!(
+    let changed = || {
+        invalid(tr!(
             lang,
             "工作区在验证之后发生了变化，请重新验证",
             "The workspace changed after verification; verify again"
-        )));
+        ))
+    };
+    if now.pin != pin {
+        return Err(changed());
     }
+    // The tree verification ran, as its checkout fetched it: what is sealed must be that tree, not whatever the
+    // workspace's object store (which the agent can write) says the pin holds (F-088). A verification an older Tower
+    // recorded, or one with no machine criteria (no checkout), has none and seals as before. With machine criteria
+    // the last `verify_finished` is this pin's pass: every one sets `verified_pin` (none when it did not pass), and
+    // that was checked above.
+    let verified_tree = match inner.store(|s| s.last_event(goal, "verify_finished"))?.map(|e| e.event) {
+        Some(EventKind::VerifyFinished { pin: p, passed: true, tree, .. }) if p == pin => tree,
+        _ => None,
+    };
 
     // The commit carries your name, or none is written: never a stand-in.
     let git = inner.git.clone();
@@ -422,7 +448,14 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         )));
     }
     let branch = branch_name(&rec);
-    let message = seal_message(&rec, &pin, has_machine);
+    // A goal reaches review with a high-severity finding of its latest verification only when you overrode it.
+    let mut overridden: Vec<String> = Vec::new();
+    for h in inner.store(|s| s.sentinel_hits(goal))? {
+        if h.severity >= tower_core::sentinel::HIGH && !overridden.contains(&h.sentinel) {
+            overridden.push(h.sentinel);
+        }
+    }
+    let message = seal_message(&rec, &pin, has_machine, &overridden);
     let git = inner.git.clone();
     let root = PathBuf::from(&rec.project_root);
     // Accepted before (and sent back, e.g. after CI failed): one more
@@ -431,14 +464,24 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         Some(EventKind::BranchWritten { branch, commit }) => Some((branch, commit)),
         _ => None,
     };
-    let (written, commit) = tokio::task::spawn_blocking(move || match previous {
-        Some((branch, previous)) => {
-            git.seal_update(&root, Path::new(&ws), &previous, &pin, &branch, &message).map(|commit| (branch, commit))
+    let sealed = tokio::task::spawn_blocking(move || {
+        let snap = tower_git::ToSeal { pin: &pin, verified_tree: verified_tree.as_deref() };
+        match previous {
+            Some((branch, previous)) => git
+                .seal_update_snapshot(&root, Path::new(&ws), &previous, snap, &branch, &message)
+                .map(|commit| (branch, commit)),
+            None => git.seal_snapshot(&root, Path::new(&ws), &base, snap, &branch, &message),
         }
-        None => git.seal(&root, Path::new(&ws), &base, &pin, &branch, &message),
     })
     .await
-    .map_err(|e| invalid(e.to_string()))??;
+    .map_err(|e| invalid(e.to_string()))?;
+    let (written, commit) = match sealed {
+        Err(tower_git::GitError::NotVerified { verified, found }) => {
+            tracing::warn!(goal, %verified, %found, "the pin's tree in the workspace is not the one verified");
+            return Err(changed());
+        }
+        r => r?,
+    };
     inner.append(goal, EventKind::BranchWritten { branch: written.clone(), commit })?;
     // Say what acceptance leaves unresolved instead of dropping it silently.
     let open: Vec<&str> = detail
@@ -492,19 +535,25 @@ pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     Ok(written)
 }
 
-fn seal_message(rec: &GoalRecord, pin: &str, verified: bool) -> String {
+/// `overridden`: the sentinels whose high-severity findings held the verified snapshot until you overrode them,
+/// named by Tower's own ids (never the agent's words): the passes it records were not evidence on their own.
+fn seal_message(rec: &GoalRecord, pin: &str, verified: bool, overridden: &[String]) -> String {
     let mut m = format!("{}\n\n{}\n", rec.title, rec.contract.intent.trim());
     if let Some(s) = rec.submit_summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        let s = s.trim();
+        let s = crate::pr::quote_claim(s, false);
         // Written into the user's repository, so in English whatever the
-        // interface language; the agent's words stay marked as a claim.
+        // interface language; the agent's words stay marked as a claim,
+        // every line of them quoted (no trailer of theirs, F-015).
         m.push_str(&format!("\nAgent's summary (a claim, not verified): {s}\n"));
     }
-    m.push_str(&format!("\nTower-Goal: {}\n", rec.id));
+    m.push_str(&format!("\nTower-Goal: {}\nTower-Contract: v{}\n", rec.id, rec.contract.version));
     if verified {
         m.push_str(&format!("Tower-Verified: {pin}\n"));
     } else {
         m.push_str("Tower-Verified: none (human judgement only)\n");
+    }
+    if !overridden.is_empty() {
+        m.push_str(&format!("Tower-Override: {}\n", overridden.join(", ")));
     }
     m
 }

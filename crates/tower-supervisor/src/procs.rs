@@ -55,12 +55,13 @@ impl Identity {
         if pid <= 1 || pid == std::process::id() as i32 || self.probes.is_empty() || !sys::sandboxed(pid) {
             return false;
         }
-        // A sandbox that may write Tower's own data directory is not one of
-        // Tower's (and could be anyone's); refuse to judge it.
-        if !self.marker.exists() || sys::may_write(pid, &self.marker) {
+        // Asked first: most sandboxed processes (other apps') may write none.
+        if !self.probes.iter().any(|p| sys::may_write(pid, p)) {
             return false;
         }
-        self.probes.iter().any(|p| sys::may_write(pid, p))
+        // A sandbox that may write Tower's own data directory is not one of
+        // Tower's (and could be anyone's); refuse to judge it.
+        self.marker.exists() && !sys::may_write(pid, &self.marker)
     }
 
     /// The processes alive now that this identity holds.
@@ -169,6 +170,42 @@ pub(crate) fn stop_verification_leftovers(root: &Path, dirs: &[PathBuf]) {
     }
 }
 
+/// Stops everything code under test left running in a verification's
+/// sandbox before Tower reads its checkout again (FR-02): a process that left
+/// its process group (`setsid`) outlives the command that started it and could
+/// change a file after Tower checked it. Every process in the sandbox is
+/// frozen, then killed, until none is left. `false` when Tower cannot tell that
+/// none is: one is still there after a few seconds, Tower's marker is gone (the
+/// kernel's answer needs it), or there is no OS sandbox to tell them by (open
+/// files and working directories, all there is without one, miss a process
+/// that left both).
+pub(crate) fn stop_verification_processes(root: &Path, dirs: &[PathBuf]) -> bool {
+    if !crate::sandbox::available() {
+        stop_by_open_files(dirs);
+        return false;
+    }
+    let marker = marker(root);
+    if !marker.exists() {
+        return false;
+    }
+    let id = Identity::new(dirs, &marker);
+    // Nothing found: nothing left to start another.
+    if id.stop_all() == 0 {
+        return true;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if id.processes().is_empty() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        id.stop_all();
+    }
+}
+
 /// The process group of `pid`, if it is alive.
 pub(crate) fn pgid(pid: i32) -> Option<i32> {
     sys::pgid(pid)
@@ -266,7 +303,7 @@ mod sys {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
@@ -321,6 +358,26 @@ mod tests {
         assert!(yours.try_wait().unwrap().is_none(), "yours keeps running");
         let _ = theirs.kill();
         let _ = yours.kill();
+    }
+
+    /// The stop before a reset of the verification checkout (FR-02) fails
+    /// closed: without Tower's marker the kernel cannot say which processes
+    /// are the verification's, so Tower cannot confirm none is left and says
+    /// so (`Bench::reset` then refuses to reset). With the marker and nothing
+    /// running, it confirms.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_stop_before_a_reset_fails_closed_without_the_marker() {
+        if !crate::sandbox::available() {
+            return;
+        }
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = crate::paths::real(tmp.path());
+        let checkout = root.join("verify-checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert!(!stop_verification_processes(&root, std::slice::from_ref(&checkout)), "no marker: not confirmed");
+        ensure_marker(&root).unwrap();
+        assert!(stop_verification_processes(&root, &[checkout]), "the marker, nothing running: confirmed");
     }
 
     /// A sandbox that may write Tower's own data directory is never judged

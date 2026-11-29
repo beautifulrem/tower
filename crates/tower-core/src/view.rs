@@ -104,7 +104,14 @@ pub struct GoalSummary {
     pub live_line: Option<LiveLine>,
     pub progress: Progress,
     pub diffstat: Option<DiffStat>,
+    /// The goal's measured spend, all its runs together (F-039).
     pub cost_usd: f64,
+    /// A run's engine reported no cost: `cost_usd` is a lower bound, not the
+    /// goal's spend, and is never read as being under the cap. Absent while
+    /// every run's spend was measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost_unmeasured: Option<bool>,
     pub budget: Budget,
     pub run_no: u32,
     pub rework_cycles: u32,

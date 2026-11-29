@@ -2,6 +2,9 @@ use super::ports::{parse_lsof, parse_netstat, parse_scutil_proxy};
 use super::toolchains::toolchains_under;
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod boundary;
+
 fn spec(root: &Path, home: &Path, network: bool) -> Spec {
     Spec {
         workspace: root.join("ws"),
@@ -14,9 +17,11 @@ fn spec(root: &Path, home: &Path, network: bool) -> Spec {
         network,
         loopback: Loopback::Only(vec![]),
         proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+        git_read_only: false,
     }
 }
 
+#[cfg(target_os = "macos")]
 fn sandboxed(sb: &Path, dir: &Path, cmd: &str) -> bool {
     std::process::Command::new("/usr/bin/sandbox-exec")
         .arg("-f")
@@ -598,6 +603,29 @@ fn profile_denies_instruction_writes_and_hard_links() {
     assert!(!run(&format!("ln {}/.ssh/id stolen_hard.txt", home.display())), "hard link to secret must be denied");
     assert!(!ws.join("hard.txt").exists());
     assert!(!ws.join("stolen_hard.txt").exists());
+}
+
+/// A verification checkout's profile (FR-02, review round 3) is the agent's
+/// with one rule more, refusing every write to `.git` and anything under it,
+/// in any letter case; the agent's own profile does not change and keeps its
+/// `.git` writable. Compared with the drop box and an append-only file set,
+/// as the criteria's profiles have them.
+#[test]
+fn only_a_verification_checkout_gets_a_read_only_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = crate::paths::real(tmp.path());
+    let agent = Spec {
+        append: vec![root.join("log")],
+        drop: Some(root.join("drop")),
+        ..spec(&root, &root.join("home"), false)
+    };
+    let checkout = Spec { git_read_only: true, ..agent.clone() };
+    let (a, c) = (profile(&agent), profile(&checkout));
+    let ws = regex_escape(&root.join("ws").to_string_lossy());
+    let rule = format!("(deny file-write*\n  (regex #\"^{ws}/\\.[Gg][Ii][Tt](/|$)\"))\n");
+    assert!(!a.contains("[Gg][Ii][Tt](/|$)"), "the agent's own .git stays writable: {a}");
+    assert_eq!(c.matches(&rule).count(), 1, "the checkout's profile refuses writes under .git: {c}");
+    assert_eq!(c.replacen(&rule, "", 1), a, "the flag adds that rule and nothing else");
 }
 
 /// Tower runs git in the workspace outside the sandbox, so the agent must

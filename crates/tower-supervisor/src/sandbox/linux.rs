@@ -1,5 +1,6 @@
 //! Linux sandbox backend: `bwrap --unshare-all` + Landlock ABI v3+ + cgroups v2
-//! `cgroup.kill` + Btrfs/XFS reflink cache seeding (`docs/18` §18.5 P2.1).
+//! `cgroup.kill` (`docs/18` §18.5 P2.1). Caches are seeded by `caches`, with
+//! Btrfs/XFS reflinks where the file system has them.
 //!
 //! Pure Rust profile/invocation generation and environment diagnostics so every
 //! rule generator and Ubuntu 24.04+ AppArmor userns check is unit-tested on
@@ -315,6 +316,9 @@ impl PortBridgeSpec {
         } else {
             match &spec.loopback {
                 Loopback::Only(ports) => ports.iter().copied().filter(|p| !spec.proxy_ports.contains(p)).collect(),
+                Loopback::Agent { ports, tcp } => {
+                    ports.iter().chain(tcp).copied().filter(|p| !spec.proxy_ports.contains(p)).collect()
+                }
                 Loopback::AllBut(_) => Vec::new(),
             }
         };
@@ -596,21 +600,6 @@ impl SandboxBackend for LinuxSandboxBackend {
         crate::procs::stop_by_open_files(&target.probes);
         Ok(0)
     }
-
-    fn seed_cache_cow(&self, src: &Path, dst: &Path) -> std::io::Result<bool> {
-        if !self.probe.is_linux {
-            return Ok(false);
-        }
-        let ok = std::process::Command::new("cp")
-            .args(["--reflink=always", "-a"])
-            .arg(src)
-            .arg(dst)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        Ok(ok)
-    }
 }
 
 fn is_secret_path(path: &Path, home: &Path) -> bool {
@@ -659,6 +648,7 @@ mod tests {
             network: false,
             loopback: Loopback::Only(vec![20_000, 7890]),
             proxy_ports: COMMON_PROXY_PORTS.to_vec(),
+            git_read_only: false,
         }
     }
 

@@ -215,8 +215,13 @@ fn ranges_overlap(a_start: u16, a_end: u16, b_start: u16, b_end: u16) -> bool {
     a_start <= b_end && b_start <= a_end
 }
 
+/// Whether nothing listens on `port` on either loopback address: the block
+/// is opened to the agent as `localhost:P`, which reaches both (F-008). On
+/// ::1 only "in use" means taken: a Mac without the IPv6 loopback address
+/// can have no service there.
 fn default_port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
+        && !matches!(TcpListener::bind(("::1", port)), Err(e) if e.kind() == io::ErrorKind::AddrInUse)
 }
 
 fn load_persisted(path: &Path) -> Vec<PortAllocation> {

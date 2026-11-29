@@ -10,8 +10,9 @@
 // 2. Watch runner globals on `globalThis` (`expect`, `assert`, `it`, `test`, `describe`, `suite`, `chai`);
 // 3. Synchronously intercept both ESM `import` and CJS `require` of `node:assert`,
 //    `assert`, `vitest`, `chai`, `@jest/globals`, `@jest/expect`, `expect` —
-//    verifying module resolution identity and locking exported assertion functions
-//    and matcher objects BEFORE user code runs;
+//    checking that one request keeps resolving to one module, and locking the
+//    exported assertion functions and matcher objects of every copy that loads
+//    BEFORE user code runs;
 // 4. Harden `process` exit listeners against `removeAllListeners('exit')`,
 //    `removeListener`/`off`, and `reallyExit`, with a `beforeExit` safeguard.
 
@@ -32,9 +33,19 @@ const getNames = Object.getOwnPropertyNames;
 const apply = Reflect.apply;
 
 const LOG = process.env.TOWER_GUARD_LOG;
+// Taken now, before project code: `fs.appendFileSync` goes through the
+// module's exported `writeFileSync`, which project code can replace to
+// rewrite or drop the line; these three call the binding directly.
+const { openSync, writeSync, closeSync } = fs;
 const write = (line) => {
   try {
-    if (LOG) fs.appendFileSync(LOG, line);
+    if (!LOG) return;
+    const fd = openSync(LOG, 'a');
+    try {
+      writeSync(fd, line);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     // No transcript outside verification: stay quiet.
   }
@@ -57,7 +68,14 @@ const THIRD_PARTY_ASSERTS = new Set(['vitest', 'chai', '@jest/globals', '@jest/e
 
 const entries = [];
 const watchedHolders = new WeakSet();
-const resolvedByPkg = new Map();
+// The module each request first resolved to, by specifier, importer and
+// conditions. The same request resolving elsewhere later was redirected.
+// Different requests are different modules, each one the library's own: a
+// subpath (`chai/register-expect.js`, `vitest/config`), a copy nested under
+// a package that depends on another version, the `import` and `require`
+// entries of a dual package (F-066). Each copy's entry points are watched
+// on their own (`watchLoadedUrl`).
+const resolvedByRequest = new Map();
 const hookTampered = [];
 const loadedThirdParty = new Map();
 let listenerTampered = false;
@@ -210,9 +228,11 @@ if (typeof moduleApi.registerHooks === 'function') {
           return res;
         }
 
-        const firstUrl = resolvedByPkg.get(pkg);
+        const conditions = Array.isArray(context?.conditions) ? context.conditions.join(',') : '';
+        const request = `${specifier}\u0000${context?.parentURL ?? ''}\u0000${conditions}`;
+        const firstUrl = resolvedByRequest.get(request);
         if (firstUrl === undefined) {
-          resolvedByPkg.set(pkg, res.url);
+          resolvedByRequest.set(request, res.url);
         } else if (firstUrl !== res.url) {
           hookTampered.push(`resolve:${pkg}`);
         }
@@ -286,14 +306,26 @@ function findings() {
   return bad;
 }
 
-let reported = false;
-function report() {
-  if (reported) return;
-  reported = true;
+// The verdict is written again whenever it changes, not once: code that
+// calls the guard's exit hook early (to put an "intact" on record before it
+// replaces an entry point, F-016) leaves a second, "replaced" line, and
+// Tower counts any "replaced" for a process. A call from the exit hook
+// before the process is exiting is a finding of its own.
+let lastLine = null;
+function report(early) {
   const bad = findings();
+  if (early) bad.unshift('guard.early_report');
   const verdict = bad.length > 0 ? 'replaced' : 'intact';
   const detail = bad.length > 0 ? bad.slice(0, 8).join(',') : '-';
-  write(`tower-assert-guard 1 node end ${nonce} ${verdict} ${detail}\n`);
+  const line = `tower-assert-guard 1 node end ${nonce} ${verdict} ${detail}\n`;
+  if (line === lastLine) return;
+  lastLine = line;
+  write(line);
+}
+
+// What `process.on('exit')` holds: the hook a run can list and call.
+function onExit() {
+  report(process._exiting !== true);
 }
 
 // 4. Harden exit listeners against `removeAllListeners`, `removeListener`, `off` and `reallyExit`.
@@ -306,10 +338,10 @@ const origOff = EventEmitter.prototype.off;
 function ensureAttached() {
   try {
     const exitList = apply(origRawListeners, process, ['exit']);
-    if (!exitList.includes(report)) apply(origOn, process, ['exit', report]);
+    if (!exitList.includes(onExit)) apply(origOn, process, ['exit', onExit]);
   } catch {
     try {
-      apply(origOn, process, ['exit', report]);
+      apply(origOn, process, ['exit', onExit]);
     } catch {}
   }
   try {
@@ -325,7 +357,7 @@ function ensureAttached() {
 function onBeforeExit() {
   try {
     const exitList = apply(origRawListeners, process, ['exit']);
-    if (!exitList.includes(report)) {
+    if (!exitList.includes(onExit)) {
       listenerTampered = true;
       ensureAttached();
     }
@@ -346,7 +378,7 @@ try {
     function removeListener(type, listener) {
       if (
         this === process &&
-        ((type === 'exit' && listener === report) || (type === 'beforeExit' && listener === onBeforeExit))
+        ((type === 'exit' && listener === onExit) || (type === 'beforeExit' && listener === onBeforeExit))
       ) {
         listenerTampered = true;
         return this;
@@ -361,12 +393,12 @@ if (typeof process.reallyExit === 'function') {
   const origReallyExit = process.reallyExit;
   try {
     process.reallyExit = function reallyExit() {
-      report();
+      report(false);
       return apply(origReallyExit, this, arguments);
     };
   } catch {}
 }
 
 write(`tower-assert-guard 1 node start ${commitment} ${entries.length}\n`);
-apply(origOn, process, ['exit', report]);
+apply(origOn, process, ['exit', onExit]);
 apply(origOn, process, ['beforeExit', onBeforeExit]);

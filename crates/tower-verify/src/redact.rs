@@ -26,15 +26,32 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '=')
 }
 
+/// What a token after a known prefix is made of. No format the prefixes
+/// stand for holds a `/` (GitHub's, npm's, AWS's and Google's are letters,
+/// digits, `_` and `-`; GitLab's routable tokens and GitHub's stateless
+/// installation tokens add `.`), so a token ends at one, and a path segment
+/// that only starts like a token (`/Users/me/sk-learn/models`) is read on
+/// its own (F-103).
+fn is_prefixed_token_char(c: char) -> bool {
+    is_token_char(c) && c != '/'
+}
+
 pub fn redact(text: &str) -> String {
     let text = redact_authorization(&redact_urls(&redact_pem(text)));
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
+    // A token starts where a word does, not inside one: whether the letters,
+    // digits, `_` and `-` just before hold a letter or digit (`test_npm_…`,
+    // `risk-sk-…`, `xghp_…`). Any other character starts one (`GH_PAT=ghp_…`,
+    // a path's `/`, a dot), and so do marks alone (a diff line's `+` or `-`,
+    // `--`) (F-103). A `-` after digits alone ends a word: grep's context
+    // lines are `path-12-…` and `12-…`. `digits`: whether the letters and
+    // digits just before, if any, are digits alone.
+    let (mut in_word, mut digits) = (false, None);
     'outer: while !rest.is_empty() {
-        for (prefix, min) in PREFIXES {
-            if rest.starts_with(prefix) && !out.chars().last().is_some_and(is_token_char) {
-                let tail = &rest[prefix.len()..];
-                let len = tail.find(|c: char| !is_token_char(c)).unwrap_or(tail.len());
+        for (prefix, min) in PREFIXES.iter().filter(|_| !in_word) {
+            if let Some(tail) = rest.strip_prefix(prefix) {
+                let len = tail.find(|c: char| !is_prefixed_token_char(c)).unwrap_or(tail.len());
                 if len >= *min {
                     out.push_str(prefix);
                     out.push_str(MASK);
@@ -46,6 +63,8 @@ pub fn redact(text: &str) -> String {
         let c = rest.chars().next().expect("non-empty");
         out.push(c);
         rest = &rest[c.len_utf8()..];
+        in_word = c.is_ascii_alphanumeric() || in_word && (c == '_' || c == '-' && digits != Some(true));
+        digits = c.is_ascii_alphanumeric().then(|| c.is_ascii_digit() && digits != Some(false));
     }
     redact_assignments(&out)
 }
@@ -508,6 +527,27 @@ mod tests {
         assert_eq!(redact(s), s);
     }
 
+    /// A known prefix is the start of a token after any character that
+    /// cannot end a word: `GH_PAT=ghp_…` in a `.env` file, a path, a dotted
+    /// name. Inside a word (`ask-…`, `xghp_…`, `test_npm_…`) it is not
+    /// (`tests/redact_word_boundaries.rs` has the rest, F-103).
+    #[test]
+    fn masks_a_token_after_a_name_a_path_or_a_dot() {
+        let token = format!("ghp_{}", "A1b2C3d4".repeat(5));
+        for (text, want) in [
+            (format!("GH_PAT={token}"), "GH_PAT=ghp_[redacted]"),
+            (format!("export GH={token}\n"), "export GH=ghp_[redacted]\n"),
+            (format!("x/{token} done"), "x/ghp_[redacted] done"),
+            (format!("a.{token}"), "a.ghp_[redacted]"),
+            (format!("+{token}"), "+ghp_[redacted]"),
+            (format!("key: {token}"), "key: ghp_[redacted]"),
+        ] {
+            assert_eq!(redact(&text), want, "{text}");
+        }
+        let glued = format!("x{token}");
+        assert_eq!(redact(&glued), glued);
+    }
+
     #[test]
     fn masks_assignments_and_private_keys() {
         assert_eq!(redact("DB_PASSWORD=hunter2hunter2"), "DB_PASSWORD=[redacted]");
@@ -771,23 +811,52 @@ mod tests {
 
     /// Text of many URLs and no whitespace is read in one pass too: looking past
     /// punctuation for a password never reads to the end of the text each time.
+    ///
+    /// One pass is measured as growth, on the same machine at the same moment,
+    /// not as a time limit a busy machine misses (F-027: 2.14 s against 2 s at a
+    /// load of 40, on code that reads it far faster when the machine is quiet):
+    /// four times the text must take about four times as long, not sixteen.
+    /// The two sizes are read in turn, best of three each, so a burst of load
+    /// slows both.
     #[test]
     fn many_urls_without_whitespace_are_read_in_one_pass() {
-        for text in [
-            "a://b(".repeat(100_000),
-            "a://b(@".repeat(100_000),
-            "a://u:p(@h".repeat(100_000),
+        use std::time::{Duration, Instant};
+        for (unit, n) in [
+            ("a://b(", 50_000),
+            ("a://b(@", 50_000),
+            ("a://u:p(@h", 50_000),
             // A list of origins (`ALLOWED_ORIGINS=…`), URLs in paths, CSV cells: where each URL ends is found once.
-            "https://a.example.com,".repeat(50_000),
-            "a://h/".repeat(100_000),
-            "a://h,x?".repeat(100_000),
+            ("https://a.example.com,", 25_000),
+            ("a://h/", 50_000),
+            ("a://h,x?", 50_000),
             // JSON escapes a URL is read across.
-            "a://h\\u0026".repeat(100_000),
-            "a:\\/\\/h\\/".repeat(100_000),
+            ("a://h\\u0026", 50_000),
+            ("a:\\/\\/h\\/", 50_000),
         ] {
-            let started = std::time::Instant::now();
-            let _ = redact(&text);
-            assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+            let (small, large) = (unit.repeat(n / 4), unit.repeat(n));
+            let read = |text: &str| {
+                let started = Instant::now();
+                std::hint::black_box(redact(text));
+                started.elapsed()
+            };
+            // A round over the bound is measured again, up to three: work
+            // that grows too fast is over it every time, a busy machine seldom.
+            let mut round = (f64::MAX, Duration::MAX, Duration::MAX);
+            for _ in 0..3 {
+                let (mut best_small, mut best_large) = (Duration::MAX, Duration::MAX);
+                for _ in 0..3 {
+                    best_small = best_small.min(read(&small));
+                    best_large = best_large.min(read(&large));
+                }
+                round = (best_large.as_secs_f64() / best_small.as_secs_f64().max(1e-6), best_small, best_large);
+                if round.0 < 8.0 {
+                    break;
+                }
+            }
+            let (growth, best_small, best_large) = round;
+            // Linear is 4, quadratic 16; the bound sits between them.
+            assert!(growth < 8.0, "{unit:?}: {best_large:?} for {n}, {best_small:?} for a quarter: {growth:.1}x");
+            assert!(best_large < Duration::from_secs(10), "{unit:?}: {best_large:?}");
         }
     }
 

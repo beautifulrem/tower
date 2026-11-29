@@ -49,9 +49,12 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
         })?;
         let detail = inner.store(|s| s.detail(goal))?;
         let mut body = format!("{}\n\n", rec.contract.intent.trim());
+        // A pass held by a high finding or a must-fail canary that passed is not evidence, even once you let the
+        // goal through: the pull request does not call it verified (XWP).
+        let evidence = detail.summary.progress.not_evidence != Some(true);
         for c in &detail.criteria {
             let mark = match &c.verified {
-                Some(v) if v.passed && !v.stale => {
+                Some(v) if v.passed && !v.stale && evidence => {
                     lang.pick("✅ 已由 Tower 在干净环境中验证", "✅ verified by Tower in a clean checkout")
                 }
                 _ if matches!(
@@ -65,18 +68,19 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
             };
             body.push_str(&format!("- **{}** {} — {mark}\n", c.criterion.id, c.criterion.title));
         }
-        if let Some(s) = &rec.submit_summary {
+        if let Some(s) = rec.submit_summary.as_deref() {
+            let s = quote_claim(s, true);
             body.push_str(&tr!(
                 lang,
                 "\n> Agent 的说明（声明，未经验证）：{s}\n",
                 "\n> The agent's summary (a claim, not verified): {s}\n"
             ));
         }
-        body.push_str(&format!(
-            "\n<sub>Tower goal {}, verified snapshot {}</sub>\n",
-            rec.id,
-            rec.verified_pin.clone().unwrap_or_default()
-        ));
+        // Nor does the footer, which names the snapshot as verified.
+        body.push_str(&match rec.verified_pin.as_deref() {
+            Some(pin) if evidence => format!("\n<sub>Tower goal {}, verified snapshot {pin}</sub>\n", rec.id),
+            _ => format!("\n<sub>Tower goal {}</sub>\n", rec.id),
+        });
         let mut cmd = tokio::process::Command::new(gh);
         cmd.args([
             "pr",
@@ -115,6 +119,24 @@ pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Optio
         },
     );
     Ok(pr_url)
+}
+
+/// The agent's words, put after a label that marks them as a claim: every line after the first starts with `> `
+/// (a blank one with `>`), so nothing in them begins a line of Tower's own — a commit trailer such
+/// as `Tower-Verified:` in the sealed commit, a list item, heading or "✅ verified by Tower" line in a pull request
+/// body (F-015). A carriage return ends a line wherever it is, as a newline does (CommonMark reads a lone one as a
+/// line ending, a terminal as a return over the quote mark). In `markdown`, `<` is written `&lt;`: no raw HTML,
+/// such as `</blockquote>`, can close the quote.
+pub(crate) fn quote_claim(text: &str, markdown: bool) -> String {
+    let text = text.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let text = if markdown { text.replace('<', "&lt;") } else { text };
+    let mut lines = text.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        out.push_str(if line.trim().is_empty() { "\n>" } else { "\n> " });
+        out.push_str(line.trim_end());
+    }
+    out
 }
 
 /// `url` without `user:password@` (an https remote may carry a token

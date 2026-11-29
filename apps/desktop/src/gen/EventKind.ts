@@ -10,12 +10,46 @@ import type { PauseReason } from "./PauseReason";
 import type { PrStatus } from "./PrStatus";
 import type { TaintLevel } from "./TaintLevel";
 
-export type EventKind = { "kind": "goal_created", title: string, } | { "kind": "contract_ratified", contract: Contract, } | { "kind": "state_changed", from: LifecycleState, to: LifecycleState, reason?: PauseReason | null, note?: string, } | { "kind": "workspace_prepared", workspace: string, base_commit: string, } | { "kind": "session_attached", session_file: string, } | { "kind": "workspace_removed" } | { "kind": "run_started", run_no: number, purpose: string, 
+export type EventKind = { "kind": "goal_created", title: string, } | { "kind": "contract_ratified", contract: Contract, } | { "kind": "state_changed", from: LifecycleState, to: LifecycleState, reason?: PauseReason | null, note?: string, } | { "kind": "workspace_prepared", workspace: string, base_commit: string, } | { "kind": "session_attached", session_file: string, 
+/**
+ * The engine whose session this is: only that engine resumes it
+ * (ADR-243). Absent in events written before it was recorded; no
+ * engine resumes such a session.
+ */
+engine?: string, } | { "kind": "workspace_removed" } | { "kind": "run_started", run_no: number, purpose: string, 
 /**
  * The workspace snapshot when the run began, kept so the human can
  * roll back to it.
  */
-start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
+start_pin?: string, } | { "kind": "run_ended", run_no: number, outcome: string, 
+/**
+ * The workspace snapshot Tower took once it knew the run had stopped
+ * (its engine gone, nothing it started left running): what the run
+ * left. Only a change after it can be the human's (ADR-243).
+ */
+end_pin?: string, 
+/**
+ * The contract version of the goal brief this run's engine took: the
+ * run's first message carried it and the engine accepted it
+ * (ADR-243). Absent when the run sent no brief, or Tower could not
+ * tell (the engine refused or never answered, or Tower quit first):
+ * the next session that resumes it is briefed again.
+ */
+brief?: number, 
+/**
+ * How long the run ran, in milliseconds of Tower's monotonic clock
+ * (sleep not counted): the goal's wall-clock budget is the sum over
+ * its runs (F-039). For a run Tower's exit cut short, the time from
+ * its start to the last thing it recorded. Absent in events written
+ * before it was recorded, which count for nothing.
+ */
+ran_ms?: number, } | { "kind": "mode_changed", mode: Mode, } | { "kind": "injected", channel: string, text: string, 
+/**
+ * The text carries the goal brief built from this contract version
+ * (ADR-243). Whether the engine took it is on the run's end
+ * (`RunEnded::brief`).
+ */
+brief?: number, } | { "kind": "tool_started", call_id: string, tool: string, summary: string, } | { "kind": "tool_ended", call_id: string, tool: string, is_error: boolean, summary: string, duration_ms: number, 
 /**
  * What the call was about (its start summary), so the trace can
  * show it without pairing start and end.
@@ -25,7 +59,12 @@ target?: string,
  * The sandbox refused something the call tried (a read or write
  * outside the goal's directories).
  */
-denied: boolean, } | { "kind": "assistant_message", text: string, } | { "kind": "claim", claim_id: string, claim: ClaimKind, text: string, criterion?: string | null, } | { "kind": "submitted", summary: string, } | { "kind": "pinned", pin: string, files: number, additions: number, deletions: number, } | { "kind": "verify_started", pin: string, } | { "kind": "setup_finished", command: string, ok: boolean, exit_code: number | null, duration_ms: number, } | { "kind": "criterion_result", criterion: string, pin: string, passed: boolean, exit_code: number | null, duration_ms: number, output_tail: string, 
+denied: boolean, } | { "kind": "assistant_message", text: string, } | { "kind": "claim", claim_id: string, claim: ClaimKind, text: string, criterion?: string | null, } | { "kind": "submitted", summary: string, } | { "kind": "pinned", pin: string, files: number, additions: number, deletions: number, } | { "kind": "verify_started", pin: string, 
+/**
+ * The contract version this verification judges, read once when it starts (ADR-242). An older event has
+ * none: its results count for no contract.
+ */
+contract_version?: number, } | { "kind": "setup_finished", command: string, ok: boolean, exit_code: number | null, duration_ms: number, } | { "kind": "criterion_result", criterion: string, pin: string, passed: boolean, exit_code: number | null, duration_ms: number, output_tail: string, 
 /**
  * At least one held-out test file is proven to have run in it: a
  * result "with held-out tests". Never true without that proof.
@@ -35,7 +74,44 @@ held_out: boolean,
  * Run with the held-out tests present (the output is for the human
  * only, never the agent): which of them proved they ran.
  */
-held_out_proof?: HeldOutProof | null, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
+held_out_proof?: HeldOutProof | null, 
+/**
+ * The contract version of the verification that produced it: only a result of the goal's current version
+ * counts (ADR-242). An older event has none.
+ */
+contract_version?: number, 
+/**
+ * The command that ran, for the record and for display only. Whether a result counts is decided by the
+ * contract version: setup, the network, the scope and the held-out set feed verification too.
+ */
+command?: string, 
+/**
+ * It failed once and passed on its immediate rerun. Kept on the result for the rest of the verification;
+ * a pass on a rerun counts only for a criterion that passed on the base (F-013).
+ */
+flaky?: boolean, 
+/**
+ * The key of what the verification ran with besides the snapshot and the contract: the setup command in
+ * effect, the project's held-out patterns and the held-out tests' content (F-092, ADR-242). The result
+ * counts only while the project's are the same. An older event has none.
+ */
+inputs?: string, } | { "kind": "verify_finished", pin: string, passed: boolean, env_error: boolean, 
+/**
+ * The contract version it verified. The snapshot is verified only if that is still the goal's version
+ * when it finishes (an amendment while it ran is not verified).
+ */
+contract_version?: number, 
+/**
+ * The tree the criteria ran on, as the verifier's checkout fetched it from the workspace (every object hashed
+ * as it arrived). Acceptance seals exactly this tree (F-088). None when no checkout ran (no machine criteria,
+ * or it stopped before the snapshot) and in events an older Tower wrote.
+ */
+tree?: string, 
+/**
+ * The key of its verification inputs, as on `CriterionResult`: the snapshot stays verified only while the
+ * project's are the same.
+ */
+inputs?: string, } | { "kind": "baseline_result", criterion: string, command: string, base: string, passed: boolean, 
 /**
  * Why the criterion could not run on the base at all (then `passed`
  * means nothing).
@@ -45,7 +121,23 @@ error?: string, } | { "kind": "look_captured", criterion: string, side: string, 
  * Tower closed it (the asker stopped waiting, the run ended, a newer item replaced it): no person answered, and
  * the trace never says one did (review 22 follow-up: "Your answer: Replaced by a newer one").
  */
-auto?: boolean, } | { "kind": "steered", text: string, } | { "kind": "human_check", criterion: string, checked: boolean, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
+auto?: boolean, } | { "kind": "steered", text: string, } | { "kind": "human_check", criterion: string, checked: boolean, 
+/**
+ * The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
+ * older event has none, and counts on none.
+ */
+pin?: string, 
+/**
+ * The contract version whose wording of the criterion the human judged: an amendment (a reworded
+ * criterion, another one under the same id) needs it judged again. An older event has none.
+ */
+contract_version?: number, } | { "kind": "claim_reviewed", claim_id: string, approved: boolean, } | { "kind": "cost_updated", total_usd: number, 
+/**
+ * A run spent what its engine could not price (it reported no cost):
+ * `total_usd` is what was measured, a lower bound, from now on.
+ * Absent while every run's spend was measured.
+ */
+unmeasured?: boolean, } | { "kind": "branch_written", branch: string, commit: string, } | { "kind": "engine_error", message: string, } | { "kind": "note", text: string, 
 /**
  * Tower wrote it, its own record of what happened (`EventKind::tower_note`); the trace marks it as Tower's, as it
  * marks Tower's closing of a card (review 24, record only 1). A `notify` from the engine (Pi, or an extension it

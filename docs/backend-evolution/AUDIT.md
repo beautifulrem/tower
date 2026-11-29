@@ -1,6 +1,6 @@
 # 后端演进 · 审计（AUDIT）
 
-> 本文是 2026-11-27 对 Tower 全部非前端部分所做审计的中文总结。原始英文记录（每条发现的执行路径、根因、影响、建议修法、建议测试与复核结论）在 `evidence/audit-findings.md`，各审计线的笔记在 `evidence/audit-notes/`，处置与状态在 `FINDINGS.md`。
+> 本文是 2026-11-27 对 Tower 全部非前端部分所做审计的中文总结。原始英文记录（每条发现的执行路径、根因、影响、建议修法、建议测试与复核结论）在 `evidence/audit-findings.md`，处置与状态在 `FINDINGS.md`。
 
 ## 范围、方法与证据等级
 

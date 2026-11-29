@@ -2,7 +2,7 @@
 
 ## 1. 说明
 
-调研日期 2026-11-27。分两条线：R1 看 Agent 运行时、持久执行、协议与编排；R2 看验证、证据、来源证明（provenance）、集成与沙箱。原始英文记录在 `evidence/research-candidates.md`，完整笔记在 `evidence/research-notes/R1.md` 与 `evidence/research-notes/R2.md`。本文是这些记录的中文整理，没有新增调研。
+调研日期 2026-11-27。分两条线：R1 看 Agent 运行时、持久执行、协议与编排；R2 看验证、证据、来源证明（provenance）、集成与沙箱。原始英文记录在 `evidence/research-candidates.md`。本文是这些记录的中文整理，没有新增调研。
 
 方法：只采用一手来源，即官方文档、规范、源码与发布记录（npm、crates.io、GitHub releases）、论文，每个来源记录版本或日期。页面本身没有版本或日期时写“来源未注明版本”，并保留记录中的读取日期或 “current”。Tower 现状来自基线提交 `2cedd27` 的代码索引加定向 grep，带 file:line，记录中没有行号的给出文件或文档章节；引用按记录原样保留，R2 的部分引用省略了 crate 路径前缀（如 `honesty.rs`、`view.rs`、`summaries.rs`）。
 

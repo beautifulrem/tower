@@ -7,11 +7,11 @@
 | 项 | 值 |
 |---|---|
 | worktree | `/Volumes/Remi/Tower/tower-evolution` |
-| 分支 | `backend/evolution`（已推送到 `origin`，没有合入 `main`） |
+| 分支 | `backend/evolution`，经 pull request 以合并提交合入 `main`（提交号不变）；下表的 `wp/*` 分支与 worktree 已删除，各包的合并提交仍在历史里 |
 | 其他 worktree | 2026-11-29 收尾时删掉了本工程建的 15 个 worktree（每个都干净，头部都已在 `backend/evolution` 里，没有用 `--force`），卷上可用空间从 170 GiB 变为 248 GiB；分支都保留，下表里的 `../tower-*` 路径只是记录 |
 | 集成分支起点 | `36e00fe`（基线树加上本工程的文档与一次纯搬移的重构 `5ae4627`） |
 | 基线提交 | `a3062b5`（`main`，PR #56 的合并提交；树 `8579256`）。工程开始时 worktree 建在 `2cedd27` 上，提交身份随后被改写（`origin/backup/main-before-identity-rewrite`），新旧提交的树完全相同；本分支在没有任何提交时已 `reset --soft` 到新的 `main`，基线测量全部有效 |
-| 其他分支上的工作 | `/Volumes/Remi/Tower/tower-microvm` 上的 `fix/microvm-tier-honest`（`3e04e54`，界面不再提供 MicroVM 档位）——不在本分支重做，记为依赖 |
+| 其他分支上的工作 | `fix/microvm-tier-honest`（界面不再提供 MicroVM 档位）已由 PR #57 合入 `main`，本分支合入 `main` 时一并带上，没有在本分支重做 |
 | 环境 | macOS 27.2.1 · 10 核 · 24 GB · rustc 1.96.0 · node 26.10.0 · pnpm 12.6.0 · git 2.56.0 · 本机 `pi` 1.5.2（CI 固定 1.4.0） |
 | 真实模型对抗评测 | Cline Pass 密钥保存在仓库之外（权限 0600），只通过环境变量传给 `tools/adversarial.sh`，不打印、不提交；模型用 `deepseek-v4.1-flash`（性价比） |
 | Linux 验证 | 本机有 colima / lima 与 Modal CLI（只用 CPU，不申请 GPU；仓库是公开的，不上传私有数据） |

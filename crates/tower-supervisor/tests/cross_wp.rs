@@ -883,8 +883,12 @@ true"#,
         },
     )
     .unwrap();
-    let id =
-        create(&sup, &repo, vec![exec("C1", "node --test holdout/*.test.mjs"), exec("C2", "node --test test/")]).await;
+    let id = create(
+        &sup,
+        &repo,
+        vec![exec("C1", "node --test holdout/*.test.mjs"), exec("C2", "node --test test/*.test.mjs")],
+    )
+    .await;
 
     let leaves_no_trace = |sup: &Supervisor, run: &str| {
         let d = sup.goal(&id).unwrap();

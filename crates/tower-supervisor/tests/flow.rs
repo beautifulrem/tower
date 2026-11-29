@@ -171,15 +171,7 @@ async fn every_end_and_an_answer_leave_the_run_on_the_newest_call_still_in_fligh
     use tower_core::Mode::*;
     let h = harness("parallel_ask").await;
     let id = create(&h).await;
-    let mut item = None;
-    for _ in 0..100 {
-        item = h.sup.inbox().unwrap().into_iter().find(|i| i.kind == InboxKind::Question);
-        if item.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let item = item.expect("question in inbox");
+    let item = wait_inbox(&h, &id, InboxKind::Question).await;
     // The listing ended while the read and the command run: the line names the command, the newest left.
     let line = h.sup.goal(&id).unwrap().summary.live_line.expect("a live line");
     assert_eq!(line.action, "bash", "the live line follows the call at work");
@@ -422,7 +414,8 @@ async fn local_files_reach_the_workspace_and_the_verifier() {
     assert!(h.sup.review(&id, None).await.unwrap().files.iter().all(|f| f.path != ".env"));
 }
 
-/// The pause and its Needs-You item are written one after the other.
+/// A state and its Needs-You item are written one after the other (a pause and its card, a pass and its
+/// ready-to-accept card).
 async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) -> tower_core::view::InboxItem {
     // Generous: a busy machine (parallel builds) slows every flow down.
     for _ in 0..1200 {
@@ -459,13 +452,12 @@ async fn a_goal_goes_from_intent_to_a_branch() {
     let detail = h.sup.goal(&id).unwrap();
     assert!(detail.claims.iter().any(|c| c.text == "缺少 done.txt"));
     assert_eq!(detail.submit_summary.as_deref(), Some("创建了 done.txt"));
-    let inbox = h.sup.inbox().unwrap();
-    assert!(inbox.iter().any(|i| i.kind == InboxKind::ReviewReady));
+    wait_inbox(&h, &id, InboxKind::ReviewReady).await;
 
     // In the background, the criterion also runs on the base commit: it
     // failed there, so its green result is evidence the change made it pass.
     let mut on_base = None;
-    for _ in 0..100 {
+    for _ in 0..600 {
         on_base = h.sup.goal(&id).unwrap().criteria[0].passed_on_base;
         if on_base.is_some() {
             break;
@@ -550,15 +542,7 @@ async fn failed_verification_is_handed_back_as_rework() {
 async fn questions_reach_the_inbox_and_answers_reach_the_agent() {
     let h = harness("ask").await;
     let id = create(&h).await;
-    let mut item = None;
-    for _ in 0..100 {
-        item = h.sup.inbox().unwrap().into_iter().find(|i| i.kind == InboxKind::Question);
-        if item.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let item = item.expect("question in inbox");
+    let item = wait_inbox(&h, &id, InboxKind::Question).await;
     assert_eq!(item.title, "写什么？");
     assert_eq!(item.options, ["a", "b"]);
     h.sup.answer(&item.id, "b").await.unwrap();
@@ -587,15 +571,7 @@ async fn an_agent_that_stops_without_submitting_is_nudged_then_paused() {
     assert_eq!(nudges, 1);
     // The pause is recorded before its Needs-You card is opened, so the card
     // can trail the state by a moment.
-    let mut carded = false;
-    for _ in 0..100 {
-        if h.sup.inbox().unwrap().iter().any(|i| i.kind == InboxKind::Paused && i.goal_id == id) {
-            carded = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(carded, "no Paused card in the inbox");
+    wait_inbox(&h, &id, InboxKind::Paused).await;
 }
 
 /// A provider error the run got past (Pi retried it, or a later turn

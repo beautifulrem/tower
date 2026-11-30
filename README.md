@@ -174,7 +174,7 @@ Status reads by shape before colour. A ring is a goal, and it turns slowly while
 ## 🚀 Quick start
 
 > [!NOTE]
-> There is no stable release yet. Commits on `main` that pass CI are published as **nightly** prereleases on [Releases](https://github.com/beautifulrem/tower/releases) (when several land close together, the newest is built): a universal `.dmg` you can install instead of building. Nightlies can break and are not signed with a Developer ID or notarized; each one's notes say how to open it and how to go back to an earlier one. Building from source takes about five minutes on a recent Mac.
+> There is no stable release yet. Commits on `main` that pass CI are published as **nightly** prereleases on [Releases](https://github.com/beautifulrem/tower/releases) (when several land close together, usually only the newest is built): a universal `.dmg` you can install instead of building. Nightlies can break and are not signed with a Developer ID or notarized; each one's notes say how to open it and how to go back to an earlier one. Building from source takes about five minutes on a recent Mac.
 
 **1. Build and run.** You need macOS 13+, Rust (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), Node 22+, `pnpm` and `git`.
 

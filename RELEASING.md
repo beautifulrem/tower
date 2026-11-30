@@ -2,7 +2,7 @@
 
 Tower has two kinds of release:
 
-- **Nightly** (`.github/workflows/nightly.yml`): commits on `main` that pass CI are published as GitHub prereleases, automatically; when several land close together, the newest is built. This is what users install today.
+- **Nightly** (`.github/workflows/nightly.yml`): commits on `main` that pass CI are published as GitHub prereleases, automatically; when several land close together, usually only the newest is built (see **When** below for the exception). This is what users install today.
 - **Stable** (`.github/workflows/release.yml`): built when a `v*` tag is pushed, as a draft GitHub release you check and publish. There is none yet.
 
 Both build a universal (Apple silicon + Intel) `.dmg`. A stable release is signed and notarized when the repository secrets below are set; a nightly never is.

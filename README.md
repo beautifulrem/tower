@@ -174,7 +174,7 @@ Status reads by shape before colour. A ring is a goal, and it turns slowly while
 ## 🚀 Quick start
 
 > [!NOTE]
-> There is no signed release yet, so Tower is built from source. It takes about five minutes on a recent Mac.
+> There is no stable release yet. Every commit on `main` that passes CI is published as a **nightly** prerelease on [Releases](https://github.com/beautifulrem/tower/releases): a universal `.dmg` you can install instead of building. Nightlies can break and are not signed or notarized yet; each one's notes say how to open it and how to go back to an earlier one. Building from source takes about five minutes on a recent Mac.
 
 **1. Build and run.** You need macOS 13+, Rust (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), Node 22+, `pnpm` and `git`.
 
@@ -194,7 +194,7 @@ npm i -g @earendil-works/pi-coding-agent
 pi            # then /login
 ```
 
-`pnpm build` puts a `.app` and `.dmg` in `target/release/bundle`. Tagged releases build universal installers and update the Homebrew cask. See [`RELEASING.md`](RELEASING.md).
+`pnpm build` puts a `.app` and `.dmg` in `target/release/bundle`. Every commit on `main` that passes CI is built into a nightly prerelease; a `vX.Y.Z` tag (there is none yet) builds the stable installer and updates the Homebrew cask. See [`RELEASING.md`](RELEASING.md).
 
 ## 🔐 Security
 

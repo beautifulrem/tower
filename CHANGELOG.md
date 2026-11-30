@@ -4,6 +4,9 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 
 ## [Unreleased]
 
+### Releases
+- Nightly builds: every commit on `main` that passes CI is published as a prerelease (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. A nightly is not a stable release. Until the Developer ID secrets are set it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
+
 ### Fixed
 - A new phone-page token, or the local network turned on or off while the page is on, no longer leaves the page off with "Address already in use" until the next check: the page waits, at most 2 seconds, for the listener it replaced to close.
 - The Verify sheet of a goal that has machine criteria but no verified snapshot (after your edit in review, or a contract change) says it is not machine-verified, instead of saying it has no machine criteria.

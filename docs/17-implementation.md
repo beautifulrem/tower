@@ -200,4 +200,4 @@ SECURITY.md 的“性质 → 测试”对应表由 `tools/security-tests.mjs` �
 
 ## 17.8 运行与演示
 
-见仓库根的 `README.md`。`TOWER_HOME` 指定数据目录；`TOWER_OPEN`（如 `goal/G-0001`、`review/G-0001`、`inbox`）在启动时打开指定视图。
+见仓库根的 `README.md`。还没有正式版：`main` 上每个通过 CI 的提交由 `.github/workflows/nightly.yml` 构建成通用 `.dmg`，发布为 Nightly 预发布版，版本号是上一个正式版的下一个补丁号加 `-nightly.N`，如 `0.1.1-nightly.305`（N 是 `main` 第一父链上的提交数，越新越大；`tools/nightly-version.sh` 只在构建时写入三处版本号，不提交），保留最近 30 个。没有 Developer ID 时用临时签名（ad hoc），未公证；Nightly 构建不带更新签名公钥，设置页的“检查更新”显示未配置更新源，新版本需要手动下载。数据库只向前迁移，退回到比改过表结构的版本更旧的 Nightly 时，Tower 拒绝打开 `~/.tower` 并说明原因，不会损坏它。正式版仍由 `v*` 标签触发 `release.yml`，见 `RELEASING.md`。`TOWER_HOME` 指定数据目录；`TOWER_OPEN`（如 `goal/G-0001`、`review/G-0001`、`inbox`）在启动时打开指定视图。

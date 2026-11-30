@@ -1,0 +1,243 @@
+name: Nightly
+
+# Every commit on main that passes CI is published as a nightly prerelease: a
+# universal .dmg tagged `x.y.z-nightly.N` (N counts main's commits, so later is
+# higher). Nothing here makes a stable release; that is release.yml, on `v*`
+# tags. RELEASING.md describes both.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# One build at a time, never cancelled half-published. While one runs, a newer
+# commit's run waits and replaces any older one still waiting.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  # Nightly releases kept; older ones are deleted with their tags.
+  KEEP: 30
+
+jobs:
+  meta:
+    # Only a push to main that CI passed. A pull request from a fork can come
+    # from a branch named main, and the publish job holds a token that writes
+    # releases.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      published: ${{ steps.version.outputs.published }}
+    steps:
+      # The commit CI tested, not the branch tip (GITHUB_SHA is the tip here).
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(tools/nightly-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A re-run of a build that was already published does nothing.
+          if [ "$(gh release view "$version" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "$version is already published."
+          fi
+      - name: Release notes
+        if: steps.version.outputs.published != 'true'
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 --first-parent --match '*-nightly.*' HEAD^ 2>/dev/null || true)
+          {
+            echo "Nightly build of [\`${SHA:0:7}\`]($REPO_URL/commit/$SHA) on \`main\`. Every commit that passes CI is published like this; none of them is a stable release, and none has had any check beyond CI."
+            echo
+            if [ "$SIGNED" != true ]; then
+              echo "> [!WARNING]"
+              echo "> Not signed with a Developer ID or notarized. macOS refuses to open it the first time: open Tower once, then choose **Open Anyway** in System Settings → Privacy & Security. Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Tower.app\`"
+              echo
+            fi
+            echo "> [!NOTE]"
+            echo "> Tower does not check for nightly updates: download a newer build from Releases. To go back, install an earlier nightly. Tower's database only migrates forward, so a build older than one that changed its schema refuses to open \`~/.tower\` and says so; it does not damage it."
+            echo
+            if [ -n "$prev" ]; then
+              echo "### Changes since $prev ([compare]($REPO_URL/compare/$prev...$SHA))"
+              range="$prev..HEAD"
+            else
+              echo "### Changes"
+              range="HEAD^..HEAD"
+            fi
+            echo
+            # A merged pull request reads as its title and number.
+            git log --first-parent --format=%H "$range" | while read -r c; do
+              subject=$(git log -1 --format=%s "$c")
+              if [[ $subject =~ ^Merge\ pull\ request\ \#([0-9]+) ]]; then
+                title=$(git log -1 --format=%b "$c" | sed -n '/[^[:space:]]/{p;q;}')
+                echo "- ${title:-$subject} (#${BASH_REMATCH[1]})"
+              else
+                echo "- $subject (${c:0:7})"
+              fi
+            done
+            echo
+            awk '/^## \[Unreleased\]/ {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > unreleased.md
+            # A release's notes are limited to 125 000 characters.
+            if [ "$(wc -c < unreleased.md)" -lt 100000 ]; then
+              echo "<details><summary>Everything since the last stable release (CHANGELOG.md, Unreleased)</summary>"
+              echo
+              cat unreleased.md
+              echo
+              echo "</details>"
+            else
+              echo "Everything since the last stable release: [CHANGELOG.md]($REPO_URL/blob/$SHA/CHANGELOG.md#unreleased)."
+            fi
+          } > notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.published != 'true'
+        with:
+          name: nightly-notes
+          path: notes.md
+          retention-days: 3
+
+  build:
+    needs: meta
+    if: needs.meta.outputs.published != 'true'
+    runs-on: macos-latest
+    # The build runs the project's build scripts and its dependencies' install
+    # scripts: it gets no token that writes anything.
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Rust toolchain and both macOS targets
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Before stamping, so the cache key does not change with every version.
+      - uses: Swatinem/rust-cache@v2
+      - name: Stamp the nightly version (this build only, never committed)
+        run: |
+          stamped=$(tools/nightly-version.sh --stamp)
+          if [ "$stamped" != "$VERSION" ]; then
+            echo "stamped $stamped, expected $VERSION" >&2
+            exit 1
+          fi
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the universal app and .dmg
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # A secret that is not set arrives as an empty variable, which the
+          # bundler would take as set.
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                   APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || unset "$v"
+          done
+          args=(--target universal-apple-darwin)
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            # Without a Developer ID, sign ad hoc: an Apple silicon Mac reports
+            # an app with no signature at all as damaged, with no way to open it.
+            args+=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
+          fi
+          pnpm --dir apps/desktop tauri build "${args[@]}"
+      - name: Check and collect the .dmg
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/Tower.app
+          got=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          if [ "$got" != "$VERSION" ]; then
+            echo "the app says $got, expected $VERSION" >&2
+            exit 1
+          fi
+          lipo -archs "$app/Contents/MacOS/tower-desktop"
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier)'
+          mkdir -p dist
+          dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
+          if [ -z "$dmg" ]; then
+            echo "no .dmg was built" >&2
+            exit 1
+          fi
+          cp "$dmg" dist/
+          (cd dist && shasum -a 256 -- *.dmg > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nightly-build
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    # Runs nothing from the repository: it only moves the built files into a
+    # release.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nightly-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the prerelease
+        run: |
+          # A draft left by a failed run of this same build: start it again.
+          if [ "$(gh release view "$VERSION" --json isDraft -q .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$VERSION" --yes
+          fi
+          # Uploaded as a draft, published once every file is there: nobody
+          # downloads from a half-uploaded release. The tag is made at the
+          # commit CI tested.
+          gh release create "$VERSION" --draft --prerelease --latest=false --target "$SHA" \
+            --title "Tower $VERSION (${SHA:0:7})" --notes-file dist/notes.md \
+            dist/*.dmg dist/SHA256SUMS
+          gh release edit "$VERSION" --draft=false
+      - name: Keep the newest nightlies
+        run: |
+          gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease \
+              -q '.[] | select(.isPrerelease) | .tagName' \
+            | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$' || true; } \
+            | sort -t. -k4,4nr \
+            | tail -n +"$((KEEP + 1))" \
+            | while read -r tag; do
+                echo "Deleting $tag"
+                gh release delete "$tag" --cleanup-tag --yes
+              done

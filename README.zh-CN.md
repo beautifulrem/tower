@@ -165,7 +165,7 @@ flowchart LR
 ## 🚀 快速开始
 
 > [!NOTE]
-> 还没有签名的发布版，需要从源码构建；在较新的 Mac 上大约五分钟。
+> 还没有正式版。`main` 上每个通过 CI 的提交都会发布为一个 **Nightly** 预发布版，见 [Releases](https://github.com/beautifulrem/tower/releases)：通用 `.dmg`，安装即可，不必自己构建。Nightly 可能出问题，也还没有签名和公证；每个版本的说明里写了怎么打开它、怎么退回更早的版本。从源码构建在较新的 Mac 上大约五分钟。
 
 **1. 构建并运行**。需要 macOS 13+、Rust（版本固定在 [`rust-toolchain.toml`](rust-toolchain.toml)）、Node 22+、`pnpm` 和 `git`。
 
@@ -185,7 +185,7 @@ npm i -g @earendil-works/pi-coding-agent
 pi            # 然后 /login
 ```
 
-`pnpm build` 会在 `target/release/bundle` 里生成 `.app` 和 `.dmg`。打标签发布时会构建通用安装包并更新 Homebrew cask，见 [`RELEASING.md`](RELEASING.md)。
+`pnpm build` 会在 `target/release/bundle` 里生成 `.app` 和 `.dmg`。`main` 上每个通过 CI 的提交都会构建成 Nightly 预发布版；`vX.Y.Z` 标签（目前还没有）构建正式安装包并更新 Homebrew cask，见 [`RELEASING.md`](RELEASING.md)。
 
 ## 🔐 安全
 

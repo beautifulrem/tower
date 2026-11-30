@@ -40,7 +40,7 @@ What has shipped and what comes next. The reasoning is in `docs/00` (vision), `d
 
 ## Next
 
-- **A signed release.** Apple notarization and the update-signing keys need to be set as CI secrets (`RELEASING.md`). Until then the nightly prereleases are unsigned, there is no stable release, and Tower does not check for updates.
+- **A signed release.** Apple notarization and the update-signing keys need to be set as CI secrets (`RELEASING.md`). Until then there is no stable release and Tower does not check for updates. The nightly prereleases are signed ad hoc and never check for updates, whatever secrets are set: signing them needs a signing step that runs none of the build's code.
 - **The adversarial run in CI.** `.github/workflows/adversarial.yml` runs `tools/adversarial.sh` nightly with a real model once the repository variable `TOWER_ADVERSARIAL` is `on` and the `CLINE_API_KEY` secret is set. Until then each run reads "skipped".
 - **Sandboxes beyond macOS.** Wire the Linux backend into runs and test it on a real kernel in CI.
 - **Remote and multi-machine runs.** An optional `serve` daemon and remote workspace runners, under the same contract and verification rules.

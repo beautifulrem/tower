@@ -74,8 +74,14 @@ jobs:
         run: |
           version=$(tools/nightly-version.sh)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A re-run of a build that was already published builds nothing.
+          # A re-run of a build that was already published builds nothing; a
+          # release of this version at another commit is an error.
           if [ "$(gh release view "$version" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
+            tagged=$(git rev-parse -q --verify "refs/tags/$version^{commit}" || true)
+            if [ "$tagged" != "$SHA" ]; then
+              echo "$version is already published at ${tagged:-a missing tag}, not $SHA" >&2
+              exit 1
+            fi
             echo "published=true" >> "$GITHUB_OUTPUT"
             echo "$version is already published."
           fi

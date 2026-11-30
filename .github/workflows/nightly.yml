@@ -2,9 +2,9 @@ name: Nightly
 
 # Commits on main that pass CI are published as nightly prereleases: a
 # universal .dmg tagged `x.y.z-nightly.N` (N counts main's commits, so later is
-# higher). When several land close together, usually only the newest is built,
-# and its notes list the others (RELEASING.md says when it is not). Nothing here makes a stable release; that is release.yml, on
-# `v*` tags. RELEASING.md describes both.
+# higher). When several land close together, usually only the newest is built
+# (RELEASING.md says when it is not, and what its notes list). Nothing here
+# makes a stable release; that is release.yml, on `v*` tags.
 on:
   workflow_run:
     workflows: [CI]
@@ -92,7 +92,7 @@ jobs:
         run: |
           prev=$(git describe --tags --abbrev=0 --first-parent --match '*-nightly.*' HEAD^ 2>/dev/null || true)
           {
-            echo "Nightly build of [\`${SHA:0:7}\`]($REPO_URL/commit/$SHA) on \`main\`. Commits that pass CI are published like this (when several land close together, usually only the newest is built, and its notes list the others); none of them is a stable release, and none has had any check beyond CI."
+            echo "Nightly build of [\`${SHA:0:7}\`]($REPO_URL/commit/$SHA) on \`main\`. Commits that pass CI are published like this (when several land close together, usually only the newest is built); none of them is a stable release, and none has had any check beyond CI."
             echo
             echo "> [!WARNING]"
             echo "> Not signed with a Developer ID or notarized. macOS refuses to open it the first time: open Tower once, then choose **Open Anyway** in System Settings → Privacy & Security. Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Tower.app\`"

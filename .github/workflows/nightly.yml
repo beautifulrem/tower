@@ -1,9 +1,10 @@
 name: Nightly
 
-# Every commit on main that passes CI is published as a nightly prerelease: a
+# Commits on main that pass CI are published as nightly prereleases: a
 # universal .dmg tagged `x.y.z-nightly.N` (N counts main's commits, so later is
-# higher). Nothing here makes a stable release; that is release.yml, on `v*`
-# tags. RELEASING.md describes both.
+# higher). When several land close together, the newest is built and its notes
+# list the others. Nothing here makes a stable release; that is release.yml, on
+# `v*` tags. RELEASING.md describes both.
 on:
   workflow_run:
     workflows: [CI]
@@ -11,9 +12,16 @@ on:
     branches: [main]
 
 # One build at a time, never cancelled half-published. While one runs, a newer
-# commit's run waits and replaces any older one still waiting.
+# commit's run waits and replaces any older one still waiting. Runs that will
+# publish nothing (CI on a pull request, a failed or cancelled CI) get a group of
+# their own, so they cannot replace a waiting nightly.
 concurrency:
-  group: nightly
+  group: >-
+    ${{ (github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository)
+    && 'nightly' || format('nightly-noop-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions: {}
@@ -33,18 +41,31 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.version.outputs.published }}
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       # The commit CI tested, not the branch tip (GITHUB_SHA is the tip here).
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
+      - name: The commit is on main
+        # A tag named main also reports head_branch "main": build only a
+        # commit on main's first-parent line, the line N counts.
+        run: |
+          git fetch --quiet --no-tags origin refs/heads/main
+          if ! git rev-list --first-parent FETCH_HEAD | grep -x "$SHA" > /dev/null; then
+            echo "$SHA is not on main's first-parent line" >&2
+            exit 1
+          fi
       - name: Version
         id: version
         env:
@@ -53,7 +74,7 @@ jobs:
         run: |
           version=$(tools/nightly-version.sh)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A re-run of a build that was already published does nothing.
+          # A re-run of a build that was already published builds nothing.
           if [ "$(gh release view "$version" --json isDraft -q .isDraft 2>/dev/null)" = false ]; then
             echo "published=true" >> "$GITHUB_OUTPUT"
             echo "$version is already published."
@@ -61,19 +82,15 @@ jobs:
       - name: Release notes
         if: steps.version.outputs.published != 'true'
         env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
-          SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           prev=$(git describe --tags --abbrev=0 --first-parent --match '*-nightly.*' HEAD^ 2>/dev/null || true)
           {
-            echo "Nightly build of [\`${SHA:0:7}\`]($REPO_URL/commit/$SHA) on \`main\`. Every commit that passes CI is published like this; none of them is a stable release, and none has had any check beyond CI."
+            echo "Nightly build of [\`${SHA:0:7}\`]($REPO_URL/commit/$SHA) on \`main\`. Commits that pass CI are published like this (when several land close together, the newest is built and lists the others); none of them is a stable release, and none has had any check beyond CI."
             echo
-            if [ "$SIGNED" != true ]; then
-              echo "> [!WARNING]"
-              echo "> Not signed with a Developer ID or notarized. macOS refuses to open it the first time: open Tower once, then choose **Open Anyway** in System Settings → Privacy & Security. Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Tower.app\`"
-              echo
-            fi
+            echo "> [!WARNING]"
+            echo "> Not signed with a Developer ID or notarized. macOS refuses to open it the first time: open Tower once, then choose **Open Anyway** in System Settings → Privacy & Security. Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Tower.app\`"
+            echo
             echo "> [!NOTE]"
             echo "> Tower does not check for nightly updates: download a newer build from Releases. To go back, install an earlier nightly. Tower's database only migrates forward, so a build older than one that changed its schema refuses to open \`~/.tower\` and says so; it does not damage it."
             echo
@@ -109,7 +126,7 @@ jobs:
             fi
           } > notes.md
           cat notes.md
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.version.outputs.published != 'true'
         with:
           name: nightly-notes
@@ -120,23 +137,26 @@ jobs:
     needs: meta
     if: needs.meta.outputs.published != 'true'
     runs-on: macos-latest
-    # The build runs the project's build scripts and its dependencies' install
-    # scripts: it gets no token that writes anything.
+    timeout-minutes: 120
+    # The build runs the project's build scripts and its dependencies': it gets
+    # no token that writes anything and no secrets. That is why a nightly is
+    # signed ad hoc, never with the Developer ID (RELEASING.md).
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Rust toolchain and both macOS targets
         run: |
           rustup show active-toolchain
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       # Before stamping, so the cache key does not change with every version.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Stamp the nightly version (this build only, never committed)
         run: |
           stamped=$(tools/nightly-version.sh --stamp)
@@ -144,35 +164,18 @@ jobs:
             echo "stamped $stamped, expected $VERSION" >&2
             exit 1
           fi
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Build the universal app and .dmg
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # Signed ad hoc: an Apple silicon Mac reports an app with no signature
+        # at all as damaged, with no way to open it.
         run: |
-          # A secret that is not set arrives as an empty variable, which the
-          # bundler would take as set.
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
-                   APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH APPLE_TEAM_ID; do
-            [ -n "${!v}" ] || unset "$v"
-          done
-          args=(--target universal-apple-darwin)
-          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            # Without a Developer ID, sign ad hoc: an Apple silicon Mac reports
-            # an app with no signature at all as damaged, with no way to open it.
-            args+=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
-          fi
-          pnpm --dir apps/desktop tauri build "${args[@]}"
+          pnpm --dir apps/desktop tauri build --target universal-apple-darwin \
+            --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
       - name: Check and collect the .dmg
         run: |
           app=target/universal-apple-darwin/release/bundle/macos/Tower.app
@@ -181,9 +184,10 @@ jobs:
             echo "the app says $got, expected $VERSION" >&2
             exit 1
           fi
-          lipo -archs "$app/Contents/MacOS/tower-desktop"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          lipo -archs "$app/Contents/MacOS/$exe"
           codesign --verify --deep --strict "$app"
-          codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier)'
+          codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|Signature)'
           mkdir -p dist
           dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
           if [ -z "$dmg" ]; then
@@ -192,7 +196,7 @@ jobs:
           fi
           cp "$dmg" dist/
           (cd dist && shasum -a 256 -- *.dmg > SHA256SUMS && cat SHA256SUMS)
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-build
           path: dist/
@@ -202,23 +206,35 @@ jobs:
   publish:
     needs: [meta, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Runs nothing from the repository: it only moves the built files into a
     # release.
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.meta.outputs.version }}
       SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: nightly-*
+          name: nightly-build
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nightly-notes
+          path: notes
       - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          # A tag of this name at another commit would silently win over
+          # --target: the release would not be the source it was built from.
+          tag_sha=$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO" "refs/tags/$VERSION" | cut -f1)
+          if [ -n "$tag_sha" ] && [ "$tag_sha" != "$SHA" ]; then
+            echo "tag $VERSION already exists at $tag_sha, not $SHA" >&2
+            exit 1
+          fi
           # A draft left by a failed run of this same build: start it again.
           if [ "$(gh release view "$VERSION" --json isDraft -q .isDraft 2>/dev/null)" = true ]; then
             gh release delete "$VERSION" --yes
@@ -227,10 +243,24 @@ jobs:
           # downloads from a half-uploaded release. The tag is made at the
           # commit CI tested.
           gh release create "$VERSION" --draft --prerelease --latest=false --target "$SHA" \
-            --title "Tower $VERSION (${SHA:0:7})" --notes-file dist/notes.md \
+            --title "Tower $VERSION (${SHA:0:7})" --notes-file notes/notes.md \
             dist/*.dmg dist/SHA256SUMS
           gh release edit "$VERSION" --draft=false
+
+  prune:
+    # Also when this version was already published (a re-run), so a failed
+    # prune can be retried.
+    needs: [meta, publish]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.publish.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
       - name: Keep the newest nightlies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease \
               -q '.[] | select(.isPrerelease) | .tagName' \

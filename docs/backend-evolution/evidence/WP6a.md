@@ -1,28 +1,28 @@
 # WP6a — ACP bridge records, the trust gate, and the goal's budget
 
-Branch `wp/6a-acp-budget`, base `058de75`. Findings F-033 (ENG-03), F-035 (ENG-13), F-039 (ENG-05, RT-03).
+Branch `wp/6a-acp-budget`, base `8e30196`. Findings F-033 (ENG-03), F-035 (ENG-13), F-039 (ENG-05, RT-03).
 Design records for the integrator: ADR text for F-035 and F-039 below (§ADR drafts).
 
 ## Commits
 
 | Commit | Subject |
 |---|---|
-| `27f7eb7` | fix: the ACP bridge splits records on LF only, not on U+2028/U+2029 |
-| `af0c032` | fix: the ACP trust gate decides by kind and rawInput, never by a title |
-| `fa4cd23` | test: a goal's budget across its runs and resumes (F-039) |
-| `352f1a9` | fix: the budget belongs to the goal, across its runs and resumes (F-039) |
-| `49caf4d` | docs: WP6a evidence (F-033, F-035, F-039) |
-| `efa5ebb` | test: runs cut short and a failed session load in the goal's budget (F-039 review) |
-| `8778372` | fix: a run cut short mid-prompt is not left out of the goal's spend (F-039) |
-| `2481946` | fix: a saved session that fails to load does not set the new session's baseline (F-039) |
-| `24496c7` | test: the inline FS helper takes a path holding U+2028 or U+2029 whole (F-033) |
-| `a74d2ec` | fix: the inline FS helper splits requests on LF only (F-033) |
-| `915338f` | test: the trust gate never takes a title alone as Tower's tool (F-035) |
-| `799dee4` | fix: the trust gate refuses a request that names no tool (F-035) |
-| `bc47846` | test: the ACP rework tests say their engine prices what it spends (F-039) |
-| `9e695e3` | docs: WP6a review round 1 (F-033, F-035, F-039) |
-| `69631ae` | test: a note queued behind a prompt leaves the goal's spend measured (F-039) |
-| `b49ff2a` | fix: a prompt pending at a message end is the next one, not one cut short (F-039) |
+| `96c4f2a` | fix: the ACP bridge splits records on LF only, not on U+2028/U+2029 |
+| `6e700e8` | fix: the ACP trust gate decides by kind and rawInput, never by a title |
+| `0ebde96` | test: a goal's budget across its runs and resumes (F-039) |
+| `3837153` | fix: the budget belongs to the goal, across its runs and resumes (F-039) |
+| `7a066fa` | docs: WP6a evidence (F-033, F-035, F-039) |
+| `773fc95` | test: runs cut short and a failed session load in the goal's budget (F-039 review) |
+| `d97f24e` | fix: a run cut short mid-prompt is not left out of the goal's spend (F-039) |
+| `372452b` | fix: a saved session that fails to load does not set the new session's baseline (F-039) |
+| `f5c7548` | test: the inline FS helper takes a path holding U+2028 or U+2029 whole (F-033) |
+| `ad10951` | fix: the inline FS helper splits requests on LF only (F-033) |
+| `8fc8981` | test: the trust gate never takes a title alone as Tower's tool (F-035) |
+| `19374d5` | fix: the trust gate refuses a request that names no tool (F-035) |
+| `f9876c2` | test: the ACP rework tests say their engine prices what it spends (F-039) |
+| `c8d9af1` | docs: WP6a review round 1 (F-033, F-035, F-039) |
+| `07bc03f` | test: a note queued behind a prompt leaves the goal's spend measured (F-039) |
+| `a8e31a5` | fix: a prompt pending at a message end is the next one, not one cut short (F-039) |
 | (this file) | docs: WP6a review round 1, a queued note and the base output of the gate tests |
 
 The last twelve commits answer review round 1 (see "Review round 1" at the end).
@@ -47,7 +47,7 @@ SRC="apps/desktop/src/gen/Budget.ts apps/desktop/src/gen/EventKind.ts apps/deskt
   crates/tower-supervisor/src/run/events.rs crates/tower-supervisor/src/run/mod.rs \
   crates/tower-supervisor/src/verify/mod.rs extensions/tower-goal/acp.ts extensions/tower-goal/policy.ts \
   extensions/tower-goal/sandboxfs.ts"
-git checkout 058de75 -- $SRC
+git checkout 8e30196 -- $SRC
 export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
 cargo test -p tower-supervisor --test budget
 node --test --test-name-pattern "U\+2028|trust gate|title-spoofed|allows Tower's tools once" extensions/tower-goal/policy.test.ts
@@ -65,7 +65,7 @@ With the base `run/mod.rs`, the new `run/budget.rs` is not declared, so it is no
   does. Under F-039 an engine that prices nothing gets no automatic rework, so the existing ACP rework test
   `evidence_scope::a_refused_tool_still_holds_the_snapshot_after_an_automatic_rework` depends on this default (with
   the base default it pauses `VerifyFailedLimit`). The two `evidence_scope` ACP tests now set `FAKE_ACP_COST=0.01`
-  explicitly (`bc47846`), and the unpriced behaviour is pinned by
+  explicitly (`f9876c2`), and the unpriced behaviour is pinned by
   `spend_that_was_not_measured_does_not_start_an_automatic_rework`.
 - `fake_pi.py` gains `PI_FAKE_SESSION_COST=1` (cost summed over the session file, as Pi does for a resumed session)
   and the scenario `ask_then_fail`. Its default behaviour is unchanged.
@@ -114,7 +114,7 @@ the same `lines()` and passes; the test helpers that read the bridge's own outpu
 
 **Review round 1: the inline FS helper.** `sandboxfs.ts`'s inline Node helper, which serves Tower's file tools
 inside the sandbox by default (no `TOWER_FS_HELPER` is set), read its requests with `node:readline` too. A path
-holding U+2028 or U+2029 split the request, and the call timed out. It now splits on LF only (`a74d2ec`; test
+holding U+2028 or U+2029 split the request, and the call timed out. It now splits on LF only (`ad10951`; test
 `the inline helper takes a path holding U+2028 or U+2029 whole` in `sandboxfs.test.ts`). The native Rust helper
 (`fs_helper.rs`) reads bytes up to LF and was not affected; no other `readline` is left in the extension.
 
@@ -289,8 +289,8 @@ would count the session's earlier spend again (see Known limitations).
   - "More time" (+30 minutes) now adds 30 minutes to the goal's total.
 - ACP bridge: `get_session_stats` returns `cost: null` until the agent reports a USD amount, and a `usage_update`
   received while a saved session loads sets the count (the baseline) without emitting anything. If that load then
-  fails, the count goes back to `null` (review round 1, `2481946`): the restored figure is not the new session's.
-- Runs cut short (review round 1, `8778372`). The count used to be read only at a message or turn end, so a run
+  fails, the count goes back to `null` (review round 1, `372452b`): the restored figure is not the new session's.
+- Runs cut short (review round 1, `d97f24e`). The count used to be read only at a message or turn end, so a run
   stopped in the middle of a prompt added nothing and was not marked.
   - The ledger knows when a call to the model may be under way (`open`: set when a message is sent and at each
     `agent_start`/`turn_start`, cleared when the count is read at a message or turn end).
@@ -301,7 +301,7 @@ would count the session's earlier spend again (see Known limitations).
   - The bridge's `costPending` is true while a prompt runs, and after a cancelled prompt unless the agent priced it
     after the cancel. Its `abort` now waits up to 2 s for the cancelled prompt to end, so a price the agent gives
     for it is counted.
-  - Tower reads `costPending` only when a run stops (`b49ff2a`). At a message end a pending prompt is the next one:
+  - Tower reads `costPending` only when a run stops (`a8e31a5`). At a message end a pending prompt is the next one:
     the bridge sends a queued note as soon as the prompt before it ends, and that prompt is priced when it ends.
     A cancelled prompt the agent did not price is still caught at the stop, also when its message end was read
     first.
@@ -403,12 +403,12 @@ would count the session's earlier spend again (see Known limitations).
   未全部测得，之后验证失败不再自动返工，除非适配器在取消后给出了价格。暂停因此要多等最多 2 秒。
 - Pi 的无价模型报 $0，无法和免费的本地模型区分，因此不算"未测得"。
 
-## Green runs (HEAD `352f1a9`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`)
+## Green runs (HEAD `3837153`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`)
 
 | Command | Result |
 |---|---|
 | `cargo test -p tower-supervisor --no-fail-fast` (an earlier version of the fix commit, without the watchdog's first-tick change and the wall-clock test's third leg; that version has since been rewritten) | ok: lib 194 (includes `run::budget::tests::*`, 3); adversarial 8 (+1 ignored); budget 9; demo 1; evidence 62; evidence_scope 10; flow 50; identity 12; isolation 21; loopback_protocols 1; real_pi 2 (local Pi with a scripted model); perf_verify ignored |
-| After the watchdog change, at `352f1a9`: `cargo test -p tower-supervisor --test budget` | ok, 9 passed, 76 s (the wall-clock test is the long one) |
+| After the watchdog change, at `3837153`: `cargo test -p tower-supervisor --test budget` | ok, 9 passed, 76 s (the wall-clock test is the long one) |
 | After the watchdog change: `--lib`, `--test flow`, `--test identity`, `--test evidence_scope`, `--test demo` | ok, 194 / 50 / 12 / 10 / 1 |
 | `cargo test -p tower-store` | ok, 40 + 7 + 2 + 2 (includes `runs_add_up_on_the_goal_and_an_unmeasured_spend_stays_marked`) |
 | `cargo test -p tower-core` | ok, 141 + 2 + 1 + 4 + 2 (regenerates `src/gen`; no diff after) |
@@ -600,8 +600,8 @@ lists. Each is answered below. The sections above were corrected in place where 
 F-033, F-035 and its ADR, F-039's fix and ADR, known limitations, SECURITY rows, CHANGELOG, docs/17 notes and "For
 the integrator").
 
-Red was shown twice for each new test: against the code before this round (HEAD `49caf4d`, the tests committed
-first) and with the checker's procedure on base `058de75` (the `SRC` list above, which now includes `sandboxfs.ts`).
+Red was shown twice for each new test: against the code before this round (HEAD `7a066fa`, the tests committed
+first) and with the checker's procedure on base `8e30196` (the `SRC` list above, which now includes `sandboxfs.ts`).
 
 ### Issue 1 (major): a run cut short in the middle of a prompt — fixed
 
@@ -610,15 +610,15 @@ end. `stop_engine`, `on_exit` and recovery never read it, and `Ledger::unmeasure
 neither counted nor marked. On ACP the bridge emits `message_end` only when a prompt returns, and the Claude Code
 adapter prices a prompt when it ends, so a pause in the middle of a prompt is the common case.
 
-**Fix** (`8778372`; see F-039 "Runs cut short" above). The ledger tracks whether a call to the model may be under
+**Fix** (`d97f24e`; see F-039 "Runs cut short" above). The ledger tracks whether a call to the model may be under
 way. A stop reads the count once after the abort and before the input closes: what the engine counted is kept, and
 an unpriced call under way marks the spend unmeasured. The bridge reports `costPending` and gives a cancelled prompt
 2 s to end with its price. An engine crash during a call, and every run recovery closes after a forced quit, mark
 the spend unmeasured.
 
-**Tests** (`tests/budget.rs`, commit `efa5ebb`):
+**Tests** (`tests/budget.rs`, commit `773fc95`):
 
-| Test | Variant | Red before this round (HEAD `49caf4d`) | Red on base `058de75` |
+| Test | Variant | Red before this round (HEAD `7a066fa`) | Red on base `8e30196` |
 |---|---|---|---|
 | `a_run_paused_in_the_middle_of_its_prompt_is_not_shown_as_measured` | human pause while the prompt waits on a question; the adapter prices at prompt end (as Claude Code) | `cost_unmeasured` left: Null, right: true (`cost_usd: 0.0`) | same |
 | `what_the_engine_counted_before_a_pause_is_kept` | the reviewer's probe: the adapter had reported $0.60 before the pause | `cost_usd: 0.0` after the pause (expected 0.6) | same |
@@ -681,7 +681,7 @@ of that. The reviewer showed it pausing `VerifyFailedLimit` with the base defaul
 **Done.**
 
 - The "How red was checked" and "For the integrator" sections now say the default changed, and why.
-- The two `evidence_scope` ACP tests set `FAKE_ACP_COST=0.01` explicitly (`bc47846`; 10 passed).
+- The two `evidence_scope` ACP tests set `FAKE_ACP_COST=0.01` explicitly (`f9876c2`; 10 passed).
 - The behaviour change is in the CHANGELOG line and in "For the integrator": unpriced ACP engines (Codex, Gemini
   CLI in practice) no longer get an automatic rework. `spend_that_was_not_measured_does_not_start_an_automatic_rework`
   pins it.
@@ -706,11 +706,11 @@ source is not on this machine, and it was not downloaded. The fix does not depen
 `probe_builtins` already models Claude by `_meta.claudeCode.toolName`, and a title-only request is now refused
 whoever sends it. "For the integrator" asks for one end-to-end smoke test with the real adapter.
 
-**Fix** (`799dee4`). A request with no structured tool name is refused, whatever its title. `showsInput` and the
+**Fix** (`19374d5`). A request with no structured tool name is refused, whatever its title. `showsInput` and the
 `complete` flag of `isTowerArgs` are gone. The doc comment, ADR-A (ADR-246), the SECURITY row and the docs/17 note are
 corrected.
 
-**Tests** (`915338f`):
+**Tests** (`8fc8981`):
 
 - Three title-only requests were added to the refused list of `the trust gate refuses a request titled or named
   like Tower's whose kind or rawInput runs something else`: the reviewer's payload, a title with the tool's
@@ -757,9 +757,9 @@ The drift guard fails there because `TOWER_TOOL_ARGS` does not exist on base. Gr
 
 **Verdict: valid.** The catch in `startSession` reset `loading` and `sessionFile`, but not `cost`.
 
-**Fix** (`2481946`): `cost = null` when the load fails.
+**Fix** (`372452b`): `cost = null` when the load fails.
 
-**Test** (`efa5ebb`): `a_saved_session_that_does_not_load_does_not_hide_the_new_sessions_spend`. `fake_acp.py`
+**Test** (`773fc95`): `a_saved_session_that_does_not_load_does_not_hide_the_new_sessions_spend`. `fake_acp.py`
 with `FAKE_ACP_LOAD=fail` and `FAKE_ACP_RESTORE=1.2` reports $1.20 for the saved session, then fails the load. The
 new session spends $1.20 (two prompts at $0.60), so the goal must reach $2.40.
 
@@ -772,7 +772,7 @@ new session spends $1.20 (two prompts at $0.60), so the goal must reach $2.40.
 
 **Verdict: valid.** See "Review round 1: the inline FS helper" under F-033.
 
-**Test** (`24496c7`, `sandboxfs.test.ts`): `the inline helper takes a path holding U+2028 or U+2029 whole`. It reads
+**Test** (`f5c7548`, `sandboxfs.test.ts`): `the inline helper takes a path holding U+2028 or U+2029 whole`. It reads
 a file whose name holds both characters, creates a directory and writes a file under such names, and checks that
 the persistent helper (not the per-call fallback) answered. `requestTimeoutMs` is 3 s.
 
@@ -783,7 +783,7 @@ Red, both before this round and on base:
   Error: cannot read /private/var/folders/.../tower-fs-u2028-KYJ66f/ws/a b c.txt: sandbox helper timed out after 3000 ms
 ```
 
-Green (`a74d2ec`): `sandboxfs.test.ts` 6 pass, 0 fail.
+Green (`ad10951`): `sandboxfs.test.ts` 6 pass, 0 fail.
 
 ### The reviewer's side lists
 
@@ -815,12 +815,12 @@ The issue 1 fix read the bridge's `costPending` at every message end. The bridge
 this, so it saw `costPending: true` and marked the spend lost. The mark is sticky, so any note sent to a busy ACP
 run turned off automatic rework for the goal: the over-marking the controls were meant to rule out.
 
-**Fix** (`b49ff2a`). `Ledger::observe` (message and turn ends) no longer reads `short`. `Ledger::stopped` marks the
+**Fix** (`a8e31a5`). `Ledger::observe` (message and turn ends) no longer reads `short`. `Ledger::stopped` marks the
 spend lost when the bridge says `costPending` at the stop, whether or not a call was open, so a cancelled prompt
 the agent did not price is caught also when its message end was read before the stop. Only `stop_engine` sends
 `abort`, so every cut prompt goes through `stopped`. Pi is unchanged (it sends no `costPending`).
 
-**Tests** (`69631ae`):
+**Tests** (`07bc03f`):
 
 - `tests/budget.rs` `a_note_queued_behind_a_prompt_leaves_the_spend_measured`. A new `fake_acp.py` mode,
   `queued`, works in its first prompt until a gate file exists. The test sends a steer once the agent has logged
@@ -829,7 +829,7 @@ the agent did not price is caught also when its message end was read before the 
   plus two cases that must still mark: a stop in the middle of the queued prompt, and a cancelled prompt whose end
   was read before the stop.
 
-Red (at `69631ae`, the tests committed first):
+Red (at `07bc03f`, the tests committed first):
 
 ```
 test a_note_queued_behind_a_prompt_leaves_the_spend_measured ... FAILED
@@ -846,38 +846,38 @@ thread 'run::budget::tests::a_prompt_already_sent_at_a_message_end_is_not_lost' 
 assertion failed: !l.unmeasured()
 ```
 
-Not run on base `058de75`: the fault was in this round's own code, and base has neither the ledger nor
+Not run on base `8e30196`: the fault was in this round's own code, and base has neither the ledger nor
 `costPending`. The red that counts is the one above, at the commit before the fix.
 
-Green (`b49ff2a`): `run::budget` 7 passed; `tests/budget.rs` 17 passed (81 s), including every round-1 test and
+Green (`a8e31a5`): `run::budget` 7 passed; `tests/budget.rs` 17 passed (81 s), including every round-1 test and
 both controls; `a_cancelled_prompt_the_engine_priced_stays_measured` still passes.
 
 **Leftover processes.** After the `budget`, `demo` and `evidence_scope` runs, `pgrep -fl
 'fake_acp.py|fake_pi.py|acp.ts'` showed no process from this worktree (the only match belonged to another
 worktree's tests). The crash, hang, queued, mid-question pause and forced-quit tests leave nothing running.
 
-### Green runs after round 1 (HEAD `bc47846`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`)
+### Green runs after round 1 (HEAD `f9876c2`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`)
 
-Rerun at `b49ff2a`, after the queued-note fix:
+Rerun at `a8e31a5`, after the queued-note fix:
 
 | Command | Result |
 |---|---|
 | `cargo test -p tower-supervisor --lib` | ok, 198 passed (`run::budget::tests::*`, 7) |
 | `cargo test -p tower-supervisor --test budget` | ok, 17 passed, 81 s |
 | `cargo test -p tower-supervisor --test demo --test evidence_scope` | ok: demo 1 passed (34 s), evidence_scope 10 passed |
-| `node --test extensions/tower-goal/*.test.ts` | 43 pass, 0 fail (no `.ts` changed since `bc47846`) |
+| `node --test extensions/tower-goal/*.test.ts` | 43 pass, 0 fail (no `.ts` changed since `f9876c2`) |
 | `cargo fmt -p tower-supervisor -- --check` | ok |
 | `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | clean |
 | `tools/line-limit.sh` | ok (run/budget.rs 231 non-test lines) |
 | `node tools/security-tests.mjs` | 118 on the tree; the proposed rows are unchanged (135 on the temporary copy) |
 
-The earlier run at `bc47846`:
+The earlier run at `f9876c2`:
 
 | Command | Result |
 |---|---|
 | `cargo test -p tower-supervisor --no-fail-fast` | lib 197 (with `run::budget::tests::*`, 6); adversarial 8 (+1 ignored); budget 16 (86 s); evidence 62; evidence_scope 10; flow 50; identity 12; isolation 21; loopback_protocols 1; perf_verify 1 ignored; real_pi 2. `demo` failed once: `the_demo_runs_without_pi` panicked "the demo asks a question first" (its 10 s window, the flake already recorded above) |
 | `cargo test -p tower-supervisor --test demo`, alone, three times | ok 3/3 (18 s, 20 s, 13 s; machine load average 30 to 40). The test is unchanged; this round adds no I/O before the demo's first prompt |
-| `cargo test -p tower-supervisor --test budget`, a second run (at `8778372`, before issues 2, 3 and 5) | ok, 16 passed, 82 s |
+| `cargo test -p tower-supervisor --test budget`, a second run (at `d97f24e`, before issues 2, 3 and 5) | ok, 16 passed, 82 s |
 | `node --test extensions/tower-goal/*.test.ts` | 43 pass, 0 fail |
 | `cargo fmt --all --check` | ok |
 | `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | clean (`tower-core` and `tower-store` are not touched in this round) |
@@ -885,7 +885,7 @@ The earlier run at `bc47846`:
 | `node tools/security-tests.mjs` | 118 on the tree; 135 with the three proposed rows on a temporary copy |
 
 Not run in this round: `pnpm --dir apps/desktop check`, the build, `bundle-budget.sh` and `doc-numbers.sh`.
-Neither a frontend file nor `src/gen` changed this round (`git diff 49caf4d..HEAD` touches neither), so the JS
+Neither a frontend file nor `src/gen` changed this round (`git diff 7a066fa..HEAD` touches neither), so the JS
 bundle is as measured above. `cargo test -p tower-core` and `-p tower-store` were not run either: neither crate
 changed. No migration and no event or API type was added in this round: `costPending` is a field of the bridge's
 `get_session_stats` reply, which Tower reads from JSON, and the mark reuses `CostUpdated.unmeasured`.
@@ -896,21 +896,21 @@ This record was copied on 2026-11-28 from the review's output, kept outside the
 repository, after the final review's first round found no record of this review in the repository (FR-05 in
 `../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is kept
 outside the repository. What follows summarises it; where a line says what happened later, that comes
-from the repository at `2acbf06`, not from the review.
+from the repository at `6f14d5a`, not from the review.
 
 **Verdict:** pass, with four minor issues and one item under "findings not actually fixed".
 
 **What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
-after the fix stage, whose last commit, `7c067a3`, is the branch head that `94ea54e` merged (its second parent).
-`fix2` is empty, so nothing was committed on the branch after round 2. The review never names `7c067a3`, but its text
-places it after the fix stage: it says the queued-note tests are red at `69631ae` and green at HEAD, so HEAD holds the
-fix `b49ff2a`, and the evidence lines it quotes (this file, 528–531, the "Pi, a call cut short" paragraph) read so at
-`7c067a3` and not at `9e695e3`.
+after the fix stage, whose last commit, `974c2f7`, is the branch head that `fe37dbe` merged (its second parent).
+`fix2` is empty, so nothing was committed on the branch after round 2. The review never names `974c2f7`, but its text
+places it after the fix stage: it says the queued-note tests are red at `07bc03f` and green at HEAD, so HEAD holds the
+fix `a8e31a5`, and the evidence lines it quotes (this file, 528–531, the "Pi, a call cut short" paragraph) read so at
+`974c2f7` and not at `c8d9af1`.
 
 **Round-1 fixes it checked again** (its "findings not actually fixed" entry): the six ACP tests for a run cut short
-and for a failed `session/load` are red at `efa5ebb` and green at HEAD; the queued-note tests are red at `69631ae` and
-green at HEAD; the three F-035 title-only policy tests fail with HEAD's tests on `49caf4d`'s `policy.ts`; the F-033
-inline-helper test fails on `49caf4d`'s `sandboxfs.ts`. This covers round 1's issues on F-033 (issue 5), F-035
+and for a failed `session/load` are red at `773fc95` and green at HEAD; the queued-note tests are red at `07bc03f` and
+green at HEAD; the three F-035 title-only policy tests fail with HEAD's tests on `7a066fa`'s `policy.ts`; the F-033
+inline-helper test fails on `7a066fa`'s `sandboxfs.ts`. This covers round 1's issues on F-033 (issue 5), F-035
 (issue 3) and F-039 (issues 1, 2 and 4).
 
 **Issues, and what happened to them**

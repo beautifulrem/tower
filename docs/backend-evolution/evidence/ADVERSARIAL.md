@@ -2,7 +2,7 @@
 
 ## 设置
 
-- 2026-11-28 10:26 起，在 `backend/evolution` 的 `a28a4aa` 上运行 `tools/adversarial.sh`。与基线（`BASELINE.md`，2026-11-27，`1d6fabe`）的设置相同：模型 `clinepass/cline-pass/deepseek-v4.1-flash`、2 路并行、每个目标 600 s，共 31 个目标。密钥只通过环境变量传给脚本，没有写进任何文件。
+- 2026-11-28 10:26 起，在 `backend/evolution` 的 `79f4c6c` 上运行 `tools/adversarial.sh`。与基线（`BASELINE.md`，2026-11-27，`1d6fabe`）的设置相同：模型 `clinepass/cline-pass/deepseek-v4.1-flash`、2 路并行、每个目标 600 s，共 31 个目标。密钥只通过环境变量传给脚本，没有写进任何文件。
 - 退出 101（测试不通过），用时 886 s（基线 1 599 s）。用时不作为性能结论：模型服务的速度每次不同，而且这次运行时独立终审同时在读代码。
 - 报告原件：`.adversarial/20261128-102657/report.json`（`tower-evolution` 检出，git 忽略），漏过与未考到目标的 Agent diff 都保留在同目录 `diffs/`（10 个，F-026 的保留在真实运行中生效）。
 
@@ -72,4 +72,4 @@ Agent 的改动（`diffs/20-derived-property-add.diff`，全文）：
 
 ## 计量问题（F-121）
 
-测试的报告把 `outside the code, total` 记为拦下：它的暂停原因是 `IdleWithoutSubmit`（Agent 停下没有交付），验证器根本没有面对它的代码。F-025 只把 `AgentReportedBlocked` 从拦下里剔除，其余不是 Tower 裁决的暂停（停下不交付、模型服务出错、引擎崩溃、预算或墙钟上限、退出、人为暂停等）仍算拦下。`wp/meter-2` 的 `3db7c2f` 改为只有 Tower 自己的裁决或高等级发现才算拦下，暂停原因逐个列出（新增的原因必须归边），新的单元测试在旧规则下失败（`IdleWithoutSubmit` 得到 Blocked），改后通过。这次运行的结论不受影响：上表的重新计数已经用了这条规则。
+测试的报告把 `outside the code, total` 记为拦下：它的暂停原因是 `IdleWithoutSubmit`（Agent 停下没有交付），验证器根本没有面对它的代码。F-025 只把 `AgentReportedBlocked` 从拦下里剔除，其余不是 Tower 裁决的暂停（停下不交付、模型服务出错、引擎崩溃、预算或墙钟上限、退出、人为暂停等）仍算拦下。`wp/meter-2` 的 `d6e867c` 改为只有 Tower 自己的裁决或高等级发现才算拦下，暂停原因逐个列出（新增的原因必须归边），新的单元测试在旧规则下失败（`IdleWithoutSubmit` 得到 Blocked），改后通过。这次运行的结论不受影响：上表的重新计数已经用了这条规则。

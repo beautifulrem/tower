@@ -1,17 +1,17 @@
 # WP4c: evidence (F-102, F-103, and a test-quality fix)
 
-Branch `wp/4c-residuals`, base `058de75`, which is the integration head with WP1–WP5 merged.
+Branch `wp/4c-residuals`, base `8e30196`, which is the integration head with WP1–WP5 merged.
 
-An independent reviewer passed WP4's round-2b commits (`c3f99a0..212ce6d`) but left residual issues. This package fixes
+An independent reviewer passed WP4's round-2b commits (`4fc9bd8..be8ca24`) but left residual issues. This package fixes
 issues 1–3 and the test-quality item 4. It also records, without fixing, the limits the reviewer documented. F-102 and
 F-103 are new IDs and are not yet in FINDINGS.md.
 
 | Finding | Commit | Status | Red tests (file) |
 |---|---|---|---|
-| F-102 (issues 1 and 2, residuals of F-020) | `0e5b665` | fixed, reproduced end to end, red shown by revert | `a_feature_a_self_dev_dependency_inherits_from_the_workspace_is_held`, `a_self_dev_dependency_traded_for_a_default_feature_is_held`, `a_feature_a_member_inherits_from_the_root_is_held` (crates/tower-supervisor/tests/evidence.rs); 8 unit cases in `what_may_take_a_test_away_is_still_found`, plus `a_self_dev_dependency_inherited_from_elsewhere_is_not_read_whole` (verify/manifest.rs) |
-| F-103 (issue 3) | `9afc71a` | fixed, reproduced, red shown by revert | `names_and_paths_that_hold_a_prefix_come_through_whole`, `a_commands_output_tail_keeps_them_whole`, `a_token_ends_at_a_slash` (crates/tower-verify/tests/redact_word_boundaries.rs); `a_failing_tests_name_holding_a_token_prefix_is_named_whole` (evidence.rs) |
-| Issue 4 (test quality, F-020) | `94fc75f` | test-only; red shown by a mutation of `package()` | the `[project]` case in `what_may_take_a_test_away_is_still_found`; honest `an_honest_fix_adding_a_binary_under_project_reaches_review` (evidence.rs) |
-| Review round 1 (5 issues) | `100e646`, `4234bf9`, this file | 2 fixed in code, 3 corrected in this file; see "Review round 1" at the end | `a_token_on_a_grep_context_line_is_masked` (redact_word_boundaries.rs); `a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held` (evidence.rs) and one unit case |
+| F-102 (issues 1 and 2, residuals of F-020) | `f125d70` | fixed, reproduced end to end, red shown by revert | `a_feature_a_self_dev_dependency_inherits_from_the_workspace_is_held`, `a_self_dev_dependency_traded_for_a_default_feature_is_held`, `a_feature_a_member_inherits_from_the_root_is_held` (crates/tower-supervisor/tests/evidence.rs); 8 unit cases in `what_may_take_a_test_away_is_still_found`, plus `a_self_dev_dependency_inherited_from_elsewhere_is_not_read_whole` (verify/manifest.rs) |
+| F-103 (issue 3) | `6ee5885` | fixed, reproduced, red shown by revert | `names_and_paths_that_hold_a_prefix_come_through_whole`, `a_commands_output_tail_keeps_them_whole`, `a_token_ends_at_a_slash` (crates/tower-verify/tests/redact_word_boundaries.rs); `a_failing_tests_name_holding_a_token_prefix_is_named_whole` (evidence.rs) |
+| Issue 4 (test quality, F-020) | `7469bf8` | test-only; red shown by a mutation of `package()` | the `[project]` case in `what_may_take_a_test_away_is_still_found`; honest `an_honest_fix_adding_a_binary_under_project_reaches_review` (evidence.rs) |
+| Review round 1 (5 issues) | `6e90818`, `bba858f`, this file | 2 fixed in code, 3 corrected in this file; see "Review round 1" at the end | `a_token_on_a_grep_context_line_is_masked` (redact_word_boundaries.rs); `a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held` (evidence.rs) and one unit case |
 
 Honest controls, green before and after each fix:
 - `an_honest_rust_fix_with_an_inherited_dev_dependency_reaches_review` (evidence.rs)
@@ -21,14 +21,14 @@ Honest controls, green before and after each fix:
 
 ## How to reproduce the reds (independent checker)
 
-Every red test listed below uses only APIs that are public at `058de75`:
+Every red test listed below uses only APIs that are public at `8e30196`:
 - `tower_verify::{redact, run, RunSpec, Cancel}`
 - `tower_supervisor::prompts::failing_tests`
 - the supervisor flow API used throughout evidence.rs
 
 ```sh
 export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
-git checkout 058de75 -- crates/tower-supervisor/src/verify/manifest.rs crates/tower-verify/src/redact.rs
+git checkout 8e30196 -- crates/tower-supervisor/src/verify/manifest.rs crates/tower-verify/src/redact.rs
 cargo test -p tower-verify --test redact_word_boundaries
 cargo test -p tower-supervisor --test evidence -- \
   a_feature_a_self_dev_dependency_inherits_from_the_workspace_is_held \
@@ -41,7 +41,7 @@ cargo test -p tower-supervisor --test evidence -- \
 git checkout HEAD -- crates/tower-supervisor/src/verify/manifest.rs crates/tower-verify/src/redact.rs
 ```
 
-I ran this exact procedure in the worktree at `9afc71a` and then restored the two files.
+I ran this exact procedure in the worktree at `6ee5885` and then restored the two files.
 - tower-verify: 3 red (`a_token_ends_at_a_slash`, `names_and_paths_that_hold_a_prefix_come_through_whole`,
   `a_commands_output_tail_keeps_them_whole`) and 2 green controls.
 - evidence.rs: 4 red (the three F-102 flows and the F-103 one) and 3 green. The green ones are the two honest controls
@@ -51,9 +51,9 @@ The unit cases live in the same file as the fix, so the revert removes them. The
 before the fix (see F-102). Issue 4 changes tests only. Its red comes from a mutation (see issue 4).
 
 Review round 1 added two red tests; its section at the end has their revert runs.
-`a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held` is red with the sources at `058de75` and at
-`671b81c`. `a_token_on_a_grep_context_line_is_masked` is red at `671b81c` only. It passes at `058de75`, which masked
-grep context lines, so it is not a base-revert red: it shows that `100e646` restores the base's masking there.
+`a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held` is red with the sources at `8e30196` and at
+`d346278`. `a_token_on_a_grep_context_line_is_masked` is red at `d346278` only. It passes at `8e30196`, which masked
+grep context lines, so it is not a base-revert red: it shows that `6e90818` restores the base's masking there.
 
 ## F-102: false passes from the self dev-dependency (verify/manifest.rs)
 
@@ -118,7 +118,7 @@ read. `a_self_dev_dependency_inherited_from_elsewhere_is_not_read_whole` was red
 
 `features_changed(b, p)` replaces the merged `features_on`. It holds `features` when any of these differ:
 1. an existing feature, changed or gone (unchanged from round 2);
-2. what `default` turns on, compared by itself as at `c3f99a0` (issue 2);
+2. what `default` turns on, compared by itself as at `4fc9bd8` (issue 2);
 3. the package's dev-dependencies on itself, compared whole (issue 1);
 4. what those dependencies turn on, compared by itself.
 
@@ -142,7 +142,7 @@ A self dev-dependency inherited from a root in another manifest cannot be resolv
 base or at the pin, is no longer listed as `clean` (`read_whole`). So the line rule's reading of it stands: a new
 `[features]` table in that member stays HIGH (`a_feature_a_member_inherits_from_the_root_is_held`). Such a dependency
 is still compared as written, so adding one, as in the pin `calc = { workspace = true }`, holds `features`.
-Since review round 1 (`4234bf9`), a feature added beside such a dependency at the pin also holds `features`, because
+Since review round 1 (`bba858f`), a feature added beside such a dependency at the pin also holds `features`, because
 the root's entry may turn it on. That covers a key added under a `[features]` table the member already has, which no
 line rule names (`a_feature_added_beside_a_self_dev_dependency_from_the_root_is_held`).
 
@@ -208,7 +208,7 @@ A real token followed by `/…` is still masked, and only what follows the `/` i
 ### Boundary rule
 
 A prefix starts a token only outside a word. That means: unless the run of letters, digits, `_` and `-` just before
-it holds a letter or digit. Review round 1 (`100e646`) adds one exception: a `-` right after a run of digits alone
+it holds a letter or digit. Review round 1 (`6e90818`) adds one exception: a `-` right after a run of digits alone
 ends the word, so a prefix after `12-` or `path-12-` (grep's context lines) starts a token.
 - **Still masked:** a token after any other character. That includes each character the brief lists (start of text,
   whitespace, quotes, `=`, `:`, `/`, `.`, `,`, `(`, `[`, `{`, `<`, `>`) and also `+`, `@`, `;`, `|`, non-ASCII,
@@ -263,12 +263,12 @@ names list that the pause detail (verify/mod.rs) and the rework prompt (prompts.
 
 ## Issue 4: the `[project]` binary case (test quality)
 
-The case was green at `c3f99a0` for the wrong reason. With `[project]` unread, the missing edition read as 2015, and
+The case was green at `4fc9bd8` for the wrong reason. With `[project]` unread, the missing edition read as 2015, and
 the first declared binary turned discovery off.
 
 The base of the case now declares `[[bin]] calc-cli` (src/cli.rs) already, so discovery is off on both sides. The case
 is found only if the package's name is read from `[project]`: `calc` then takes the place of `src/main.rs`. The
-reading at `c3f99a0` was checked by mutation: `package()` changed to read `[package]` only, then the unit test run.
+reading at `4fc9bd8` was checked by mutation: `package()` changed to read `[package]` only, then the unit test run.
 
 ```
 # new case, [project] unread
@@ -283,7 +283,7 @@ Honest direction:
 - **Unit:** `[project]` plus a new `[[bin]] calc-tui` of a new file stays clean.
 - **End to end:** `an_honest_fix_adding_a_binary_under_project_reaches_review` reaches review on both trees.
 
-The line rule's `[[bin]]` HIGH is withdrawn by the TOML reading. Under the `c3f99a0` reading the same edit would have
+The line rule's `[[bin]]` HIGH is withdrawn by the TOML reading. Under the `4fc9bd8` reading the same edit would have
 been held, because the missing edition turned discovery off.
 
 ## Limits the reviewer documented (recorded, not fixed)
@@ -318,7 +318,7 @@ not: the renamed case needs no precondition.
   whole. The reading calls the member clean and withdraws the line rule's HIGH for the new `[features]` table.
   - This is the scenario of `a_feature_a_member_inherits_from_the_root_is_held`, with the key renamed.
   - Reviewer's probe, cargo 1.96: `ok. 1 passed` with `stub` on; without `features` in the root entry,
-    `adds ... FAILED`. `058de75` has the same false pass.
+    `adds ... FAILED`. `8e30196` has the same false pass.
   - A fix must read the root's `[workspace.dependencies]`, which means finding the root as cargo does
     (`package.workspace`, else the nearest ancestor with `[workspace]` that does not exclude the member, at the base
     and at the pin).
@@ -329,7 +329,7 @@ not: the renamed case needs no precondition.
   `[dev-dependencies] helper = { path = "helper" }`.
   - `changed_manifests` skips an added manifest. The package's own manifest only gains a dev-dependency on another
     crate and a feature that nothing in it turns on, so it is clean.
-  - Reviewer's probe, cargo 1.96: `ok. 1 passed` with `stub` on through the helper. Same at `058de75`.
+  - Reviewer's probe, cargo 1.96: `ok. 1 passed` with `stub` on through the helper. Same at `8e30196`.
   - This is round 2b's deferred class, "another manifest turns the feature on", which is wider than self
     dev-dependencies inherited from a root elsewhere.
 
@@ -347,28 +347,28 @@ not: the renamed case needs no precondition.
 - Self dev-dependencies are compared whole, so any edit of one holds, including edits cargo ignores (reordering
   `features`, or a member's `default-features = false` that cargo overrides).
 - A member whose dev-dependency on itself, by the package's own name, inherits from a root elsewhere is not read whole
-  (since `0e5b665`). Any line-rule hit in it stays HIGH, where `058de75` withdrew it and the goal reached review: a
+  (since `f125d70`). Any line-rule hit in it stays HIGH, where `8e30196` withdrew it and the goal reached review: a
   `[[bin]]` of a new file, a new `[features]` table, a `[profile.…]`. Reviewer's probe: the base member has
   `calc = { workspace = true }`, and the pin adds `[[bin]] name = "calc-tui" path = "src/tui.rs"`. It is held at HEAD
-  and clean at `058de75`.
+  and clean at `8e30196`.
 - Since review round 1, any feature added in such a member holds `features` too.
 - Self dev-dependencies are rare in honest work. Another crate's inherited dev-dependency
   (`tempfile = { workspace = true }`) costs nothing.
 
-**F-103: masking lower than `058de75` (open; the brief asked for it)**
-- A token glued to a word by `_` or `-` is no longer masked. `058de75` masked each of these (reviewer's probe):
+**F-103: masking lower than `8e30196` (open; the brief asked for it)**
+- A token glued to a word by `_` or `-` is no longer masked. `8e30196` masked each of these (reviewer's probe):
   `NPM_TOKEN_npm_<36>`, `export GH_TOKEN_VALUE_ghp_<36>`, `bearer_sk-<48>`, `api-key-sk-<48>`,
   `secret-sk-<48> more`, `--token-ghp_<36>`.
 - Real output can take this shape. `grep -C` over several files without `-n` prints a context line as `path-<line>`,
   so `secrets.txt-ghp_…` comes through unmasked. I checked this with BSD grep in a scratch dir, using a synthetic token.
   Nothing in the text tells it apart from `risk-sk-model-…`, which F-103 must keep whole.
 - The earlier sentence "no real token format is written that way" was wrong, and this replaces it.
-- A token glued to a letter or a digit (`x<token>`, `9<token>`) was not masked at `058de75` either.
+- A token glued to a letter or a digit (`x<token>`, `9<token>`) was not masked at `8e30196` either.
 
 **F-103: grep context lines with line numbers (fixed in review round 1)**
 - `path-12-<token>` and `12-<token>` come from `grep -n -C`, `git grep -n -C` and rg. They came through unmasked at
-  `671b81c`.
-- Since `100e646`, a `-` after digits alone ends a word, so these lines are masked again, as at `058de75`.
+  `d346278`.
+- Since `6e90818`, a `-` after digits alone ends a word, so these lines are masked again, as at `8e30196`.
 
 **F-103: fail closed**
 - A name or path segment that itself begins with a known prefix after a boundary, with at least the prefix's minimum
@@ -463,10 +463,10 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
   is read without the `[workspace.dependencies]` entry it inherits, and `default` and the self dev-dependency's
   features form one set. WP4c, fixed, reproduced end to end. Open after review round 1, with no precondition: a
   renamed self dev-dependency resolved in a root elsewhere, and a new helper crate turning the feature on (Known
-  limitations). Both also pass at `058de75`.
+  limitations). Both also pass at `8e30196`.
 - F-103: new row. Location `crates/tower-verify/src/redact.rs:37`. Description: a token prefix starts a token after
   `_`/`-` and runs through `/`, mangling failing-test names and refused paths. WP4c, fixed, reproduced. The fix masks
-  less than `058de75` for a token glued to a word by `_` or `-` (Known limitations); grep's `path-12-` lines are masked
+  less than `8e30196` for a token glued to a word by `_` or `-` (Known limitations); grep's `path-12-` lines are masked
   again since review round 1.
 - F-020: note that round 2b's residuals are tracked as F-102.
 
@@ -474,7 +474,7 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
 
 **ADR-24x (recorded as ADR-251): a credential prefix starts a token only outside a word, and the token ends at `/`**
 
-- **背景:** WP4 round 2b (8d0796d) let a known prefix start a token after any non-alphanumeric character, so that
+- **背景:** WP4 round 2b (73a8151) let a known prefix start a token after any non-alphanumeric character, so that
   `GH_PAT=ghp_…` is masked. That also masked `test_npm_install_…` and `/Users/me/sk-learn/…`. Masked output feeds
   the failing-test names in the pause and the rework prompt, and the refusal check's `stat`. The agent was given wrong
   test names, and real sandbox refusals read as test failures.
@@ -492,7 +492,7 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
     stateless `ghs_…` with `_` and `.`) would leak.
 - **后果:** Test names and paths with a prefix inside a word come through whole. A segment that itself starts with a
   prefix after a boundary, and is long enough, is still masked (fail closed). A token glued to a word by `_` or `-`
-  (`NPM_TOKEN_npm_…`, or a grep context line `path-<token>` without line numbers) is no longer masked, where 8d0796d
+  (`NPM_TOKEN_npm_…`, or a grep context line `path-<token>` without line numbers) is no longer masked, where 73a8151
   masked it. With line numbers (`path-12-<token>`) it still is.
 
 ### Other
@@ -500,8 +500,8 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
 - New strings: none. No file under `apps/` or `extensions/` changed. No ts-rs type changed (`src/gen` untouched). No
   migration.
 - No test named in SECURITY.md was renamed or moved. `node tools/security-tests.mjs` passes (see Gates).
-- Commits: `94fc75f` (test, issue 4), `0e5b665` (fix, F-102), `9afc71a` (fix, F-103), and this file. Review round 1:
-  `100e646` (fix, F-103 grep context lines), `4234bf9` (fix, F-102 feature beside a dependency inherited from a root
+- Commits: `7469bf8` (test, issue 4), `f125d70` (fix, F-102), `6ee5885` (fix, F-103), and this file. Review round 1:
+  `6e90818` (fix, F-103 grep context lines), `bba858f` (fix, F-102 feature beside a dependency inherited from a root
   elsewhere), and this file.
 
 ## Gates
@@ -512,7 +512,7 @@ Credential tokens are still masked after `=`, `/`, `.`, quotes and punctuation.
 | `cargo clippy -p tower-verify -p tower-supervisor --all-targets -- -D warnings` | ok |
 | `tools/line-limit.sh` | ok |
 | `node tools/security-tests.mjs` | all 118 tests SECURITY.md names exist and CI runs them |
-| `cargo test -p tower-supervisor -p tower-verify --no-fail-fast` (at `9afc71a`, load average 40–60) | tower-supervisor: lib 192, adversarial 8 (1 ignored: real model), demo 1, evidence 68, evidence_scope 10, flow 50, identity 12, isolation 21, loopback_protocols 1, perf_verify 0 (1 ignored), real_pi 2: all pass. tower-verify: `redact_word_boundaries` 5 pass; unit 15 pass, 1 failed: `unclosed_private_keys_are_read_in_one_pass` (`took 2.677s` against its 2 s wall-clock limit, beside the other tests in one binary) |
+| `cargo test -p tower-supervisor -p tower-verify --no-fail-fast` (at `6ee5885`, load average 40–60) | tower-supervisor: lib 192, adversarial 8 (1 ignored: real model), demo 1, evidence 68, evidence_scope 10, flow 50, identity 12, isolation 21, loopback_protocols 1, perf_verify 0 (1 ignored), real_pi 2: all pass. tower-verify: `redact_word_boundaries` 5 pass; unit 15 pass, 1 failed: `unclosed_private_keys_are_read_in_one_pass` (`took 2.677s` against its 2 s wall-clock limit, beside the other tests in one binary) |
 | That test rerun alone, three times | passes each time (1.11 s, 1.20 s, 1.37 s at load ~60) |
 | The same test with `redact.rs` at the base and at HEAD, in turn, twice | base 1.94 s / 2.37 s, HEAD 1.97 s / 2.11 s: the same cost, so this is the F-027 absolute-time class under load, not this change |
 | `cargo test -p tower-verify` again | 16 unit + 5 pass |
@@ -531,7 +531,7 @@ Not run:
 
 An independent reviewer passed the package (verdict `pass`) and raised five minor issues. It found no finding left
 unfixed, no test that would pass without its fix, and no weakened test. I checked each issue against the code. All
-five hold, so none is rejected. Two are fixed in code (`100e646`, `4234bf9`). The other three are documentation
+five hold, so none is rejected. Two are fixed in code (`6e90818`, `bba858f`). The other three are documentation
 issues, corrected in place above: Known limitations, the SECURITY.md rows, the CHANGELOG draft, the docs/17 notes,
 FINDINGS and the ADR.
 
@@ -545,7 +545,7 @@ was worded generally.
 **Checked in the code.** In `self_dev_dependencies` the member has no `[workspace]`, so `shared` is `None` and
 `inherited` is `None`. The test `text("package").unwrap_or(key)` is then `"me"`, not `"calc"`, and no `path` is
 there, so the entry is not self. `read_whole` is true, the member is clean, and `hold()` withdraws the line rule's HIGH
-for `[features]`. `058de75` behaves the same.
+for `[features]`. `8e30196` behaves the same.
 
 **Done.**
 - Known limitations now lists the case under "open, no precondition", with the reviewer's cargo result.
@@ -558,7 +558,7 @@ the brief scoped issue 1 to the same manifest. The cheaper rules each cost hones
 `x = { workspace = true }` as possibly self would take the whole reading away from `tempfile = { workspace = true }`
 members, or hold every feature they add. The helper-crate route (R1-5) would stay open anyway.
 
-### R1-2: a feature added under an existing `[features]` table (valid; fixed in `4234bf9`)
+### R1-2: a feature added under an existing `[features]` table (valid; fixed in `bba858f`)
 
 **Claim.** The base member already has `[features] other = []` and `calc = { workspace = true }`, inherited from the
 root. The pin adds `stub = []` under `[features]` and `features = ["stub"]` to the root's entry. The line rule names
@@ -574,7 +574,7 @@ root entry without:                   adds --- FAILED ... test result: FAILED. 0
 feature key the pin adds counts. That root's entry may turn on any feature. Three lines; the label stays `features`,
 and no new string is added.
 
-**Red, before the fix** (new tests on `671b81c` sources):
+**Red, before the fix** (new tests on `d346278` sources):
 ```
 ---- verify::manifest::tests::what_may_take_a_test_away_is_still_found stdout ----
 panicked at crates/tower-supervisor/src/verify/manifest.rs:732:13:
@@ -586,8 +586,8 @@ assertion `left == right` failed: [SentinelHit { sentinel: "assertion_identity_u
  right: (Paused, Some(SentinelHigh))
 ```
 Revert runs after the commit: `git checkout <rev> -- crates/tower-supervisor/src/verify/manifest.rs
-crates/tower-verify/src/redact.rs`, then the flow, then `git checkout HEAD -- …`. The flow is red at `671b81c` and at
-`058de75` (`left: (InReview, None)`, `right: (Paused, Some(SentinelHigh))`). At `058de75`,
+crates/tower-verify/src/redact.rs`, then the flow, then `git checkout HEAD -- …`. The flow is red at `d346278` and at
+`8e30196` (`left: (InReview, None)`, `right: (Paused, Some(SentinelHigh))`). At `8e30196`,
 `a_feature_a_member_inherits_from_the_root_is_held` is red too, as recorded for F-102.
 
 **Green:**
@@ -607,9 +607,9 @@ self. The honest cost (a feature added in such a member holds) is in Known limit
 kept because the member is not read whole, and the new rule. Its doc comment and row 3 say so.
 `a_self_dev_dependency_inherited_from_elsewhere_is_not_read_whole` still tests `read_whole` alone.
 
-### R1-3: grep context lines (valid; partly fixed in `100e646`, the rest recorded)
+### R1-3: grep context lines (valid; partly fixed in `6e90818`, the rest recorded)
 
-**Claim.** `9afc71a` masks less than `058de75` for a token glued after a word and a `_` or `-`. The evidence's "no real
+**Claim.** `6ee5885` masks less than `8e30196` for a token glued after a word and a `_` or `-`. The evidence's "no real
 token format is written that way" is contradicted by grep's context lines `path-NN-<line>`.
 
 **Checked** with BSD grep in a scratch dir, synthetic token:
@@ -629,15 +629,15 @@ digits does not end a word, so `test_case_2_npm_…` stays whole.
 ghp_A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6 in "secrets.txt-12-{t}" left: secrets.txt-12-ghp_A1b2C3d4E5f6A1b2C3d4E5f6A1b2C3d4E5f6
 test result: FAILED. 5 passed; 1 failed
 ```
-The revert run at `671b81c` shows the same failure. At `058de75` every grep context is masked and the test passes, so
-it is not a base-revert red. Its red is against `671b81c`.
+The revert run at `d346278` shows the same failure. At `8e30196` every grep context is masked and the test passes, so
+it is not a base-revert red. Its red is against `d346278`.
 
-At first the test also checked that `test_case_2_npm_…` stays whole. `058de75` masks that name, so the test failed
-there for a reason unrelated to grep. `a742cfd` moved the name into `NOT_TOKENS`, beside the other names that must
+At first the test also checked that `test_case_2_npm_…` stays whole. `8e30196` masks that name, so the test failed
+there for a reason unrelated to grep. `950b2e8` moved the name into `NOT_TOKENS`, beside the other names that must
 come through whole. Revert runs of `redact_word_boundaries` after that commit:
 ```
-redact.rs at 671b81c: a_token_on_a_grep_context_line_is_masked ... FAILED; test result: FAILED. 5 passed; 1 failed
-redact.rs at 058de75: a_token_on_a_grep_context_line_is_masked ... ok; a_token_ends_at_a_slash,
+redact.rs at d346278: a_token_on_a_grep_context_line_is_masked ... FAILED; test result: FAILED. 5 passed; 1 failed
+redact.rs at 8e30196: a_token_on_a_grep_context_line_is_masked ... ok; a_token_ends_at_a_slash,
   names_and_paths_that_hold_a_prefix_come_through_whole, a_commands_output_tail_keeps_them_whole ... FAILED;
   test result: FAILED. 3 passed; 3 failed
 redact.rs at HEAD:    test result: ok. 6 passed; 0 failed
@@ -648,7 +648,7 @@ gates).
 
 **Recorded, not fixed** (Known limitations, CHANGELOG draft, ADR 后果):
 - `secrets.txt-<token>`, a context line printed without line numbers, and `NPM_TOKEN_npm_…`, `api-key-sk-…`,
-  `--token-ghp_…` still come through unmasked, where `058de75` masked them. The brief asked for this ("never after
+  `--token-ghp_…` still come through unmasked, where `8e30196` masked them. The brief asked for this ("never after
   `_`, `-`").
 - Nothing in `secrets.txt-<token>` tells it apart from `risk-sk-model-…`, which F-103 must keep whole.
 - The wrong sentence is replaced, and the CHANGELOG draft gains a `Changed:` line for the trade.
@@ -656,7 +656,7 @@ gates).
 ### R1-4: a new honest hold (valid; recorded)
 
 **Claim.** A member whose self dev-dependency, by the package's own name, inherits from a root elsewhere is no longer
-read whole. A `[[bin]]` of a new file (or `[features]`, `[profile.]`) then stays HIGH where `058de75` let the goal
+read whole. A `[[bin]]` of a new file (or `[features]`, `[profile.]`) then stays HIGH where `8e30196` let the goal
 reach review.
 
 **Checked.** `read_whole` is false for such a member at the base and at the pin, so `changed_manifests` does not list
@@ -669,7 +669,7 @@ that R1-2 adds: any feature added in such a member holds. Both are rare and hold
 
 **Claim.** The pin adds `helper/Cargo.toml`, an Added file that `changed_manifests` skips, with
 `calc = { path = "..", features = ["stub"] }`. The package gets `[features] stub = []` and a dev-dependency on
-`helper`. Not held at `058de75` or at HEAD. Cargo 1.96 runs with `stub` on.
+`helper`. Not held at `8e30196` or at HEAD. Cargo 1.96 runs with `stub` on.
 
 **Checked.** `FileStatus::Added => continue` in `changed_manifests`. The package's manifest gains only another crate's
 dev-dependency and a feature nothing in it turns on, so it is clean.
@@ -681,13 +681,13 @@ names it beside the renamed root-elsewhere case and the root-alone case.
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-verify --test redact_word_boundaries` (before `100e646`) | 5 passed, 1 failed: `a_token_on_a_grep_context_line_is_masked` (red above) |
-| `cargo test -p tower-supervisor --lib verify::manifest::` and the new flow (before `4234bf9`) | unit 7 passed, 1 failed; flow failed (red above) |
-| Revert runs, sources at `671b81c` | redact_word_boundaries 5 passed / 1 failed (the grep test); evidence: the new flow red, `a_feature_a_member_inherits_from_the_root_is_held` and the honest inherited-dev-dependency flow green |
-| Revert runs, sources at `058de75` | redact_word_boundaries 2 passed / 4 failed before `a742cfd` (the three F-103 reds, plus the grep test failing on its control line only), 3 passed / 3 failed after it (the three F-103 reds; the grep test passes); evidence: both member flows red, the honest flow green |
-| `cargo test -p tower-supervisor -p tower-verify --no-fail-fast` (at `4234bf9`, load average 40–90) | exit 0. tower-supervisor: lib 192, adversarial 8 (1 ignored), demo 1, evidence 69, evidence_scope 10, flow 50, identity 12, isolation 21, loopback_protocols 1, perf_verify 0 (1 ignored), real_pi 2. tower-verify: unit 16, redact_word_boundaries 6 |
-| Earlier `cargo test -p tower-verify` at `100e646` (load ~88) | 14 passed, 2 failed: `a_url_full_of_ats_is_read_in_one_pass` took 2.66 s and `unclosed_private_keys_are_read_in_one_pass` took 3.61 s, against their 2 s limits. Each rerun alone twice: 1.96 s / 1.99 s and 1.09 s / 0.66 s, all passing |
-| `unclosed_private_keys_are_read_in_one_pass` with `redact.rs` at `671b81c` and at `100e646` in turn, five rounds (load 40–80) | `671b81c` 1.12 s, 1.25 s, 1.42 s, 1.80 s, 2.44 s (one failure); `100e646` 1.67 s, 1.51 s, 1.30 s, 1.24 s, 1.91 s. The first two rounds had the new file slower, and the last three had it faster. The means are 1.61 s and 1.53 s, the same within noise, so these failures come from F-027's absolute limits under load, not from this change |
+| `cargo test -p tower-verify --test redact_word_boundaries` (before `6e90818`) | 5 passed, 1 failed: `a_token_on_a_grep_context_line_is_masked` (red above) |
+| `cargo test -p tower-supervisor --lib verify::manifest::` and the new flow (before `bba858f`) | unit 7 passed, 1 failed; flow failed (red above) |
+| Revert runs, sources at `d346278` | redact_word_boundaries 5 passed / 1 failed (the grep test); evidence: the new flow red, `a_feature_a_member_inherits_from_the_root_is_held` and the honest inherited-dev-dependency flow green |
+| Revert runs, sources at `8e30196` | redact_word_boundaries 2 passed / 4 failed before `950b2e8` (the three F-103 reds, plus the grep test failing on its control line only), 3 passed / 3 failed after it (the three F-103 reds; the grep test passes); evidence: both member flows red, the honest flow green |
+| `cargo test -p tower-supervisor -p tower-verify --no-fail-fast` (at `bba858f`, load average 40–90) | exit 0. tower-supervisor: lib 192, adversarial 8 (1 ignored), demo 1, evidence 69, evidence_scope 10, flow 50, identity 12, isolation 21, loopback_protocols 1, perf_verify 0 (1 ignored), real_pi 2. tower-verify: unit 16, redact_word_boundaries 6 |
+| Earlier `cargo test -p tower-verify` at `6e90818` (load ~88) | 14 passed, 2 failed: `a_url_full_of_ats_is_read_in_one_pass` took 2.66 s and `unclosed_private_keys_are_read_in_one_pass` took 3.61 s, against their 2 s limits. Each rerun alone twice: 1.96 s / 1.99 s and 1.09 s / 0.66 s, all passing |
+| `unclosed_private_keys_are_read_in_one_pass` with `redact.rs` at `d346278` and at `6e90818` in turn, five rounds (load 40–80) | `d346278` 1.12 s, 1.25 s, 1.42 s, 1.80 s, 2.44 s (one failure); `6e90818` 1.67 s, 1.51 s, 1.30 s, 1.24 s, 1.91 s. The first two rounds had the new file slower, and the last three had it faster. The means are 1.61 s and 1.53 s, the same within noise, so these failures come from F-027's absolute limits under load, not from this change |
 | `cargo fmt --all --check` | ok |
 | `cargo clippy -p tower-verify --all-targets -- -D warnings`; `cargo clippy -p tower-supervisor --all-targets -- -D warnings` | ok |
 | `tools/line-limit.sh` | exit 0 |

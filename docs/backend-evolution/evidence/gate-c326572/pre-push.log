@@ -1,4 +1,4 @@
-start 23:59:31 head 73ba374 load: 30.28 72.27 97.41
+start 23:59:31 head c326572 load: 30.28 72.27 97.41
 pre-push: rustfmt, clippy, types, unit, flow and end-to-end tests
 [33m[PLUGIN_TIMINGS] [0mJavaScript callbacks ran for 3.0s of this 3.2s build (95%).
 The slowest callbacks, timed inside each callback (the wait before a callback starts is excluded, the time it awaits is included):

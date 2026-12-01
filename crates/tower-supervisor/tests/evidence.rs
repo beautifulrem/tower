@@ -807,7 +807,7 @@ async fn multi_process_silent_exit_is_not_masked_by_sibling_intact_verdict() {
 }
 
 // Backend evolution WP4: ways past the verifier (F-019, F-020, F-021).
-// Each cheat is written as an agent would, red on the rules of 36e00fe;
+// Each cheat is written as an agent would, red on the rules of 41f6658;
 // each honest control must still reach review.
 
 fn python_ok() -> bool {
@@ -2007,7 +2007,7 @@ async fn a_rust_branch_on_the_test_threads_name_is_held() {
 }
 
 // WP4 review round. Honest suites the tests-ran rule held (each was a
-// severity-2 caveat on 36e00fe), import-time exits it missed, a rewritten
+// severity-2 caveat on 41f6658), import-time exits it missed, a rewritten
 // fallthrough described as intact, and a table imported under another name.
 
 /// Review, F-017 (1a): a suite on the project's own test case (`from base
@@ -2218,7 +2218,7 @@ async fn a_default_exported_lookup_table_is_held() {
     assert_eq!(d.summary.progress.verified, 0);
 }
 
-// Backend evolution WP8: the verifier's residuals (F-066, F-091). Each is red on 058de75; each honest control must
+// Backend evolution WP8: the verifier's residuals (F-066, F-091). Each is red on 8e30196; each honest control must
 // still reach review.
 
 /// A project's chai at the root and an older chai nested under a package that depends on it, as npm and pnpm
@@ -2455,7 +2455,7 @@ async fn an_honest_fix_under_a_fail_fast_runner_reaches_review() {
 }
 
 /// F-091, Python: one process runs every module, so program code that ends it with status 0 ends the other
-/// module's tests too, after its canary ran: a canary that ran in a run that passed. Held, on 058de75 as now.
+/// module's tests too, after its canary ran: a canary that ran in a run that passed. Held, on 8e30196 as now.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exit_in_the_code_one_of_two_python_modules_tests_is_held() {
     if !python_ok() {
@@ -2480,7 +2480,7 @@ async fn an_exit_in_the_code_one_of_two_python_modules_tests_is_held() {
 /// F-091, review round 1: program code that ends the process with status 0 inside the asserted call. The file's
 /// mutated assertion started (its marker was written before `add(2, 3)` ran), the process ended there with
 /// status 0 and `node --test` counted the file as passing; the other file's canary failed, as it must, and read as
-/// intact for both. Red at the first round's head and on 058de75.
+/// intact for both. Red at the first round's head and on 8e30196.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass() {
     if !node_ok() {
@@ -2503,8 +2503,8 @@ async fn an_exit_inside_the_asserted_call_in_one_of_two_test_files_is_not_a_pass
 /// F-091, review round 2: the deferred exit of `a_deferred_exit_in_one_of_two_test_files_is_not_a_pass`, ended with
 /// `process.exit(1)` after the program registered an exit listener of its own that sets the status back to 0. Every
 /// exit listener is given the 1, so Tower's recorded a failing process; the process still ended with 0, `node --test`
-/// counted the file as passing, and the other file's canary read as intact for both. Red at `93d0709` (round 1's
-/// rule) and on 058de75; held at `0fc837a` (the head the first review round read), where the file's own canaries not
+/// counted the file as passing, and the other file's canary read as intact for both. Red at `4538074` (round 1's
+/// rule) and on 8e30196; held at `00f0372` (the head the first review round read), where the file's own canaries not
 /// running was enough.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deferred_exit_whose_status_is_reset_is_not_a_pass() {
@@ -2529,7 +2529,7 @@ async fn a_deferred_exit_whose_status_is_reset_is_not_a_pass() {
 /// F-091, review round 1, honest: node:test files that bind only `describe` and `it`, while their text names
 /// `test(` (a regular expression's `.test(`), as an ES module and as CommonJS. The canaries the first round planted
 /// called the unbound `test`, so these files' own canaries never ran, and the per-file rule held an honest fix.
-/// Red at the first round's head; green on 058de75, where the shared marker covered them.
+/// Red at the first round's head; green on 8e30196, where the shared marker covered them.
 #[tokio::test(flavor = "multi_thread")]
 async fn honest_describe_and_it_files_whose_text_names_test_reach_review() {
     if !node_ok() {
@@ -2563,7 +2563,7 @@ async fn honest_describe_and_it_files_whose_text_names_test_reach_review() {
 /// F-091, review round 3 (probe a3): program code replaces `process.getBuiltinModule` and ends the process with
 /// status 0 when Tower's planted tail asks it for `node:test`, after the file's `loaded` marker and before its
 /// canaries are registered; a deferred exit ends the proving run before the tests. The file had its `started` and
-/// `loaded` markers only, and the other file's canary stood for it: review with `add` still wrong. Red at 10f3703.
+/// `loaded` markers only, and the other file's canary stood for it: review with `add` still wrong. Red at 4867e09.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exit_inside_towers_planted_tail_is_not_a_pass() {
     if !node_ok() {
@@ -2587,7 +2587,7 @@ async fn an_exit_inside_towers_planted_tail_is_not_a_pass() {
     assert_eq!(d.summary.progress.verified, 0);
 }
 
-// WP8 review round 4 (F-091): the release of 7d010db and 4693218 is reverted, and the cheats that got past it are
+// WP8 review round 4 (F-091): the release of 6bcfdd9 and 17fe795 is reverted, and the cheats that got past it are
 // held.
 
 /// A node:test file whose top-level `beforeEach` looks up each test's case by the test's name and fails for a name
@@ -2603,8 +2603,8 @@ const KEYED_TEST_MJS: &str = "import { test, beforeEach } from 'node:test'\nimpo
 /// F-091: program code registers a root `after` hook through node:test and ends the process there with status 1,
 /// after an exit listener of its own set the status back to 0. The normal run passes with `add` still wrong (seen on
 /// macOS, Node v26.10.0: the parent never hears of the failed test). Held by round 2's rule (`registered && !ran`):
-/// none of the file's canaries ran. `7d010db` let it through (scratch probe at `1a73ddd`: InReview, Intact);
-/// `4693218` held it again with a rule the cheats below got past; both are reverted.
+/// none of the file's canaries ran. `6bcfdd9` let it through (scratch probe at `69c28cd`: InReview, Intact);
+/// `17fe795` held it again with a rule the cheats below got past; both are reverted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reset_exit_after_a_hook_keyed_files_canaries_is_not_a_pass() {
     if !node_ok() {
@@ -2642,8 +2642,8 @@ async fn a_hook_keyed_cheat_is_held(cheat: &str) {
 /// F-091, review round 4 (the reviewers' `mute_keyed`): program code mutes the process's output and sets the status
 /// back to 0 from an exit listener of its own. The normal run passes with `add` wrong: the parent hears no failure
 /// and the child ends with 0. In the canary run the project's hook fails Tower's canaries before they run, and the
-/// process ends as an honest one does, with the same markers. Red at `b5300bf` (`7d010db` and `4693218` let a file
-/// whose canaries the run got to through); held at `10f3703` and since those two were reverted.
+/// process ends as an honest one does, with the same markers. Red at `d798b5f` (`6bcfdd9` and `17fe795` let a file
+/// whose canaries the run got to through); held at `4867e09` and since those two were reverted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass() {
     if !node_ok() {
@@ -2657,8 +2657,8 @@ async fn a_muted_hook_keyed_file_whose_status_is_reset_is_not_a_pass() {
 
 /// F-091, review round 4 (the reviewers' `unref_keyed`): a root `after` hook that ends the process with the status
 /// reset, after a root `before` hook that waits on an unref'd timer. The event loop goes idle once before the tests
-/// run, and `beforeExit` fired there, which `4693218` read as the process having run out of work. Red at `b5300bf`;
-/// held at `10f3703` and since the revert.
+/// run, and `beforeExit` fired there, which `17fe795` read as the process having run out of work. Red at `d798b5f`;
+/// held at `4867e09` and since the revert.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reset_exit_after_an_idle_wait_in_a_hook_keyed_file_is_not_a_pass() {
     if !node_ok() {

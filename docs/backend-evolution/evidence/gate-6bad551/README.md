@@ -1,6 +1,6 @@
-# Gate runs on `7c8d07b`
+# Gate runs on `6bad551`
 
-The full local gate and what was run after it on `7c8d07b` (integration head after final review round 2's record
+The full local gate and what was run after it on `6bad551` (integration head after final review round 2's record
 corrections), before final review round 3's verdict. macOS; the machine was shared with other sessions and apps.
 
 | File | What |
@@ -21,9 +21,9 @@ In the workspace rerun, `infra` passed (F-141's test among them). Two other test
   after the save's apply has finished, its start landing between `remote_info`'s read of the problem and its read
   of the hosts. That is F-143, registered and DEFERRED.
 - `real_pi`'s `a_test_edited_to_pass_is_held_for_the_human`: no verdict within its 30 s wait, the goal still
-  Verifying (a scripted mock model, not a real one). It passed in one rerun on the fix branch (`2239227`: `real_pi`'s two tests, 2 of 2).
+  Verifying (a scripted mock model, not a real one). It passed in one rerun on the fix branch (`153f943`: `real_pi`'s two tests, 2 of 2).
 
 Every one of the 17 e2e failures is a timeout, a closed page or "Importing a module script failed" from the Vite
-server. None is a layout value that came out wrong. `apps/desktop/src` has not changed since `9296c35`. The full gate
-was run again on `73ba374`, the integration head after F-141 merged, with no other suite of this programme
-running (other sessions still built on the machine): `../gate-73ba374/`.
+server. None is a layout value that came out wrong. `apps/desktop/src` has not changed since `27e6559`. The full gate
+was run again on `c326572`, the integration head after F-141 merged, with no other suite of this programme
+running (other sessions still built on the machine): `../gate-c326572/`.

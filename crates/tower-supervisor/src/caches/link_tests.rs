@@ -5,7 +5,7 @@
 //! FIFO or a directory the agent swaps at any moment. These tests call only
 //! [`prepare`] (and `without_credentials`, which predates the fix), so they
 //! compile against the code before the fix: `caches.rs` and `storage.rs` of
-//! `2acbf06` with this module's `mod` line added.
+//! `6f14d5a` with this module's `mod` line added.
 //!
 //! Every victim is a temporary directory made here; the one invariant is
 //! that its whole tree (paths, kinds and contents) is unchanged.

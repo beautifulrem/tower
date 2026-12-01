@@ -1,7 +1,7 @@
-# Gate run on `ffe1f6f`
+# Gate run on `21500bf`
 
-The full local gate on `ffe1f6f` (integration head after F-143 and F-144 were merged, `2c97d7e`, their records,
-`5ef225e`, and the STATUS note on the removed worktrees), run in the integration worktree with no other suite of this
+The full local gate on `21500bf` (integration head after F-143 and F-144 were merged, `55de353`, their records,
+`845beac`, and the STATUS note on the removed worktrees), run in the integration worktree with no other suite of this
 programme running. The commit that adds this folder changes only `docs/backend-evolution/`. Other sessions on the machine were mostly idle: the 1/5/15-minute load averages were 5.8/6.8/12.5 at
 the start and 12.5/11.3/12.1 at the end.
 
@@ -16,6 +16,6 @@ Every step passed in this one run: rustfmt, the line limit, the security test ta
 bindings left unchanged, the extension tests and e2e. No test was run again. The "Importing a module script failed"
 line in `e2e.log` comes from `smoke.spec.ts:24`, which makes a worker fail to load on purpose.
 
-This is the first single run of the whole gate that passed on this programme's integration branch (`../gate-73ba374/`
+This is the first single run of the whole gate that passed on this programme's integration branch (`../gate-c326572/`
 needed reruns of two e2e specs). It is one run on macOS at low load: it does not show that the timing-sensitive tests
 pass under load, and nothing was run on Linux after FR-02 or F-143.

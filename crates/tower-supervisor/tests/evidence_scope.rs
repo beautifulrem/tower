@@ -463,7 +463,7 @@ async fn the_agents_summary_stays_quoted_in_the_seal_and_the_pull_request() {
 
 // Backend evolution WP8 (F-092): what a verification ran with besides the snapshot and the contract — the setup
 // command in effect, the project's held-out patterns and the held-out tests themselves — is part of the evidence key.
-// Each red test is red on 058de75; the honest controls keep the verified state.
+// Each red test is red on 8e30196; the honest controls keep the verified state.
 
 /// Git-ignored held-out tests (`holdout/a.sh`, which the "pass" engine's `done.txt` satisfies), named in the
 /// project's settings, with `setup` as the project's setup command.

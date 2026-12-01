@@ -1,18 +1,18 @@
 # WP3 证据围栏：证据只在它被验证的范围内有效
 
-分支 `wp/3-evidence`，基线 `36e00fe`，设计 ADR-242。发现 F-010、F-011、F-012、F-013、F-014、F-015 全部修复，没有延期的发现。独立评审之后又修了 4 条评审意见，另有 3 条评审意见延期或不改，见文末“评审轮”。
+分支 `wp/3-evidence`，基线 `41f6658`，设计 ADR-242。发现 F-010、F-011、F-012、F-013、F-014、F-015 全部修复，没有延期的发现。独立评审之后又修了 4 条评审意见，另有 3 条评审意见延期或不改，见文末“评审轮”。
 
 ## 提交
 
 | 提交 | 发现 | 标题 |
 |---|---|---|
-| `83671c0` | F-015 | fix: quote every line of the agent's summary in the seal and the PR body |
-| `208409c` | F-010 | fix: bind verification evidence and acceptance to the contract version |
-| `78c05c3` | F-011 | fix: bind a human criterion check to the snapshot it judged |
-| `8d3d997` | F-012 | fix: count a pass only with the findings of the verification that produced it |
-| `33ac801` | F-014 | fix: stop counting a verification's passes once a run starts after it |
-| `007e1e4` | F-013 | fix: keep the flaky flag on the result and stop counting a red criterion's rerun pass |
-| `3179672` | （测试） | test: write the store's flaky-projection result as a logged event |
+| `d701ae7` | F-015 | fix: quote every line of the agent's summary in the seal and the PR body |
+| `5abff8b` | F-010 | fix: bind verification evidence and acceptance to the contract version |
+| `1e8485c` | F-011 | fix: bind a human criterion check to the snapshot it judged |
+| `a634552` | F-012 | fix: count a pass only with the findings of the verification that produced it |
+| `13891e2` | F-014 | fix: stop counting a verification's passes once a run starts after it |
+| `b78b1e6` | F-013 | fix: keep the flaky flag on the result and stop counting a red criterion's rerun pass |
+| `b39920b` | （测试） | test: write the store's flaky-projection result as a logged event |
 
 迁移：只加一个，`crates/tower-store/src/schema.rs` 的第 26 号（`MIGRATIONS[25]`，数据库 `user_version` 26），放在数组末尾：
 
@@ -43,13 +43,13 @@ SRC=(crates/tower-core/src/event.rs crates/tower-store/src/events.rs crates/towe
      crates/tower-supervisor/src/goal_contract.rs crates/tower-supervisor/src/pr.rs
      crates/tower-supervisor/src/verify/bench.rs crates/tower-supervisor/src/verify/bench/held_out.rs
      crates/tower-supervisor/src/verify/bench/source_only.rs crates/tower-supervisor/src/verify/mod.rs)
-git checkout 36e00fe -- "${SRC[@]}"
+git checkout 41f6658 -- "${SRC[@]}"
 cargo test -p tower-store --test evidence_scope
 cargo test -p tower-supervisor --test evidence_scope --test evidence --no-fail-fast
 git checkout HEAD -- "${SRC[@]}"
 ```
 
-回退源码后 `cargo test -p tower-store --no-run` 与 `cargo test -p tower-supervisor --no-run` 都能编译（`3179672` 把 `tests/wal_and_ops.rs` 里唯一一处 `CriterionResult` 结构体字面量改成了 JSON 事件），所以按名字在包级别跑也可以，例如 `cargo test -p tower-store a_run_started_after_the_verification_makes_its_passes_stale`（基线上 FAILED，已核对）。测试夹具（`tests/fixtures/fake_pi.py` 的 `append`、`forge` 场景，`fake_acp.py` 的 `deny_once` 模式）属于测试文件，不回退。
+回退源码后 `cargo test -p tower-store --no-run` 与 `cargo test -p tower-supervisor --no-run` 都能编译（`b39920b` 把 `tests/wal_and_ops.rs` 里唯一一处 `CriterionResult` 结构体字面量改成了 JSON 事件），所以按名字在包级别跑也可以，例如 `cargo test -p tower-store a_run_started_after_the_verification_makes_its_passes_stale`（基线上 FAILED，已核对）。测试夹具（`tests/fixtures/fake_pi.py` 的 `append`、`forge` 场景，`fake_acp.py` 的 `deny_once` 模式）属于测试文件，不回退。
 
 最后一次红色运行（全部修复提交之后，按上面的方法回退源码；输出原样摘录）：
 
@@ -291,12 +291,12 @@ assertion `left == right` failed: "create a file\n\ncreate done.txt\n\nAgent's s
 
 | 提交 | 评审条目 | 标题 |
 |---|---|---|
-| `5a0284e` | 1（major，F-012 的 ENG-09 一半） | fix: carry a run's refused-tool finding to every verification until review |
-| `01942c2` | 2（F-011） | fix: bind a human criterion check to the contract version it judged |
-| `9de2ec8` | 4（F-010，DOM-01 记录的 “also”） | fix: name the sentinel findings a human overrode in the sealed commit |
-| `1951221` | 5（升级后的显示） | fix: show goals accepted before contract versions as they were accepted |
+| `de98388` | 1（major，F-012 的 ENG-09 一半） | fix: carry a run's refused-tool finding to every verification until review |
+| `590429f` | 2（F-011） | fix: bind a human criterion check to the contract version it judged |
+| `fde55c7` | 4（F-010，DOM-01 记录的 “also”） | fix: name the sentinel findings a human overrode in the sealed commit |
+| `5ef38d2` | 5（升级后的显示） | fix: show goals accepted before contract versions as they were accepted |
 
-本轮的红色都对评审前的 HEAD（`fffcff4`）跑出；流程测试与 store 集成测试另外按“复现方法”回退到 `36e00fe` 复核（见本节末“基线复核”）。
+本轮的红色都对评审前的 HEAD（`ea94f1f`）跑出；流程测试与 store 集成测试另外按“复现方法”回退到 `41f6658` 复核（见本节末“基线复核”）。
 
 ### 评审 1（major）F-012 的 ENG-09 一半：再有一次运行，运行期 HIGH 就丢失。有效，已修复
 
@@ -421,7 +421,7 @@ assertion `left == right` failed: accepted as verified
 
 不改的理由：评审建议只转义后面跟字母、`/`、`!`、`?` 的 `<`，但这修不了评审自己举的例子：`Vec<String>` 里的 `<` 后面就是字母 `S`。要真正修好，转义函数得认出代码段与代码块（在里面原始 HTML 无效、`&lt;` 会原样显示），等于在安全路径上放一个 Markdown 解析器，换来的只是外观；反引号不成对之类的情况一旦判断错，又会让 `</blockquote>` 关掉引用。这里选择评审给出的另一种做法：接受外观上的代价。封存信息不受影响（`quote_claim(.., false)` 不转义）。
 
-### 基线复核（按“复现方法”回退源码到 `36e00fe`）
+### 基线复核（按“复现方法”回退源码到 `41f6658`）
 
 回退的源码清单与“复现方法”里的 `SRC` 相同，共 12 个文件，本轮没有新增需要回退的源码。本轮新增的 5 个 `tests/` 测试在基线上都能编译，也都失败，原因都对：
 

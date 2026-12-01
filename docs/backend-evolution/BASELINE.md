@@ -1,6 +1,6 @@
 # 后端演进 · 基线（BASELINE）
 
-基线树 `8579256`：测量时 worktree 在 `2cedd27`（`docs/refresh` 的 HEAD）上；用户随后改写提交身份，`main` 现为 `a3062b5`，树相同。2026-11-27 在 worktree `/Volumes/Remi/Tower/tower-evolution` 上测得。
+基线树 `8579256`：测量时 worktree 在 `2cedd27`（`docs/refresh` 的 HEAD）上；用户随后改写提交身份，`main` 现为 `0255f95`，树相同。2026-11-27 在 worktree `/Volumes/Remi/Tower/tower-evolution` 上测得。
 
 ## 环境
 

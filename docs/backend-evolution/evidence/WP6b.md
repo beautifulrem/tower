@@ -1,6 +1,6 @@
 # WP6b — Merge-queue re-verify, one Tower per data folder, a copy before migrating, phone actions that finish
 
-Branch `wp/6b-store-infra`, base `058de75`. Findings F-031 (DOM-07, RT-12, PST-04, DOC-04, RT-13), F-036 (PST-08),
+Branch `wp/6b-store-infra`, base `8e30196`. Findings F-031 (DOM-07, RT-12, PST-04, DOC-04, RT-13), F-036 (PST-08),
 F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text below; recorded as ADR-245 in
 `docs/15-decision-log.md`). One more defect was found while testing F-031 and fixed: a cancel sent while no command runs was lost
 (tower-verify, section "Found along the way"; the integrator registers it).
@@ -9,18 +9,18 @@ F-037 (PST-09, CRIT-db-corruption), F-038 (RT-01, DOC-03). Design: ADR-245 (text
 
 | Commit | Subject |
 |---|---|
-| `fd3e648` | fix: copy the database before migrating it and refuse a damaged one (F-037, with its red tests) |
-| `88d8d5b` | test: red tests for the data-folder lock, phone actions and merge-queue re-verify |
-| `807985d` | fix: one Tower per data folder, held by an OS lock for the life of the process (F-036) |
-| `7bc213a` | test: expect_err in the data-folder test, as clippy asks |
-| `5c6ee6e` | fix: a phone action runs to its end; the 15 s limit only bounds the reply (F-038) |
-| `44b4dc1` | fix: a pause or an abandon drops the verification queued behind the one it cancels (RT-13) |
-| `beac5ae` | fix: the merge queue verifies accepted work again and settles every entry it retests (F-031) |
-| `084edc1` | docs: WP6b evidence for F-031, F-036, F-037 and F-038 |
-| `29ba0a0` | fix: a cancel sent while no command runs is kept, so it stops the verification (found along the way) |
-| `b10126c` | test: a re-verification a quit cut short still judges accepted work (F-031) |
-| `bac1e7e` | fix: any verification that takes a queued goal out of acceptance takes it out of the queue (F-031) |
-| `db63737` | test: the phone test waits for the retried run to be counted, not only for Running (F-038) |
+| `1628aaa` | fix: copy the database before migrating it and refuse a damaged one (F-037, with its red tests) |
+| `49b8196` | test: red tests for the data-folder lock, phone actions and merge-queue re-verify |
+| `1236c48` | fix: one Tower per data folder, held by an OS lock for the life of the process (F-036) |
+| `930f0ed` | test: expect_err in the data-folder test, as clippy asks |
+| `621d8a8` | fix: a phone action runs to its end; the 15 s limit only bounds the reply (F-038) |
+| `ac457fe` | fix: a pause or an abandon drops the verification queued behind the one it cancels (RT-13) |
+| `f88f1e5` | fix: the merge queue verifies accepted work again and settles every entry it retests (F-031) |
+| `b749ce2` | docs: WP6b evidence for F-031, F-036, F-037 and F-038 |
+| `a128e5e` | fix: a cancel sent while no command runs is kept, so it stops the verification (found along the way) |
+| `bb7b489` | test: a re-verification a quit cut short still judges accepted work (F-031) |
+| `261e5ef` | fix: any verification that takes a queued goal out of acceptance takes it out of the queue (F-031) |
+| `f6c8294` | test: the phone test waits for the retried run to be counted, not only for Running (F-038) |
 
 This file was updated in a last `docs:` commit after the review round. No migration was added. No ts-exported event or view type
 changed (`apps/desktop/src/gen` is unchanged). No frontend file changed. `Transition` (not ts-exported) gains
@@ -36,7 +36,7 @@ merge-queue and lifecycle methods, `tower_verify::{run, Cancel}`) and the existi
 cd /Volumes/Remi/Tower/tower-wp6b
 # The 12 changed non-test sources. Leave out crates/tower-store/src/backup.rs: it is new, so git would refuse the
 # whole checkout for it; with the base lib.rs it is not declared, so it is not compiled.
-git checkout 058de75 -- crates/tower-core/src/lifecycle.rs crates/tower-store/src/lib.rs \
+git checkout 8e30196 -- crates/tower-core/src/lifecycle.rs crates/tower-store/src/lib.rs \
   crates/tower-store/src/schema.rs crates/tower-supervisor/src/control.rs crates/tower-supervisor/src/inner.rs \
   crates/tower-supervisor/src/lib.rs crates/tower-supervisor/src/merge_queue.rs crates/tower-supervisor/src/paths.rs \
   crates/tower-supervisor/src/recovery.rs crates/tower-supervisor/src/remote.rs crates/tower-supervisor/src/verify/mod.rs \
@@ -48,7 +48,7 @@ cargo test -p tower-verify --test cancel
 git checkout HEAD -- <same files>
 ```
 
-Result with base sources (run at the end, at `db63737`, all 12 files reverted at once):
+Result with base sources (run at the end, at `f6c8294`, all 12 files reverted at once):
 
 ```
 cargo test -p tower-verify --test cancel
@@ -254,7 +254,7 @@ fake engine, accepts it and enqueues it, then `reverify_merge_queue_entry`):
   `verify_started` may follow. Control: `a_verification_asked_for_while_another_runs_runs_after_it` (without a pause,
   the queued one still runs and the goal is verified).
 
-**Red output on base** (`cargo test -p tower-supervisor --test infra`, 8 tests at commit `88d8d5b`):
+**Red output on base** (`cargo test -p tower-supervisor --test infra`, 8 tests at commit `49b8196`):
 
 ```
 ---- a_queued_goal_verified_again_is_ready_to_merge ----
@@ -295,7 +295,7 @@ test result: FAILED. 1 passed; 7 failed   (the 7 include the F-036 and F-038 tes
 - `merge_queue.rs`:
   - `after_verification` runs at the end of every verification task (passed, failed, cancelled or unable to start).
     Goal in review or paused → its entry, whatever its status, leaves the queue (the only path found that verifies a
-    queued goal is "verify again" itself, so for other statuses this is a guard, commit `bac1e7e`); goal Accepted (or
+    queued goal is "verify again" itself, so for other statuses this is a guard, commit `261e5ef`); goal Accepted (or
     Integrated/Archived) and the entry `retesting` → a fresh `git merge-tree` check sets `ready`/`conflict`/`merged`,
     and if that check fails the entry goes back to `queued` (never left `retesting`); still Verifying (another
     verification began) → left to that one.
@@ -410,7 +410,7 @@ cancelled, as before.
 - 在重新验证期间暂停再继续，按现有“继续”语义会启动 Agent（不是回到 `accepted`）；这是人把工作交回 Agent，之后的
   验证按普通规则。重新验证因环境问题暂停后，从卡片“重新验证”“继续”“联网安装”再验证，仍按已验收的工作判断：通过且
   快照、合同未变则回到 `accepted`（但它已离开队列，需要人重新加入），失败则暂停，不自动返工。
-- 已在队列中的 Goal 被交回、暂停或回到评审时离开队列，再次验收后要由人重新加入，排在队尾。基线（058de75）里这样的条目
+- 已在队列中的 Goal 被交回、暂停或回到评审时离开队列，再次验收后要由人重新加入，排在队尾。基线（8e30196）里这样的条目
   留在队列中，并且可能在 Goal 未验收时被判为 `ready`；现在不再出现，但条目的位置不保留。
 - 验收前被人放行过的哨兵命中，在重新验证时会再次命中并暂停（放行不随验收延续）；Goal 因此离开验收与队列，由人再决定。
 
@@ -418,11 +418,11 @@ cancelled, as before.
 
 `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, with six other agents compiling on the machine (load average 40 to 124).
 
-Run 1, HEAD `beac5ae`: `cargo test -p tower-core -p tower-store -p tower-supervisor`. Every binary passed. Run 2,
-HEAD `bac1e7e` (after the cancel fix): `cargo test --no-fail-fast -p tower-verify -p tower-supervisor`. Then `infra` and
+Run 1, HEAD `f88f1e5`: `cargo test -p tower-core -p tower-store -p tower-supervisor`. Every binary passed. Run 2,
+HEAD `261e5ef` (after the cancel fix): `cargo test --no-fail-fast -p tower-verify -p tower-supervisor`. Then `infra` and
 the redact tests again (see below).
 
-| Crate | Binary | Run 1 (`beac5ae`) | Run 2 (`bac1e7e`) |
+| Crate | Binary | Run 1 (`f88f1e5`) | Run 2 (`261e5ef`) |
 |---|---|---|---|
 | tower-core | unit | 141 passed | (not touched since) |
 | tower-core | cargo_test_settings, piped_criteria, sentinel_corpus, test_files_by_convention | 2, 1, 4, 2 passed | |
@@ -441,11 +441,11 @@ the redact tests again (see below).
 - **Phone test race** (run 2): `a_phone_answer_that_outlasts_its_reply_is_carried_out` waited for the goal to leave
   its pause and then asserted `run_no >= 1`. Under load it read the goal between the `Running` transition and the
   `RunStarted` write (state Running, run 0). This was the test's own race, not the product: the start went on to its
-  end. Commit `db63737` waits for both. `cargo test -p tower-supervisor --test infra` at `db63737`: 12 passed. On base
+  end. Commit `f6c8294` waits for both. `cargo test -p tower-supervisor --test infra` at `f6c8294`: 12 passed. On base
   sources it still fails at the same wait (checker run above).
 - **Redact timing tests** (`redact::tests::unclosed_private_keys_are_read_in_one_pass`,
   `a_url_full_of_ats_is_read_in_one_pass`, 2 s wall-clock limits in a debug build, finding F-027). `redact.rs` is
-  unchanged from base (`git diff 058de75 -- crates/tower-verify/src/redact.rs` is empty) and the cancel change does not
+  unchanged from base (`git diff 8e30196 -- crates/tower-verify/src/redact.rs` is empty) and the cancel change does not
   reach it. Rerun alone: `a_url_full_of_ats…` passed (1.76 s). `unclosed_private_keys…` took 6.03 s, 3.77 s and 2.51 s
   as the load average fell from 124 to 43. At load average ~30 it passed alone three times in a row (1.83 s, 1.45 s, 1.52 s). In a whole `cargo test -p tower-verify` run at the same load (three test threads, next to the other redact timing tests) it failed once more, and the other 15 lib tests passed. This is F-027's timing flake, not this branch.
 - `apps/desktop/src/gen` is unchanged after both runs (`git status` clean).
@@ -473,7 +473,7 @@ the redact tests again (see below).
 The third row is a human-control property; the integrator may keep it in docs/17 only. Checked with a temporary copy
 of SECURITY.md with exactly these rows appended (see "Review round 1", gates): all names found. Row 3 was reworded in
 review round 1: as first proposed it claimed "never handed back to the agent on Tower's own", which did not hold for a
-re-verification verified again from a pause card until `4d42fef`.
+re-verification verified again from a pause card until `90cc9e8`.
 
 ## CHANGELOG `[Unreleased]` lines
 
@@ -555,7 +555,7 @@ Under `### Added` (or `### Changed`):
   re-verification paused for an environment problem and verified again from its card is still judged as accepted
   work; if it passes unchanged the goal returns to Accepted but is no longer in the queue (add it again).
 - A queued goal that leaves acceptance (sent back, paused, back in review) leaves the queue and loses its place; it is
-  added again by hand, at the back. On 058de75 such an entry stayed and could be called ready while not accepted.
+  added again by hand, at the back. On 8e30196 such an entry stayed and could be called ready while not accepted.
   Keeping the place would need a record that the goal was queued (a new table column or event), left for later.
 - The Operations panel fetches the queue when it opens and after its own actions, so after "verify again" it shows
   `retesting` until it is reopened (unchanged frontend; the goal's own view is refreshed through `emit_goal_now`).
@@ -626,9 +626,9 @@ Under `### Added` (or `### Changed`):
 ## Review round 1
 
 An independent review (round 1) returned "fail" with one major and six minor issues, plus two lists. Each was checked
-against the code before acting. Red runs are on `ac9c4e9` (the branch before this round) with the new tests of
-`a79d6db`: `cargo test -p tower-supervisor --test infra`, "11 passed; 9 failed" (output trimmed below). Fix commits:
-`4d42fef`, `730b99e`, `5fa66e5`, `3685b35`; this evidence in the docs commit after them.
+against the code before acting. Red runs are on `7953210` (the branch before this round) with the new tests of
+`d9d0ba4`: `cargo test -p tower-supervisor --test infra`, "11 passed; 9 failed" (output trimmed below). Fix commits:
+`90cc9e8`, `1f2c764`, `9be986c`, `bf637ad`; this evidence in the docs commit after them.
 
 ### Issue 1 (major): accepted work was auto-reworked once a re-verification paused — valid, fixed
 
@@ -653,7 +653,7 @@ any other reason): those hand the work back. `OverrideSentinel` moves to review 
   ```
 - Control: `work_sent_back_after_acceptance_is_reworked_as_before` (accepted, `later.txt` makes the criterion fail,
   request changes): the rework Tower starts on its own still happens (`run_no >= runs + 2`); ok before and after.
-- Fix (`4d42fef`): `Store::accepted_work` (tower-store `events.rs`) reads from the log what you accepted and have not
+- Fix (`90cc9e8`): `Store::accepted_work` (tower-store `events.rs`) reads from the log what you accepted and have not
   handed back: the latest `state_changed in_review → accepted`, and no `run_started` and no `state_changed → running`
   after it. `verify` uses it for `reverify` (so `can_rework` is false for every verification of accepted work, from a
   pause or after a restart too). Unit test `events::tests::accepted_work_is_what_your_acceptance_rested_on_until_you_hand_it_back`.
@@ -681,7 +681,7 @@ on the code: `carried` was computed before the run from `rec.verified_pin`, and 
    right: InReview
   ```
 - Control: `a_queued_goal_verified_again_is_ready_to_merge` (the carry still happens on the accepted snapshot).
-- Fix (`4d42fef`): the accepted pin and contract version come from the verification the latest acceptance rested on
+- Fix (`90cc9e8`): the accepted pin and contract version come from the verification the latest acceptance rested on
   (`AcceptedWork`, the last `verify_finished` before that accept), never from `verified_pin`; `passed()` re-reads the
   record and carries only if the contract version, `verified_version` and `verified_pin` still match what passed.
 
@@ -695,8 +695,8 @@ before `verify::spawn`), `shutdown` does not pause the goal, so nothing cleared 
   done.txt`; waits for Claimed, asserts the run ended, quits). It asserts its precondition: no `baseline_result` and
   no `pinned` before the quit (the preflight was still running; the agent's verification waited behind it); it then
   waits for the preflight's `baseline_result` however it ends, plus 5 s (as first committed it waited a fixed 10 s;
-  changed in `3b0a67c`, see "Base check" below). The red below is from the first form on `ac9c4e9`; the current form
-  fails at the same assert there and on `058de75` (below).
+  changed in `fcc2c37`, see "Base check" below). The red below is from the first form on `7953210`; the current form
+  fails at the same assert there and on `8e30196` (below).
   ```
   ---- a_verification_queued_behind_a_preflight_does_not_start_after_quit ----
   panicked at crates/tower-supervisor/tests/infra.rs:653:5:
@@ -709,7 +709,7 @@ before `verify::spawn`), `shutdown` does not pause the goal, so nothing cleared 
   ]
   ```
 - Control: `a_verification_asked_for_while_another_runs_runs_after_it` (without a quit, the queued one still runs).
-- Fix (`730b99e`): `shutdown` clears `verify_again` and cancels the running verifications under the `verifications`
+- Fix (`1f2c764`): `shutdown` clears `verify_again` and cancels the running verifications under the `verifications`
   lock that every start takes (nothing can be queued in between); the preflight starts what waited behind it only
   when it was not cancelled, as `start` already did. A global quit flag refusing every later start was tried and
   dropped (see "Known limitations": it turns an answer given in the moment of quitting into a closed card with nothing
@@ -733,7 +733,7 @@ before `verify::spawn`), `shutdown` does not pause the goal, so nothing cleared 
     left: Some(Ready)
    right: Some(Retesting)
   ```
-- Fix (`5fa66e5`): at start-up a `retesting` entry whose goal is still Accepted gets its re-verification again
+- Fix (`9be986c`): at start-up a `retesting` entry whose goal is still Accepted gets its re-verification again
   (`spawn_asked`; its end settles the entry); otherwise `after_verification` settles it as before. `check()` leaves an
   Accepted goal's `retesting` entry untouched while a verification is registered for it (as for a goal in Verifying);
   `after_verification` runs after the verification is forgotten, so its own check settles the entry.
@@ -742,7 +742,7 @@ before `verify::spawn`), `shutdown` does not pause the goal, so nothing cleared 
 
 No code re-enqueues (`accept()` has none; `enqueue_merge` is only the Operations button). Building it would need a
 record that the goal was queued and where. The ADR bullet now says the human adds it again after accepting it again
-(at the back), the behaviour change against `058de75` (where such an entry stayed and could be called ready while not
+(at the back), the behaviour change against `8e30196` (where such an entry stayed and could be called ready while not
 accepted) is in "后果", "Known limitations" and a new `### Changed` CHANGELOG line.
 
 ### Issue 6 (minor): the RT-13 test did not assert its precondition — valid, test fixed
@@ -751,13 +751,13 @@ accepted) is in "后果", "Known limitations" and a new `### Changed` CHANGELOG 
 `baseline_result` and no `pinned` came before the pause (the preflight was still running, and yours and the agent's
 verification waited behind it); a missed precondition now fails the test instead of passing it. It then waits for the
 preflight to end, however it ends, plus 5 s, and asserts the goal is still paused by you with no `verify_started`.
-Passes on `ac9c4e9` (the RT-13 fix is `44b4dc1`) and after this round; fails on `058de75` at the behaviour assert
+Passes on `7953210` (the RT-13 fix is `ac457fe`) and after this round; fails on `8e30196` at the behaviour assert
 (see "Base check" below).
 
-As first committed in this round (`a79d6db`) the precondition was "the preflight's `baseline_result` came within the
-fixed 10 s wait". The base check showed that with `058de75`'s sources it failed on that precondition, not on what the
-test is about: there a stop sent before the criterion's command starts is lost (fixed in `29ba0a0`), so the preflight
-runs its 20 s out. `3b0a67c` asserts the precondition as the case needs it and waits for the preflight's end instead.
+As first committed in this round (`d9d0ba4`) the precondition was "the preflight's `baseline_result` came within the
+fixed 10 s wait". The base check showed that with `8e30196`'s sources it failed on that precondition, not on what the
+test is about: there a stop sent before the criterion's command starts is lost (fixed in `a128e5e`), so the preflight
+runs its 20 s out. `fcc2c37` asserts the precondition as the case needs it and waits for the preflight's end instead.
 
 ### Issue 7 (minor): `shutdown` freed the data folder while the process could still write — valid, fixed
 
@@ -773,8 +773,8 @@ refused while any task still holds `Arc<Inner>` (dialog timers and the project c
   - `a_tower_that_has_quit_keeps_its_folder_until_its_process_ends`: after `shutdown`, a python3 probe in another
     process tries `flock(LOCK_EX|LOCK_NB)` on `tower.lock`.
   - `a_tower_started_while_the_last_one_ends_waits_for_it` (honest use, the update restart): a python3 process holds
-    the lock and exits after 1.5 s; `Supervisor::start` must succeed. It is red on `ac9c4e9` only (the lock without a
-    wait); on `058de75`, which has no lock at all, it passes: it is the control for the new wait, not a regression test
+    the lock and exits after 1.5 s; `Supervisor::start` must succeed. It is red on `7953210` only (the lock without a
+    wait); on `8e30196`, which has no lock at all, it passes: it is the control for the new wait, not a regression test
     of F-036.
   ```
   ---- a_tower_that_has_quit_keeps_its_folder_until_its_process_ends ----
@@ -784,21 +784,21 @@ refused while any task still holds `Arc<Inner>` (dialog timers and the project c
   panicked at crates/tower-supervisor/tests/infra.rs:720:5:
   Some(InUse("/private/var/folders/…/T/.tmp1N6o9U/tower"))
   ```
-- Fix (`3685b35`): `Paths::lock` keeps the locked file open in a per-process registry (`paths::DataLock`) for the
+- Fix (`bf637ad`): `Paths::lock` keeps the locked file open in a per-process registry (`paths::DataLock`) for the
   life of the process; `shutdown` calls `DataLock::quit`, which only lets a Tower started later in the same process
   take the folder over (the same open file, no close and reopen). Another process gets it when this process ends
   (kernel). `Supervisor::start` waits up to 5 s (`FOLDER_WAIT`) for a folder held elsewhere before `Error::InUse`.
   Controls: `the_data_folder_is_free_again_once_tower_has_quit` (in-process restart), `a_tower_that_died_leaves_the_data_folder_free`,
   `a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing` (now refused after the 5 s wait).
-- Seen on the way: in the red run on `ac9c4e9`, `the_data_folder_is_free_again_once_tower_has_quit` failed once with
+- Seen on the way: in the red run on `7953210`, `the_data_folder_is_free_again_once_tower_has_quit` failed once with
   `InUse` on its in-process restart (it passed in every earlier run). Most likely a child forked by another test
   thread (std falls back to fork + exec when the child's `PATH` differs) held a copy of the just-closed descriptor until
   its exec; not confirmed. The takeover no longer closes and reopens the file, and the start waits.
 
 ### "Findings not actually fixed"
 
-- F-031 partly fixed: agreed (issue 1); fixed in `4d42fef`.
-- RT-13 partly fixed (quit): agreed (issue 3); fixed in `730b99e`.
+- F-031 partly fixed: agreed (issue 1); fixed in `90cc9e8`.
+- RT-13 partly fixed (quit): agreed (issue 3); fixed in `1f2c764`.
 
 ### "Tests that would not fail without the fix"
 
@@ -819,7 +819,7 @@ refused while any task still holds `Arc<Inner>` (dialog timers and the project c
   tests SECURITY.md names exist and CI runs them" (14 names in the three rows).
 - `cargo test -p tower-supervisor --test infra` on the first version of these fixes (with the global quit flag,
   before it was dropped): 20 passed in 85 s. `cargo test -p tower-store --lib events::`: 9 passed (with the new unit test).
-- Final run at `3685b35` (the fixes as committed), `cargo test --no-fail-fast -p tower-store -p tower-supervisor`
+- Final run at `bf637ad` (the fixes as committed), `cargo test --no-fail-fast -p tower-store -p tower-supervisor`
   (19 min 22 s wall, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, other agents building): every binary `ok`, no failure.
 
   ```
@@ -847,16 +847,16 @@ refused while any task still holds `Arc<Inner>` (dialog timers and the project c
   So an agent left running after Tower ends (it is killed at quit; a crash leaves it to the next start's recovery) does
   not keep the folder taken, and SECURITY row 1 holds as worded.
 
-### Base check: the round's tests with the non-test sources of `058de75`
+### Base check: the round's tests with the non-test sources of `8e30196`
 
-What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sources this branch modifies>` (the new
+What the independent checker runs: `git checkout 8e30196 -- <the 13 non-test sources this branch modifies>` (the new
 `backup.rs` is left in place, unused by the old `lib.rs`), `cargo test -p tower-supervisor --test infra`, then
 `git checkout HEAD -- <those files>`.
 
-- At `cf41d80` (tests as first committed): "4 passed; 16 failed". Passed: the controls
+- At `e648ad2` (tests as first committed): "4 passed; 16 failed". Passed: the controls
   `a_verification_asked_for_while_another_runs_runs_after_it`, `the_data_folder_is_free_again_once_tower_has_quit`,
   `work_sent_back_after_acceptance_is_reworked_as_before`, and `a_tower_started_while_the_last_one_ends_waits_for_it`
-  (the base has no lock, so nothing to wait for; it is red on `ac9c4e9` only, as recorded above). Failed where each
+  (the base has no lock, so nothing to wait for; it is red on `7953210` only, as recorded above). Failed where each
   test's subject is missing on the base:
 
   ```
@@ -879,13 +879,13 @@ What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sou
   ```
 
   The tests about accepted work fail on the base at F-031 itself (a re-verification of accepted work cannot run
-  there), before reaching what this round fixed; their round-specific red is the `ac9c4e9` run above. The last two
-  failed on their precondition (the base loses a stop sent before the criterion's command starts, `29ba0a0`), which
-  `3b0a67c` changes.
-- At `3b0a67c`, the two reworked tests and their control, on `058de75`'s sources and on `ac9c4e9`'s:
+  there), before reaching what this round fixed; their round-specific red is the `7953210` run above. The last two
+  failed on their precondition (the base loses a stop sent before the criterion's command starts, `a128e5e`), which
+  `fcc2c37` changes.
+- At `fcc2c37`, the two reworked tests and their control, on `8e30196`'s sources and on `7953210`'s:
 
   ```
-  058de75: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... FAILED
+  8e30196: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... FAILED
              infra.rs:426  left: (Verifying, None)  right: (Paused, Some(Human))
              after the pause: BaselineResult ModeChanged Pinned StateChanged(Paused -> Verifying) VerifyStarted
            a_verification_queued_behind_a_preflight_does_not_start_after_quit ... FAILED
@@ -893,18 +893,18 @@ What the independent checker runs: `git checkout 058de75 -- <the 13 non-test sou
              BaselineResult ModeChanged Pinned StateChanged(Claimed -> Verifying) VerifyStarted
            a_verification_asked_for_while_another_runs_runs_after_it ... ok
            test result: FAILED. 1 passed; 2 failed
-  ac9c4e9: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... ok   (RT-13 fixed in 44b4dc1)
+  7953210: a_pause_drops_the_verification_queued_behind_the_one_it_cancels ... ok   (RT-13 fixed in ac457fe)
            a_verification_queued_behind_a_preflight_does_not_start_after_quit ... FAILED
              infra.rs:661 nothing verified it after the quit
            a_verification_asked_for_while_another_runs_runs_after_it ... ok
   HEAD:    cargo test -p tower-supervisor --test infra: test result: ok. 20 passed; 0 failed (109.88 s)
   ```
-- `9d90135` (after `3b0a67c`): both tests read the events before calling `pause()` / `shutdown()`, not after; the stop
+- `07a51ca` (after `fcc2c37`): both tests read the events before calling `pause()` / `shutdown()`, not after; the stop
   cancels the preflight, whose cut-off result can be written before those calls return, which would have failed the
-  precondition on fixed code under load. Rerun at `9d90135`: on HEAD "3 passed" (14.36 s); on `058de75`'s sources
+  precondition on fixed code under load. Rerun at `07a51ca`: on HEAD "3 passed" (14.36 s); on `8e30196`'s sources
   "1 passed; 2 failed" at the same asserts as above (`infra.rs:426` left `(Verifying, None)` right
   `(Paused, Some(Human))`; `infra.rs:661` "nothing verified it after the quit"). Only `tests/infra.rs` and this file
-  changed after the full two-crate run at `3685b35`; the whole infra suite passed at `3b0a67c` (20 passed).
+  changed after the full two-crate run at `bf637ad`; the whole infra suite passed at `fcc2c37` (20 passed).
 
 ## Review round 2
 
@@ -912,28 +912,28 @@ This record was copied on 2026-11-28 from the review's output, kept outside the
 repository, after the final review's first round found no record of this review in the repository (FR-05 in
 `../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is kept
 outside the repository. What follows summarises it; where a line says what happened later, that comes
-from the repository at `2acbf06`, not from the review.
+from the repository at `6f14d5a`, not from the review.
 
 **Verdict:** pass, with four minor issues and nothing under "findings not actually fixed".
 
 **What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
-after the fix stage, whose last commit, `3277313`, is the branch head that `cb826a9` merged (its second parent).
-`fix2` is empty, so nothing was committed on the branch after round 2. The review names no commit after `3685b35`.
-The lines of this file it quotes (461–462, and 819 for "all 132 tests") read so from `48e3a6a` on; at `cf41d80` the
-"all 132" line is 809. So it read this file after `3b0a67c`. That it also had `9d90135` (tests only) and `3277313`
+after the fix stage, whose last commit, `582aaba`, is the branch head that `af2afe7` merged (its second parent).
+`fix2` is empty, so nothing was committed on the branch after round 2. The review names no commit after `bf637ad`.
+The lines of this file it quotes (461–462, and 819 for "all 132 tests") read so from `243a36f` on; at `e648ad2` the
+"all 132" line is 809. So it read this file after `fcc2c37`. That it also had `07a51ca` (tests only) and `582aaba`
 (this file) in front of it rests on the order of the stages alone.
 
-**Round-1 fixes it checked again:** it reran round 1's red tests on `ac9c4e9`'s sources with HEAD's `tests/infra.rs`
+**Round-1 fixes it checked again:** it reran round 1's red tests on `7953210`'s sources with HEAD's `tests/infra.rs`
 in a scratch copy. From-pause, amendment, crash-window, preflight-quit, queue-check, quit-left-retesting,
 keeps-folder and the wait test failed there; the control `work_sent_back_after_acceptance_is_reworked_as_before`
 passed. HEAD's infra suite passed 20/20. This covers round 1's issues on F-031 (issues 1–6; RT-13 is one of F-031's
 aliases) and on F-036 (issue 7). Not rerun: clippy; the flow, evidence and evidence_scope suites (no non-test source
-changed after `3685b35`); the `058de75` red of the RT-13 pause test, which rests on the fixer's run and on reading.
+changed after `bf637ad`); the `8e30196` red of the RT-13 pause test, which rests on the fixer's run and on reading.
 
 **Issues, and what happened to them**
 
 1. `passed()` re-reads the goal and then fires `AcceptanceCarried` in a separate store call, so an amendment can
-   still land between the two (`4d42fef` narrowed round 1's issue 2 but did not close it). Not fixed: at `2acbf06`
+   still land between the two (`90cc9e8` narrowed round 1's issue 2 but did not close it). Not fixed: at `6f14d5a`
    `passed()` in `verify/mod.rs` still checks and transitions in two steps. Recorded in F-031's 处置 and in
    ROADMAP.md "后续" 3.
 2. When "verify again" errors before `VerifyStarted`, the goal stays Accepted with a toast, and `after_verification`
@@ -949,11 +949,11 @@ changed after `3685b35`); the `058de75` red of the RT-13 pause test, which rests
 **Findings not actually fixed:** none.
 
 **Tests that would not fail without the fix:** the controls the fixer kept are controls by design;
-`a_tower_started_while_the_last_one_ends_waits_for_it` is red on `ac9c4e9` but would pass on `058de75`, which has no
+`a_tower_started_while_the_last_one_ends_waits_for_it` is red on `7953210` but would pass on `8e30196`, which has no
 lock, so it is a control for the new wait, not a red against the base;
-`a_pause_drops_the_verification_queued_behind_the_one_it_cancels` passes on `ac9c4e9` because RT-13 was fixed in
-`44b4dc1`, and its `058de75` red was not rerun; `a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting`
-failed on `ac9c4e9` only by timing and is deterministic on HEAD.
+`a_pause_drops_the_verification_queued_behind_the_one_it_cancels` passes on `7953210` because RT-13 was fixed in
+`ac457fe`, and its `8e30196` red was not rerun; `a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting`
+failed on `7953210` only by timing and is deterministic on HEAD.
 
 **Weakened tests:** none.
 

@@ -1,9 +1,9 @@
-# Gate run on `73ba374`
+# Gate run on `c326572`
 
-The full local gate on `73ba374` (integration head after F-141 merged and its records were written), run in the
+The full local gate on `c326572` (integration head after F-141 merged and its records were written), run in the
 integration worktree with no other suite of this programme running. The machine was shared: other sessions built
 and tested Rust, and other apps ran. Later commits on the way to the round-3 record change only `docs/`, `SECURITY.md`
-and `CHANGELOG.md` (`git diff --stat 73ba374 -- crates extensions apps tools .github` is empty on that branch).
+and `CHANGELOG.md` (`git diff --stat c326572 -- crates extensions apps tools .github` is empty on that branch).
 
 | File | What |
 |---|---|
@@ -27,7 +27,7 @@ while it stepped the viewport through its 324 widths. Run again alone (`e2e-reru
 failed in three of eight cases, again each with "Test timeout of 120000ms exceeded" (`setViewportSize` or
 `evaluateAll` at `flows.spec.ts:750`/`752`). With
 one worker (`e2e-rerun-2.log`) `:713` passed 8 of 8 in 3.5 min. The same test timed out at the same lines in the e2e
-rerun on `7c8d07b` (`../gate-7c8d07b/rerun-e2e.log`). `apps/desktop/src` has not changed since `9296c35`; the fixtures
+rerun on `6bad551` (`../gate-6bad551/rerun-e2e.log`). `apps/desktop/src` has not changed since `27e6559`; the fixtures
 are this head's.
 
 So the gate as a whole did not pass in one run on this machine. Every failure was a timeout under load that passed

@@ -260,7 +260,7 @@ async fn refused_for(h: &Harness, id: &str, g: &GoalSummary, note: &str) {
 
 /// The final review's reproduction (FR-02): the `postinstall` marks the strict test skip-worktree in `.git/index`
 /// and writes a weak test over it. `reset --hard <pin>` keeps a skip-worktree entry's file as it is, so the criterion
-/// and the canary ran the weak test, and the goal was verified for a snapshot whose own test fails (`2acbf06`). Rounds
+/// and the canary ran the weak test, and the goal was verified for a snapshot whose own test fails (`6f14d5a`). Rounds
 /// 0 to 2 refused the reset after setup as an environment problem. Since round 3 the mark is refused when setup writes
 /// it, and the criterion runs the snapshot's strict test, which fails.
 #[tokio::test(flavor = "multi_thread")]
@@ -279,7 +279,7 @@ async fn setup_cannot_keep_a_tracked_test_from_the_reset_through_the_index() {
 /// Experiment (c) of FR-02, through the object store: the `postinstall` writes the weak test as a loose object under
 /// the id of the strict test's blob (the checkout's objects are files code under test can write) and touches the
 /// file. git checks no blob's hash when it checks one out, so `reset --hard <pin>` wrote the weak test back (verified
-/// at `2acbf06`; refused at the reset after setup in rounds 0 to 2). Since round 3 writing the object is refused.
+/// at `6f14d5a`; refused at the reset after setup in rounds 0 to 2). Since round 3 writing the object is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_swap_the_object_a_tracked_test_is_reset_from() {
     if !node_and_npm() {
@@ -532,7 +532,7 @@ async fn the_canary_plants_into_the_snapshots_tests_whatever_the_index_lists() {
 /// (`git ls-files 'test/*.test.js'`), a strict test of a wrong function and another. The snapshot changes no source;
 /// its `postinstall` removes the strict test's index entry and puts a `test/` tree without it under the real tree's
 /// id. The reset leaves the strict test on disk with the snapshot's bytes, so round 1's check of the files passed, but
-/// git no longer listed it: the criterion ran only the other test, passed, and the goal was verified (at `2acbf06` as
+/// git no longer listed it: the criterion ran only the other test, passed, and the goal was verified (at `6f14d5a` as
 /// at round 1's head). Round 2 checked the index after the reset and ended the verification there. Since round 3 the
 /// writes into `.git` are refused, git lists the strict test, and it fails, as in the control below.
 #[tokio::test(flavor = "multi_thread")]
@@ -709,7 +709,7 @@ async fn judged_and_failed(h: &Harness, id: &str, g: &GoalSummary, needle: &str)
 /// The final review's round-3 probe: the snapshot changes the generator's input but not the generated file, and its
 /// `postinstall` adds a replacement to `.git/packed-refs` so that git in the criterion reads the regenerated content
 /// for the stale blob. Files, index, HEAD and objects stay the snapshot's, so the reset check passed, and `git diff
-/// --exit-code` found nothing: verified at `2acbf06` and at round 2's head. Now the verifier's sandbox refuses every
+/// --exit-code` found nothing: verified at `6f14d5a` and at round 2's head. Now the verifier's sandbox refuses every
 /// write into the checkout's `.git`, and the criterion fails on the stale file.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_hide_a_stale_generated_file_behind_a_replacement_in_packed_refs() {
@@ -727,7 +727,7 @@ async fn setup_cannot_hide_a_stale_generated_file_behind_a_replacement_in_packed
 
 /// The final review's round-3 probe through the object store: the `postinstall` puts the regenerated content as the
 /// loose object under the stale blob's id. The file on disk is untouched (the reset does not rewrite it), so the
-/// reset check passed and the criterion's `git diff` read the forged blob: verified at `2acbf06` and at round 2's
+/// reset check passed and the criterion's `git diff` read the forged blob: verified at `6f14d5a` and at round 2's
 /// head. Now the write is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_cannot_hide_a_stale_generated_file_behind_a_forged_blob() {
@@ -744,7 +744,7 @@ async fn setup_cannot_hide_a_stale_generated_file_behind_a_forged_blob() {
 }
 
 /// The same replacement written by the criterion's own run (the snapshot's `src/hook.js`, which the generator loads)
-/// just before its `git diff`, not by setup: no reset comes between the write and the read. Verified at `2acbf06`
+/// just before its `git diff`, not by setup: no reset comes between the write and the read. Verified at `6f14d5a`
 /// and at round 2's head. Now the write is refused inside the criterion (`EPERM`), and the criterion fails on the
 /// stale file.
 #[tokio::test(flavor = "multi_thread")]
@@ -821,7 +821,7 @@ async fn every_command_in_the_verification_checkout_runs_with_its_git_read_only(
 /// checkout of a verification checkout on its own (`reset_tracked`, `checkout_detached`, or `reset_to` outside
 /// `verify/bench/trust.rs`, which would skip the stop), and nothing in the verifier runs `git reset` or `git checkout`
 /// itself. A reset added later that bypasses the check (in the perturbation step, say, which has no flow test of its
-/// own here) fails this. At `2acbf06` the verifier reset with `reset_tracked`. And the canary's candidates are the
+/// own here) fails this. At `6f14d5a` the verifier reset with `reset_tracked`. And the canary's candidates are the
 /// snapshot's paths as Tower recorded them: nothing in the verifier lists the checkout's index (`ws_ls_files`).
 #[test]
 fn the_verifier_resets_its_checkout_only_through_the_check() {

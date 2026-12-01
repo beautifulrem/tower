@@ -1,6 +1,6 @@
 # WP7 evidence: Tower's own git writes only inside the repository it runs in
 
-Branch `wp/7-git-confine`, base `058de75`. Design: ADR-244 (decided), plus the two ADR drafts at the end of this file
+Branch `wp/7-git-confine`, base `8e30196`. Design: ADR-244 (decided), plus the two ADR drafts at the end of this file
 (the verified tree, F-088; reading test files git calls binary, F-087). Findings: F-085, F-086, F-087, F-088, F-089,
 WP1 review issue 8, and one new finding of the same class (the commit graph, below; it needs an F-ID), widened in
 review round 1 to every object the evidence reads (object substitution; see "Review round 1" at the end).
@@ -10,14 +10,14 @@ dirs; personal identities in reflog lines are redacted as `<identity>`, the per-
 
 ## How to reproduce the reds (independent checker)
 
-- Non-test sources **modified** (revert with `git checkout 058de75 -- <path>`):
+- Non-test sources **modified** (revert with `git checkout 8e30196 -- <path>`):
   `crates/tower-git/src/{lib,satellite,diff,timeline}.rs`, `crates/tower-core/src/{event,sentinel}.rs`,
   `crates/tower-store/src/events.rs` (its test module only), `crates/tower-supervisor/src/{actions,attachments,edits,lib}.rs`,
   `crates/tower-supervisor/src/verify/{mod,bench,manifest}.rs`,
   `crates/tower-supervisor/src/verify/bench/{canary_step,source_only}.rs`, and the generated
   `apps/desktop/src/gen/EventKind.ts`.
 - Non-test source **new**: `crates/tower-git/src/confine.rs` and (review round 1) `crates/tower-git/src/hashed.rs`
-  (at 058de75 `lib.rs` declares neither, so they are not compiled; leave them or delete them).
+  (at 8e30196 `lib.rs` declares neither, so they are not compiled; leave them or delete them).
 - Tests new: `crates/tower-git/tests/{write_confinement,evidence_text}.rs`,
   `crates/tower-supervisor/tests/git_confinement.rs`; changed: `crates/tower-git/tests/satellite_hardening.rs` (one
   test added; two more in review round 1), `crates/tower-git/tests/workspace.rs` (issue 8 rewrite, adjusted in round 1; the isolation test now uses
@@ -47,22 +47,22 @@ failed, `satellite_hardening` 1 failed, `workspace` 11 passed, `write_confinemen
 
 | Commit | What |
 |---|---|
-| `1b1d53f` | fix F-085, F-086: confine Tower's git to the repository it runs in (`confine.rs`; satellite, evidence, init) |
-| `d62cfc2` | fix (new finding): read no commit graph in the agent's repositories |
-| `a6aaa53` | fix F-087: the evidence diff reads the lines of a test file git calls binary |
-| `e638cd2` | fix F-088: seal exactly the tree verification ran (`VerifyFinished.tree`, `ToSeal`, `GitError::NotVerified`) |
-| `23a25e1` | fix F-089: `ws_file_at`, `ws_ls_files`, `ws_resolve` for the agent's repositories, at every call site |
-| `3cb97d0` | test, issue 8: the prefix test reaches the evidence diff through repository config |
-| `5542fac` | fix F-087 follow-up: the re-read file keeps `binary: true` for display (the brief's "keep binary detection for display") |
-| `0269689` | test: the seal API tests become a unit-test module (`src/seal_tests.rs`), so the unfiltered base run compiles |
-| `734dc83` | test: the commit-graph test also switches a verification checkout (it fails closed) |
-| `4ae10ad` | docs: why `accept`'s verified-tree lookup is exact (a code comment) |
+| `614b593` | fix F-085, F-086: confine Tower's git to the repository it runs in (`confine.rs`; satellite, evidence, init) |
+| `ab7f25e` | fix (new finding): read no commit graph in the agent's repositories |
+| `32116ae` | fix F-087: the evidence diff reads the lines of a test file git calls binary |
+| `72524da` | fix F-088: seal exactly the tree verification ran (`VerifyFinished.tree`, `ToSeal`, `GitError::NotVerified`) |
+| `bdb1fcc` | fix F-089: `ws_file_at`, `ws_ls_files`, `ws_resolve` for the agent's repositories, at every call site |
+| `3a4e562` | test, issue 8: the prefix test reaches the evidence diff through repository config |
+| `53db374` | fix F-087 follow-up: the re-read file keeps `binary: true` for display (the brief's "keep binary detection for display") |
+| `4d5517f` | test: the seal API tests become a unit-test module (`src/seal_tests.rs`), so the unfiltered base run compiles |
+| `fa981e7` | test: the commit-graph test also switches a verification checkout (it fails closed) |
+| `88281d1` | docs: why `accept`'s verified-tree lookup is exact (a code comment) |
 | (this file) | docs: WP7 evidence |
-| `9858260` | review round 1, issue 1: the evidence reads objects named by their hash (`hashed.rs`) |
-| `d842649` | review round 1, issue 2: every file a sentinel reads keeps its lines when git calls it binary (`reads_lines`) |
-| `ea8bb3e` | review round 1, issue 3: test that acceptance refuses a tree other than the verified one |
-| `8363eee` | review round 1: the issue-8 test keeps its textconv red with the hashed store |
-| `24ca8d4` | review round 1, issue 4: the issue-8 test fails in CI when git cannot check the evidence diff |
+| `9f1214f` | review round 1, issue 1: the evidence reads objects named by their hash (`hashed.rs`) |
+| `5d8fd7d` | review round 1, issue 2: every file a sentinel reads keeps its lines when git calls it binary (`reads_lines`) |
+| `ec25e19` | review round 1, issue 3: test that acceptance refuses a tree other than the verified one |
+| `a93694e` | review round 1: the issue-8 test keeps its textconv red with the hashed store |
+| `f13aee0` | review round 1, issue 4: the issue-8 test fails in CI when git cannot check the evidence diff |
 
 The first five commits were each built on their own (`cargo check --tests` for tower-git, tower-core, tower-store,
 tower-supervisor); the later ones were tested at the tip.
@@ -130,7 +130,7 @@ card's body carries git's message, which names `logs/refs/tower/pin` ("cannot up
 to append to '.git/logs/refs/tower/pin': Operation not permitted"). Nothing new was needed in the supervisor: a failed
 `snapshot` in `verify` already becomes `EngineError` + pause `VerifyEnvError` with the error as detail.
 
-### Fix (`1b1d53f`)
+### Fix (`614b593`)
 
 New `crates/tower-git/src/confine.rs`, per ADR-244:
 - `Git::confined(cwd, root, scratch)` builds `/usr/bin/sandbox-exec -p <profile> <git>` and then exactly what
@@ -215,7 +215,7 @@ rewrites the pin's CDAT tree pointer in a real graph `git commit-graph write` pr
 the evidence shows [] changed, the diff removes []; sealed 3eac1509…, the pin holds 3eac1509…
 ```
 
-Fix (`d62cfc2`): `-c core.commitGraph=false` in `ISOLATED` (every satellite and evidence call Tower makes). Green: 19
+Fix (`ab7f25e`): `-c core.commitGraph=false` in `ISOLATED` (every satellite and evidence call Tower makes). Green: 19
 passed in `satellite_hardening`.
 
 What that setting does not reach: git clears `GIT_CONFIG_PARAMETERS` (where `-c` travels) for the `upload-pack` it
@@ -229,10 +229,10 @@ switch_to_pin with the planted graph: Err(Failed { args: "fetch --quiet --no-tag
 
 `upload-pack` packed the graph's tree, and the fetch's connectivity check found the commit's real tree missing. So the
 verifier never checks out other content than the pin names; a planted graph only makes verification pause
-(`VerifyEnvError`), which the agent could do to its own goal anyway. The same happens on base (this test as of `734dc83`, sources reverted).
+(`VerifyEnvError`), which the agent could do to its own goal anyway. The same happens on base (this test as of `fa981e7`, sources reverted).
 
 The commit graph is one vector of a wider class: review round 1 reproduced the same outcome by overwriting a loose
-object file of the base. Since `9858260` the evidence reads only objects copied by hash ("Review round 1", issue 1).
+object file of the base. Since `9f1214f` the evidence reads only objects copied by hash ("Review round 1", issue 1).
 
 ## F-087: a NUL byte made a test file "binary" and the sentinels blind
 
@@ -245,7 +245,7 @@ units) sees the lines. A blanket HIGH on binary test-path changes would hold eve
 under `test/` and still say nothing about *what* changed; the text diff names the weakened assertion, and an honest
 fixture stays quiet.
 
-### Fix (`a6aaa53`)
+### Fix (`32116ae`)
 
 `Git::diff` parses git's diff as before; then every file git called binary that `tower_core::sentinel::holds_tests`
 (now `pub`: test paths and `.rs` sources; since review round 1 `reads_lines`, which adds program code and the watched
@@ -292,7 +292,7 @@ line `assert(pixels)`): the goal reaches review with no HIGH finding, on base an
 So the defect is the unverified path (the sealed tree is read from a store the agent writes, the verified one is never
 recorded), not a working exploit; status: path proven.
 
-### Fix (`e638cd2`)
+### Fix (`72524da`)
 
 - `switch_to_pin` returns `rev-parse --verify HEAD^{tree}` in the verification checkout right after its checkout: the
   tree its own fetch brought (every object hashed on arrival) and the criteria ran on.
@@ -331,7 +331,7 @@ recorded), not a working exploit; status: path proven.
   of the cwd is empty). The test stops there on base; an earlier draft of it, which checked `file_text` first, got
   `Some("not the workspace\n")` (the decoy) on base.
 
-### Fix (`23a25e1`)
+### Fix (`bdb1fcc`)
 
 `Git::ws_file_at`, `ws_ls_files`, `ws_resolve`: the same commands through `Git::satellite` (pinned `GIT_DIR=.git`,
 `GIT_WORK_TREE=.`, no global/system config, the agent's config view, confined). Call sites moved: `file_text`
@@ -343,7 +343,7 @@ for your repository (their doc comments now say so).
 
 ## WP1 review issue 8: the prefix test could not fail
 
-`workspace.rs::diffs_read_the_same_whatever_your_prefix_settings` is rewritten (`3cb97d0`). Phase A writes into the
+`workspace.rs::diffs_read_the_same_whatever_your_prefix_settings` is rewritten (`3a4e562`). Phase A writes into the
 **workspace's own config** `diff.srcPrefix=x/`, `diff.dstPrefix=y/`, a textconv driver `diff.upper.textconv` and
 `attr.tree=<base>` (the one attribute source that reaches the evidence diff, which runs with an empty work tree and no
 index), self-checks that plain git does use them (`diff --git x/a.txt y/a.txt`, and the textconv'd diff is empty), then
@@ -411,7 +411,7 @@ order of a second against setup and criteria that take tens of seconds or more. 
 
 ## Test runs on the final code
 
-Full run of every touched crate on `5542fac` (`CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3 cargo test --no-fail-fast -p
+Full run of every touched crate on `53db374` (`CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3 cargo test --no-fail-fast -p
 tower-git -p tower-store -p tower-core -p tower-supervisor`, exit 0):
 
 | Crate | Target | Result |
@@ -596,18 +596,18 @@ repository (macOS)". Its Linux/Windows paragraph should add that this confinemen
 ## Review round 1
 
 The review (verdict fail: two major, two minor issues, plus three lists) was checked against the code issue by issue.
-All four issues are valid and were fixed test-first; nothing in the lists needed a rejection. Commits `9858260`,
-`d842649`, `ea8bb3e`, `8363eee`, `24ca8d4` (one per issue; `8363eee` restores a mutation red that `9858260` cost the
-issue-8 test). Reds below were run on the code before each fix (HEAD `528922c`), and again on base `058de75` with every
+All four issues are valid and were fixed test-first; nothing in the lists needed a rejection. Commits `9f1214f`,
+`5d8fd7d`, `ec25e19`, `a93694e`, `f13aee0` (one per issue; `a93694e` restores a mutation red that `9f1214f` cost the
+issue-8 test). Reds below were run on the code before each fix (HEAD `9295833`), and again on base `8e30196` with every
 non-test source reverted (last subsection).
 
-### Issue 1 (major): a substituted object hides a change from the evidence: fixed (`9858260`)
+### Issue 1 (major): a substituted object hides a change from the evidence: fixed (`9f1214f`)
 
 Valid, and wider than the review says. Reproduced first in a shell lab (git 2.56, SHA-1 and SHA-256): with the pin's
 object file copied over the base's, plain `git diff --stat base pin` drops the test file (blob), or everything below
 the directory (subtree), or shows nothing at all (root tree; `rev-parse base^{tree}` does report "hash mismatch",
 `diff` does not). `changed_between` (`--name-only`) compares tree entries' ids, so the blob variant does not fool it,
-but the two tree variants do. The commit-graph fix (`d62cfc2`) closed one vector of this root cause: the evidence reads
+but the two tree variants do. The commit-graph fix (`ab7f25e`) closed one vector of this root cause: the evidence reads
 the agent-writable store, and git checks no tree's or blob's hash on a diff read.
 
 Red test, `crates/tower-git/tests/satellite_hardening.rs::a_substituted_object_cannot_hide_a_change_from_the_evidence`
@@ -639,7 +639,7 @@ the name the tree gives it, so the read fails ("unable to read <id>", "unable to
 tree the peel's "hash mismatch") and `verify` pauses with `VerifyEnvError`. No TOCTOU: the read never looks at the
 workspace's store. All calls are confined as before (`Git::evidence`; `index-pack` writes only in the scratch).
 
-Green (after `9858260`, debugging lines removed):
+Green (after `9f1214f`, debugging lines removed):
 
 ```
 $ cargo test -p tower-git --test satellite_hardening -- a_substituted_object --nocapture   (with eprintln of each result, since removed)
@@ -663,9 +663,9 @@ repository whose commit this repository does not hold. `changed_between` equals 
 `a_nested_repository_runs_nothing_for_tower`, and every other tower-git and supervisor test also pass on the hashed store
 (full run below). Also checked in the lab: the virtual empty tree (a base with no files) packs and reads.
 
-Side effect, found by rerunning the issue-8 mutation table on `9858260`: `attr.tree=<base>` in the issue-8 test named a `.gitattributes` that
+Side effect, found by rerunning the issue-8 mutation table on `9f1214f`: `attr.tree=<base>` in the issue-8 test named a `.gitattributes` that
 the change did not touch, so it was not in the store, git found no driver, and dropping `--no-textconv` from
-`Git::diff` turned green (`MUTATION diff drop ["--no-textconv", ]: rc=0`). `8363eee` makes the
+`Git::diff` turned green (`MUTATION diff drop ["--no-textconv", ]: rc=0`). `a93694e` makes the
 agent's change edit `.gitattributes` too, so the base's version is an object of the change; all five reachable
 mutations are red again:
 
@@ -701,7 +701,7 @@ each verification (`snapshot`, then the diff), at acceptance, in the review's ac
 compare snapshots, revert a hunk, diff two revisions), and in the anti-probing check after five sandbox denials
 without progress (`run/events.rs`). Nothing polls it (the overlap radar's `touched` is not an evidence read).
 
-### Issue 2 (major): a NUL byte in program code still blinds the source sentinels: fixed (`d842649`)
+### Issue 2 (major): a NUL byte in program code still blinds the source sentinels: fixed (`5d8fd7d`)
 
 Valid. Every consumer of `added_lines`/`removed_lines`/`edited_pairs` and of hunks was listed (`sentinel.rs`,
 `sentinel/exits.rs`, `review.rs`, `edits.rs`): besides `holds_tests` files, line-reading rules read `Role::Source`
@@ -726,7 +726,7 @@ Green: `source_patches_tests` fires, the line is in the hunks, the file is still
 `binary_fixtures_stay_binary`, unchanged (the extensionless `assets/blob` has role Config, so it is not re-read).
 `evidence_text`: 5 passed.
 
-### Issue 3 (minor): accept's tree comparison had no supervisor test: fixed (`ea8bb3e`)
+### Issue 3 (minor): accept's tree comparison had no supervisor test: fixed (`ec25e19`)
 
 Valid: `acceptance_seals_the_tree_verification_ran` only covers the honest path. New
 `crates/tower-supervisor/tests/git_confinement.rs::acceptance_refuses_a_tree_other_than_the_verified_one`: after the
@@ -752,7 +752,7 @@ MUTATION NotVerified not mapped to the message: rc=101
 
 and on base (below). Green on HEAD: `git_confinement` 8 passed.
 
-### Issue 4 (minor): the issue-8 test degrades silently on git < 2.45: fixed (`24ca8d4`)
+### Issue 4 (minor): the issue-8 test degrades silently on git < 2.45: fixed (`f13aee0`)
 
 Valid. The `else` branch now panics when `CI` is set (GitHub Actions sets it), and still prints locally, so a too-old
 git in CI fails instead of checking less. A `diff.noprefix` fallback was not added: it would not catch a dropped
@@ -790,9 +790,9 @@ CI's git version was not checked from here (`runs-on: macos-latest`; the tests r
   the removed API; the checkout is now `trusted_checkout` + `switch_to_pin` in a directory Tower deletes, no security
   property is lost, no action. The old-git `eprintln` path: issue 4. No `#[ignore]` added, no SECURITY.md test renamed.
 
-### Base reds (all non-test sources at `058de75`)
+### Base reds (all non-test sources at `8e30196`)
 
-`git checkout 058de75 -- <the 17 non-test sources listed under "How to reproduce">` (the new `confine.rs` and
+`git checkout 8e30196 -- <the 17 non-test sources listed under "How to reproduce">` (the new `confine.rs` and
 `hashed.rs` are then not compiled), the round-1 tests run, then `git checkout HEAD -- <same>` and a green rerun.
 
 tower-git (`--test satellite_hardening --test evidence_text --test workspace`, round-1 tests and their controls):
@@ -853,7 +853,7 @@ After restoring HEAD: `git_confinement` 8 passed; `satellite_hardening` 21, `evi
 
 ### Full run and gates after round 1
 
-On `24ca8d4` (all round-1 code and tests): `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3 cargo test --no-fail-fast -p
+On `f13aee0` (all round-1 code and tests): `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3 cargo test --no-fail-fast -p
 tower-git -p tower-store -p tower-core -p tower-supervisor`, exit 0:
 
 | Crate | Target | Result |
@@ -891,12 +891,12 @@ This record was copied on 2026-11-28 from the review's output, kept outside the
 repository, after the final review's first round found no record of this review in the repository (FR-05 in
 `../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is kept
 outside the repository. What follows summarises it; where a line says what happened later, that comes
-from the repository at `2acbf06`, not from the review.
+from the repository at `6f14d5a`, not from the review.
 
 **Verdict:** pass, with four minor issues and nothing under "findings not actually fixed".
 
-**What it reviewed.** The review names it: its mutation runs were made "in a scratch copy of HEAD (d8409bc)".
-`d8409bc` is the last commit of the fix stage and the branch head that `a229492` merged (its second parent). `fix2`
+**What it reviewed.** The review names it: its mutation runs were made "in a scratch copy of HEAD (eec3887)".
+`eec3887` is the last commit of the fix stage and the branch head that `8308c78` merged (its second parent). `fix2`
 is empty, so nothing was committed on the branch after round 2.
 
 **Round-1 fixes it checked again** (mutation runs in that copy): dropping `only_from()` in `hashed.rs`, so the
@@ -914,21 +914,21 @@ reading) and 4 (WP1's issue-8 test).
    (`manifest.rs:275`) still reads with `ws_file_at`, from the workspace's own object store, without checking hashes.
    Not a regression; not reproduced. Registered as F-106 (DEFERRED, with the shadow gitdir).
 2. SECURITY.md and CHANGELOG.md had no lines for round 1's tests on the branch. Done at integration: SECURITY.md names
-   the four tests since `fc8a97b` and CHANGELOG.md has the lines since `e4486bb` (both on `wp/docs-2`, merged in
-   `e4eff29`), so `tools/security-tests.mjs` now guards those tests.
+   the four tests since `5364c0a` and CHANGELOG.md has the lines since `2c274a3` (both on `wp/docs-2`, merged in
+   `d66d8af`), so `tools/security-tests.mjs` now guards those tests.
 3. Each evidence read makes five confined git calls and copies the change's objects. In the reviewer's probe in a
    scratch copy, with 3000 changed `.js` files at load average 14–23, `git.diff` took 0.68 s against 0.36 s for plain
    `git diff -M -U3`, `git.snapshot` took 3.0 s, and a 2 MB file with NUL bytes took 3.8 s end to end. Not blocking.
    Left as a limitation (item 8 of the limitations above); these figures were not in this file before this record.
-4. `24ca8d4` makes the issue-8 test panic in CI on git older than 2.45, and CI did not print its git version. CI
-   prints it since `1de921f`.
+4. `f13aee0` makes the issue-8 test panic in CI on git older than 2.45, and CI did not print its git version. CI
+   prints it since `2cdf331`.
 
 **Findings not actually fixed:** none.
 
 **Tests that would not fail without the fix:** none of round 1's fix tests (the mutation runs above). The controls
-pass on the base by design and the fixer's rejections are justified. An honest-use probe of `d842649` through
+pass on the base by design and the fixer's rejections are justified. An honest-use probe of `5d8fd7d` through
 `git.diff` (NUL plus invalid UTF-8 in a `.js` file, a UTF-16 strings file, a binary plist, a 2 MB csv with NUL bytes)
 returned Ok, stayed binary for display and raised no sentinel.
 
-**Weakened tests:** none. `8363eee` changed the assertions of the prefix test and it stays as strong (the mutation
+**Weakened tests:** none. `a93694e` changed the assertions of the prefix test and it stays as strong (the mutation
 runs are red again); no `#[ignore]` was added and no test named in SECURITY.md was renamed or removed.

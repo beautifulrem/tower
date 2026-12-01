@@ -1,20 +1,20 @@
 # WP9 — Run lifecycle: half-prepared workspaces, unknown engines, resume/verify race, preflight race, a pause while a hand-in finishes
 
-Branch `wp/9-run-lifecycle`, base `058de75`. Findings F-032, F-034, F-055, F-093, F-094, plus one found while
+Branch `wp/9-run-lifecycle`, base `8e30196`. Findings F-032, F-034, F-055, F-093, F-094, plus one found while
 implementing F-094 (here called WP9-impl-1: a verification's cancel was dropped when no command was running).
 
 ## Commits
 
 | Commit | Subject |
 |---|---|
-| `769538a` | test: red tests for the run lifecycle under interruption and races (WP9) |
-| `ad53936` | fix: an engine that is unknown or not installed never runs Claude Code's adapter (F-034) |
-| `713db46` | fix: an interrupted workspace preparation never stops the goal for ever (F-032) |
-| `dd9dca8` | fix: a preflight cut short by a pause records nothing about your code (F-093) |
-| `5efbd55` | fix: a verification's cancel holds even when no command is running (WP9-impl-1) |
-| `8c52a25` | fix: an engine named otherwise than its profile runs no adapter (F-034, the trust tier) |
-| `65db42c` | fix: a pause, a resume and "verify again" end consistent around a hand-in (F-094, F-055) |
-| `39e084d` | test: the second order of F-055, an engine named as no profile, any error |
+| `ecc88b7` | test: red tests for the run lifecycle under interruption and races (WP9) |
+| `6d2692f` | fix: an engine that is unknown or not installed never runs Claude Code's adapter (F-034) |
+| `5951d5f` | fix: an interrupted workspace preparation never stops the goal for ever (F-032) |
+| `1ff70b6` | fix: a preflight cut short by a pause records nothing about your code (F-093) |
+| `d5a0e7f` | fix: a verification's cancel holds even when no command is running (WP9-impl-1) |
+| `a8648ec` | fix: an engine named otherwise than its profile runs no adapter (F-034, the trust tier) |
+| `1a64e29` | fix: a pause, a resume and "verify again" end consistent around a hand-in (F-094, F-055) |
+| `b412f4e` | test: the second order of F-055, an engine named as no profile, any error |
 
 F-055 and F-094 share one commit because they share one mechanism: a verification now takes the goal into
 `verifying` first thing, in one store step with its checks (`verify::claim`). Without it neither fix holds.
@@ -27,7 +27,7 @@ new `Git::clear_unrecorded_workspace` (see F-032). Procedure, run in the worktre
 
 ```sh
 cd tower-wp5
-git checkout 058de75 -- crates/tower-supervisor/src crates/tower-git/src crates/tower-verify/src
+git checkout 8e30196 -- crates/tower-supervisor/src crates/tower-git/src crates/tower-verify/src
 export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3
 cargo test -p tower-supervisor --test lifecycle
 cargo test -p tower-verify --test cancel
@@ -38,7 +38,7 @@ git status --short   # clean
 The fixture changes (`fake_pi.py`: scenarios `submit_linger` and `blocked_linger`) stay in place. They only add
 scenarios; no existing scenario changes.
 
-Result on base (final tests, HEAD `39e084d`): `lifecycle` 2 passed, 10 failed. The two that pass are the
+Result on base (final tests, HEAD `b412f4e`): `lifecycle` 2 passed, 10 failed. The two that pass are the
 controls (`a_recorded_workspace_keeps_the_agents_work_across_a_pause`, `an_installed_engine_still_runs_on_its_own_adapter`).
 `tower-verify --test cancel`: 0 passed, 1 failed. `git status --short` afterwards showed only this file (then uncommitted).
 Full output was saved outside the repository; the excerpts below are trimmed (traces cut, temp paths shortened).
@@ -73,7 +73,7 @@ panicked at crates/tower-supervisor/tests/lifecycle.rs:184:5:
  right: InReview
 ```
 
-**Fix** (`713db46`):
+**Fix** (`5951d5f`):
 
 - `Git::prepare_workspace` builds the satellite in a sibling `work/.<id>.preparing-<pid>-<nanos>` (made with
   `create_dir`, so the umask applies as before), then renames it into place. `core.hooksPath` names the final path.
@@ -116,7 +116,7 @@ scripted ACP agent; node is required, and without it the test prints a skip:
 - `an_unknown_engine_never_starts_claude_codes_adapter`: engine `no-such-engine`.
 - `a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter`: engine `codex`, with every PATH
   directory that has a `codex-acp` filtered out of the PATH Tower reads.
-- `an_engine_named_otherwise_than_its_profile_runs_no_adapter` (added in `39e084d`): engine `Codex`, with a
+- `an_engine_named_otherwise_than_its_profile_runs_no_adapter` (added in `b412f4e`): engine `Codex`, with a
   `codex-acp` on the PATH that leaves its own marker. The desk looks the tier up by the exact id
   (`labels.ts` `engineTrustTier`) and shows `experimental`; base matched the profile without case and ran Codex's
   adapter at Codex's tier (`restricted_s2`).
@@ -139,7 +139,7 @@ panicked at crates/tower-supervisor/tests/lifecycle.rs:309:5:
 Codex's adapter ran for engine `Codex`: [ …trace… ]
 ```
 
-**Fix** (`ad53936`, `8c52a25`, `run/config.rs` `engine_config`):
+**Fix** (`6d2692f`, `a8648ec`, `run/config.rs` `engine_config`):
 
 - A goal that runs behind the ACP bridge (`is_acp` and not a demo project) gets `TOWER_ACP_AGENT` only from its own
   engine, via `resolve_acp_command`. The Claude Code fallback is gone.
@@ -187,7 +187,7 @@ The base recorded the killed command as C1's baseline: `could_not_run`, no exit 
 baseline is never run on the base again, so the next run's preflight skipped it, and the goal carried a verdict about
 the cut rather than about your code. This is the WP5 flake (evidence/WP5.md, "A flake found while running").
 
-**Fix** (`dd9dca8`, `verify/bench.rs`, `bench/loopback.rs`, `bench/looks.rs`):
+**Fix** (`1ff70b6`, `verify/bench.rs`, `bench/loopback.rs`, `bench/looks.rs`):
 
 - In the base phase, a criterion's command that returns after a cancel records nothing. The base phase ends as a
   cancelled verification (`Bench::cancelled()`).
@@ -211,7 +211,7 @@ the cancel was dropped: no command was running to hear it
 test result: FAILED. 0 passed; 1 failed
 ```
 
-**Fix** (`5efbd55`): `send_replace(true)`. It always stores the value, so every later `is_cancelled()` sees it. The
+**Fix** (`d5a0e7f`): `send_replace(true)`. It always stores the value, so every later `is_cancelled()` sees it. The
 only callers of `cancel()` are pause, abandon, Tower's shutdown, `stop_verification` (terminal goals) and one unit
 test. Nothing cancels a `Cancel` and expects to reuse it.
 
@@ -250,7 +250,7 @@ panicked at crates/tower-supervisor/tests/lifecycle.rs:472:5:
  right: [(1, "blocked")]
 ```
 
-**Fix** (`65db42c`):
+**Fix** (`1a64e29`):
 
 - **The first stop owns a run's end** (`run/events.rs`). `stop_engine` marks `stopping` under the mode lock only if
   no stop is under way. A later stop waits until the first has recorded the run's end, and records none of its own.
@@ -322,7 +322,7 @@ paused with the agent still running (resume: Ok(()), verify again: Ok(())): [ �
 On base, the verification's snapshot failed on the lock after the run began. Its error path paused the running goal
 (Running→Paused) with the agent still alive: pause, the watchdog and the budget caps did nothing from then on.
 
-Second order (added in `39e084d`): `verify_again_before_a_resume_starts_wins_and_no_agent_starts`.
+Second order (added in `b412f4e`): `verify_again_before_a_resume_starts_wins_and_no_agent_starts`.
 
 1. You make the criterion pass while paused.
 2. "Verify again" lands at 2 s, before the resume claims its start, while the resume's `human_edits` snapshot waits.
@@ -341,7 +341,7 @@ Err(Store(Conflict("transition RunStarted is not allowed from Verifying")))
 The resume's start read `verifying` (the verification had taken the goal), spawned an engine anyway, and failed in
 `begin`.
 
-**Fix** (`65db42c`, the same mechanism as F-094):
+**Fix** (`1a64e29`, the same mechanism as F-094):
 
 - `retry_verify` is refused while a start of the goal is under way, with the existing "这个目标正在启动" / "This goal is
   already starting".
@@ -353,7 +353,7 @@ The resume's start read `verifying` (the verification had taken the goal), spawn
 
 ## Green runs
 
-HEAD `39e084d`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3` (another worktree's tests ran on the machine at the same time):
+HEAD `b412f4e`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3` (another worktree's tests ran on the machine at the same time):
 
 | Command | Result |
 |---|---|
@@ -364,7 +364,7 @@ HEAD `39e084d`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3` (another worktree's tes
 | `cargo test -p tower-supervisor --test evidence_scope` | 10 passed |
 | `cargo test -p tower-supervisor --test adversarial` | 8 passed, 1 ignored (the real-model run, as on base) |
 | `cargo test -p tower-supervisor --test demo` | 1 passed (runs a project check: `prepare_workspace`'s other caller) |
-| `cargo test -p tower-supervisor --test evidence --test loopback_protocols --test isolation --test perf_verify` | 62 + 1 + 21 passed; `perf_verify` 1 ignored (as on base). Run on HEAD `5da02ef`, after every fix |
+| `cargo test -p tower-supervisor --test evidence --test loopback_protocols --test isolation --test perf_verify` | 62 + 1 + 21 passed; `perf_verify` 1 ignored (as on base). Run on HEAD `e44ad36`, after every fix |
 | `cargo test -p tower-git` | 41 passed, incl. `prepare_recovery` 6/6 |
 | `cargo test -p tower-verify` | 16 + 1 passed |
 | `cargo fmt --all --check` | clean |
@@ -525,7 +525,7 @@ mechanism is new and may deserve one:
 ## For the integrator
 
 - FINDINGS: set F-032, F-034, F-055, F-093 and F-094 to fixed (WP9), with the commits above. Consider F-058 fixed by
-  `65db42c` (its two tests are the F-094 ones). Add WP9-impl-1 (dropped cancel) as a new finding fixed by `5efbd55`.
+  `1a64e29` (its two tests are the F-094 ones). Add WP9-impl-1 (dropped cancel) as a new finding fixed by `d5a0e7f`.
 - SECURITY.md: the four rows above.
 - CHANGELOG, docs/17 and README: as above. Optionally the ADR.
 - Behaviour change to call out in review: resuming a goal paused while it handed in, or during the first
@@ -541,7 +541,7 @@ mechanism is new and may deserve one:
 
 ## Review round 1
 
-An independent review of `9dd1105` returned "fail" on one major issue and six minor ones, plus a list of tests that
+An independent review of `90f7678` returned "fail" on one major issue and six minor ones, plus a list of tests that
 would not fail without their fix. Each item was checked against the code; all were valid except the two control tests
 in that list, which are controls by design.
 
@@ -549,20 +549,20 @@ Commits of this round:
 
 | Commit | Subject |
 |---|---|
-| `2603bdf` | test: red tests for WP9 review round 1 (notes, edits, cut-short verdicts, cancel race) |
-| `8599acf` | fix: a note or an edit made while a hand-in is paused reaches the agent |
-| `f5a48d9` | fix: a verification cut short by a pause records no verdict, bench or not |
-| `0b267a8` | fix: a cancel that lands while a verification command starts stops it |
-| `1674adb`, `3d6a535` | docs: this section and the revised rows |
-| `e55f6fa` | test: a note written while a hand-in finishes reaches the agent (red) |
-| `2a1ca6c` | fix: a note sent while a hand-in's engine closes still reaches the agent |
+| `52cec95` | test: red tests for WP9 review round 1 (notes, edits, cut-short verdicts, cancel race) |
+| `137563f` | fix: a note or an edit made while a hand-in is paused reaches the agent |
+| `53619cb` | fix: a verification cut short by a pause records no verdict, bench or not |
+| `259d6e3` | fix: a cancel that lands while a verification command starts stops it |
+| `d363a88`, `8843e11` | docs: this section and the revised rows |
+| `6205f3b` | test: a note written while a hand-in finishes reaches the agent (red) |
+| `e8a8791` | fix: a note sent while a hand-in's engine closes still reaches the agent |
 
 **How red was checked this round.** The regressions of this round are against the WP's own pre-review head, so
-their red is shown on `9dd1105`'s sources with the tests of `2603bdf` (`git checkout 9dd1105 --
-crates/tower-supervisor/src crates/tower-verify/src`, then the tests). The new tests were also run on base `058de75`'s
+their red is shown on `90f7678`'s sources with the tests of `52cec95` (`git checkout 90f7678 --
+crates/tower-supervisor/src crates/tower-verify/src`, then the tests). The new tests were also run on base `8e30196`'s
 sources (same procedure as "How red was checked"); results are under each item.
 
-### 1. (major) A note written while a hand-in was paused never reached the agent — valid, fixed in `8599acf`
+### 1. (major) A note written while a hand-in was paused never reached the agent — valid, fixed in `137563f`
 
 Checked: `resume` took the kept-submission path before reading notes; `prompts::rework` (the automatic rework after
 a failed verification) carries neither notes nor edits; `human_notes_since_last_run` reads from the last
@@ -572,11 +572,11 @@ agent with "While paused, the human wrote: …".
 Of the two suggested fixes, (b) (notes in the rework prompt) is incomplete: a passing verification goes to review
 and no run ever carries the note. Fix (a), refined: `kept_submission` also requires that no `Steered` and no
 `HumanEdited` event came after the agent's hand-in, and `resume` records your edits before deciding. The anchor
-is the hand-in's `Submitted` event, not its `RunEnded` (`2a1ca6c`). A note steered after the agent submitted, while
+is the hand-in's `Submitted` event, not its `RunEnded` (`e8a8791`). A note steered after the agent submitted, while
 Tower was still closing its engine, is recorded before `RunEnded` and was sent to an engine on its way out; with
-`8599acf`'s `RunEnded` anchor it was lost the same way. Red test
+`137563f`'s `RunEnded` anchor it was lost the same way. Red test
 `a_note_written_while_a_hand_in_finishes_reaches_the_agent` (steer once `Settled`, then pause and resume), on
-`8599acf`:
+`137563f`:
 
 ```
 panicked at crates/tower-supervisor/tests/lifecycle.rs:630:5:
@@ -584,13 +584,13 @@ the note never reached the agent; run 2 began with:
 Tower verified your submission in a clean checkout and it did not pass (rework 1/3).
 ```
 
-Green on `2a1ca6c`. A note or
+Green on `e8a8791`. A note or
 an edit since the hand-in therefore sends the resume to the agent with them, exactly as base did. Gating on
 `human_notes_since_last_run` instead would have been wrong: it includes notes steered live during the run, so any
 steer before a hand-in would have undone F-094's resume.
 
 Red test `a_note_written_while_a_hand_in_is_paused_reaches_the_agent` (the reviewer's probe, `submit_linger`,
-criterion `test -f never.txt`, pause after `Settled`, steer, resume), on `9dd1105`:
+criterion `test -f never.txt`, pause after `Settled`, steer, resume), on `90f7678`:
 
 ```
 panicked at crates/tower-supervisor/tests/lifecycle.rs:615:5:
@@ -602,17 +602,17 @@ Tower verified your submission in a clean checkout and it did not pass (rework 1
 
 Control `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in` (`ask`: steer while the agent
 waits on its question, answer, pause during the hand-in's verification, resume): reaches review with `run_no == 1`.
-Passes on `9dd1105` and on the fix; fails on base (`(Running, 2)`, base restarted the agent).
+Passes on `90f7678` and on the fix; fails on base (`(Running, 2)`, base restarted the agent).
 
 On base the note test passes (base restarted the agent with the note), as the reviewer found.
 
-### 2. (minor) Edits made while a hand-in was paused were verified and reworked without telling the agent — valid, fixed in `8599acf`
+### 2. (minor) Edits made while a hand-in was paused were verified and reworked without telling the agent — valid, fixed in `137563f`
 
 Same root cause; `human_edits` was called and its list dropped. Now its `HumanEdited` record takes the resume to the
 agent, whose prompt lists the files ("While paused, the human edited these files …").
 
 Red test `a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent` (as above, writing `yours.txt` in the
-workspace while paused), on `9dd1105`:
+workspace while paused), on `90f7678`:
 
 ```
 panicked at crates/tower-supervisor/tests/lifecycle.rs:634:5:
@@ -625,7 +625,7 @@ On base it fails earlier, on F-094 itself (`resume`: "Only a paused goal can be 
 docs/03's own answer (verify, and on failure `paused(human_change_verify_failed)` rather than a rework) needs a pause
 reason, a card and strings Tower does not have; recorded under Known limitations, not built.
 
-### 3. (minor) A cancelled verification could still apply an outcome; `claim` ignored a start on a non-paused goal — valid, fixed in `f5a48d9`
+### 3. (minor) A cancelled verification could still apply an outcome; `claim` ignored a start on a non-paused goal — valid, fixed in `53619cb`
 
 (1) Confirmed by a test. A verification with no machine criterion never reaches the bench, where the only cancel check
 was. Cut short by a pause, it recorded `Pinned`, `VerifyStarted` and a passing `VerifyFinished` on the paused goal; the
@@ -636,7 +636,7 @@ after its snapshot (before `Pinned`) and again before any outcome.
 
 Red test `a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict` (`submit_linger`, one human
 criterion; a held `refs/tower/pin.lock` holds the verification's snapshot; pause once `verifying`; drop the lock; wait
-for the snapshot to land; resume), on `9dd1105`:
+for the snapshot to land; resume), on `90f7678`:
 
 ```
 panicked at crates/tower-supervisor/tests/lifecycle.rs:751:5:
@@ -662,7 +662,7 @@ the hand-in and leave the goal claimed for ever.
 Wording: the CHANGELOG line and SECURITY row 2 no longer say "a goal can never be paused with its agent running".
 They now name the race that was fixed.
 
-### 4. (minor) A cancel between `run`'s first look and its subscription was not heard — valid, fixed in `0b267a8`
+### 4. (minor) A cancel between `run`'s first look and its subscription was not heard — valid, fixed in `259d6e3`
 
 Confirmed: `run` checked `is_cancelled`, spawned the command, then subscribed and waited on `changed()`. A cancel
 stored in between is the receiver's current value, which `changed()` never reports, so the command ran to its
@@ -674,9 +674,9 @@ one must end `Cancelled`. Counts of whole test runs:
 
 | Sources | Passed | Failed |
 |---|---|---|
-| `9dd1105` (before) | 0 | 20 |
-| `0b267a8` (fix) | 20 | 0 |
-| base `058de75` (`crates/tower-verify/src` checked out from base) | 0 | 20 |
+| `90f7678` (before) | 0 | 20 |
+| `259d6e3` (fix) | 20 | 0 |
+| base `8e30196` (`crates/tower-verify/src` checked out from base) | 0 | 20 |
 
 ```
 panicked at crates/tower-verify/tests/cancel.rs:42:9:
@@ -693,7 +693,7 @@ SECURITY row 4 now names only tests that isolate the property:
 
 It no longer names the F-094 test.
 
-### 5. (minor) The F-055 test asked "verify again" at a fixed 14 s — valid, fixed in `2603bdf`
+### 5. (minor) The F-055 test asked "verify again" at a fixed 14 s — valid, fixed in `52cec95`
 
 The fake engine now appends a line to `$HOME/fake_pi_starts` at each start, when that file exists. Tests opt in, so no
 other test and no real home is touched. The test asserts one start after run 1, waits for the second (the resume's
@@ -720,15 +720,15 @@ workspace: {e}" (`crates/tower-git/src/satellite.rs`):
 Both follow the existing untranslated `GitError` texts ("workspace already exists: …"). Translating them means new
 UI strings, which this WP may not add. They are listed for the integrator.
 
-### 7. (minor) Claims without a test — valid, tests added in `2603bdf`
+### 7. (minor) Claims without a test — valid, tests added in `52cec95`
 
-| Test | Claim it covers | Base `058de75` | `9dd1105` | Fix |
+| Test | Claim it covers | Base `8e30196` | `90f7678` | Fix |
 |---|---|---|---|---|
 | `an_abandon_while_a_hand_in_finishes_records_one_end` | F-058, abandon: one `RunEnded`, no error, no verdict | fails: `[(1, "abandoned"), (1, "submitted")]` | passes | passes |
 | `an_abandon_while_a_blocked_report_finishes_records_one_end` | the same after a "blocked" report | fails: `[(1, "blocked"), (1, "abandoned")]` | passes | passes |
 | `a_pause_during_a_hand_ins_first_verification_keeps_it_and_resume_verifies_it` | a pause during the first verification keeps the hand-in, and resume verifies it | fails: `(Running, 2)` | passes | passes |
 
-These cover what the `9dd1105` fixes did; they are not reds for this round. F-058 can be marked fixed with them.
+These cover what the `90f7678` fixes did; they are not reds for this round. F-058 can be marked fixed with them.
 
 ### The list of tests that would not fail without their fix
 
@@ -741,11 +741,11 @@ These cover what the `9dd1105` fixes did; they are not reds for this round. F-05
 
 ### Green, after this round
 
-HEAD `0b267a8`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 35–53 (six other worktrees building):
+HEAD `259d6e3`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 35–53 (six other worktrees building):
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-supervisor --test lifecycle` | 19 passed (100 s); on `2a1ca6c`, 20 passed (80 s) |
+| `cargo test -p tower-supervisor --test lifecycle` | 19 passed (100 s); on `e8a8791`, 20 passed (80 s) |
 | `cargo test -p tower-supervisor --test flow` | 50 passed |
 | `cargo test -p tower-supervisor --test identity` | 12 passed |
 | `cargo test -p tower-supervisor --test evidence_scope` | 10 passed |
@@ -762,7 +762,7 @@ HEAD `0b267a8`, `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=3`, machine load average 3
 | `tools/line-limit.sh` | ok |
 | `node tools/security-tests.mjs` | "all 118 tests SECURITY.md names exist and CI runs them"; with the five revised rows appended to a temporary copy: "all 133 tests …" |
 
-On `2a1ca6c` (after the late-note fix in `control.rs`): `--lib` 191 passed, `flow` 50 passed, `identity` 12 passed,
+On `e8a8791` (after the late-note fix in `control.rs`): `--lib` 191 passed, `flow` 50 passed, `identity` 12 passed,
 `lifecycle` 20 passed; clippy on `tower-supervisor` clean; `tools/line-limit.sh` ok.
 
 `tower-git` was not touched this round and was not rerun.
@@ -778,7 +778,7 @@ On `2a1ca6c` (after the late-note fix in `control.rs`): `--lib` 191 passed, `flo
 - **Behaviour change to call out**: resuming a goal whose hand-in a pause kept verifies the hand-in only when you
   neither wrote to the agent nor changed its files while it was paused. Otherwise the agent continues with them, as
   on base.
-- **F-058**: can be marked fixed by `65db42c`. Pause evidence: the two F-094 tests. Abandon evidence:
+- **F-058**: can be marked fixed by `1a64e29`. Pause evidence: the two F-094 tests. Abandon evidence:
   `an_abandon_while_a_hand_in_finishes_records_one_end` and `an_abandon_while_a_blocked_report_finishes_records_one_end`.
 - **Strings**: two English-only texts can reach the pause card (item 6). They are not translated and nothing new was
   added to the locales.
@@ -791,24 +791,24 @@ This record was copied on 2026-11-28 from the review's output, kept outside the
 repository, after the final review's first round found no record of this review in the repository (FR-05 in
 `../FINAL_REVIEW.md`). The reviewer's full text, with the commits of the fix stage it followed, is kept
 outside the repository. What follows summarises it; where a line says what happened later, that comes
-from the repository at `2acbf06`, not from the review.
+from the repository at `6f14d5a`, not from the review.
 
 **Verdict:** pass, with five minor issues and nothing under "findings not actually fixed".
 
 **What it reviewed.** The review output keeps the stages in order (review, fix, review2, fix2, red). Round 2 ran
-after the fix stage, whose last commit, `1000daa` (this file only), is the branch head that `5d87a5a` merged (its
-second parent). `fix2` is empty, so nothing was committed on the branch after round 2. The review has `2a1ca6c`, the
-last code commit, in front of it: it swaps `control.rs` back to `8599acf`'s version to show the late-note test red.
-It quotes line 529 of this file ("the four rows above"), which reads so from `3d6a535` on. That it also had
-`1000daa` in front of it rests on the order of the stages alone.
+after the fix stage, whose last commit, `e4cf0b2` (this file only), is the branch head that `d6cf164` merged (its
+second parent). `fix2` is empty, so nothing was committed on the branch after round 2. The review has `e8a8791`, the
+last code commit, in front of it: it swaps `control.rs` back to `137563f`'s version to show the late-note test red.
+It quotes line 529 of this file ("the four rows above"), which reads so from `8843e11` on. That it also had
+`e4cf0b2` in front of it rests on the order of the stages alone.
 
-**Round-1 fixes it checked again.** Red runs used a `git archive 9dd1105` scratch copy with HEAD's `lifecycle.rs`,
-`fake_pi.py` and `cancel.rs`: `a_cancel_while_a_command_starts_still_stops_it` (round 1's issue 4, `0b267a8`),
+**Round-1 fixes it checked again.** Red runs used a `git archive 90f7678` scratch copy with HEAD's `lifecycle.rs`,
+`fake_pi.py` and `cancel.rs`: `a_cancel_while_a_command_starts_still_stops_it` (round 1's issue 4, `259d6e3`),
 `a_note_written_while_a_hand_in_is_paused_reaches_the_agent` (issue 1), `a_file_you_change_while_a_hand_in_is_paused_is_named_to_the_agent`
-(issue 2, both `8599acf`) and `a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict` (issue 3,
-`f5a48d9`) failed there; the control `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in`
-passed. With `control.rs` at `8599acf`, `a_note_written_while_a_hand_in_finishes_reaches_the_agent` failed at
-`lifecycle.rs:630` (`2a1ca6c`). At HEAD: lifecycle 20/20 (it holds round 1's tests for issues 5 and 7), flow 50,
+(issue 2, both `137563f`) and `a_pause_during_a_verification_with_no_machine_criterion_records_no_verdict` (issue 3,
+`53619cb`) failed there; the control `a_note_the_agent_heard_while_it_ran_still_lets_resume_verify_its_hand_in`
+passed. With `control.rs` at `137563f`, `a_note_written_while_a_hand_in_finishes_reaches_the_agent` failed at
+`lifecycle.rs:630` (`e8a8791`). At HEAD: lifecycle 20/20 (it holds round 1's tests for issues 5 and 7), flow 50,
 `--lib` 191, identity 12, evidence_scope 10, tower-git `prepare_recovery` 6, tower-verify 16 + 2, clippy and fmt
 clean, `tools/line-limit.sh` and `tools/security-tests.mjs` (118) OK. By reading: every `spawn_asked` caller, and on
 base `VerifyStarted` is illegal from Running, so `claim()`'s new refusal drops nothing base could do; every canceller
@@ -823,23 +823,23 @@ issues 1–5 and 7, which were on WP9's fixes for F-055, F-094 and F-105 and on 
    your edits with the agent's work (reachable: the no-machine-criterion test fails the end pin with a held
    `pin.lock`); the `VerifyEnvError` branch of resume returns before notes are read; and "verify again" from the
    paused card after a note goes to rework without it. The last two were so on base. Not fixed and not registered in
-   FINDINGS.md: at `2acbf06` `human_edits` and `kept_submission` (`control.rs`) read a missing end pin as no edits,
+   FINDINGS.md: at `6f14d5a` `human_edits` and `kept_submission` (`control.rs`) read a missing end pin as no edits,
    and SECURITY.md's row for these tests states the property without the exceptions. This record does not change
    SECURITY.md.
 2. By reading, not run: no test isolates the new guards. Nothing reaches `claim()` with `starting` held (its
-   `started` clause, `f5a48d9`, and `65db42c`'s paused-and-starting refusal), and removing either of the two new
-   cancel checks in `verify/mod.rs` alone keeps the no-machine-criterion test green. Not followed up: at `2acbf06`
+   `started` clause, `53619cb`, and `1a64e29`'s paused-and-starting refusal), and removing either of the two new
+   cancel checks in `verify/mod.rs` alone keeps the no-machine-criterion test green. Not followed up: at `6f14d5a`
    that test still asserts nothing about `Pinned` or `VerifyStarted`.
-3. `a_note_written_while_a_hand_in_finishes_reaches_the_agent` tells `2a1ca6c` from `8599acf` only when the steer
-   lands between `Submitted` and `RunEnded`, and it does not assert that it did. It reproduced red on `8599acf` in
-   the review. Not changed (`lifecycle.rs` 618–631 at `2acbf06`).
+3. `a_note_written_while_a_hand_in_finishes_reaches_the_agent` tells `e8a8791` from `137563f` only when the steer
+   lands between `Submitted` and `RunEnded`, and it does not assert that it did. It reproduced red on `137563f` in
+   the review. Not changed (`lifecycle.rs` 618–631 at `6f14d5a`).
 4. Lines 482–485 ("The same pin": a resume after edits verifies the agent's work plus yours) and 529 ("the four rows
-   above") of this file are stale after `8599acf` and round 1's five rows. Left as written.
+   above") of this file are stale after `137563f` and round 1's five rows. Left as written.
 5. Carried from round 1: two English-only `GitError` texts can reach the pause card. Registered as F-111 (DEFERRED).
 
 **Findings not actually fixed:** none.
 
-**Tests that would not fail without the fix:** all by reading, not run. `claim()`'s `started` clause and `65db42c`'s
+**Tests that would not fail without the fix:** all by reading, not run. `claim()`'s `started` clause and `1a64e29`'s
 refusal (no test reaches them; `retry_verify` refuses first); each of the two new cancel checks taken alone (the
 no-machine-criterion test returns at the first and never reaches the second); and the late-note test, which depends
 on timing as in issue 3.

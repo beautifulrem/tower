@@ -1,16 +1,16 @@
 # WP5 — Goal identity survives retries, session loss, engine switches and crashes
 
-Branch `wp/5-brief`, base `36e00fe`. Findings F-028, F-029, F-030. Design: ADR-243.
+Branch `wp/5-brief`, base `41f6658`. Findings F-028, F-029, F-030. Design: ADR-243.
 
 ## Commits
 
 | Commit | Subject |
 |---|---|
-| `837a9d9` | test: goal identity across retries, session loss, engine switches and crashes |
-| `2d8a6fa` | refactor: move the engine's start configuration out of run/mod.rs |
-| `8a742cd` | fix: a run's end pins what it left, so its edits are never the human's (F-030) |
-| `59c5c63` | fix: the ACP bridge never writes over a session file it could not load (F-029, bridge side) |
-| `b05d34f` | fix: brief the agent whenever its session does not know the current goal (F-028, F-029 supervisor side) |
+| `d3d138d` | test: goal identity across retries, session loss, engine switches and crashes |
+| `f104a9c` | refactor: move the engine's start configuration out of run/mod.rs |
+| `888553c` | fix: a run's end pins what it left, so its edits are never the human's (F-030) |
+| `a6d2145` | fix: the ACP bridge never writes over a session file it could not load (F-029, bridge side) |
+| `308b953` | fix: brief the agent whenever its session does not know the current goal (F-028, F-029 supervisor side) |
 
 The refactor only moves `agent_contract` and `engine_config` from `run/mod.rs` to `run/config.rs`, so `mod.rs`
 stays under the 800-line limit. It changes no behaviour.
@@ -22,7 +22,7 @@ procedure (run at authoring time, then again with the final tests):
 
 ```sh
 cd tower-wp5
-git checkout 36e00fe -- apps/desktop/src/gen/EventKind.ts crates/tower-core/src/event.rs \
+git checkout 41f6658 -- apps/desktop/src/gen/EventKind.ts crates/tower-core/src/event.rs \
   crates/tower-store/src/events.rs crates/tower-supervisor/src/control.rs crates/tower-supervisor/src/prompts.rs \
   crates/tower-supervisor/src/recovery.rs crates/tower-supervisor/src/run/asks.rs \
   crates/tower-supervisor/src/run/events.rs crates/tower-supervisor/src/run/mod.rs extensions/tower-goal/acp.ts
@@ -55,7 +55,7 @@ that pass on base are guards by design (`a_resumed_session_is_not_briefed_again`
 
 `a_lost_session_is_briefed_again` also asserts that the delivered brief carries a recorded fact, the
 "## Where the goal stands (recorded by Tower)" section with "- Last stop: paused (". That assertion was added after
-the red check (commit after `739d4b6`) and passes on HEAD. Passed and failed criteria in the brief are covered only
+the red check (commit after `110528f`) and passes on HEAD. Passed and failed criteria in the brief are covered only
 by the unit test `prompts::tests::a_later_brief_names_the_amendment_and_the_recorded_facts`, not end to end.
 
 **Red output (base):**
@@ -195,7 +195,7 @@ the agent's file recorded as the human's: ["agent_only.txt"]
   `finish_blocked`'s separate repin, whose error was dropped, is replaced by `end_run`. `end_run` logs a failed
   snapshot and records no end pin.
 
-## Green runs (HEAD `b05d34f`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
+## Green runs (HEAD `308b953`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
 
 | Command | Result |
 |---|---|
@@ -359,12 +359,12 @@ Each was checked against the code and, where it could be, a run.
 
 | Commit | Subject |
 |---|---|
-| `c5de050` | test: review round for WP5: refused briefs, ACP to Pi, edits while a submission waits |
-| `f5ba1e1` | fix: a submitted run's end pins what it left, for a pause before its verification |
-| `6eacfd0` | fix: a brief counts once the engine took it, and only for the session that took it |
-| `e59781d` | test: a retried first start does not tell the agent to continue |
-| `b45d5ec` | docs: WP5 evidence: review round |
-| `62931c4` | test: the waiting-submission test checks the human's edit right after resuming |
+| `6a29bca` | test: review round for WP5: refused briefs, ACP to Pi, edits while a submission waits |
+| `7e9f5fb` | fix: a submitted run's end pins what it left, for a pause before its verification |
+| `cfbb3af` | fix: a brief counts once the engine took it, and only for the session that took it |
+| `637d343` | test: a retried first start does not tell the agent to continue |
+| `dd168a4` | docs: WP5 evidence: review round |
+| `113f56d` | test: the waiting-submission test checks the human's edit right after resuming |
 
 ### Fixtures
 
@@ -393,7 +393,7 @@ The issue was real, and it was wider than reported. `Injected{brief}` was append
   run 2's new session has its brief refused. Run 3 resumes that new session, and its first message must carry the
   brief.
 
-Red output, with the non-test sources of pre-review HEAD `105720d`:
+Red output, with the non-test sources of pre-review HEAD `4e86a53`:
 
 ```
 thread 'a_brief_the_engine_refused_is_sent_again' panicked at crates/tower-supervisor/tests/identity.rs:443:5:
@@ -402,13 +402,13 @@ thread 'a_new_sessions_refused_brief_is_sent_again' panicked at crates/tower-sup
 The goal was paused (Could not prepare the workspace or start the engine) and the human resumed it. Continue from where you stopped.
 ```
 
-(Line numbers are those of the final test file; they were 441 and 469 before `e59781d` added two lines above.)
+(Line numbers are those of the final test file; they were 441 and 469 before `637d343` added two lines above.)
 
 With a goal-wide "taken" check only (the session check removed), `a_brief_the_engine_refused_is_sent_again` passes
 and `a_new_sessions_refused_brief_is_sent_again` still fails (at what is now `:471`). The second test is what proves the session
 scoping.
 
-**Fix (`6eacfd0`):**
+**Fix (`cfbb3af`):**
 
 - `RunEnded` gains an optional `brief: Option<u32>`: the contract version of the brief the run's engine took.
   - `launch` sets it in the run's flags only when `prompt_with_images` returns success for a message that carried
@@ -449,7 +449,7 @@ Pi could not start: Err(Engine(Closed))
   ... "Pi exited unexpectedly (exit code 1)\nSession file is not a valid pi session: <tmp>/tower/sessions/G-0001/acp-claude-code-1795770959984.json"
 ```
 
-It is red on base too (`:502` in the final file, same message). The fix was already in HEAD (`b05d34f`). The test is green with it,
+It is red on base too (`:502` in the final file, same message). The fix was already in HEAD (`308b953`). The test is green with it,
 and no source changed for this issue.
 
 ### Issue 3 (F-030): a submitted run had no end pin. Valid, fixed.
@@ -475,7 +475,7 @@ thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicke
  right: ["human.txt"]
 ```
 
-**Fix (`f5ba1e1`):**
+**Fix (`7e9f5fb`):**
 
 - `finish_submitted` now ends the run through `end_run` like every other end, so `RunEnded.end_pin` is set.
 - The submitted run's snapshot is not recorded as a `Pinned`. Verification still appends its own `Pinned`, as
@@ -516,7 +516,7 @@ thread 'an_edit_while_a_submission_waits_for_verification_is_the_humans' panicke
 - `switching_the_engine_leaves_pis_session_alone_and_briefs_the_new_one` passes without the supervisor guard
   (confirmed by a run). Now covered by the new reverse test.
 - No test failed if `resume()`'s `run_no == 0` branch was reverted. `a_retried_first_start_brings_the_goal_brief`
-  now also asserts that the first message does not say "Continue from where you stopped" (`e59781d`). With the
+  now also asserts that the first message does not say "Continue from where you stopped" (`637d343`). With the
   branch disabled, the test fails at `:232` with "The goal was paused (Could not prepare the workspace or start the
   engine) and the human resumed it. Continue from where you stopped."; with it, the test passes.
 - The guards (`a_resumed_session_is_not_briefed_again`, `an_edit_made_while_paused_is_the_humans`, the bridge's
@@ -534,12 +534,12 @@ on the base (did not start)". The trace shows two `BaselineResult` for C1 after 
 
 Run 1's preflight had been cut short by the pause.
 
-Control: with the whole tree at pre-review `105720d` (sources, `tests/identity.rs` and `fake_pi.py`; `git diff
-105720d -- crates extensions apps/desktop/src` empty), the test run alone failed 5 times out of 5, each time with
-the same "they cannot run there" pause. The flake predates this round. With `105720d`'s tests and fixture on the
+Control: with the whole tree at pre-review `4e86a53` (sources, `tests/identity.rs` and `fake_pi.py`; `git diff
+4e86a53 -- crates extensions apps/desktop/src` empty), the test run alone failed 5 times out of 5, each time with
+the same "they cannot run there" pause. The flake predates this round. With `4e86a53`'s tests and fixture on the
 final sources it failed 4 times out of 5.
 
-**Test mitigation (`c5de050`):** `paused_after_first_run` waits for the first run's `BaselineResult` before pausing.
+**Test mitigation (`6a29bca`):** `paused_after_first_run` waits for the first run's `BaselineResult` before pausing.
 With both fixes in, all 12 identity tests passed in 5 full runs out of 5.
 
 **Open issue (not fixed, outside WP5):** pausing a goal while its first run's preflight is still running, then
@@ -550,21 +550,21 @@ on the same goal, or its stopped command being recorded. This belongs with the v
 `an_edit_while_a_submission_waits_for_verification_is_the_humans` pauses during a preflight on purpose. It checks
 only the HumanEdited that `resume()` records before the next run starts, then abandons the goal. A first version
 also waited for the next run's first prompt. That wait is exposed to this race: in the failing trace above, the
-next run was paused about a second after it started, before it sent anything. `62931c4` dropped it.
+next run was paused about a second after it started, before it sent anything. `113f56d` dropped it.
 
 **Known limitation found in review (not fixed):** `finish_submitted` runs `remove_run`, then the end snapshot, then
 `transition(Submitted)`. A pause that lands in between finds no run, so `pause()` leaves the goal Paused, and the
 lifecycle then refuses `Running -> Claimed`. `report()` turns that into a "Tower internal error" toast, and the
 submission is not verified: the goal stays Paused, and resuming it starts a new run. The same window already
 existed during the engine's shutdown before `finish_submitted`, which takes up to 5 s, on base and before the
-review. The end snapshot lengthens it by one snapshot. `finish_blocked` has had the same shape since `8a742cd`.
+review. The end snapshot lengthens it by one snapshot. `finish_blocked` has had the same shape since `888553c`.
 Ordering the transition first is no better: verification would then start on a goal paused under it.
 
-### Green runs (HEAD `62931c4`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
+### Green runs (HEAD `113f56d`, `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=3`)
 
 | Command | Result |
 |---|---|
-| `cargo test -p tower-supervisor --test identity` | ok, 12 passed (5 full runs out of 5 before `62931c4`, 3 out of 3 after it) |
+| `cargo test -p tower-supervisor --test identity` | ok, 12 passed (5 full runs out of 5 before `113f56d`, 3 out of 3 after it) |
 | `cargo test -p tower-supervisor --test flow` | ok, 50 passed |
 | `cargo test -p tower-supervisor --lib` | ok, 162 passed |
 | `cargo test -p tower-supervisor --test evidence` / `--test demo` / `--test isolation` | ok, 12 / 1 / 10 passed |
@@ -582,7 +582,7 @@ Ordering the transition first is no better: verification would then start on a g
 Red against base, with the checker's procedure from "How red was checked", rerun on the final tests: the four new
 tests all fail. `a_brief_the_engine_refused_is_sent_again` fails at `:443`; `a_new_sessions_refused_brief_is_sent_again`
 fails at `:463` (base sends no brief on any resume, so it fails at the first check); the ACP-to-Pi test fails at
-`:502` with "Pi could not start"; the waiting-submission test fails at `:536`. The same run with pre-review `105720d`
+`:502` with "Pi could not start"; the waiting-submission test fails at `:536`. The same run with pre-review `4e86a53`
 sources: 9 passed, and the three new non-guard tests fail at `:443`, `:471` and `:536`.
 
 ### Generated bindings

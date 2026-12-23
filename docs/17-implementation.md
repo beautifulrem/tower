@@ -33,7 +33,7 @@ crates/tower-store       单写者 SQLite WAL 事件存储、并发读池与投�
   inputs.rs              验证输入的键（ADR-242 修订，F-092）：生效的 setup、保留测试模式与保留测试内容摘要的 SHA-256；结果与已验证状态只在键等于项目当前的键时计入（GoalRecord::of_these_inputs）
 crates/tower-pi          Pi RPC 适配器：分帧、命令与回应的关联、多模态图片附件、事件解析与进程组终止
 crates/tower-git         卫星仓库、内容寻址快照、时间线对比、干净检出、封装分支、合并队列预判
-  satellite.rs           Agent 可写目录（工作区、验证检出）里的 git：与 Agent 沙箱里的 git 相同的配置视图（另设 core.commitGraph=false）、只取基线历史的准备（在旁边建好再移入，prepare_workspace；清掉没有准备记录的目录，clear_unrecorded_workspace）、快照、作为证据的 diff（ADR-241）；工作区的读取（ws_file_at、ws_ls_files、ws_resolve）；git 判为二进制、哨兵要读其行的文件（tower_core::sentinel::reads_lines）用 --text 再取一次（diff_text，ADR-249）
+  satellite.rs           Agent 可写目录（工作区、验证检出）里的 git：与 Agent 沙箱里的 git 相同的配置视图（另设 core.commitGraph=false）、只取基线历史的准备（在旁边建好再移入，prepare_workspace；清掉没有准备记录的目录，clear_unrecorded_workspace）、快照、作为证据的 diff（ADR-241）；工作区的读取（ws_file_at、ws_ls_files、ws_resolve）；git 判为二进制、哨兵要读其行的文件（tower_core::sentinel::reads_lines）用 --text 再取一次（diff_text_in，ADR-249）
   confine.rs             macOS 上 Tower 在 Agent 可写仓库里的每个 git 调用都经 sandbox-exec 运行：只能写该仓库、这次调用的临时目录与 /dev/null，不能建硬链接；仓库根每次调用重算，必须是目录而不是链接（ADR-244）
   hashed.rs              证据读取先把这次变化涉及的对象经 pack-objects → index-pack 复制进 Tower 自己的临时对象库、按内容哈希命名，再只从那里读；被换掉的对象缺失，读取失败而不是少显示（ADR-252）
   lib.rs                 封存：seal_snapshot/seal_update_snapshot 接 ToSeal（pin 与验证跑过的树），工作区里该快照的树与之不同则拒绝（GitError::NotVerified，ADR-248）

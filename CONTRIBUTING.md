@@ -11,7 +11,7 @@ Thanks for helping. Tower is small on purpose; contributions that keep it quiet,
 
 For interface work, also read `apps/desktop/PRODUCT.md` (who it is for) and `apps/desktop/DESIGN.md` (its rules: colour, type, marks, motion).
 
-The design documents (`docs/00`–`16`) and the decision records (`docs/adr/`) are there when you need the reasoning behind a rule; you do not need to read it to start.
+The design documents (`docs/00`–`16`) and the decision records (`docs/adr/`) are there when you need the reasoning behind a rule; you do not need to read them to start.
 
 ## Before you start
 

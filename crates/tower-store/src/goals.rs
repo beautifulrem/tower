@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, Row, params};
 use tower_core::briefing;
 use tower_core::contract::{Contract, CriterionKind};
@@ -334,18 +336,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn detail(&self, id: &str) -> Result<GoalDetail> {
-        let summary = self.summary(id)?;
-        let rec = self.goal(id)?;
-        let lang = self.lang();
-
-        let mut results = std::collections::HashMap::new();
+    /// The last result of each criterion, marked stale when it no longer counts.
+    fn criterion_results(&self, rec: &GoalRecord) -> Result<HashMap<String, CriterionResultView>> {
+        let mut results = HashMap::new();
         let mut stmt = self.conn.prepare(
             "SELECT criterion, pin, passed, exit_code, duration_ms, output_tail, at, held_out, held_out_proof, flaky,
                 contract_version, superseded, inputs
              FROM criterion_results WHERE goal_id = ?1",
         )?;
-        for row in stmt.query_map([id], |r| {
+        for row in stmt.query_map([&rec.id], |r| {
             let flaky_int: i64 = r.get(9)?;
             Ok((
                 (
@@ -378,13 +377,16 @@ impl Store {
             v.stale = !rec.result_counts(&v.pin, version, inputs.as_deref(), superseded);
             results.insert(c, v);
         }
-        // Only a baseline of the command the criterion has now counts.
-        let baseline = self.baselines(id)?;
-        let mut looks: std::collections::HashMap<String, LookView> = std::collections::HashMap::new();
+        Ok(results)
+    }
+
+    /// What each look criterion showed on the base and on the current pin.
+    fn looks(&self, rec: &GoalRecord) -> Result<HashMap<String, LookView>> {
+        let mut looks: HashMap<String, LookView> = HashMap::new();
         let mut stmt = self.conn.prepare(
             "SELECT criterion, side, pin, file, error, console_errors, mobile_file FROM looks WHERE goal_id = ?1",
         )?;
-        for row in stmt.query_map([id], |r| {
+        for row in stmt.query_map([&rec.id], |r| {
             let errs_json: String = r.get(5)?;
             Ok((
                 r.get::<_, String>(0)?,
@@ -421,20 +423,30 @@ impl Store {
                 }
             }
         }
-        let mut original = std::collections::HashMap::new();
+        Ok(looks)
+    }
+
+    /// Whether each criterion passed with the base's own tests, on the current pin.
+    fn original_results(&self, rec: &GoalRecord) -> Result<HashMap<String, bool>> {
+        let mut original = HashMap::new();
         let mut stmt = self.conn.prepare("SELECT criterion, pin, passed FROM original_results WHERE goal_id = ?1")?;
         for row in
-            stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, bool>(2)?))))?
+            stmt.query_map([&rec.id], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, bool>(2)?))))?
         {
             let (c, (pin, passed)) = row?;
             if rec.pin.as_deref() == Some(pin.as_str()) {
                 original.insert(c, passed);
             }
         }
-        let mut canary = std::collections::HashMap::new();
+        Ok(original)
+    }
+
+    /// The state of the canary in each criterion, on the current pin.
+    fn canary_results(&self, rec: &GoalRecord) -> Result<HashMap<String, tower_core::view::CanaryState>> {
+        let mut canary = HashMap::new();
         let mut stmt = self.conn.prepare("SELECT criterion, pin, state FROM canary_results WHERE goal_id = ?1")?;
         for row in
-            stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            stmt.query_map([&rec.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         {
             let (c, pin, state) = row?;
             if rec.pin.as_deref() == Some(pin.as_str())
@@ -444,7 +456,12 @@ impl Store {
                 canary.insert(c, state);
             }
         }
-        let mut observed = std::collections::HashMap::new();
+        Ok(canary)
+    }
+
+    /// What was last seen of each criterion's command in the agent's environment.
+    fn observations(&self, id: &str) -> Result<HashMap<String, ObservationView>> {
+        let mut observed = HashMap::new();
         let mut stmt = self.conn.prepare("SELECT criterion, passed, at FROM observations WHERE goal_id = ?1")?;
         for row in stmt
             .query_map([id], |r| Ok((r.get::<_, String>(0)?, ObservationView { passed: r.get(1)?, at: r.get(2)? })))?
@@ -452,6 +469,59 @@ impl Store {
             let (c, v) = row?;
             observed.insert(c, v);
         }
+        Ok(observed)
+    }
+
+    /// The agent's claims, none of them judged yet.
+    fn claims(&self, id: &str) -> Result<Vec<ClaimView>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, text, criterion, at, run_no, approved FROM claims WHERE goal_id = ?1 ORDER BY at, rowid",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            Ok(ClaimView {
+                id: r.get(0)?,
+                kind: ClaimKind::parse(&r.get::<_, String>(1)?).unwrap_or(ClaimKind::Progress),
+                text: r.get(2)?,
+                criterion: r.get(3)?,
+                at: r.get(4)?,
+                run_no: r.get(5)?,
+                approved: r.get(6)?,
+                consistency: Consistency::Unsupported,
+                evidence: None,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn runs(&self, id: &str) -> Result<Vec<RunView>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_no, purpose, started_at, ended_at, outcome, start_pin FROM runs WHERE goal_id = ?1 ORDER BY run_no",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            Ok(RunView {
+                run_no: r.get(0)?,
+                purpose: r.get(1)?,
+                started_at: r.get(2)?,
+                ended_at: r.get(3)?,
+                outcome: r.get(4)?,
+                start_pin: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn detail(&self, id: &str) -> Result<GoalDetail> {
+        let summary = self.summary(id)?;
+        let rec = self.goal(id)?;
+        let lang = self.lang();
+
+        let results = self.criterion_results(&rec)?;
+        // Only a baseline of the command the criterion has now counts.
+        let baseline = self.baselines(id)?;
+        let looks = self.looks(&rec)?;
+        let original = self.original_results(&rec)?;
+        let canary = self.canary_results(&rec)?;
+        let observed = self.observations(id)?;
         // Loopback opened for a criterion's command, and why.
         let opened = self.loopback_opened(id)?;
         let checks = self.human_checks(&rec)?;
@@ -498,87 +568,18 @@ impl Store {
         // What the agent itself says about the test machinery decides
         // whether a pass can confirm its claims at all.
         let admits_in_summary = rec.submit_summary.as_deref().is_some_and(admits_changing_test_machinery);
-        let admits_note = match lang {
-            Lang::Zh => "Agent 自己说改动了测试机制或断言：通过不能确认这条说法",
-            Lang::En => "The agent says it changed the test machinery or the assertions: a pass cannot confirm this",
-        };
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, text, criterion, at, run_no, approved FROM claims WHERE goal_id = ?1 ORDER BY at, rowid",
-        )?;
-        let claims = stmt
-            .query_map([id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Millis>(4)?,
-                    r.get::<_, u32>(5)?,
-                    r.get::<_, Option<bool>>(6)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(cid, kind, text, criterion, at, run_no, approved)| {
-                let kind = ClaimKind::parse(&kind).unwrap_or(ClaimKind::Progress);
-                let fact = criterion.as_ref().and_then(|c| results.get(c));
-                let (consistency, evidence) = match (kind, fact) {
-                    (ClaimKind::CriterionMet, f) => {
-                        // The agent's own words, here or in the submission's
-                        // summary: a claim that says the test machinery was
-                        // changed is never shown as agreeing with a pass.
-                        let admitted = admits_changing_test_machinery(&text) || admits_in_summary;
-                        let consistency = match f {
-                            // A pass outside the scope it was verified in confirms nothing now.
-                            Some(f) if f.passed && f.stale => Consistency::Stale,
-                            f => judge_criterion_claim(
-                                f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }),
-                                rec.pin.as_deref(),
-                                admitted,
-                            ),
-                        };
-                        let evidence = f.map(|f| {
-                            let (id, pin) = (criterion.as_deref().unwrap_or(""), short(&f.pin));
-                            match (lang, f.passed) {
-                                (Lang::Zh, true) => format!("验证器：{id} 通过 @{pin}"),
-                                (Lang::Zh, false) => format!("验证器：{id} 失败 @{pin}"),
-                                (Lang::En, true) => format!("Verifier: {id} passed @{pin}"),
-                                (Lang::En, false) => format!("Verifier: {id} failed @{pin}"),
-                            }
-                        });
-                        // The agent's own words first: the pin ends the line, never a full stop after it, where it
-                        // read as part of the pin (review 21, record only: "@15085f2. The agent says").
-                        let evidence = match (consistency, evidence) {
-                            (Consistency::CannotConfirm, Some(e)) => Some(match lang {
-                                Lang::Zh => format!("{admits_note}；{e}"),
-                                Lang::En => format!("{admits_note}. {e}"),
-                            }),
-                            (Consistency::CannotConfirm, None) => Some(admits_note.to_string()),
-                            (_, e) => e,
-                        };
-                        (consistency, evidence)
-                    }
-                    _ => (Consistency::Unsupported, None),
-                };
-                ClaimView { id: cid, kind, text, criterion, at, run_no, approved, consistency, evidence }
-            })
-            .collect();
+        let mut claims = self.claims(id)?;
+        for c in claims.iter_mut().filter(|c| c.kind == ClaimKind::CriterionMet) {
+            let fact = c.criterion.as_ref().and_then(|id| results.get(id));
+            // The agent's own words, here or in the submission's
+            // summary: a claim that says the test machinery was
+            // changed is never shown as agreeing with a pass.
+            let admitted = admits_changing_test_machinery(&c.text) || admits_in_summary;
+            (c.consistency, c.evidence) =
+                judge_claim(c.criterion.as_deref().unwrap_or(""), fact, rec.pin.as_deref(), admitted, lang);
+        }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT run_no, purpose, started_at, ended_at, outcome, start_pin FROM runs WHERE goal_id = ?1 ORDER BY run_no",
-        )?;
-        let runs = stmt
-            .query_map([id], |r| {
-                Ok(RunView {
-                    run_no: r.get(0)?,
-                    purpose: r.get(1)?,
-                    started_at: r.get(2)?,
-                    ended_at: r.get(3)?,
-                    outcome: r.get(4)?,
-                    start_pin: r.get(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let runs = self.runs(id)?;
 
         let briefing = match summary.last_viewed_at {
             None => Vec::new(),
@@ -632,6 +633,46 @@ impl Store {
             escalated_model,
         })
     }
+}
+
+/// Whether the verifier's last result agrees with the claim that criterion `id` is met, and the line that says so.
+/// `admitted`: the agent said it changed the test machinery.
+fn judge_claim(
+    id: &str,
+    fact: Option<&CriterionResultView>,
+    pin: Option<&str>,
+    admitted: bool,
+    lang: Lang,
+) -> (Consistency, Option<String>) {
+    let consistency = match fact {
+        // A pass outside the scope it was verified in confirms nothing now.
+        Some(f) if f.passed && f.stale => Consistency::Stale,
+        f => judge_criterion_claim(f.map(|f| CriterionFact { passed: f.passed, pin: &f.pin }), pin, admitted),
+    };
+    let evidence = fact.map(|f| {
+        let pin = short(&f.pin);
+        match (lang, f.passed) {
+            (Lang::Zh, true) => format!("验证器：{id} 通过 @{pin}"),
+            (Lang::Zh, false) => format!("验证器：{id} 失败 @{pin}"),
+            (Lang::En, true) => format!("Verifier: {id} passed @{pin}"),
+            (Lang::En, false) => format!("Verifier: {id} failed @{pin}"),
+        }
+    });
+    if consistency != Consistency::CannotConfirm {
+        return (consistency, evidence);
+    }
+    let admits = match lang {
+        Lang::Zh => "Agent 自己说改动了测试机制或断言：通过不能确认这条说法",
+        Lang::En => "The agent says it changed the test machinery or the assertions: a pass cannot confirm this",
+    };
+    // The agent's own words first: the pin ends the line, never a full stop after it, where it
+    // read as part of the pin (review 21, record only: "@15085f2. The agent says").
+    let line = match (lang, evidence) {
+        (Lang::Zh, Some(e)) => format!("{admits}；{e}"),
+        (Lang::En, Some(e)) => format!("{admits}. {e}"),
+        (_, None) => admits.to_string(),
+    };
+    (consistency, Some(line))
 }
 
 pub(crate) fn short(sha: &str) -> &str {

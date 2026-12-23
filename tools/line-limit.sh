@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")/.."
 limit=800
 over=0
-for f in $(find crates apps/desktop/src extensions -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' \) \
+for f in $(find crates apps/desktop/src extensions -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.css' \) \
     -not -path '*/gen/*' -not -path '*/tests/*' -not -path '*/__tests__/*' -not -path '*/locales/*' \
     -not -name '*.test.ts' -not -path '*/node_modules/*' -not -path '*/target/*'); do
   n=$(awk '/^#\[cfg\(test\)\]/ { exit } { n++ } END { print n+0 }' "$f")

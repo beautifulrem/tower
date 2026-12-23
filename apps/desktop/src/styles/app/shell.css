@@ -1,0 +1,360 @@
+/* ======================================================================
+   Shell
+   ====================================================================== */
+
+.boot {
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) 1fr;
+  height: 100%;
+}
+/* Review is a change of space: the sidebar leaves and the diff takes the whole window. */
+.shell-full {
+  grid-template-columns: 1fr;
+}
+.shell-full .sidebar {
+  display: none;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-app);
+}
+
+.view {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: var(--sp-5) var(--sp-8) var(--sp-10);
+}
+.view-full {
+  padding: 0;
+  overflow: hidden;
+}
+
+.page-loading {
+  padding: var(--sp-6) 0;
+}
+.loading {
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+
+.icon {
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: -1px;
+  stroke-width: 1.5;
+}
+/* One pen at every size: the 16-unit drawing is scaled, so its stroke is set per size to land near 1.3px. */
+.icon[width="10"] {
+  stroke-width: 2;
+}
+.icon[width="12"] {
+  stroke-width: 1.75;
+}
+.icon[width="14"] {
+  stroke-width: 1.6;
+}
+.icon,
+.glyph {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- title bar: breadcrumb left, gauges right ---------- */
+
+.titlebar {
+  height: var(--titlebar-h);
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-3) 0 var(--sp-5);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.titlebar-title {
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--text-1);
+  max-width: 50%;
+}
+.titlebar-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+.sidebar .side-row:focus-visible,
+.unit:focus-visible,
+.palette-item:focus-visible,
+.tab:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.titlebar-crumbs .icon {
+  color: var(--text-3);
+}
+.titlebar-gauges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+  min-width: 20em;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gauge-active {
+  color: var(--text-1);
+}
+.gauge .glyph {
+  vertical-align: 0;
+}
+/* The runs gauge is the running goals' own mark, turning while some run moves. */
+.gauge-runs {
+  vertical-align: -1px;
+  color: var(--st-active);
+}
+.gauge-busy {
+  color: var(--text-2);
+}
+/* A gauge that carries a mark reads in text-1, the error count's ink; doubled, so a button's `.link-plain` (which
+   inherits the strip's text-2 and comes later) does not undo it (review 16: "Pi not ready" and "Phone page off" read
+   a step quieter than the error count beside them). */
+.gauge.gauge-down {
+  color: var(--text-1);
+}
+/* The engine heartbeat: quiet while recent, text-1 past 30 s, and past 2 min the hint mark, drawn in the reading's own
+   ink (docs/12 §12.4.3, docs/08 §8.6.3): silence is worth a look, not a failure, so it wears no status colour. */
+.gauge-stale {
+  color: var(--text-1);
+}
+/* The bell is a 22pt target around a 12px glyph (never the glyph alone), the same square as the ⌕ beside it. */
+.gauge-quiet {
+  justify-content: center;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+  transition: background-color var(--dur-hover-out) linear;
+}
+.gauge-quiet:hover {
+  background: var(--bg-hover);
+  transition-duration: 0ms;
+}
+.gauge-quiet .icon {
+  color: var(--text-3);
+}
+/* The phone page, on but not served: the one background failure that has a reading in the strip, and it opens its way out. */
+.gauge-phone .glyph {
+  flex: 0 0 auto;
+}
+/* A half-screen window: an engine that is fine needs no reading (its label alone would hang there); a problem still shows. */
+@media (max-width: 1200px) {
+  .gauge-engine {
+    display: none;
+  }
+}
+
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+  transition: background-color var(--dur-hover-out) linear, color var(--dur-hover-out) linear;
+}
+/* A 22 or 24px icon button is drawn at its size and pressed at 28: the target reaches past the drawing, the layout
+   does not move. */
+.icon-btn-22::before,
+.icon-btn-24::before,
+.icon-btn-26::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+.icon-btn-24::before {
+  inset: -2px;
+}
+.icon-btn-26::before {
+  inset: -1px;
+}
+/* A 14px checkbox is pressed at 28 too: its label is the target around it. */
+.hit-28 {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  /* A 28px hit area round a 14px glyph keeps the glyph's own footprint: half the difference on each side. */
+  margin: calc((14px - 28px) / 2);
+  cursor: default;
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-1);
+  transition-duration: 0ms;
+}
+.icon-btn:active:not(:disabled) {
+  background: var(--bg-selected);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+}
+
+/* ---------- sidebar ---------- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  padding: 0 var(--sp-2) var(--sp-2);
+}
+.sidebar-drag {
+  height: var(--titlebar-h);
+  flex: 0 0 auto;
+}
+.side-top {
+  display: grid;
+  gap: 1px;
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.side-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  text-align: left;
+  color: var(--text-2);
+  transition: background-color var(--dur-hover-out) linear, color var(--dur-hover-out) linear;
+}
+.side-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+  transition-duration: 0ms;
+}
+/* Where you are: the selection ground and the label in ink, nothing else. No rule down one edge — a lit stripe on the
+   active item is the template's accent, and the ground already says "here". */
+.side-row.active {
+  background: var(--bg-selected);
+  color: var(--text-1);
+}
+.side-icon {
+  width: 16px;
+  flex: 0 0 16px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--text-3);
+}
+.side-row.active .side-icon,
+.side-row:hover .side-icon {
+  color: var(--text-2);
+}
+/* After the hover and "here" inks, at their weight: the row you are on keeps the colour that says something waits. */
+.side-row .side-icon.side-icon-attention {
+  color: var(--st-attention);
+}
+/* A merge conflict, observed (git's word, not the verifier's): the notice mark in text-1 beside its count, never red
+   (docs/12 §12.4.3, review 18 and 19). */
+.side-row .side-icon.side-icon-notice {
+  color: var(--text-1);
+}
+.side-row .kbd {
+  opacity: 0;
+}
+.side-row:hover .kbd {
+  opacity: 1;
+}
+.side-count {
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+/* A count of what waits on you (the inbox, the merge conflicts) is read in ink, beside its tinted or marked icon (review
+   20, record only: the rule above had taken `t1` back to text-3). */
+.side-count.t1 {
+  color: var(--text-1);
+}
+.side-scroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding-top: var(--sp-1);
+}
+.side-group {
+  margin-bottom: var(--sp-4);
+}
+.side-group-title {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 8px 2px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-3);
+}
+.side-group-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-s);
+  text-align: left;
+}
+.side-group-toggle:hover {
+  color: var(--text-2);
+}
+.side-group-toggle .icon {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.side-goal.ended {
+  color: var(--text-3);
+}
+.side-foot {
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Inactive window: the chrome steps back, status colours stay (HIG). */
+:root[data-window-active="false"] .side-row,
+:root[data-window-active="false"] .side-row.active {
+  color: var(--text-3);
+}
+:root[data-window-active="false"] .side-row.active {
+  background: var(--bg-hover);
+}
+:root[data-window-active="false"] .btn-primary {
+  background: var(--text-2);
+  border-color: var(--text-2);
+}

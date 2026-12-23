@@ -1,0 +1,247 @@
+/* ======================================================================
+   Overview
+   ====================================================================== */
+
+/* One width rule from 1100 to 1800: a page is one 1280px container, centred once the window is wider.
+   What you read (cards, the inbox's column) keeps its reading width at the container's left edge; what
+   you scan (the board's rows, the goal's instrument columns) runs across it — so at 1800 the decision
+   queue and the board below it breathe inside the same frame instead of two. */
+.overview,
+.goal-page,
+.inbox {
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+/* The today bar: "next" on the left, briefing on the right, one 20px line. */
+.today-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: 20px;
+  margin: calc(-1 * var(--sp-1)) 0 var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+/* One line, one sentence: each goal is named in at most 24em — room for an id, a state word and its reason, which
+   is the one word the briefing exists for — and ends in an ellipsis, three of them and a count; the bar never
+   wraps, whatever the window — "Since" and its time stay together. */
+.today-bar .briefing-item {
+  flex: 0 1 auto;
+  max-width: 24em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.today-bar .briefing-more {
+  flex: 0 0 auto;
+}
+.today-bar .link {
+  flex: 0 0 auto;
+}
+
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  max-width: var(--reading-w);
+}
+.quick-line {
+  position: relative;
+  flex: 1 1 420px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.quick-prompt {
+  position: absolute;
+  left: 12px;
+  top: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 13px;
+  color: var(--text-3);
+  pointer-events: none;
+  z-index: 1;
+}
+.quick-input {
+  width: 100%;
+  height: 36px !important;
+  padding: 0 204px 0 28px !important;
+  background: var(--bg-field) !important;
+  border-color: var(--border);
+}
+.quick-project {
+  width: auto !important;
+  height: 36px !important;
+  flex: 0 0 auto;
+}
+.quick-hints {
+  position: absolute;
+  right: 12px;
+  top: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-hint);
+  line-height: 16px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.quick-warn,
+.base-tests {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.base-tests {
+  color: var(--text-2);
+  margin: -4px 0 var(--sp-3);
+}
+.test-check {
+  margin: -4px 0 var(--sp-2);
+}
+.test-check .fact-row {
+  gap: var(--sp-3);
+}
+
+.board-group {
+  margin-bottom: var(--sp-3);
+}
+
+/* ---------- briefings ---------- */
+
+.briefing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  align-items: baseline;
+  padding: 0 0 var(--sp-3);
+  margin-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+}
+.briefing-title {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.briefing-item {
+  color: var(--text-2);
+}
+.briefing-claim::before {
+  content: "┆ ";
+}
+
+/* ======================================================================
+   Welcome
+   ====================================================================== */
+
+/* First run reads as a setup page at a page's measure, not a landing: the page title at the title size, the check
+   list and its actions first, then how a goal ends. */
+.welcome {
+  display: grid;
+  gap: var(--sp-5);
+  max-width: 600px;
+  margin: var(--sp-8) auto 0;
+}
+.welcome-title {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: -0.012em;
+  font-weight: 500;
+  margin-top: calc(-1 * var(--sp-2));
+}
+.welcome-note {
+  margin: calc(-1 * var(--sp-2)) 0 0;
+}
+.welcome-how {
+  display: grid;
+  gap: var(--sp-4);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--border-subtle);
+}
+/* A goal's life as a route: six stations, each a glyph over its word, joined by hairlines. The glyphs are the
+   board's own at 14px; the words the wordmark's small tracked voice. Green starts at the verifier's station. */
+.welcome-life {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--sp-2) 0 0;
+  list-style: none;
+}
+.welcome-station {
+  position: relative;
+  flex: 1 1 0;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.welcome-station .glyph {
+  position: relative;
+  z-index: 1;
+  background: var(--bg-app);
+  box-shadow: 0 0 0 4px var(--bg-app);
+}
+/* The route: a hairline through the glyphs' centres, from the first station to the last. */
+.welcome-station + .welcome-station::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 50%;
+  width: 100%;
+  border-top: 1px solid var(--border-strong);
+}
+.welcome-station-word {
+  font-size: var(--fs-hint);
+  line-height: 14px;
+  color: var(--text-3);
+  text-align: center;
+  max-width: 7em;
+  text-wrap: balance;
+}
+
+/* The grammar, shown rather than described: a static sample card. */
+.welcome-sample {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--card-edge);
+  background: var(--bg-raised);
+  box-shadow: var(--card-lift);
+  font-size: var(--fs-meta);
+}
+.welcome-sample .claim {
+  padding: 0;
+  min-height: 20px;
+}
+/* The wordmark: Tower's own mark and its name set as a name — the display cut, a touch tight — above the first
+   sentence. Capitals tracked wide are kept for one place only, the contract's masthead. */
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 14px;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  font-variation-settings: "opsz" 28;
+  color: var(--text-2);
+}
+.wordmark svg {
+  display: block;
+}
+.welcome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}

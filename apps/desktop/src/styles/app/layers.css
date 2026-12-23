@@ -1,0 +1,437 @@
+/* ======================================================================
+   Floating layers (the only places with 10px radius and shadow)
+   ====================================================================== */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+  background: var(--scrim);
+  padding-bottom: var(--sp-6);
+  animation: fade var(--dur-fast) var(--ease-out);
+  overflow: hidden;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+/* Floating material (tokens.css) is for small, passing layers only: a toast, the @ completion. The palette and the peek
+   drawer are lists you read word by word — through a 14% veil the board's own lines sat inside their rows wherever the
+   blur was not composited — so they are opaque, like every sheet you read in. Without backdrop blur, or when the system
+   asks for less transparency, the material is the opaque overlay surface too. */
+.palette,
+.peek-drawer {
+  background: var(--bg-overlay);
+}
+.toast,
+.steer-at-pop {
+  background: var(--material-float);
+  -webkit-backdrop-filter: var(--material-filter);
+  backdrop-filter: var(--material-filter);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .toast,
+  .steer-at-pop {
+    background: var(--bg-overlay);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .toast,
+  .steer-at-pop {
+    background: var(--bg-overlay);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Keyboard-opened layers appear at once (§12.7). */
+.overlay.instant,
+.overlay.instant .palette,
+.overlay.instant .panel {
+  animation: none;
+}
+
+.palette,
+.panel {
+  width: min(600px, 92vw);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+  outline: none;
+  animation: lift var(--spring-snappy);
+}
+/* The palette floats over the page: its top edge catches the light (a sheet you read in has no such edge). */
+.palette {
+  box-shadow: var(--material-edge), var(--shadow-overlay);
+}
+@keyframes lift {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+}
+.palette-field {
+  position: relative;
+}
+.palette-prompt {
+  position: absolute;
+  left: 14px;
+  top: 10px;
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  color: var(--text-3);
+  pointer-events: none;
+}
+.palette-input {
+  height: 40px !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0 16px 0 32px !important;
+  font-size: 13px;
+  outline: none !important;
+}
+/* The palette's field is the panel's own top line, not a field inside a frame: no second edge when it has focus;
+   the caret and the hairline under it say where typing goes. */
+.palette-input:focus,
+.palette-input:focus-visible {
+  box-shadow: none !important;
+  border-bottom-color: var(--border) !important;
+}
+.palette-list {
+  max-height: 50vh;
+  overflow: auto;
+  padding: var(--float-inset);
+}
+.palette-group {
+  padding: 8px 10px 2px;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  text-align: left;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.palette-item.selected {
+  background: var(--bg-selected);
+  color: var(--text-1);
+}
+.palette-icon {
+  width: 12px;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--text-3);
+}
+.palette-item .hl {
+  color: var(--text-1);
+  font-weight: 500;
+}
+/* The ! mark modifies the state word, so it sits next to it. */
+.palette-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.palette-empty {
+  display: grid;
+  gap: 2px;
+  padding: 12px 10px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.palette-empty-action {
+  margin: 6px 0 0 -8px;
+}
+.palette-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 28px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-hint);
+  color: var(--text-3);
+}
+
+/* A sheet never runs past the window: at most the overlay's height, the body scrolls and the actions stay at its
+   foot, on the sheet's own surface (at 1040×640 a tall Accept sheet otherwise put Accept below the window's edge). */
+.panel {
+  --panel-pad-y: var(--sp-4);
+  --panel-pad-x: var(--sp-5);
+  background: var(--bg-overlay);
+  padding: var(--panel-pad-y) var(--panel-pad-x);
+  display: grid;
+  gap: var(--sp-4);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* A control reached with Tab scrolls clear of the actions' band, not under it. */
+  scroll-padding-bottom: calc(var(--sp-8) + var(--sp-3) + var(--panel-pad-y));
+}
+.panel > .panel-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--panel-pad-y));
+  z-index: 2;
+  /* The band above the buttons covers what scrolls under them; in the flow it takes no more room than the gap. */
+  margin: calc(-1 * var(--sp-3)) calc(-1 * var(--panel-pad-x)) calc(-1 * var(--panel-pad-y));
+  padding: var(--sp-3) var(--panel-pad-x) var(--panel-pad-y);
+  background: var(--bg-overlay);
+}
+.panel-title {
+  font-size: var(--fs-question);
+  letter-spacing: var(--tr-16);
+  font-weight: 500;
+}
+/* Accepting: the verdict as the sheet's masthead — the stamp, then what it stands on in one quiet line. */
+.accept-verdict {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0 var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.accept-stamp {
+  justify-self: start;
+}
+/* The stamp: Tower's signature, in ink. A 1px frame, slightly rounded like a cut die, holding two cells divided by
+   its own rule: the verdict (glyph and word in the display cut, the interface's largest type) and the pin (mono,
+   tabular, a step quieter). Nothing else on the page is this size; nothing else is framed like this. Withheld (a
+   pass that is not evidence) the frame is dashed: the claim register's line. */
+.stamp {
+  --stamp-ink: color-mix(in oklch, var(--text-1) 82%, transparent);
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--stamp-ink);
+  border-radius: 3px;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.stamp-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36em;
+  padding: 0.16em 0.5em 0.2em 0.42em;
+  font-weight: 580;
+  letter-spacing: -0.022em;
+  font-variation-settings: var(--opsz-display);
+}
+.stamp-glyph {
+  width: 0.62em;
+  height: 0.62em;
+  flex: 0 0 auto;
+}
+.stamp-pin {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.7rem;
+  border-left: 1px solid var(--stamp-ink);
+  font-size: var(--fs-body);
+  color: var(--text-2);
+  letter-spacing: 0;
+}
+.stamp-l .stamp-verdict {
+  font-size: 28px;
+  line-height: 36px;
+}
+.stamp-m .stamp-verdict {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+}
+.stamp-m .stamp-pin {
+  font-size: var(--fs-meta);
+}
+:root[lang="zh-CN"] .stamp-verdict {
+  letter-spacing: 0.02em;
+}
+.stamp-tampered {
+  border-style: dashed;
+  --stamp-ink: var(--text-3);
+}
+.stamp-tampered .stamp-pin {
+  border-left-style: dashed;
+}
+/* The impression, once, as the sheet opens: the frame lands a half pixel heavy and settles to its 1px while the ink
+   comes up from nothing, 60ms behind — each over --dur-space, no bounce, no rotation, no scale beyond a breath. It
+   answers your action (opening the sheet to accept); with reduced motion the stamp simply stands, already pressed. */
+@media (prefers-reduced-motion: no-preference) {
+  .stamp-press {
+    animation: stamp-frame var(--dur-space) var(--ease-out) both;
+  }
+  .stamp-press > :not(.sr-only) {
+    animation: stamp-ink var(--dur-space) var(--ease-out) 60ms both;
+  }
+}
+@keyframes stamp-frame {
+  from {
+    box-shadow: 0 0 0 0.75px var(--stamp-ink);
+    transform: scale(1.015);
+  }
+}
+@keyframes stamp-ink {
+  from {
+    opacity: 0;
+  }
+}
+.accept-viewed {
+  margin-left: var(--sp-3);
+}
+.panel-section {
+  display: grid;
+  gap: 4px;
+}
+.panel-blockers {
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-meta);
+  color: var(--text-1);
+}
+.panel-blocker {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.panel-blocker .glyph {
+  flex: 0 0 auto;
+}
+.panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-2);
+}
+/* Why the primary action is disabled, beside it in body ink; a click goes to the first thing to fix. */
+.panel-reason {
+  margin-right: auto;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-1);
+  text-align: left;
+}
+.panel-branch {
+  display: grid;
+  grid-template-columns: 4em 1fr;
+  gap: var(--sp-3);
+  font-size: var(--fs-meta);
+}
+.panel-branch dt {
+  color: var(--text-3);
+}
+.panel-branch dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  color: var(--text-1);
+  word-break: break-all;
+}
+
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+}
+/* In review the bottom edge is the status bar's: a receipt rises from above its top line, never over it. */
+:root:has(.review-status) .toasts {
+  bottom: calc(24px + 12px);
+}
+/* A toast rises 4px into its corner (it comes from below, not from above like a sheet) and settles back 2px as it goes.
+   It speaks Tower's grammar at its left edge, the way a card's strip and a held-out block do: a 2px rule, inside the
+   corner radius — text-1 for a receipt of your own action (replied, copied, paused, next to accept), amber when
+   something needs you, the danger red for an error. The glyphs stay for those who cannot see the colour. */
+.toast {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  max-width: 380px;
+  padding: 8px 10px 8px 16px;
+  border-radius: var(--radius-l);
+  box-shadow: var(--material-edge), var(--shadow-overlay);
+  color: var(--text-1);
+  animation: rise var(--spring-snappy);
+  transition: opacity var(--dur-fast) var(--ease-in), transform var(--dur-fast) var(--ease-in);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.toast::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--text-1);
+}
+.toast-warning::before {
+  background: var(--st-attention);
+}
+.toast-error::before {
+  background: var(--st-danger);
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.toast.leaving {
+  opacity: 0;
+  transform: translateY(2px);
+}
+.toast-text {
+  min-width: 0;
+}
+/* A mark a stylesheet places before words (a field's error or warning, a toast, a failed trace step, a risk): the
+   mark family drawn as a mask (tokens.css), 12px on the x-height like the components' marks. */
+:where(.field-error, .field-warn, .trace-error, .toast-error .toast-text, .toast-warning .toast-text, .risk-badge)::before {
+  content: "";
+  display: inline-block;
+  inline-size: 12px;
+  block-size: 12px;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+  background-color: var(--mark-ink, currentColor);
+  -webkit-mask: var(--mark) center / contain no-repeat;
+  mask: var(--mark) center / contain no-repeat;
+}
+/* Weightless, and danger after attention: a danger badge is a badge too, and says ×. */
+:where(.toast-warning .toast-text, .risk-badge) {
+  --mark: var(--mark-attention);
+  --mark-ink: var(--st-attention);
+}
+:where(.field-error, .trace-error, .toast-error .toast-text, .risk-badge-danger) {
+  --mark: var(--mark-danger);
+  --mark-ink: var(--st-danger);
+}
+/* Worth noticing: the outlined i, in the words' own ink. */
+:where(.field-warn) {
+  --mark: var(--mark-notice);
+}
+/* Success wears a quiet check; information has no prefix: three shapes for three kinds. */
+.toast-success .icon {
+  color: var(--text-2);
+  margin-right: -4px;
+}

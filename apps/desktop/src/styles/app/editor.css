@@ -1,0 +1,566 @@
+/* ======================================================================
+   Contract editor and settings
+   ====================================================================== */
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 640px) 300px;
+  gap: 0 var(--sp-8);
+  max-width: 1000px;
+}
+/* A half-screen window: the dials fold under the form; autonomy becomes one row of three. */
+@media (max-width: 1280px) {
+  .editor {
+    grid-template-columns: minmax(0, 640px);
+  }
+  .editor-side {
+    position: static;
+    border-left: 0;
+    padding-left: 0;
+    margin-top: var(--sp-4);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--border-subtle);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0 var(--sp-8);
+  }
+  .autonomy-choices {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-3);
+  }
+}
+/* Room under the last block, so the sticky action bar never covers a hint's last line. */
+.editor-main {
+  min-width: 0;
+  padding-bottom: 56px;
+}
+/* The contract reads as a contract: a masthead — what this is, whose, in which state — in quiet sentence-case meta
+   (the app keeps no tracked capitals: they shout at a glance and read slowly), then numbered clauses, each head a
+   two-digit number in tabular figures, the title a sentence-case heading, and a hairline to the edge in place of a
+   rule above the block. The schedule on the right numbers on from the clauses. The fields under each head keep the
+   form's own grammar. */
+.contract-mast {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  margin-bottom: var(--sp-5);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-3);
+}
+.contract-mast .sep {
+  padding: 0 0.5em;
+}
+.contract-mast-project {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.editor-block {
+  padding: var(--sp-6) 0 var(--sp-2);
+}
+/* The editor's skeleton waits 150 ms before it is seen (the animation is only a delay: no fade, so reduced motion
+   shows it the same way), then stands in the board's ghost language until the editor replaces it. */
+.contract-skeleton {
+  animation: skeleton-hold 0s linear 150ms backwards;
+}
+@keyframes skeleton-hold {
+  from {
+    visibility: hidden;
+  }
+}
+.contract-skeleton .contract-mast .ghost-bar,
+.contract-skeleton .clause-head .ghost-bar {
+  flex: 0 0 auto;
+}
+.contract-skeleton .clause-no {
+  color: var(--text-4);
+}
+.ghost-field {
+  display: block;
+  height: 28px;
+  margin-bottom: var(--sp-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-s);
+}
+.editor-block:first-child,
+.contract-mast + .editor-block {
+  padding-top: 0;
+}
+/* A folded clause: one line of what is set (each value told apart by a gap), a chevron that turns when open. The line
+   stays when the clause opens, as its summary. */
+/* The chevron, then the settings: each whole, told apart by the gap, a wrapped line hanging under the first setting
+   (the side column is under 300 px wide at every layout, too narrow for all four on one line). */
+.clause-summary {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  align-items: start;
+  padding-block: 6px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-2);
+  list-style: none;
+  cursor: pointer;
+}
+.clause-summary::-webkit-details-marker {
+  display: none;
+}
+.clause-summary > .icon {
+  margin-top: 3px;
+  color: var(--text-3);
+}
+.clause-summary-items {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--sp-4);
+}
+.clause-summary-items > span {
+  white-space: nowrap;
+}
+.clause-fold[open] > .clause-summary {
+  margin-bottom: var(--sp-3);
+}
+.clause-fold[open] > .clause-summary > .icon {
+  transform: rotate(90deg);
+}
+.clause-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+  min-height: 24px;
+}
+/* A clause's number is a real sequence (the schedule numbers on from it), so it stays; its title is a heading in
+   sentence case, the masthead keeping the document's only capitals. */
+.clause-no {
+  min-width: 2ch;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-4);
+}
+/* Beside the form the schedule is read alongside 01, before 03: a number there would contradict the reading order.
+   Folded under the form (≤1280) it reads after 03, and numbers on. */
+@media (min-width: 1281px) {
+  .editor-side .clause-no {
+    display: none;
+  }
+}
+.clause-title {
+  font-size: var(--fs-section);
+  line-height: var(--lh-section);
+  letter-spacing: var(--tr-13);
+  font-weight: 500;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+:root[lang="zh-CN"] .clause-title {
+  letter-spacing: 0;
+}
+.clause-rule {
+  flex: 1 1 auto;
+  min-width: var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.clause-head .btn {
+  flex: 0 0 auto;
+  margin: -4px 0;
+}
+.editor-side .editor-block {
+  padding-top: 0;
+  margin-bottom: var(--sp-5);
+}
+/* A criterion is two lines: id · description · timeout · remove, then the command. */
+.criterion-edit {
+  display: grid;
+  grid-template-columns: 2.5em minmax(0, 1fr) auto auto;
+  gap: 6px var(--sp-2);
+  align-items: center;
+  margin: 0 0 var(--sp-3);
+}
+.criterion-edit > .num {
+  color: var(--text-3);
+}
+.criterion-edit .criterion-cmd-row {
+  grid-column: 2 / -1;
+}
+.criterion-edit .timeout {
+  width: 9ch;
+}
+/* A look criterion's unit is a phrase ("秒内可访问"); the field widens to carry it. */
+.criterion-edit .timeout-look {
+  width: 15ch;
+}
+.editor-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 var(--sp-3);
+}
+.editor-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0 var(--sp-3);
+}
+.editor-side {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  padding-left: var(--sp-5);
+  border-left: 1px solid var(--border-subtle);
+}
+.editor-side .radio b {
+  font-weight: 500;
+}
+/* The action bar sticks to the bottom of the left column. */
+.editor-foot {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-10));
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) 0;
+  background: var(--bg-app);
+  border-top: 1px solid var(--border-subtle);
+}
+.editor-foot .reason {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+
+/* Settings is set out like the contract: the clauses in a reading column, their index standing beside it like the
+   contract's schedule (sticky, numbered as the heads are). In a half-screen window the index steps above the
+   clauses as one line. */
+.settings-page {
+  display: grid;
+  grid-template-columns: minmax(0, var(--reading-w)) 200px;
+  gap: 0 var(--sp-10);
+  align-items: start;
+  max-width: calc(var(--reading-w) + 200px + var(--sp-10));
+}
+.settings {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.settings-block {
+  scroll-margin-top: var(--sp-4);
+}
+.settings-index {
+  position: sticky;
+  top: 0;
+  padding-top: 2px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.settings-index ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.settings-index a {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+  text-decoration: none;
+}
+.settings-index a:hover {
+  color: var(--text-1);
+  background: var(--bg-hover);
+}
+/* The clause you are in: the selection ground, the same "here" as the sidebar's row and the board's. */
+.settings-index a.current {
+  color: var(--text-1);
+  background: var(--bg-selected);
+}
+@media (max-width: 1280px) {
+  .settings-page {
+    grid-template-columns: minmax(0, var(--reading-w));
+  }
+  .settings-index {
+    position: static;
+    order: -1;
+    margin-bottom: var(--sp-6);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .settings-index ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--sp-1);
+  }
+}
+.settings-block .section-title {
+  margin-bottom: var(--sp-3);
+}
+/* Each term's name, then its value: the names set flush left in their own column, like the defined terms of the
+   contract's summary rail (Intent, Scope fence), not right-aligned like a generic preferences form. */
+.settings-form {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 520px);
+  gap: 10px var(--sp-4);
+  align-items: start;
+}
+.settings-form .field {
+  display: contents;
+}
+.settings-form .field-label {
+  text-align: left;
+  padding-top: 5px;
+  color: var(--text-2);
+}
+/* The label column takes exactly one thing: a field's own name. A field lends its value, hint and error to the second
+   column; anything else set straight in the form — a switch, a row of actions, a problem line — is a row of its own in
+   the second column. The rules name direct children only, so nothing nested (a switch's own hint) is ever placed. */
+.settings-form > :not(.field) {
+  grid-column: 2;
+}
+.settings-form > .field > :not(.field-label) {
+  grid-column: 2;
+}
+.settings-form > .field > .field-hint,
+.settings-form > .field > .field-error {
+  margin-top: -4px;
+}
+.settings-form .toggle-row {
+  margin-bottom: 0;
+}
+/* A count with its unit: the unit wrap shrinks to the narrow field. */
+.settings-form .field-narrow .unit-wrap {
+  width: max-content;
+}
+.settings-form .form-row.check {
+  margin-bottom: 0;
+}
+.saved-stamp {
+  margin-left: auto;
+  font-size: var(--fs-hint);
+  color: var(--text-3);
+  transition: opacity var(--dur-fast) linear;
+}
+/* Settings › Environment is a gauge strip: the title bar's cluster on the page — name · mark · reading, the readings in
+   tabular figures, a problem's value stepping up to text-1 — and the paths one quiet line under it. */
+.env-gauges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-5);
+  min-height: 24px;
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-body);
+  color: var(--text-2);
+}
+.env-gauge {
+  gap: 6px;
+}
+.env-gauge-name {
+  color: var(--text-3);
+}
+.env-gauge-value {
+  color: var(--text-2);
+}
+.env-paths {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  margin-bottom: var(--sp-3);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.env-paths .code-val + .t3 {
+  margin-left: var(--sp-3);
+}
+.project {
+  padding: var(--sp-4) 0 var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.project-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.project-head b {
+  font-weight: 500;
+}
+
+.scope-switch {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.checks {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+}
+.checks .section-title {
+  margin-bottom: var(--sp-2);
+}
+/* Mark in the first column; text, then the fix (a command or an action) on its own line under it. */
+.check-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px var(--sp-3);
+  padding: 6px 0;
+  min-width: 0;
+  /* No word, and no single Chinese character, left alone on a check's last line. */
+  text-wrap: pretty;
+}
+.check-row > .fix,
+.check-row > .check-action {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+}
+.check-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+.check-mark {
+  width: 14px;
+  flex: 0 0 14px;
+  display: inline-flex;
+  justify-content: center;
+  padding-top: 4px;
+  color: var(--text-2);
+}
+.check-mark.pending {
+  color: var(--text-4);
+}
+/* git's name and email, set in place: two fields and a button on one line, the hint under them. The fields take the
+   button's 26px, so the three share one height and one baseline. */
+.identity-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--sp-2);
+  width: 100%;
+}
+.identity-form .identity-name {
+  flex: 1 1 10em;
+  min-width: 8em;
+  max-width: 14em;
+}
+.identity-form .identity-email {
+  flex: 1 1 14em;
+  min-width: 11em;
+  max-width: 20em;
+}
+.identity-form .identity-name,
+.identity-form .identity-email {
+  height: 26px !important;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+/* Where it is written: a scope picker among several projects, or one checkbox in a project's own context. */
+.identity-form .identity-scope {
+  width: auto !important;
+  flex: 0 0 auto;
+  max-width: 100%;
+  height: 26px;
+}
+.identity-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  color: var(--text-2);
+}
+.panel-blockers .identity-form {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-body);
+}
+.identity-form .identity-hint {
+  flex-basis: 100%;
+}
+/* A fix is a command to copy: it wraps rather than hides its tail (git's identity fix is two commands long). */
+.fix {
+  flex: 0 1 auto;
+  max-width: 100%;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: var(--kbd-bg);
+  color: var(--text-1);
+}
+.fix:hover {
+  background: var(--bg-selected);
+}
+
+/* ---------- view transitions: a short crossfade between views, a longer one into review ---------- */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--dur-view);
+  animation-timing-function: var(--ease-out);
+}
+:root[data-transition="space"]::view-transition-old(root),
+:root[data-transition="space"]::view-transition-new(root) {
+  animation-duration: var(--dur-space);
+}
+/* Entering review is a change of space, and the space has a shape: the file tree slides in from the left
+   edge over the 220ms while the diff crossfades into place — one movement to remember, rather than a whole
+   screen dissolving. Each pane is its own group, so the rest of the window keeps the plain crossfade. Leaving,
+   the tree slides back the way it came. Reduced motion skips view transitions altogether (nav.ts). */
+.review-units {
+  view-transition-name: review-tree;
+}
+.review-diff {
+  view-transition-name: review-diff;
+}
+:root[data-transition="space"]::view-transition-new(review-tree) {
+  animation: tree-in var(--dur-space) var(--ease-out);
+}
+:root[data-transition="space"]::view-transition-old(review-tree) {
+  animation: tree-out var(--dur-space) var(--ease-in);
+}
+:root[data-transition="space"]::view-transition-old(review-diff),
+:root[data-transition="space"]::view-transition-new(review-diff) {
+  animation-duration: var(--dur-space);
+  animation-timing-function: var(--ease-out);
+}
+@keyframes tree-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+@keyframes tree-out {
+  to {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+/* The queue's page turn, review → review: the tree does not re-enter — its rows change in place, the old picture simply
+   gone under the new — and only the diff (and the header, with the root) crossfades, over the short view duration. A page
+   turning in the same room, not the room changing. */
+:root[data-transition="page"]::view-transition-old(review-tree) {
+  animation: none;
+  opacity: 0;
+}
+:root[data-transition="page"]::view-transition-new(review-tree) {
+  animation: none;
+}
+:root[data-transition="page"]::view-transition-old(review-diff),
+:root[data-transition="page"]::view-transition-new(review-diff) {
+  animation-duration: var(--dur-view);
+  animation-timing-function: var(--ease-out);
+}

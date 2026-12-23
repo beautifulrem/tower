@@ -1,0 +1,619 @@
+/* ======================================================================
+   Board rows — the instrument lines of the overview
+   ====================================================================== */
+
+/* The quick field runs to the board's right edge, the one every row, hairline and open card ends on; the filter follows. */
+.overview-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.overview-top .quick {
+  max-width: none;
+}
+.overview > .empty {
+  margin-top: var(--sp-6);
+}
+.inbox > .empty-poster {
+  margin-top: 24vh;
+}
+/* The empty board: the poster sits higher, alone. A loaded board with no goals draws no ghost rows — they read as
+   loading; the loading skeletons keep the ghost bars. */
+.overview > .empty-poster {
+  margin-top: clamp(72px, 14vh, 180px);
+}
+/* Where a reading will be: a 6px rule in the selection grey, never a word. */
+.ghost-bar {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-selected);
+}
+.overview-top .quick {
+  flex: 1 1 auto;
+  margin-bottom: 0;
+}
+.overview-top .overview-filter {
+  height: 36px !important;
+}
+.overview-filter {
+  width: auto !important;
+  flex: 0 0 auto;
+  height: 28px !important;
+  max-width: 14em;
+}
+.board-rows {
+  border-top: 1px solid var(--border-subtle);
+}
+/* The overview's decisions are lines on the board's grid, so the page has one right edge: the rows', the
+   hairlines', the open card's. Only the selected one is a card; it stands a breath off the lines around it. */
+.decision-line {
+  cursor: default;
+}
+.decision-line-ask {
+  grid-column: 3 / 7;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+.decision-line-ask > :not(.ellipsis) {
+  flex: 0 0 auto;
+}
+.decision-line-ask > .decision-line-slot {
+  min-width: 11.5em;
+}
+.decision-line-ask .decision-kind {
+  font-weight: 400;
+}
+.decision-line-ask .ellipsis {
+  min-width: 0;
+}
+/* With one project there is nothing to name in the identity column: the question takes it, and the age ends the line
+   where the hairline does, as an identity would. (From 1561 that column widens for an engine's name, which a decision
+   line never has; the question was cut there beside the empty room.) Below 1241 the column is gone anyway. */
+@media (min-width: 1241px) {
+  .decision-line-unnamed .decision-line-ask {
+    grid-column: 3 / 8;
+  }
+  .decision-line-unnamed .g-age {
+    grid-column: 8;
+  }
+}
+/* A selected line is highlighted like a selected goal row and stays a line: the board does not move under j/k. */
+.decision-slot.selected > .decision-line {
+  background: var(--bg-selected);
+}
+.decision-slot.selected > .decision-line .g-title:focus-visible {
+  outline: none;
+}
+.board-queue .decision-slot.open {
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* One goal per line. Columns, left to right: glyph, title, live line,
+   criteria, change, spend, age, identity. Fixed widths keep every reading
+   under the one above it; the id sits beside its title, and the identity
+   (engine, project, readings) is set flush right, so the last word on every
+   line ends where the hairlines do. No column waits for an action most rows
+   do not have. */
+.g-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(12em, 1.25fr) minmax(13em, 1.2fr) 11em 4.5em 7em 6.5em 8.5em;
+  column-gap: var(--sp-3);
+  align-items: center;
+  height: var(--row-goal-h);
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--dur-hover-out) linear;
+}
+.g-row:hover {
+  background: var(--bg-hover);
+  transition-duration: 0ms;
+}
+.g-row.selected {
+  background: var(--bg-selected);
+}
+.g-row[data-new="true"] {
+  animation: arrive var(--spring-snappy) 1;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.g-glyph {
+  display: inline-flex;
+  justify-content: center;
+}
+.g-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-1);
+  font-weight: 500;
+  text-align: left;
+}
+.g-title:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 0;
+}
+/* The selected row is the focus indicator; no second box around the title. */
+.g-row.selected .g-title:focus-visible {
+  outline: none;
+}
+.g-live {
+  min-width: 0;
+}
+/* On a board line the glyph column wears the withheld seal's ! and the word says the verdict: the seal stays on the goal page. */
+.g-live .seal-tampered {
+  display: none;
+}
+.g-live .live-line {
+  grid-template-columns: minmax(3.5em, max-content) minmax(0, 1fr);
+}
+/* In English the badge's column holds "Thinking" and "Working" alike, so a row's detail starts at one x as a call comes
+   and goes (review 21, record only: it moved 1.7px each call). The Chinese words are two characters, inside 3.5em. */
+.g-live .live-line:lang(en) {
+  grid-template-columns: minmax(4.25em, max-content) minmax(0, 1fr);
+}
+.g-crit {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* A board cell is narrow: the words keep whole and the segments narrow (to 5px, never fewer, never under the words)
+   when a goal has many criteria. A pass that doesn't count needs its words, so its human count goes to the cell's
+   tooltip (as on every row below 1240px): the column stays 11em at every width, and the titles beside it keep theirs. */
+.criteria-bar.tiny {
+  max-width: 100%;
+  gap: var(--sp-1);
+}
+.criteria-bar.tiny .seg {
+  flex: 0 1 9px;
+  min-width: 5px;
+  height: 5px;
+}
+.criteria-bar.tiny.has-discounted .crit-human {
+  display: none;
+}
+.criteria-bar.tiny .meta {
+  flex: none;
+  font-size: var(--fs-hint);
+}
+.g-diff,
+.g-spend,
+.g-age {
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+.g-spend {
+  color: var(--text-2);
+}
+/* Identity: words grouped by space and weight — the readings, the engine and the project by name in text-3 — flush right,
+   so the last word on every line ends on the board's edge (the id is read with the title, beside it). Nothing in it is
+   squeezed by the browser's own proportions or cut: measured (GoalRow `fitId`), the engine's name leaves first, whole,
+   before the project's name would shorten; then the PR keeps what it needs you for (a failing check, a state other than
+   open); then the word "muted"; then the project's name, which may shorten (only now) but stays legible (3.5em),
+   leaves whole; then the PR keeps one reading, an open PR its failing count and a merged or closed one its state; and
+   last the whole identity folds, as below 1241. What leaves is still read by a screen reader,
+   and the title's tooltip says the whole identity. The leading pseudo-element takes the free room, so anything left
+   over would run off the end rather than cut the first reading. */
+.g-id {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  /* Its line's height whatever it holds: folded, its readings leave the flow, and the box keeps its size (no resize
+     loop for the measure). */
+  min-height: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.g-id::before {
+  content: "";
+  margin-left: auto;
+  /* Not a reading: the gap after it is given back. */
+  margin-right: calc(-1 * var(--sp-2));
+}
+.g-id > * {
+  flex: 0 0 auto;
+}
+/* The project's name takes its own width and may shorten (the measure keeps it at 3.5em or sets it aside). */
+.g-id .g-project {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* Each step of the give-way, cumulative. What a step sets aside leaves the line but not a screen reader. */
+.g-row[data-crowded] .g-engine,
+.g-row:not([data-crowded="engine"])[data-crowded] .g-id :is(.pr-passed, .pr-pending, .pr-line[data-state="open"] :is(.pr-state, .pr-state + .sep), .pr-line:not([data-failing]) :is(.pr-state + .sep, .pr-counts)),
+.g-row:is([data-crowded="quiet"], [data-crowded="project"], [data-crowded="pr-state"], [data-crowded="folded"]) .g-muted,
+.g-row:is([data-crowded="project"], [data-crowded="pr-state"], [data-crowded="folded"]) .g-project,
+.g-row:is([data-crowded="pr-state"], [data-crowded="folded"]) .g-id .pr-line:not([data-state="open"]) :is(.pr-state + .sep, .pr-counts),
+.g-row[data-crowded="folded"] .g-id > * {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* Wide enough for every reading at once: the identity column takes the room the engine's name needs on a crowded row. */
+@media (min-width: 1561px) {
+  .g-row {
+    /* The title's floor and its share of the room as just below 1561, so the title keeps its width across the step. */
+    grid-template-columns: 14px minmax(16em, 1.4fr) minmax(13em, 1.05fr) 11em 4.5em 7em 6.5em 12.5em;
+  }
+}
+/* Ready to accept: the row's one action. It stands where the identity is, on the row you point at or are on, and the
+   identity gives it the room; on every other line the identity stays. The button stays quiet (a ghost) and whole: no
+   opacity, so its words keep 4.5:1 on white. */
+.g-act {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: var(--sp-2);
+  display: none;
+  align-items: center;
+}
+.g-row.has-act:is(:hover, .selected) .g-act {
+  display: flex;
+}
+.g-row.has-act:is(:hover, .selected) .g-id {
+  visibility: hidden;
+}
+/* Narrower windows: identity folds into the title's tooltip, the live line keeps only
+   its badge and verb (the object and the run's elapsed time are in the tooltip — the
+   separators go with their readings, so two words never touch), and the title gets the room. */
+@media (max-width: 1240px) {
+  .g-row {
+    grid-template-columns: 14px minmax(12em, 1.6fr) minmax(8em, 1fr) 9em 5em 7em 6.5em;
+  }
+  /* The identity column is gone, the engine's name and the overlap with it: they live in the title's tooltip, never somewhere
+     else on the line. */
+  .g-id,
+  .g-title-cell .g-overlap,
+  .g-crit .crit-human,
+  .g-live .live-target,
+  .g-live .live-target-sep,
+  .g-live .live-elapsed,
+  .g-live .live-elapsed-sep {
+    display: none;
+  }
+  /* Without the identity, the action stands over the age instead. */
+  .g-row.has-act:is(:hover, .selected) .g-age {
+    visibility: hidden;
+  }
+}
+
+/* ======================================================================
+   Empty, loading and failed states
+   ====================================================================== */
+
+.empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0;
+  max-width: 560px;
+  font-size: var(--fs-body);
+  color: var(--text-2);
+}
+.empty-inline {
+  padding: var(--sp-2) 0;
+}
+/* The row and its text take the block's width, so the reason under an empty state is held by its own 44ch measure and
+   not by the shrink-to-fit of nested flex and grid boxes (which set it at about 30ch). */
+.empty-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.empty-row > .empty-text {
+  flex: 1 1 auto;
+}
+/* The emptiest screens: a third of the way down, the wordmark above, the three rules under. */
+.empty-poster {
+  flex-direction: column;
+  gap: var(--sp-5);
+  margin-top: clamp(120px, 24vh, 280px);
+  padding-top: 0;
+}
+.empty-rules {
+  margin: 0;
+}
+.empty-rules .sep {
+  padding: 0 0.6em;
+}
+.empty-mark {
+  flex: 0 0 14px;
+  display: inline-flex;
+  justify-content: center;
+  padding-top: 5px;
+  color: var(--text-3);
+}
+.empty-loading .empty-mark {
+  color: var(--text-4);
+}
+.empty-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.empty-title {
+  color: var(--text-1);
+  font-weight: 500;
+}
+/* The reason under an empty state: a measure of its own (not the container's), and no word or character left alone on
+   the last line. */
+.empty-body {
+  max-width: var(--measure-short);
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  text-wrap: pretty;
+}
+/* A Chinese reason is two or three short clauses: it breaks between them (at a space or after their punctuation),
+   never inside a word such as 生成; a clause longer than the line still breaks wherever it must. */
+:root[lang="zh-CN"] .empty-body {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.empty-action {
+  margin-top: var(--sp-2);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.loading .icon {
+  color: var(--text-4);
+}
+
+.boot-failed {
+  width: min(560px, 90vw);
+  display: grid;
+  gap: var(--sp-3);
+}
+.boot-failed .empty {
+  padding: 0;
+  margin-top: 0;
+}
+/* The title bar's gauge strip with the power off: the same cluster, every reading a dash in the quietest grey,
+   the one error lit. It sits where the strip sits — on a hairline, right-aligned — above the words. */
+.boot-gauges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+  height: var(--titlebar-h);
+  margin-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.gauge-dead {
+  color: var(--text-4);
+}
+.boot-error-wrap {
+  position: relative;
+}
+.boot-error {
+  margin: 0;
+  max-height: 200px;
+  padding-right: 40px;
+}
+.boot-error-wrap .icon-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+/* ======================================================================
+   Panels: the shortcut sheet, the activity log, the verification readout
+   ====================================================================== */
+
+.panel-wide {
+  width: min(760px, 94vw);
+  max-height: min(80vh, 100%);
+}
+/* "There is more below": a functional fade at the sheet's foot, above the actions, gone once the end is in view. */
+/* More below: a fade over the top of the action band while the body runs on under it (set by Overlay). */
+.panel > .panel-actions::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 32px;
+  background: linear-gradient(to bottom, transparent, var(--bg-overlay));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) linear;
+}
+.panel[data-more] > .panel-actions::before {
+  opacity: 1;
+}
+.overlay-top {
+  padding-top: 14vh;
+}
+.overlay:not(.overlay-top) {
+  padding-top: 10vh;
+}
+
+/* The two generic sheets — the shortcut table and the activity log — carry their titles as a clause head does: a
+   sentence-case heading with a hairline running to the edge; their group titles one step quieter, like the board's
+   scale titles. The capitals stay with the contract's masthead alone. */
+.panel-tracked .panel-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--fs-section);
+  line-height: var(--lh-section);
+  font-weight: 500;
+  color: var(--text-1);
+}
+.panel-tracked .panel-title::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border-subtle);
+}
+.panel-tracked .keys-group-title {
+  margin-bottom: 6px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.keys-sheet {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-4) var(--sp-8);
+}
+.keys-group {
+  display: grid;
+  gap: 1px;
+  align-content: start;
+}
+.keys-group-title {
+  margin-bottom: 4px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  color: var(--text-3);
+}
+.keys-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 24px;
+}
+.keys-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-1);
+}
+.keys-keys {
+  display: inline-flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.keys-note {
+  margin-top: -4px;
+}
+
+.activity-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.activity-list {
+  display: grid;
+  gap: 1px;
+  margin: 0 -6px;
+}
+.activity-row {
+  display: grid;
+  grid-template-columns: 5ch 14px minmax(0, 1fr) auto;
+  column-gap: var(--sp-2);
+  align-items: start;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+}
+.activity-row:hover {
+  background: var(--bg-hover);
+}
+.activity-time {
+  font-size: var(--fs-hint);
+  line-height: 20px;
+  color: var(--text-3);
+}
+.activity-mark {
+  display: inline-flex;
+  justify-content: center;
+  padding-top: 5px;
+}
+.activity-text {
+  -webkit-user-select: text;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-1);
+}
+.activity-goal {
+  margin-right: 6px;
+}
+
+.verify-head {
+  display: grid;
+  gap: 2px;
+}
+.verify-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+.verify-item {
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.verify-item:last-child {
+  border-bottom: 0;
+}
+/* The output tail: four lines, then a functional fade and a line that says how much is folded. */
+.verify-tail {
+  margin: 4px 0 0 22px;
+  max-height: none;
+}
+.verify-tail.folded {
+  max-height: calc(4 * 18px + 20px);
+  overflow: hidden;
+  mask-image: linear-gradient(black 70%, transparent);
+  -webkit-mask-image: linear-gradient(black 70%, transparent);
+}
+.verify-more {
+  margin: 2px 0 0 22px;
+}
+/* The branch name, whole, with a copy button at its end. */
+.panel-branch .icon-btn {
+  vertical-align: -6px;
+  margin-left: 4px;
+}
+.review-verify {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  border-radius: var(--radius-s);
+  padding: 2px 4px;
+  margin: -2px -4px;
+}
+.review-verify:hover {
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+.icon-btn.pressed {
+  background: var(--bg-selected);
+  color: var(--text-1);
+}

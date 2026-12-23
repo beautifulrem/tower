@@ -1,0 +1,574 @@
+/* ======================================================================
+   Decision cards — amber only in the header strip, and it decays once
+   ====================================================================== */
+
+.decision {
+  border-radius: var(--radius-m);
+  border: 1px solid var(--card-edge);
+  background: var(--bg-raised);
+  box-shadow: var(--card-lift);
+  overflow: hidden;
+  transition: opacity var(--dur-base) var(--ease-in), transform var(--dur-base) var(--ease-in);
+}
+.decision.leaving {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+/* An answered card's place closes under it: the slot folds from its height to nothing in 160ms, and the list below moves up with it. */
+.decision-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--dur-base) var(--ease-in), opacity var(--dur-base) var(--ease-in);
+}
+.decision-slot > * {
+  min-height: 0;
+}
+/* The fold hangs on the card's own leaving as well as the list's: a card you answered folds the moment the
+   receipt rises, not when the supervisor writes back — the two were one gesture, so they are one motion. The
+   list's flag stays for a card that leaves from outside (answered on the phone, put aside elsewhere). */
+.decision-slot.leaving,
+.decision-slot:has(> .decision.leaving) {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.decision-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 28px;
+  padding: 0 12px;
+  background: var(--attention-bg);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  min-width: 0;
+}
+.decision[data-new="true"] .decision-head {
+  animation: attn var(--dur-attn) var(--ease-out) 1;
+}
+@keyframes attn {
+  from {
+    background-color: var(--attention-flash);
+  }
+}
+.decision.listed .decision-head {
+  background: transparent;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.decision.quiet .decision-head {
+  animation: none;
+}
+/* Where you are in a queue is selection, not attention: the neutral ground, as a selected row on the board. */
+.decision.listed.focused .decision-head {
+  background: var(--bg-selected);
+}
+.decision.focused {
+  border-color: var(--border-strong);
+}
+/* The keyboard's ring is drawn on the card's own edge, not 2px outside it: one line around a focused card, never two. */
+.decision:focus-visible {
+  outline-offset: -1px;
+  border-color: transparent;
+}
+.decision:focus {
+  outline-offset: -1px;
+}
+/* In a queue, one card is black at a time: the focused one (the pointer's, or j/k's). The others keep their primary's
+   words and key — 1 still presses it — in the default frame, so a screen of three cards has one filled button, not three. */
+.decision.quiet .btn-primary:not(:disabled) {
+  background: var(--bg-raised);
+  border-color: var(--border);
+  color: var(--text-1);
+}
+.decision.quiet .btn-primary:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.decision.quiet .btn-primary:not(:disabled) .kbd {
+  color: inherit;
+  opacity: 0.7;
+}
+.decision.quiet .btn-primary:disabled {
+  background: var(--bg-raised);
+  border-color: var(--border-subtle);
+  color: var(--text-3);
+  opacity: 1;
+}
+.decision-head .sep {
+  padding: 0;
+}
+/* The kind, the PR reading and the time keep one line; the goal's name is the one that gives way. */
+.decision-head > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.decision-head > .ellipsis {
+  flex-shrink: 1;
+}
+.decision-kind {
+  color: var(--text-1);
+  font-weight: 500;
+}
+.decision-main {
+  display: grid;
+  gap: var(--sp-2);
+  padding: 10px 12px 12px;
+}
+.decision-question {
+  font-size: var(--fs-question);
+  line-height: var(--lh-question);
+  letter-spacing: var(--tr-16);
+  font-weight: 500;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.decision-body {
+  color: var(--text-2);
+  -webkit-user-select: text;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* One reading measure for every sentence on a card, however wide the card is (the overview's open card runs the
+   board's width): 72ch, so a line is read, not scanned. Machine text — output tails, chips — keeps the card's width. */
+.decision-question,
+.decision-body,
+.decision-caution,
+.decision-note,
+.decision-refused,
+.decision .claim {
+  max-width: var(--measure);
+}
+.decision-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+.decision-readout-main {
+  font-size: var(--fs-body);
+  min-height: 24px;
+  color: var(--text-1);
+}
+.decision-readout-main .seal {
+  font-size: var(--fs-body);
+}
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.decision-text {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-end;
+}
+.decision-note {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+/* A Chinese note breaks between its clauses, never leaving one character (藏。) alone on the last line. */
+:root[lang="zh-CN"] .decision-note {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* Machine text in a card: the same inset block as a verifier's output tail. */
+.decision-tail {
+  margin: 0;
+  max-height: 200px;
+}
+/* An approval's block is the command it allows, line for line (review 22, R22-P3-01: a wrapped part began at the left
+   edge like a line of the command's own, and in a shell a new line is a new command). Each of the command's lines is a
+   box the width of the block, its first row at the edge; a row the block's width carried over goes on two characters in,
+   under a hook in that margin (the one-pen line, text-3), so a carried-over row and a line the command indents itself never
+   look alike. A word moves to the next row whole ("--fill" never parts as "--" and "fill"), and breaks only when it is
+   longer than the row, filling each row it runs over: a word found longer than a row (`.wl`, by measure) is the row's own
+   text again, wherever it stands, starting in place and going on two in like any carried-over row, the next word
+   following it (review 23, R23-P2-01: a path or a URL that began a line went on from the edge under the hook, and the
+   next word was painted back up at the first row's end; review 24, R24-P3-03: one after an indent or as a third word
+   went down a row whole and left the row above it blank or short). A word that fits a row but not the room its line's
+   indent leaves goes down whole, its indent alone above it: a word that fits is never parted. The boxes are
+   inline, apart by the command's own newlines, so what is read and copied is the command, character for character, the
+   blank lines inside it included (its body is trimmed at both ends, where a shell ignores them). The phone's block is
+   the same (remote.html `.cmd`). */
+.decision-cmd .tl {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  position: relative;
+  padding-left: 2ch;
+  text-indent: -2ch;
+  vertical-align: top;
+  word-break: break-all;
+}
+.decision-cmd .tl::after {
+  content: "";
+  position: absolute;
+  top: 18px;
+  bottom: 0;
+  left: 0;
+  width: 2ch;
+  background: var(--text-3);
+  -webkit-mask: var(--mark-hook) 0 0 / 2ch 18px repeat-y;
+  mask: var(--mark-hook) 0 0 / 2ch 18px repeat-y;
+}
+.decision-cmd .w {
+  display: inline-block;
+  max-width: 100%;
+  text-indent: 0;
+  vertical-align: top;
+  white-space: nowrap;
+}
+/* A word longer than a row (found by measure: its box runs over, DecisionCard `fitWords`) is the row's own text again:
+   it starts where it stands, breaks at each row's end and fills it, and the next word follows it on its last row
+   (review 24, R24-P3-03: such a word went to a row of its own, an indent before it stood alone on a row like a blank line
+   of the command, and the next word began yet another). */
+.decision-cmd .wl {
+  display: inline;
+  white-space: inherit;
+}
+/* The bell is quieter than the time beside it until the pointer finds it. */
+.decision-snooze {
+  color: var(--text-3);
+  margin-right: -4px;
+  opacity: 0.7;
+}
+.decision-snooze:hover,
+.decision-snooze:focus-visible,
+.decision.focused .decision-snooze {
+  opacity: 1;
+}
+.decision-caution-open {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-left: 2px;
+}
+/* Held-out output on a card: your register — a solid 2px rule in text-1, like a human stamp, with "for you only" where
+   a source would hang. The agent's words wear the dashed ┆; this is the one block on a card the agent has never seen. */
+.heldout {
+  display: grid;
+  gap: var(--sp-2);
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--text-1);
+}
+.heldout-label {
+  font-size: var(--fs-hint);
+  line-height: var(--lh-hint);
+  font-weight: 500;
+  color: var(--text-2);
+}
+.heldout-fail {
+  display: grid;
+  gap: 4px;
+}
+.heldout-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+}
+/* The failing tests' names: a label, then each name as a machine value in its own hairline chip, so two names
+   never read as one sentence ("…half-cents up applies tax once"); when a line is full the next name takes a line. */
+.heldout-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.heldout-names code {
+  padding: 0 5px;
+  line-height: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* The note reads at the card's own width (the card is already a reading width; a 60ch cap left one word on a
+   second line in English), and its ⓘ sits on the first line, never between two. */
+.heldout-note {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.heldout-note .glyph {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+/* A security decision says so, in words, before the buttons. */
+.decision-caution {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.decision-caution .glyph {
+  flex: 0 0 auto;
+  align-self: center;
+}
+/* The refused path, lifted out of the tail: the detail of the environment line above it, so it wears no mark of its
+   own and hangs under that line's words — what, the path in mono, then where it is fixed, a step apart, on one line
+   that wraps at its parts, never inside the path's words. */
+.decision-refused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  margin: 2px 0 0;
+  padding-left: calc(14px + 6px);
+}
+.decision-refused-link {
+  margin-left: var(--sp-3);
+}
+.decision-refused .code-val {
+  overflow-wrap: anywhere;
+}
+.decision-refused-link {
+  color: var(--text-2);
+}
+/* A command or a path inside the supervisor's sentence: a machine value, a step brighter than the prose around it. */
+.decision-body .code-val,
+.sentinel-prose .code-val,
+.open-judgement .code-val,
+.open-notice .code-val {
+  color: var(--text-1);
+}
+
+.inbox {
+  display: grid;
+  gap: var(--sp-3);
+}
+.inbox > * {
+  max-width: var(--reading-w);
+}
+.inbox .scale-title {
+  margin-top: var(--sp-1);
+}
+.inbox .scale-title:first-child {
+  margin-top: 0;
+}
+/* An action on a scale title sits past the hairline, at the right edge. */
+.scale-title .btn {
+  order: 10;
+  margin: -4px 0;
+}
+/* A line of key hints under a list: the review status bar's voice, inline. */
+.key-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--sp-4);
+  font-size: var(--fs-hint);
+  line-height: 16px;
+  color: var(--text-3);
+}
+.key-hints .kbd {
+  height: 14px;
+  font-size: 10px;
+}
+/* Cards put aside: one quiet line under the list that opens into their ways back. */
+.snoozed {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.snoozed-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+.snoozed-head:hover {
+  color: var(--text-1);
+}
+.snoozed-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.snoozed-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 26px;
+  padding-left: 20px;
+}
+
+/* ======================================================================
+   Watch and trace
+   ====================================================================== */
+
+.watch {
+  display: grid;
+  gap: var(--sp-3);
+  flex: 1;
+  min-height: 0;
+}
+.watch-stream {
+  padding: 4px 0;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.trace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-m);
+  background: var(--bg-raised);
+  box-shadow: var(--card-lift);
+}
+.trace-filters {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* The list scrolls under the filter bar: the first row fades in under it over 16px — a row's height, so a row is never
+   half shown and half cut at the rule — and a row scrolled to from the keyboard stops under the fade, not inside it. */
+.trace-filters::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 16px;
+  background: linear-gradient(to bottom, var(--bg-raised), transparent);
+  pointer-events: none;
+}
+.trace-scroll {
+  overflow: auto;
+  height: 62vh;
+  padding: 6px 0 12px;
+  scroll-padding-top: 16px;
+}
+.trace-more {
+  display: block;
+  margin: 6px auto 10px;
+  font-size: var(--fs-meta);
+}
+.trace-empty {
+  padding: 4px 12px;
+}
+.trace-row {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: var(--sp-2);
+  padding: 2px 12px;
+  min-height: 24px;
+  align-items: start;
+}
+.trace-row:hover {
+  background: var(--bg-hover);
+}
+.trace-time {
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--text-3);
+}
+/* The same minute is written once; the rows under it keep their time for the pointer and the screen reader, not the eye. */
+.trace-time.repeat {
+  color: transparent;
+}
+.trace-row:hover .trace-time.repeat {
+  color: var(--text-4);
+}
+/* The trace scrolls down, never sideways: a hash, a token or a path with nowhere to break (a retry's error, Tower's
+   closing of a card titled with one) breaks where it meets its line's edge instead of running past it. Only there:
+   `anywhere` would let a row's short cells shrink to a letter too, and a duration read "1" over "s". */
+.trace-content {
+  min-width: 0;
+  line-height: 20px;
+  overflow-wrap: break-word;
+}
+/* A mark beside words that can run long (Trace.tsx: Tower's own line, a stall, a sentinel's finding): the mark stands
+   by the first line, centred on its 20px, not beside the middle of a long one (a retry's error, a flaky criterion's
+   two outputs), and the words take the column's width and no more, so a word with nowhere to break breaks at its edge
+   (a flex row's words were as wide as their longest word). */
+.mark-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  align-items: start;
+}
+.mark-line > .icon {
+  margin-top: 5px;
+}
+.mark-line > .glyph {
+  margin-top: 4px;
+}
+.trace-tool {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 12px;
+  color: var(--text-1);
+  min-width: 44px;
+}
+.trace-error {
+  color: var(--text-1);
+}
+/* A run boundary: one full-width rule with the time inline, not a row in the grid. */
+.trace-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 8px 12px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  line-height: 20px;
+  color: var(--text-3);
+}
+.trace-divider .trace-time {
+  width: 40px;
+}
+.trace-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.trace-state .icon {
+  color: var(--text-3);
+}
+.injected-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+.injected-head .icon {
+  color: var(--text-3);
+}
+.trace-cols {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 6ch 9ch auto;
+  column-gap: var(--sp-2);
+  align-items: center;
+}
+.injected {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+/* Folded, its first line ends in an ellipsis at the column's edge and the note that the text is for the agent stays
+   beside it: sized to its text, the line ran past the edge and took the note with it. */
+.injected-fold {
+  display: flex;
+  column-gap: var(--sp-1);
+  max-width: 100%;
+}
+.injected-fold > .t4 {
+  flex: none;
+}

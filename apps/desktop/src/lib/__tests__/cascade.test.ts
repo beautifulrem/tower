@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // Vitest runs from apps/desktop.
-const css = readFileSync("src/styles/app.css", "utf8") as string;
+const css = (readFileSync("src/styles/app.css", "utf8") as string).replace(/@import "\.\/(.+)";/g, (_, f) => readFileSync(`src/styles/${f}`, "utf8") as string);
 const tokens = readFileSync("src/styles/tokens.css", "utf8") as string;
 
 /**

@@ -1,0 +1,633 @@
+/* ======================================================================
+   Goal page
+   ====================================================================== */
+
+.goal-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.goal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+.goal-head-main {
+  flex: 1;
+  min-width: 0;
+}
+.goal-title {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: -0.012em;
+  font-weight: 500;
+  font-variation-settings: var(--opsz-display);
+}
+/* Identity on the left, the seal on the right. */
+/* The verdict line: the seal (or its withholding) and the two tracks, in body size on the title's reading path —
+   the first thing read after the goal's name, before who and where. */
+.goal-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  margin-top: var(--sp-1);
+  min-height: 24px;
+}
+.goal-verdict .seal {
+  font-size: var(--fs-body);
+}
+/* The goal's one primary action ends the verdict line, right after what it rests on. */
+.goal-verdict-track {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.goal-verdict-act {
+  margin-left: var(--sp-2);
+}
+/* Low sentinels folded to one line: the mark, then each title with the sensitive path it touched just before it (those
+   first), so a path is never read as another sentinel's. */
+.sentinel-fold {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.sentinel-fold > * {
+  flex: 0 0 auto;
+}
+.sentinel-fold > .ellipsis {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.goal-sub {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+/* Grouped by space and register, not by dots: the id in mono, then the project, the contract, the run, the state —
+   one gap apart, so the line reads as a set of readings rather than a string. */
+.goal-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--sp-3);
+  min-width: 0;
+}
+.goal-side {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.goal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+/* The seal's line is the identity line's: 16px, under the 28px title row. */
+.goal-side .seal {
+  min-height: 18px;
+}
+.goal-overlaps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: 4px;
+  color: var(--text-2);
+}
+.claim-aside .consistency {
+  min-width: 5em;
+  justify-content: flex-end;
+}
+.goal-side .seal {
+  font-size: var(--fs-body);
+}
+/* While the detail loads, the sections already stand; only their bodies are empty. */
+.section-skeleton .section-body {
+  min-height: 28px;
+}
+
+.annunciator {
+  padding: 0 0 var(--sp-3);
+  margin-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* A section under it draws its own top rule: one line between them, never two with nothing between. */
+.annunciator:has(+ .section) {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+/* The card stands in the main column, as wide as the blocks under it (its sentences keep their own 72ch), so the
+   page has one right edge for the main column and one for the rail. */
+.goal-decisions {
+  display: grid;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-4);
+}
+.goal-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--rail-w);
+  gap: var(--sp-8);
+  align-items: start;
+  flex: 1;
+}
+.goal-body.watching {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The rail starts on the main column's first line and stays in sight as the page scrolls: the contract is what every
+   block on the left is measured against. Taller than the window, it scrolls itself. It fits inside the view's own
+   padding (20 above, 40 below), and the steer box ends the main column beside it (GoalPage.tsx), so the rail's row
+   runs to the page's foot: at the end of the page the rail still stands at its sticky top, never under the title
+   bar, and nothing covers it (review 18). */
+.goal-rail {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - var(--titlebar-h) - var(--sp-5) - var(--sp-10));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* The column stands as tall as its row, so on a short page the steer box still sits at the foot of the window. */
+.goal-main {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+}
+.goal-main > .steer-console { margin-top: auto; }
+/* 24 above the box, from whatever stands just above it: the main column's last block beside the rail or while
+   watching, the folded rail otherwise. */
+.goal-body.watching .goal-main > :has(+ .steer-console) { margin-bottom: var(--sp-6); }
+@media (min-width: 1281px) {
+  .goal-main > :has(+ .steer-console) { margin-bottom: var(--sp-6); }
+}
+/* A half-screen window: the rail folds under the main column (its own rule follows the rail's base rule below), and
+   the steer box comes after it, at the foot of the page as before: the main column's blocks and the rail stand in
+   one column, the box last. */
+@media (max-width: 1280px) {
+  .goal-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .goal-main { display: contents; }
+  .goal-main > .steer-console { order: 1; }
+  .goal-body:has(.steer-console) > .goal-rail { margin-bottom: var(--sp-6); }
+  .goal-rail {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+/* The change readout: its own grid, so "0 files" never stacks and the pins never overlap. */
+.changes-row {
+  display: grid;
+  grid-template-columns: 14px 2.5em minmax(0, 1fr) auto auto;
+  column-gap: var(--sp-2);
+  align-items: center;
+  min-height: 28px;
+  white-space: nowrap;
+}
+.changes-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.changes-row .col-pin {
+  overflow: visible;
+}
+
+/* Instrument columns: mark · id · title + command · result · duration · pin · age.
+   Every verifier reading on the page lands in the same column. */
+.criterion {
+  padding: 1px 0;
+}
+.criterion-row {
+  display: grid;
+  grid-template-columns: 14px 2.5em minmax(0, 1fr) 3em 6ch 9ch 7em;
+  column-gap: var(--sp-2);
+  align-items: center;
+  min-height: 28px;
+  min-width: 0;
+}
+.criterion-main {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+/* The title is what you read; the command gives way first. */
+.criterion-title {
+  flex: 0 1 auto;
+  min-width: 8em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.criterion-cmd {
+  flex: 1 1 0;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(340px, 45%);
+}
+@media (max-width: 1280px) {
+  .criterion-row {
+    grid-template-columns: 14px 2.5em minmax(0, 1fr) auto 6em;
+  }
+  .criterion-row .col-dur,
+  .criterion-row .col-pin {
+    display: none;
+  }
+  .criterion-row .col-span {
+    grid-column: 4 / -1;
+  }
+}
+.criterion.stale .criterion-title,
+.criterion.stale .criterion-cmd {
+  color: var(--text-3);
+}
+.col-result {
+  color: var(--text-1);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.col-result.col-quiet {
+  color: var(--text-2);
+}
+.col-dur {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-feature-settings: var(--font-features-num);
+  text-align: right;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.col-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.col-pin .icon {
+  color: var(--text-3);
+}
+.col-age {
+  font-size: var(--fs-meta);
+  text-align: right;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.col-span {
+  grid-column: 4 / -1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.col-click {
+  cursor: default;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: inherit;
+  font: inherit;
+}
+.criterion-row.clickable:hover .col-result,
+.criterion-row.clickable:hover .col-dur,
+.criterion-row.clickable:hover .col-pin {
+  color: var(--text-1);
+}
+/* The notes under a criterion — observation, canary, held-out, base — use the same columns, one register down, and
+   start where the title starts: one left edge for the readout, one register to a line (the readings' right-hand
+   columns are the row's own). */
+.criterion-obs {
+  min-height: 24px;
+}
+.criterion-row.criterion-obs .col-span {
+  grid-column: 3 / -1;
+  justify-content: flex-start;
+}
+/* A note's leading mark (the amber !, the scale, the environment's ◫) hangs in the id column, so every note's words start on
+   the title's edge, marked or not. */
+.criterion-row.criterion-obs .col-span > :is(svg.glyph, .icon, .result):first-child {
+  flex: 0 0 10px;
+  margin-left: calc(-10px - var(--sp-2));
+}
+.criterion-obs .col-result {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.human-check {
+  margin: 0;
+}
+/* A pass that depends on edited tests: the attention register, never green and never grey. */
+.baseline-dependent {
+  color: var(--text-1);
+}
+.baseline-dependent .attn-word {
+  padding: 0 5px;
+  border-radius: var(--radius-s);
+  background: var(--attention-bg);
+}
+/* A base the sandbox refused: an environment problem, said in the environment register (the ◫ mark, text-2), never red,
+   with the refused lines in view as machine values — the line may wrap, since a path is the point of it. */
+.env-line {
+  min-height: 24px;
+  align-items: start;
+}
+.env-line .col-span {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  white-space: normal;
+  row-gap: 2px;
+  padding: 2px 0;
+}
+.env-refused {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+/* Why a base could not be checked follows the sentence on its line, one register up, and wraps rather than hides. */
+.base-why {
+  white-space: normal;
+  min-width: 0;
+}
+/* Held-out files that did not run, or that Tower cannot prove ran: named one by one, for you only, as machine values;
+   the line may wrap, since the names are the point of it. */
+:is(.held-out-missing, .held-out-unproven) .col-span {
+  flex-wrap: wrap;
+  white-space: normal;
+  row-gap: 2px;
+  padding: 2px 0;
+}
+.held-out-text {
+  min-width: 0;
+}
+.held-out-file {
+  overflow-wrap: anywhere;
+}
+/* No held-out tests: said once, quietly, under the criteria and over the diff, with the way to set them. */
+.held-out-none {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: var(--sp-2);
+  color: var(--text-2);
+}
+.held-out-none .glyph {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+.held-out-none {
+  max-width: var(--measure);
+}
+.held-out-none .text-btn {
+  margin: -2px 0 -2px 2px;
+  vertical-align: baseline;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* An output block is a container inside a card or a sheet: it takes the chip radius, never the card's own (the lock's
+   concentric rule), so it reads as a well in the card rather than a second card. */
+.output-tail {
+  font-feature-settings: var(--font-features-mono);
+  margin: 6px 0 10px;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: var(--radius-s);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.sentinel {
+  margin-bottom: var(--sp-2);
+}
+/* A sentinel's detail: one register per line — the supervisor's sentence in the UI face, the paths that
+   triggered it in mono — so "the sandbox refused 12 accesses; the latest:" reads as a sentence above its list. */
+.sentinel-detail {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0 0 22px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.sentinel-prose {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: var(--measure);
+}
+/* A machine line that wraps hangs its continuation under its own text, so `b));` never reads as a line of its own. */
+.sentinel-machine {
+  padding-left: 2ch;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-2);
+}
+
+/* Budget lives in the rail: a 4px bar with soft and hard tick marks. */
+.budget {
+  display: grid;
+  gap: 8px;
+}
+.budget-bar {
+  position: relative;
+  height: 4px;
+  margin: 4px 0 2px;
+  border-radius: 2px;
+  background: var(--bg-selected);
+}
+.budget-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--text-3);
+}
+/* Any spend at all shows as at least a sliver: $0.02 of $8 is a reading, not nothing. */
+.budget-fill.some {
+  min-width: 2px;
+}
+.budget-fill.over {
+  background: var(--st-attention);
+}
+.budget-soft,
+.budget-bar::after {
+  position: absolute;
+  top: -3px;
+  width: 1px;
+  height: 10px;
+}
+.budget-soft {
+  background: var(--text-1);
+}
+.budget-bar::after {
+  content: "";
+  right: 0;
+  background: var(--text-3);
+}
+/* Two readings on two lines — money, then time — so no wrap ever decides where a dot lands. */
+.budget-line {
+  display: grid;
+  gap: 2px 0;
+}
+.budget-line > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Past the wall clock: the reading wears the attention tint, like the badge when it needs you. */
+.over-wall {
+  padding: 0 5px;
+  border-radius: var(--radius-s);
+  background: var(--attention-bg);
+  color: var(--text-1);
+}
+
+.run-row {
+  display: grid;
+  grid-template-columns: 3.5em 7em 5ch 6ch minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  align-items: center;
+  min-height: 24px;
+}
+.run-row .col-age {
+  text-align: left;
+}
+.run-outcome {
+  text-align: right;
+  color: var(--text-2);
+}
+/* Rolling back is offered on the selected row — hovered, or reached with Tab — next to the outcome; reached from the
+   keyboard the row wears the board's selected ground and the button its ↩. */
+.run-rollback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) linear;
+}
+.run-rollback .kbd {
+  display: none;
+}
+.run-row:hover .run-rollback,
+.run-row:focus-within .run-rollback {
+  opacity: 1;
+}
+.run-row-back {
+  margin: 0 calc(-1 * var(--sp-2));
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-s);
+}
+.run-row-back:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+  background: var(--bg-selected);
+}
+.run-row-back:focus-visible .run-rollback {
+  color: var(--text-1);
+}
+.run-row-back:focus-visible .run-rollback .kbd {
+  display: inline-flex;
+}
+.run-rollback:hover {
+  color: var(--text-1);
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  padding-left: var(--sp-5);
+  border-left: 1px solid var(--border-subtle);
+}
+/* Folded under the main column: a two-column summary, the contract block across both.
+   This rule must follow the base rule above (same specificity would otherwise lose the cascade). */
+@media (max-width: 1280px) {
+  .goal-rail .rail {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--sp-5) var(--sp-8);
+    border-left: 0;
+    padding-left: 0;
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--border-subtle);
+  }
+  .goal-rail .rail .rail-block:first-child {
+    grid-column: 1 / -1;
+  }
+}
+.rail-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--text-2);
+}
+.rail-dl {
+  display: grid;
+  grid-template-columns: fit-content(8.5em) 1fr;
+  gap: 6px var(--sp-3);
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: 18px;
+}
+.rail-dl dt {
+  color: var(--text-3);
+}
+.rail-dl dd {
+  margin: 0;
+  color: var(--text-1);
+  min-width: 0;
+  word-break: break-word;
+}
+/* Machine values (globs, paths, branches) in mono; the labels stay in the UI face. */
+.rail-dl dd.mono {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 12px;
+}
+.rail-dl dd .icon-btn {
+  vertical-align: -6px;
+  margin-left: 2px;
+}
+.rail p.meta {
+  color: var(--text-2);
+}
+.reading {
+  font-size: var(--fs-body);
+  line-height: 20px;
+}
+.break {
+  word-break: break-all;
+}

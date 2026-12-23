@@ -1,0 +1,515 @@
+/* ======================================================================
+   Review
+   ====================================================================== */
+
+.review {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* Loading, failed or empty, the review keeps its shape: the message takes the whole middle (so the status bar
+   stays at the foot where it always is) and the view's own margins, which the full-width diff does without. */
+.review .page-loading {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-6) var(--sp-8);
+}
+/* A review with nothing in it is a page of the review, not the app's emptiest screen: no wordmark, and its words start
+   on the title's line (84px past the traffic lights, the 24px back button, its gap), the 14px ring and the same gap
+   hanging in front of them, a fifth of the way down. */
+.review .page-loading > .empty {
+  margin: clamp(48px, 18vh, 200px) 0 0 calc(84px + 24px - 14px - var(--sp-8));
+}
+/* Full width: the traffic lights sit in the first 80px, so the header starts after them. */
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 8px var(--sp-3) 8px 84px;
+  min-height: 56px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.review-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.review-title {
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: var(--tr-14);
+  font-weight: 500;
+}
+/* A long title gives way, never the id or the queue place beside it. */
+.review-head-text > .row > :not(.ellipsis) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+/* The header is always two lines: the stats never wrap; short of room they drop whole, the pin pair first. */
+.review-stats {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+.review-stat-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+/* Short of room, a stat goes whole, never cut through a word. The counts go by width band (below); what is left to
+   give is the verification group at the end. It is one line that wraps onto a second line nobody sees: its criteria
+   line gives way first (the human count, then the words, and last the bar), and if even the seal has no room, as when
+   two run pickers share the line, the seal goes whole (a zero-width first item holds the visible line). */
+.review-stats > * {
+  flex-shrink: 0;
+}
+.review-stats > .review-verify {
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  height: 20px;
+  /* The hidden line starts below the padding too: the clip is the padding box. */
+  row-gap: var(--sp-1);
+  overflow: hidden;
+}
+.review-verify::before {
+  content: "";
+  width: 0;
+  height: 16px;
+  margin-right: calc(-1 * var(--sp-2));
+}
+.review-verify .seal {
+  flex: none;
+}
+.review-verify .criteria-bar {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  min-width: 0;
+  height: 16px;
+  row-gap: 0;
+  overflow: hidden;
+}
+/* Every part stands a full line tall, so the hidden line starts below the line you see. */
+.review-verify .criteria-bar > .segs {
+  height: 16px;
+  align-items: center;
+}
+.review-stat-pins {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* The verdict is the last thing the header gives up. Short of room for it, the review (`fitStats`) lets go, in order
+   and each only while the verdict still lacks the room: the pin pair (the seal carries the verified pin); comparing
+   two runs, the line and file counts (the pickers name the range); the gaps, which close up; comparing, the pickers'
+   pins (their runs' names stay); then, only while the seal or a criteria segment is cut, a gone end's words, for a
+   short word before its pin (workbenches.css), and last the buttons' key caps (their tooltips and the shortcut sheet
+   keep them). */
+.review-stats.pins-off .review-stat-pins,
+.review-stats.counts-off > .review-stat-group:first-child {
+  display: none;
+}
+.review-stats.tight {
+  gap: var(--sp-3);
+}
+.review-stats.tight .scope-switch {
+  gap: var(--sp-2);
+}
+.review-head.keys-off > .btn .kbd {
+  display: none;
+}
+/* In the narrow band the file and unit counts go outright: the file tree heads with its count and the status line
+   says "Unit 1 / 2". */
+@media (max-width: 1240px) {
+  .review-stats > .review-stat-group:first-child > :not(:first-child) {
+    display: none;
+  }
+}
+.review-body {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  flex: 1;
+  min-height: 0;
+}
+.review-body.solo {
+  grid-template-columns: 1fr;
+}
+.review-units {
+  overflow: auto;
+  padding: var(--sp-2);
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.unit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--sp-2);
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--dur-hover-out) linear;
+}
+.unit:hover {
+  background: var(--bg-hover);
+  transition-duration: 0ms;
+}
+.unit.active {
+  background: var(--bg-selected);
+}
+.unit-name {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 12px;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Small text on the sidebar ground: text-2, since text-3 on it is 4.44:1 in the light theme — under the line for 12px. */
+.unit-dir {
+  color: var(--text-2);
+}
+/* A unit's files sit under its group row; the group keeps a breath from the next. */
+.unit-group + .unit-group {
+  margin-top: var(--sp-2);
+}
+.unit-group .unit {
+  width: 100%;
+}
+.unit:has(.unit-why) {
+  height: auto;
+  padding-block: 4px;
+}
+.unit-why {
+  grid-column: 1 / -1;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-2);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.unit-lines {
+  font-size: var(--fs-hint);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.unit-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 14px;
+  justify-content: flex-end;
+  color: var(--text-3);
+}
+.unit-risk {
+  display: inline-flex;
+  gap: 1px;
+}
+.unit-risk i {
+  width: 4px;
+  height: 7px;
+  background: var(--text-2);
+  border-radius: 1px;
+}
+
+.review-diff {
+  overflow: auto;
+  padding: var(--sp-4) var(--sp-5) var(--sp-10);
+}
+/* What to know before reading, as one band over the diff: folded, one line led by the weightiest note in its own mark
+   and words; open, a note to a line. A hairline under it parts it from the diff, as the file header's own rule does. */
+.review-notes {
+  display: grid;
+  gap: 2px;
+  margin-bottom: var(--sp-3);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--text-2);
+}
+.review-notes-head,
+.review-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  margin: 0;
+  min-width: 0;
+}
+/* A group's name said once over its lines (the sentinels), in place of a prefix on each: the hint size, the quiet grey,
+   in the notes' text column. */
+.review-notes-group,
+.open-kind {
+  margin: 4px 0 0;
+  font-size: var(--fs-hint);
+  line-height: var(--lh-hint);
+  color: var(--text-3);
+}
+.review-notes-group {
+  padding-left: 16px;
+}
+.review-notes-head {
+  width: 100%;
+  color: var(--text-2);
+}
+.review-notes-head .num {
+  flex: 0 0 auto;
+  margin-right: var(--sp-2);
+  color: var(--text-1);
+}
+.review-notes .glyph {
+  flex: 0 0 auto;
+}
+.review-note-text {
+  min-width: 0;
+  color: var(--text-1);
+}
+/* A high sentinel's explanation, whole, under its title: what to check is never only in a tooltip. */
+.review-note-why {
+  display: block;
+  max-width: var(--measure);
+  color: var(--text-2);
+}
+.review-note:has(.review-note-why) {
+  align-items: flex-start;
+}
+.review-notes.open .review-note {
+  padding-left: 16px;
+}
+.review-note-action {
+  flex: 0 0 auto;
+  margin-left: var(--sp-2);
+  color: var(--text-3);
+}
+
+/* The bottom status bar: one line of key hints, never wrapping. */
+.review-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  height: 24px;
+  padding: 0 var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-hint);
+  line-height: 16px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.review-status .kbd {
+  height: 14px;
+  font-size: 10px;
+}
+/* The two mouse hints have no key cap: they sit apart on the right, one register quieter. */
+.status-mouse {
+  color: var(--text-4);
+}
+
+.file {
+  margin-bottom: var(--sp-4);
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+  background: var(--bg-raised);
+  box-shadow: var(--card-lift);
+}
+.file-head {
+  position: sticky;
+  top: calc(-1 * var(--sp-4));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 8px 0 12px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+.file-head .mono {
+  margin-right: var(--sp-2);
+}
+.file-head .arrow {
+  color: var(--text-3);
+  vertical-align: -1px;
+  margin: 0 4px;
+}
+.file-status {
+  font-size: var(--fs-hint);
+  color: var(--text-3);
+}
+.file-binary {
+  padding: 12px;
+}
+.btn-s[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--text-1);
+}
+.diff {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  letter-spacing: 0;
+  /* Code exactly as written: no ligatures or contextual arrows. */
+  font-variant-ligatures: none;
+  font-feature-settings: var(--font-features-mono);
+}
+.diff td {
+  padding: 0;
+  vertical-align: top;
+}
+.col-ln {
+  width: 44px;
+}
+/* 24px, the "+" 16px in it: 4px either side, so a ring on the number beside it stands clear of it (review 21, record
+   only: 2px, the two touched). */
+.col-gutter {
+  width: 24px;
+}
+.hunk-head td {
+  padding: 4px 12px;
+  background: var(--bg-inset);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.ln {
+  padding: 0 6px !important;
+  text-align: right;
+  color: var(--text-3);
+  font-size: 11.5px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* The comment affordance: a "+" that appears on hover of the row. The glyph stays 16px (the row is 20); what
+   you press is the whole 24px gutter cell around it. */
+.gutter {
+  position: relative;
+  padding: 0 !important;
+  text-align: center;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.gutter-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.gutter-btn {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--bg-selected);
+  color: var(--text-1);
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--dur-fast) linear;
+}
+.dl:hover .gutter-btn,
+.gutter-btn:focus-visible {
+  opacity: 1;
+}
+.code {
+  padding: 0 12px 0 4px !important;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--code-foreground);
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* Code shows at once in the plain foreground; its colours arrive as a 120ms tint, never a snap (reduced motion: at once). */
+.code-late .code > span:not(.sign) {
+  animation: tint-in var(--dur-view) var(--ease-out);
+}
+@keyframes tint-in {
+  from {
+    color: var(--code-foreground);
+  }
+}
+.sign {
+  display: inline-block;
+  width: 14px;
+  color: var(--text-3);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dl-add {
+  background: var(--diff-add-bg);
+}
+.dl-del {
+  background: var(--diff-del-bg);
+}
+.w-add {
+  background: var(--diff-add-word);
+  border-radius: 2px;
+}
+.w-del {
+  background: var(--diff-del-word);
+  border-radius: 2px;
+}
+.dl.commented .gutter {
+  box-shadow: inset 2px 0 0 var(--st-attention);
+}
+.inline-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: 6px 12px 6px 108px;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--attention-bg);
+  font-family: var(--font-ui);
+  color: var(--text-1);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.inline-comment-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.inline-comment .anchor {
+  font-family: var(--font-mono);
+  font-feature-settings: var(--font-features-mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.composer {
+  margin: 6px 12px 10px 108px;
+  display: grid;
+  gap: 6px;
+  font-family: var(--font-ui);
+}

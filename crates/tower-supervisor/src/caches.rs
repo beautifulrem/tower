@@ -68,7 +68,7 @@ pub(crate) fn env(cache: &Path) -> Vec<(String, String)> {
 }
 
 /// `~/.cargo/config.toml` as the agent may see it: the allowlist of docs/16
-/// §16.8 (ADR-176/177), built from a parse of the file, never a line filter.
+/// §16.8 (ADR-176), built from a parse of the file, never a line filter.
 /// Mirrors (`[source.*]` `registry`/`replace-with`/`directory`), registry
 /// indexes (`[registries.*]` `index`) and `[net]` `retry`/`git-fetch-with-cli`/
 /// `offline`; a value that could carry URL credentials does not come. Everything else stays

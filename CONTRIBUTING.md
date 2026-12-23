@@ -11,11 +11,11 @@ Thanks for helping. Tower is small on purpose; contributions that keep it quiet,
 
 For interface work, also read `apps/desktop/PRODUCT.md` (who it is for) and `apps/desktop/DESIGN.md` (its rules: colour, type, marks, motion).
 
-The full design (`docs/00`–`16` and the decision log) is there when you need the reasoning behind a rule; you do not need to read it to start.
+The design documents (`docs/00`–`16`) and the decision records (`docs/adr/`) are there when you need the reasoning behind a rule; you do not need to read it to start.
 
 ## Before you start
 
-- Most design questions are answered in `docs/00-vision-and-principles.md` or `docs/15-decision-log.md` (search it; it is long).
+- Most design questions are answered in `docs/00-vision-and-principles.md` or `docs/adr/README.md`.
 - For anything larger than a bug fix, open an issue first and describe the user problem, not the solution.
 - Two rules are not negotiable, because the product depends on them:
   1. **Facts and claims stay apart.** Nothing the agent says may be shown as verified. Green is only for verifier results on the current snapshot.

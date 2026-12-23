@@ -278,7 +278,7 @@ export function Empty(props: {
  * pen as every glyph but in no glyph's shape, so it is never read as a status (the ring with a check is "verified",
  * and only that). The name beside it is set as a name, not tracked capitals.
  */
-export function BrandMark(props: { size?: number }) {
+function BrandMark(props: { size?: number }) {
   return (
     <svg class="brand-mark" width={props.size ?? 14} height={props.size ?? 14} viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
       <rect x="1.125" y="1.125" width="7.75" height="2.75" />

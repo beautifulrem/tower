@@ -113,7 +113,7 @@ const codeOver = (subject: string, code: string) => {
 
 const MACHINE_LINE = /^(npm |pnpm |yarn |cargo |pip |error|Error|ERR!|\s{2,}at |[\w./-]+\.(json|lock|toml|yaml|yml|js|ts|rs|py)$|[$>] |\S+@\d|sandbox-exec|[~/][\w@.+-]*(\/[\w@.+-]+)+)/;
 const DENIAL = /deny\(1\)|operation not permitted|\bEPERM\b|\bEACCES\b/i;
-export const isMachineLine = (line: string): boolean => MACHINE_LINE.test(line) || DENIAL.test(line);
+const isMachineLine = (line: string): boolean => MACHINE_LINE.test(line) || DENIAL.test(line);
 
 /**
  * The card's body split into registers: the leading prose (the supervisor's

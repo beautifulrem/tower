@@ -17,7 +17,6 @@ import { Icon, NeedsYouMark, NoticeMark, ResultMark } from "./Glyph";
 
 // What the first paint draws lives in HonestyCore (the desk loads it at start-up); re-exported so views take the grammar from one place.
 export { Claim, CriteriaBar, discountedOf } from "./HonestyCore";
-export { ProvenanceFrame, type ProvenanceKind } from "./ProvenanceFrame";
 
 /** Shared criterion-subrow layout: empty mark + id columns, content spanning under the title. */
 function ObsRow(props: { cls?: string; spanCls?: string; spanList?: Record<string, boolean>; canary?: string; title?: string; children: JSX.Element }) {
@@ -90,7 +89,7 @@ export function ConsistencyBadge(props: { value: Consistency; evidence?: string 
  * stamp, not the verifier's green nor the claim's dashes — quietly, under the
  * row, with the long form one hover away.
  */
-export function HeldOutChip(props: { ran?: number; total?: number }) {
+function HeldOutChip(props: { ran?: number; total?: number }) {
   // Only some of the held-out files proved they ran: the label says how many.
   const some = () => props.ran != null && props.total != null && props.ran < props.total;
   return (

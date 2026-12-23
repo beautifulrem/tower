@@ -4,7 +4,7 @@
  */
 
 export type RowKind = "code" | "head" | "gap" | "folded" | "comment" | "composer" | "fold";
-export type AnchorSide = "old" | "new" | "file" | "hunk";
+type AnchorSide = "old" | "new" | "file" | "hunk";
 export interface SemanticAnchor { path: string; line: number | null; side: AnchorSide; hunk?: number }
 export interface GeometryItem { kind: RowKind; anchor: SemanticAnchor; height?: number }
 export interface ViewportRange { start: number; end: number; topPad: number; bottomPad: number; totalHeight: number }

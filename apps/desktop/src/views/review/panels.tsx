@@ -51,7 +51,7 @@ function OutputTail(props: { text: string }) {
   );
 }
 
-export function readoutOrder(all: CriterionView[], mark: (c: CriterionView) => "pending" | "stale" | "pass" | "fail"): CriterionView[] {
+function readoutOrder(all: CriterionView[], mark: (c: CriterionView) => "pending" | "stale" | "pass" | "fail"): CriterionView[] {
   const rank = (c: CriterionView) => {
     if (c.criterion.kind.type === "look") return 0;
     if (c.criterion.kind.type !== "exec") return c.human_checked ? 5 : 4;

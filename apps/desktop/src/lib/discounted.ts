@@ -13,7 +13,7 @@ const asked = new Set<string>();
 
 /** How many of the goal's passes don't count (tampered canaries), once a detail of it has been read; 0 before. */
 export const discountedN = (id: string | undefined): number => (id && counts().get(id)) || 0;
-export const isDiscounted = (id: string | undefined): boolean => discountedN(id) > 0;
+const isDiscounted = (id: string | undefined): boolean => discountedN(id) > 0;
 /** True only the first time a goal nothing is known about is asked after: the caller then reads its detail, once. */
 export const firstAsk = (id: string): boolean => !counts().has(id) && !asked.has(id) && !!asked.add(id);
 

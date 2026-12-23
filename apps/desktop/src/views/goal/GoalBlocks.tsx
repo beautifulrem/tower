@@ -23,7 +23,7 @@ import { act, toast } from "../../lib/store";
 import { CriterionRow } from "./CriterionRow";
 
 /** The workspace can be edited by hand only while the agent is not in it. */
-export const editable = (s: string) => s === "paused" || s === "in_review";
+const editable = (s: string) => s === "paused" || s === "in_review";
 
 /** Claims with the same text collapse to the latest; the layout must have a shape for repetition. */
 function dedupe(claims: ClaimView[], keep: number): { shown: ClaimView[]; hidden: number } {
@@ -300,7 +300,7 @@ function SentinelItem(props: { h: SentinelHit }) {
 
 const MACHINE_DETAIL = /^(\s{2,}|[~./]|[\w@.-]+(\/[\w@.-]+)+|\S+\.(js|ts|tsx|jsx|mjs|cjs|py|rs|go|rb|json|ya?ml|toml|lock|sh|txt|snap)\b)/;
 
-export function SentinelDetail(props: { text: string }) {
+function SentinelDetail(props: { text: string }) {
   const lines = () => props.text.split("\n").filter((l, i, all) => l.trim() !== "" || (i > 0 && i < all.length - 1));
   return (
     <div class="sentinel-detail">

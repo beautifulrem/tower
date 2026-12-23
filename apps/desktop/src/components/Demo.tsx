@@ -34,7 +34,7 @@ export async function pickProject() {
 }
 
 /** A demo goal on the bundled engine: asks, fixes, verifies, waits for review. */
-export async function startDemo() {
+async function startDemo() {
   const g = await act(api.startDemo);
   if (!g) return;
   await refreshProjects();

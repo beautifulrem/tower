@@ -311,7 +311,7 @@ const SEEN_KEY = "tower.overviewSeenAt";
 const BRIEFING_MAX = 3;
 
 /** A pause reason's short form: the label without its trailing aside, so "Paused (…)" never nests two parentheses. */
-export const shortPauseLabel = (r: NonNullable<GoalSummary["pause_reason"]>): string => pauseLabel(r).replace(/\s*[(（][^()（）]*[)）]\s*$/, "");
+const shortPauseLabel = (r: NonNullable<GoalSummary["pause_reason"]>): string => pauseLabel(r).replace(/\s*[(（][^()（）]*[)）]\s*$/, "");
 
 /** The re-entry briefing (docs/04 §4.9.1): what moved since you last looked, one line, dismissable. */
 function Briefing() {

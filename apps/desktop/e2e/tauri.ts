@@ -91,7 +91,7 @@ export async function settled(page: Page, route?: string, cap = 5_000): Promise<
   return pending;
 }
 
-export const FIXTURES = process.env.E2E_FIXTURES ?? "/tmp/e2e-fixtures";
+const FIXTURES = process.env.E2E_FIXTURES ?? "/tmp/e2e-fixtures";
 /** The same demo seeded by a supervisor running in Chinese (tools/e2e.sh dumps both), for the Chinese interface. */
 export const FIXTURES_ZH = process.env.E2E_FIXTURES_ZH;
 

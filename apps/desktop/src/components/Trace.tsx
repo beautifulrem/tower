@@ -26,7 +26,7 @@ type Filter = "all" | "anomalies" | "injections" | "decisions" | "tools" | "fact
 const filters: Filter[] = ["all", "anomalies", "injections", "decisions", "tools", "facts"];
 
 /** Rows rendered at once; the step the window grows by at the top. */
-export const WINDOW = 300;
+const WINDOW = 300;
 const STEP = 200;
 const PAGE = 200;
 

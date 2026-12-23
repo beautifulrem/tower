@@ -7,7 +7,7 @@
  */
 import { createComputed, createMemo, createSignal, on } from "solid-js";
 
-export const LINGER_MS = 160;
+const LINGER_MS = 160;
 
 export interface Lingering<T> {
   /** The source list, with items that just left still in their places. */
@@ -17,7 +17,7 @@ export interface Lingering<T> {
 }
 
 /** Zero under reduced motion, so a departed item leaves at once (the exit has no motion to play). */
-export function lingerMs(ms = LINGER_MS): number {
+function lingerMs(ms = LINGER_MS): number {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : ms;
 }
 

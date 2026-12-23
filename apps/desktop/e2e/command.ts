@@ -8,7 +8,7 @@
  */
 import type { Locator } from "@playwright/test";
 
-export interface CommandRow {
+interface CommandRow {
   /** The command's line the row is part of, from 0. */
   line: number;
   /** The row is its line's first. */

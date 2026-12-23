@@ -20,7 +20,7 @@ export function extractImages(dt: DataTransfer | null | undefined): File[] {
   return (raw.length ? raw : Array.from(dt.files ?? [])).filter((f) => IMG_RE.test(f.type) && f.size <= 8 * 1048576);
 }
 
-export async function attachImageFile(file: File, goalId?: string): Promise<PreviewedAttachment> {
+async function attachImageFile(file: File, goalId?: string): Promise<PreviewedAttachment> {
   const dataUrl = await new Promise<string>((res, rej) => {
     const r = new FileReader();
     r.onload = () => res(String(r.result ?? ""));

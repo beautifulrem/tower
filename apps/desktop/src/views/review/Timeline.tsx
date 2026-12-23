@@ -29,7 +29,7 @@ export function buildSnapshots(view: ReviewView | undefined, detail: GoalDetail 
  * A snapshot's name in the interface language, worded here from what it is (its kind, its run, its time) and then its
  * pin: the supervisor's own label is English. A kind this build does not know keeps that label.
  */
-export function snapName(s: SnapshotPoint): string {
+function snapName(s: SnapshotPoint): string {
   const name =
     s.kind === "base"
       ? t("review.snapBase")

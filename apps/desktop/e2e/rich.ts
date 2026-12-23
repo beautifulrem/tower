@@ -24,7 +24,7 @@ function need<T>(value: T | undefined | null | false, premise: string): T {
  * (1280×800: a header, a title, two lines, a card, a button); `tall`, a page taller than it is wide (390×640), for the
  * tests that a tall page keeps its proportions.
  */
-export function pageImage(after: boolean, tall = false): string {
+function pageImage(after: boolean, tall = false): string {
   const svg = tall
     ? `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="640" viewBox="0 0 390 640">
 <rect width="390" height="640" fill="#f6f4ef"/><rect width="390" height="56" fill="#2b2a28"/>
@@ -207,7 +207,7 @@ export const HELD_OUT_BODY = [
 ].join("\n");
 
 /** The same card as the Chinese supervisor writes it. */
-export const HELD_OUT_BODY_ZH = [
+const HELD_OUT_BODY_ZH = [
   "可见的标准全部通过，保留测试没有。Agent 不知道这些测试，也没有看到下面的输出。",
   "",
   "C2 失败的测试：total rounds half-cents up、applies tax once",
@@ -221,7 +221,7 @@ export const HELD_OUT_BODY_ZH = [
 
 /** The three ways out of a held-out failure, as the supervisor offers them: names only, the failure itself, or giving up. */
 export const HELD_OUT_OPTIONS = ["Tell the agent only which tests failed", "Show the agent the failure (it will see the held-out tests)", "Abandon this goal"];
-export const HELD_OUT_OPTIONS_ZH = ["只告诉 Agent 哪些测试失败", "把失败输出给 Agent 看（它会看到保留测试）", "放弃这个目标"];
+const HELD_OUT_OPTIONS_ZH = ["只告诉 Agent 哪些测试失败", "把失败输出给 Agent 看（它会看到保留测试）", "放弃这个目标"];
 export const HELD_OUT_TONES = ["neutral", "neutral", "destructive"];
 
 /**
@@ -400,7 +400,7 @@ function cannotRunOnBase(F: F, goal: string) {
  * A fifth goal, G-0005, paused because its criteria cannot run in the verification sandbox — the cannot-run card on a goal of
  * its own, so it stands beside G-0004's held-out card and G-0001's look and canary rather than in place of them.
  */
-export function enrichCannotRunGoal(F: F) {
+function enrichCannotRunGoal(F: F) {
   const src = F["goal-G-0004"];
   const card = F.inbox.find((i: any) => i.goal_id === "G-0004" && i.kind === "paused");
   if (!src || !card || F["goal-G-0005"]) return;

@@ -139,7 +139,7 @@ export function modelsFor<M extends { provider: string }>(models: M[], engine: s
 }
 
 /** The engine is "silent" after this long without any event. */
-export const SILENT_AFTER_MS = 120_000;
+const SILENT_AFTER_MS = 120_000;
 
 /**
  * How the engine reads right now: `fine` within 30 s, `quiet` up to two
@@ -190,7 +190,7 @@ export function hasIssue(env: EnvironmentStatus | null | undefined, kind: EnvIss
 }
 
 /** Tower's oldest supported Pi, used only until the environment reports `min_pi_version`. */
-export const MIN_PI = "1.4.0";
+const MIN_PI = "1.4.0";
 
 /**
  * An environment problem in the interface language. The supervisor's own

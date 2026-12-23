@@ -20,7 +20,7 @@ import { livenessOf, state } from "../lib/store";
 import { NeedsYouMark, NoticeMark, Seal } from "./Glyph";
 
 /** `mode`: the mode a board row holds while a call's words linger (`LiveLine`), so the row changes as one. */
-export function ModeBadge(props: { goal: GoalSummary; mode?: GoalSummary["mode"] }) {
+function ModeBadge(props: { goal: GoalSummary; mode?: GoalSummary["mode"] }) {
   const attention = () => modeNeedsYou(props.goal.mode) || (props.goal.needs_you > 0 && props.goal.state === "running");
   const isSilent = () => !attention() && silent(props.goal, state.now);
   const text = () => {

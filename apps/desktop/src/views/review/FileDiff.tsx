@@ -491,7 +491,7 @@ function AcceptButton(props: { accepted: boolean; current: boolean; lines: numbe
 }
 
 /** `draft` is what was typed before the row was rebuilt (a refetch brings new file objects); `onDraft` keeps it. */
-export function FileEditor(props: { lines: string[]; draft?: string | null; onDraft?: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
+function FileEditor(props: { lines: string[]; draft?: string | null; onDraft?: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
   const initial = props.lines.join("\n") + "\n";
   const [text, setText] = createSignal(props.draft ?? initial);
   const dirty = () => text() !== initial;
@@ -524,7 +524,7 @@ export function FileEditor(props: { lines: string[]; draft?: string | null; onDr
   );
 }
 
-export function GapRow(props: {
+function GapRow(props: {
   block: Extract<Block, { kind: "gap" }>;
   cols: number;
   path?: string;
@@ -577,7 +577,7 @@ export function GapRow(props: {
   );
 }
 
-export function CommentRow(props: { draft: Draft; onEdit: () => void; onRemove: () => void; onApply?: (line: number, suggestion: string) => void }) {
+function CommentRow(props: { draft: Draft; onEdit: () => void; onRemove: () => void; onApply?: (line: number, suggestion: string) => void }) {
   const suggestion = () => suggestionOf(props.draft.text);
   const canApply = () => suggestion() !== null && !!props.onApply && !!props.draft.line && !props.draft.old;
   return (
@@ -672,7 +672,7 @@ function SplitTr(p: { left: DiffLine | null; right: DiffLine | null; io: LineIo;
   );
 }
 
-export function HunkRows(props: {
+function HunkRows(props: {
   hunk: Hunk;
   index?: number | null;
   split: boolean;
@@ -757,7 +757,7 @@ export function HunkRows(props: {
   );
 }
 
-export function Composer(props: { initial?: string; onSubmit: (t: string) => void; onCancel: () => void }) {
+function Composer(props: { initial?: string; onSubmit: (t: string) => void; onCancel: () => void }) {
   const [text, setText] = createSignal(props.initial ?? "");
   return (
     <div class="composer">

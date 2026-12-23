@@ -218,8 +218,8 @@ mod sys {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    pub const SIGKILL: c_int = 9;
-    pub const SIGSTOP: c_int = 17;
+    pub(super) const SIGKILL: c_int = 9;
+    pub(super) const SIGSTOP: c_int = 17;
     /// `SANDBOX_FILTER_PATH`, and `SANDBOX_CHECK_NO_REPORT` so asking does
     /// not log a denial.
     const FILTER_PATH: c_int = 1;
@@ -233,7 +233,7 @@ mod sys {
     }
 
     /// Whether `pid` runs under any sandbox (an error counts as no).
-    pub fn sandboxed(pid: i32) -> bool {
+    pub(super) fn sandboxed(pid: i32) -> bool {
         // SAFETY: a null operation with no filter asks only whether the
         // process is sandboxed; no pointers are read.
         unsafe { sandbox_check(pid, std::ptr::null(), 0) == 1 }
@@ -241,7 +241,7 @@ mod sys {
 
     /// Whether `pid`'s sandbox lets it create files in (or write) `path`,
     /// which must exist.
-    pub fn may_write(pid: i32, path: &Path) -> bool {
+    pub(super) fn may_write(pid: i32, path: &Path) -> bool {
         let Ok(p) = CString::new(path.as_os_str().as_bytes()) else { return false };
         let op = c"file-write-create";
         // SAFETY: both strings are valid and NUL-terminated for the call;
@@ -249,7 +249,7 @@ mod sys {
         unsafe { sandbox_check(pid, op.as_ptr(), FILTER_PATH | NO_REPORT, p.as_ptr()) == 0 }
     }
 
-    pub fn all_pids() -> Vec<i32> {
+    pub(super) fn all_pids() -> Vec<i32> {
         // SAFETY: a null buffer asks for the count only.
         let n = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if n <= 0 {
@@ -265,7 +265,7 @@ mod sys {
         pids
     }
 
-    pub fn signal(pid: i32, sig: c_int) {
+    pub(super) fn signal(pid: i32, sig: c_int) {
         if pid > 1 {
             // SAFETY: plain system call; a failure (gone, not ours) is fine.
             unsafe {
@@ -274,7 +274,7 @@ mod sys {
         }
     }
 
-    pub fn pgid(pid: i32) -> Option<i32> {
+    pub(super) fn pgid(pid: i32) -> Option<i32> {
         // SAFETY: plain system call.
         let g = unsafe { getpgid(pid) };
         (g > 0).then_some(g)

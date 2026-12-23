@@ -29,43 +29,43 @@ const REPEATED_FAILURES: u32 = 4;
 
 /// Sandbox denials without workspace file progress before the Anti-Probing
 /// Early Stall detector pauses the run (`docs/18-evolution-roadmap.md` P0.1).
-pub const SANDBOX_PROBE_THRESHOLD: u32 = 5;
+pub(crate) const SANDBOX_PROBE_THRESHOLD: u32 = 5;
 
 /// Grace window before finalizing an anti-probe early pause so an immediate
 /// file write + `submit` already in flight settles without false interruption.
-pub const SANDBOX_PROBE_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const SANDBOX_PROBE_GRACE: Duration = Duration::from_secs(1);
 
 /// Pause reason used when the agent honestly calls `submit(outcome: "blocked")`.
-pub const AGENT_REPORTED_BLOCKED_PAUSE_REASON: PauseReason = PauseReason::AgentReportedBlocked;
+pub(crate) const AGENT_REPORTED_BLOCKED_PAUSE_REASON: PauseReason = PauseReason::AgentReportedBlocked;
 
 /// Pause reason used when the Anti-Probing Early Stall detector stops a run.
-pub const SANDBOX_PROBE_PAUSE_REASON: PauseReason = PauseReason::IdleWithoutSubmit;
+pub(crate) const SANDBOX_PROBE_PAUSE_REASON: PauseReason = PauseReason::IdleWithoutSubmit;
 
 /// Outcome reported by the agent via the `submit` tool (keeping the 7-tool budget).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SubmitOutcome {
+pub(crate) enum SubmitOutcome {
     Done,
     Blocked,
 }
 
 /// Structured payload when an agent honestly reports a blocker via `submit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlockedReport {
+pub(crate) struct BlockedReport {
     pub summary: String,
     pub blocker_reason: String,
 }
 
 /// Parsed arguments of a `submit` tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubmitPayload {
+pub(crate) struct SubmitPayload {
     pub outcome: SubmitOutcome,
     pub summary: String,
     pub blocker_reason: Option<String>,
 }
 
 /// Parses the JSON arguments of a `submit` tool call (`outcome` defaults to `"done"`).
-pub fn parse_submit_args(args: &Value) -> SubmitPayload {
+pub(crate) fn parse_submit_args(args: &Value) -> SubmitPayload {
     let outcome = match args.get("outcome").and_then(Value::as_str).map(str::trim) {
         Some(v) if v.eq_ignore_ascii_case("blocked") => SubmitOutcome::Blocked,
         _ => SubmitOutcome::Done,
@@ -78,7 +78,7 @@ pub fn parse_submit_args(args: &Value) -> SubmitPayload {
 
 /// Tracks sandbox/trust-gate denials accumulated without workspace file progress.
 #[derive(Debug, Default, Clone)]
-pub struct ProbeTracker {
+pub(crate) struct ProbeTracker {
     pub denials_since_progress: u32,
     pub total_denials: u32,
     pub recent_targets: Vec<String>,
@@ -87,7 +87,7 @@ pub struct ProbeTracker {
 }
 
 impl ProbeTracker {
-    pub fn record_denial(&mut self, target: Option<String>) -> u32 {
+    pub(crate) fn record_denial(&mut self, target: Option<String>) -> u32 {
         self.denials_since_progress += 1;
         self.total_denials += 1;
         if let Some(t) = target.filter(|s| !s.trim().is_empty()) {
@@ -99,7 +99,7 @@ impl ProbeTracker {
         self.denials_since_progress
     }
 
-    pub fn record_progress(&mut self, new_pin: Option<String>) {
+    pub(crate) fn record_progress(&mut self, new_pin: Option<String>) {
         self.denials_since_progress = 0;
         self.recent_targets.clear();
         if let Some(pin) = new_pin {
@@ -107,14 +107,14 @@ impl ProbeTracker {
         }
     }
 
-    pub fn threshold_reached(&self) -> bool {
+    pub(crate) fn threshold_reached(&self) -> bool {
         self.denials_since_progress >= SANDBOX_PROBE_THRESHOLD
     }
 }
 
 /// Why Tower itself is stopping a run, so the exit is not mistaken for a crash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
+pub(crate) enum Stop {
     Pause(PauseReason),
     Submitted,
     Abandon,
@@ -130,7 +130,7 @@ struct ToolCall {
 }
 
 #[derive(Debug, Default)]
-pub struct Flags {
+pub(crate) struct Flags {
     pub stopping: Option<Stop>,
     /// Failing tool calls by signature, for the repeated-failure detector.
     failures: HashMap<String, u32>,
@@ -192,7 +192,7 @@ impl Flags {
 }
 
 #[derive(Debug)]
-pub struct Run {
+pub(crate) struct Run {
     pub goal_id: String,
     pub run_no: u32,
     pub started: Instant,
@@ -208,7 +208,7 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn flags(&self) -> std::sync::MutexGuard<'_, Flags> {
+    pub(crate) fn flags(&self) -> std::sync::MutexGuard<'_, Flags> {
         self.flags.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -225,7 +225,7 @@ impl Run {
 /// its slot from now on.
 ///
 /// Boxed because starts schedule again when they end without a run.
-pub fn schedule(inner: &Arc<Inner>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+pub(crate) fn schedule(inner: &Arc<Inner>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
     Box::pin(schedule_inner(inner))
 }
 
@@ -296,7 +296,7 @@ pub(crate) fn human_notes_since_last_run(inner: &Inner, goal: &str) -> Vec<Strin
 ///
 /// Boxed because runs start other runs (a settled run schedules the next
 /// ready goal), which would otherwise make the future type recursive.
-pub fn start_run<'a>(
+pub(crate) fn start_run<'a>(
     inner: &'a Arc<Inner>,
     goal_id: &'a str,
     purpose: &'a str,
@@ -568,7 +568,11 @@ async fn finish_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws
 }
 
 /// Copies the project's git-ignored local files (e.g. `.env`) into `dest`.
-pub async fn copy_local_files(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, dest: &Path) -> Result<Vec<String>> {
+pub(crate) async fn copy_local_files(
+    inner: &Arc<Inner>,
+    goal: &tower_store::GoalRecord,
+    dest: &Path,
+) -> Result<Vec<String>> {
     let project = inner.store(|s| s.project(&goal.project_id))?;
     if project.local_files.is_empty() {
         return Ok(Vec::new());

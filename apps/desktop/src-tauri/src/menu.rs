@@ -6,11 +6,11 @@ use tauri::menu::{AboutMetadataBuilder, Menu, MenuBuilder, MenuItemBuilder, Pred
 use tauri::{AppHandle, Emitter, Runtime};
 use tower_core::Lang;
 
-pub const MENU_EVENT: &str = "tower://menu";
+pub(crate) const MENU_EVENT: &str = "tower://menu";
 
 /// Builds the menu bar in `lang`. Called at launch and again when the
 /// language setting changes.
-pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
+pub(crate) fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R>> {
     let l = |zh: &'static str, en: &'static str| lang.pick(zh, en);
     let item = |id: &str, text: &str, accel: Option<&str>| {
         let b = MenuItemBuilder::with_id(id, text);
@@ -101,6 +101,6 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> tauri::Result<Menu<R
 }
 
 /// Forwards custom items to the renderer; predefined items act natively.
-pub fn forward<R: Runtime>(app: &AppHandle<R>, id: &str) {
+pub(crate) fn forward<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let _ = app.emit(MENU_EVENT, id.to_string());
 }

@@ -37,12 +37,12 @@ use tower_core::{Lang, Millis, tr};
 
 /// Items that hold up a goal until the human acts. Review-ready items wait
 /// for you but block nothing; they are counted separately in the interface.
-pub fn blocking(kind: InboxKind) -> bool {
+pub(crate) fn blocking(kind: InboxKind) -> bool {
     !matches!(kind, InboxKind::ReviewReady)
 }
 
 /// The Dock badge: items that block a goal, or nothing.
-pub fn badge_count(items: &[InboxItem]) -> Option<i64> {
+pub(crate) fn badge_count(items: &[InboxItem]) -> Option<i64> {
     let n = items.iter().filter(|i| blocking(i.kind)).count();
     (n > 0).then_some(n as i64)
 }
@@ -56,7 +56,7 @@ fn urgent(kind: InboxKind) -> bool {
 }
 
 /// At most `max` columns (CJK counts two), with an ellipsis when cut.
-pub fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let mut out = String::new();
     let mut w = 0;
     for c in s.chars() {
@@ -71,7 +71,7 @@ pub fn clip(s: &str, max: usize) -> String {
 }
 
 /// What is true when an update arrives.
-pub struct Moment<'a> {
+pub(crate) struct Moment<'a> {
     /// Tower's window is in front.
     pub focused: bool,
     /// Quiet hours, or quiet until a time.
@@ -83,7 +83,7 @@ pub struct Moment<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note {
+pub(crate) struct Note {
     pub title: String,
     pub body: String,
     /// Where coming to the front soon after takes you.
@@ -101,7 +101,7 @@ fn state_of(item: &InboxItem) -> ItemState {
 /// Remembers what was announced, so each item notifies at most once per
 /// state, and which goals ready for review wait for their digest.
 #[derive(Default)]
-pub struct Announcer {
+pub(crate) struct Announcer {
     seen: HashSet<ItemState>,
     /// Review-ready items not yet announced, with when each was first seen.
     ready: BTreeMap<String, Millis>,
@@ -112,19 +112,19 @@ const DIGEST_OVER: usize = 2;
 
 /// How long the first goal ready for review waits for others before one
 /// digest announces them all.
-pub const REVIEW_DIGEST_AFTER: Duration = Duration::from_secs(10 * 60);
+pub(crate) const REVIEW_DIGEST_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// Coming to the front within this long of a notification is answering it.
-pub const ANSWER_WINDOW: Duration = Duration::from_secs(120);
+pub(crate) const ANSWER_WINDOW: Duration = Duration::from_secs(120);
 
 impl Announcer {
     /// Items open at launch were announced before: they never notify again.
-    pub fn already_announced(&mut self, items: &[InboxItem]) {
+    pub(crate) fn already_announced(&mut self, items: &[InboxItem]) {
         self.seen.extend(items.iter().map(state_of));
     }
 
     /// The notifications for the open items `items`.
-    pub fn plan(&mut self, items: &[InboxItem], now: &Moment<'_>) -> Vec<Note> {
+    pub(crate) fn plan(&mut self, items: &[InboxItem], now: &Moment<'_>) -> Vec<Note> {
         // Forget states no longer open (answered, or put aside): an item put
         // aside comes back in a new state and reminds again.
         self.seen.retain(|s| items.iter().any(|i| state_of(i) == *s));
@@ -211,7 +211,7 @@ impl Announcer {
     /// Always after `now`: a snooze the update raced is looked at again in a
     /// second, and an overdue digest waits only for a quiet time to end,
     /// which sends an update of its own.
-    pub fn next_wake(&self, snoozed: &[InboxItem], now: Millis) -> Option<Millis> {
+    pub(crate) fn next_wake(&self, snoozed: &[InboxItem], now: Millis) -> Option<Millis> {
         let snoozes = snoozed.iter().filter_map(|i| i.snoozed_until).map(|t| t.max(now + 1000));
         let digest =
             self.ready.values().min().map(|t| t + REVIEW_DIGEST_AFTER.as_millis() as Millis).filter(|t| *t > now);
@@ -244,7 +244,7 @@ fn one(item: &InboxItem, lang: Lang) -> Note {
 
 /// The route to open on coming to the front: the latest notification's,
 /// if it was sent within [`ANSWER_WINDOW`]; later it is just switching apps.
-pub fn route_on_focus(pending: Option<(String, Instant)>, now: Instant) -> Option<String> {
+pub(crate) fn route_on_focus(pending: Option<(String, Instant)>, now: Instant) -> Option<String> {
     pending.filter(|(_, at)| now.saturating_duration_since(*at) < ANSWER_WINDOW).map(|(r, _)| r)
 }
 

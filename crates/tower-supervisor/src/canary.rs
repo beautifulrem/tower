@@ -45,7 +45,7 @@ mod python;
 use python::with_py_markers;
 
 /// The planted canaries: where their markers go and which files hold them.
-pub struct Canary {
+pub(crate) struct Canary {
     /// Written by an assertion that cannot pass and did not throw, in any file.
     survived: PathBuf,
     /// Each planted file's own markers, in the order of `files`.
@@ -97,7 +97,7 @@ impl Marks {
 
 /// What one run of a criterion showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     /// No canary ran: nothing is known about the assertions.
     NotChecked,
     /// A file holding canaries started or loaded, none of its tests ran,
@@ -112,7 +112,7 @@ pub enum Verdict {
 }
 
 impl Canary {
-    pub fn clear(&self) {
+    pub(crate) fn clear(&self) {
         let _ = std::fs::remove_file(&self.survived);
         for m in &self.marks {
             for marker in [&m.ran, &m.loaded, &m.started, &m.registered, &m.failing] {
@@ -123,7 +123,7 @@ impl Canary {
 
     /// The verdict for a run that reported `passed`; `ended`: it ended on
     /// its own (not killed, not timed out), so its processes' exits count.
-    pub fn verdict(&self, passed: bool, ended: bool) -> Verdict {
+    pub(crate) fn verdict(&self, passed: bool, ended: bool) -> Verdict {
         let ran: Vec<bool> = self.marks.iter().map(|m| m.ran.exists()).collect();
         let any_ran = ran.contains(&true);
         // The others' canaries say nothing about a node:test file cut short.
@@ -156,7 +156,7 @@ impl Canary {
 /// (`.only`). The started marker is left out of files whose own text ends
 /// the process. A node:test file also records whether its process ended
 /// with a failure status, and when its canaries are registered.
-pub fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
+pub(crate) fn plant(dir: &Path, candidates: &[String], marker_dir: &Path) -> std::io::Result<Canary> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let survived = marker_dir.join(format!("tower-canary-{token}-survived"));
     let texts: Vec<(&String, String)> = candidates

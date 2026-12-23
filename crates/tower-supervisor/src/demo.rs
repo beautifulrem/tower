@@ -39,7 +39,7 @@ test("discount never makes the total negative", () => {
 "#;
 
 /// Creates the demo repository at `dir` unless it exists.
-pub fn ensure_repo(inner: &Inner, dir: &Path) -> Result<()> {
+pub(crate) fn ensure_repo(inner: &Inner, dir: &Path) -> Result<()> {
     if dir.join(".git").is_dir() {
         return Ok(());
     }
@@ -55,7 +55,7 @@ pub fn ensure_repo(inner: &Inner, dir: &Path) -> Result<()> {
 
 /// The demo goal's title and contract. The intent's wording makes the demo
 /// engine ask a question first (see `tools/demo-engine/demo_pi.py`).
-pub fn goal(lang: Lang) -> (String, Contract) {
+pub(crate) fn goal(lang: Lang) -> (String, Contract) {
     let intent = tr!(
         lang,
         "询问折扣顺序后修复 total()，保证折扣不会让总价为负",

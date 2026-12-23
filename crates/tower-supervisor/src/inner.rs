@@ -67,14 +67,14 @@ pub(crate) struct Inner {
 
 impl Inner {
     /// Runs `f` with the single-writer store locked. Never hold across an await.
-    pub fn store<T>(&self, f: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T> {
+    pub(crate) fn store<T>(&self, f: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T> {
         let mut s = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(f(&mut s)?)
     }
 
     /// Runs a read-only query on the concurrent WAL reader pool when file-backed,
     /// falling back to the writer store for in-memory test databases.
-    pub fn read_store<T>(&self, f: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T> {
+    pub(crate) fn read_store<T>(&self, f: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T> {
         if let Some(pool) = &self.read_pool {
             return Ok(pool.read(f)?);
         }
@@ -85,7 +85,11 @@ impl Inner {
     /// Computes the effective `(model, escalated)` for `goal` taking rework
     /// escalation policy (`Contract.escalation_model` / `Settings.default_escalation_model`)
     /// into account (`docs/18` P1.2).
-    pub fn effective_model_for(&self, goal: &tower_store::GoalRecord, rework_cycles: u32) -> (Option<String>, bool) {
+    pub(crate) fn effective_model_for(
+        &self,
+        goal: &tower_store::GoalRecord,
+        rework_cycles: u32,
+    ) -> (Option<String>, bool) {
         let s = self.settings();
         goal.contract.effective_model(
             &s.default_model,
@@ -95,18 +99,18 @@ impl Inner {
         )
     }
 
-    pub fn append(&self, goal: &str, e: EventKind) -> Result<TraceEntry> {
+    pub(crate) fn append(&self, goal: &str, e: EventKind) -> Result<TraceEntry> {
         let entry = self.store(|s| s.append(goal, e))?;
         self.traces.lock().unwrap_or_else(PoisonError::into_inner).push(entry.clone());
         self.mark_dirty(goal);
         Ok(entry)
     }
 
-    pub fn mark_dirty(&self, goal: &str) {
+    pub(crate) fn mark_dirty(&self, goal: &str) {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(goal.to_string());
     }
 
-    pub fn emit_goal_now(&self, goal: &str) {
+    pub(crate) fn emit_goal_now(&self, goal: &str) {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).remove(goal);
         if let Ok(g) = self.read_store(|s| s.summary(goal)) {
             self.sink.emit(UiUpdate::Goal { goal: g });
@@ -114,13 +118,13 @@ impl Inner {
         self.remote.notify();
     }
 
-    pub fn emit_projects(&self) {
+    pub(crate) fn emit_projects(&self) {
         if let Ok(projects) = self.read_store(|s| s.projects()) {
             self.sink.emit(UiUpdate::Projects { projects });
         }
     }
 
-    pub fn emit_inbox(&self) {
+    pub(crate) fn emit_inbox(&self) {
         if let Ok((items, snoozed)) = self.read_store(|s| Ok((s.open_inbox_items()?, s.snoozed_inbox_items()?))) {
             self.sink.emit(UiUpdate::Inbox { items, snoozed });
         }
@@ -128,7 +132,7 @@ impl Inner {
     }
 
     /// A transient message about one goal.
-    pub fn toast(&self, goal: &str, level: ToastLevel, text: impl Into<String>) {
+    pub(crate) fn toast(&self, goal: &str, level: ToastLevel, text: impl Into<String>) {
         self.sink.emit(UiUpdate::Toast { level, text: text.into(), goal_id: Some(goal.into()) });
     }
 
@@ -155,7 +159,7 @@ impl Inner {
     }
 
     /// Applies a lifecycle transition and pushes the result immediately.
-    pub fn transition(&self, goal: &str, t: Transition, reason: Option<PauseReason>, note: &str) -> Result<()> {
+    pub(crate) fn transition(&self, goal: &str, t: Transition, reason: Option<PauseReason>, note: &str) -> Result<()> {
         let entry = self.store(|s| s.transition(goal, t, reason, note))?;
         self.traces.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
         self.flush_traces();
@@ -165,7 +169,7 @@ impl Inner {
 
     /// A transition and the card it raises, in one store transaction: no one
     /// (the interface, the phone page) ever sees the goal paused without its card.
-    pub fn transition_with_item(
+    pub(crate) fn transition_with_item(
         &self,
         goal: &str,
         t: Transition,
@@ -189,7 +193,7 @@ impl Inner {
         Ok(())
     }
 
-    pub fn set_mode(&self, goal: &str, mode: Mode) -> Result<()> {
+    pub(crate) fn set_mode(&self, goal: &str, mode: Mode) -> Result<()> {
         let current = self.store(|s| s.goal(goal))?.mode;
         if current != mode {
             self.append(goal, EventKind::ModeChanged { mode })?;
@@ -197,7 +201,7 @@ impl Inner {
         Ok(())
     }
 
-    pub fn open_inbox(&self, item: NewInboxItem) -> Result<InboxItem> {
+    pub(crate) fn open_inbox(&self, item: NewInboxItem) -> Result<InboxItem> {
         let goal = item.goal_id.clone();
         let opened = self.store(|s| s.open_inbox(item))?;
         self.emit_goal_now(&goal);
@@ -239,33 +243,33 @@ impl Inner {
         });
     }
 
-    pub fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) {
+    pub(crate) fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) {
         if self.store(|s| s.withdraw_inbox(goal, kinds, reason)).unwrap_or(0) > 0 {
             self.emit_goal_now(goal);
             self.emit_inbox();
         }
     }
 
-    pub fn settings(&self) -> Settings {
+    pub(crate) fn settings(&self) -> Settings {
         self.read_store(|s| s.settings()).unwrap_or_default()
     }
 
     /// The interface language, for text created now (inbox items, notes,
     /// toasts, errors). Stored text keeps the language it was written in.
-    pub fn lang(&self) -> Lang {
+    pub(crate) fn lang(&self) -> Lang {
         self.settings().lang()
     }
 
     /// The engine for a goal: the demo engine for demo projects, Pi otherwise.
     /// The engine a goal runs on: its contract's, else the settings default.
-    pub fn engine_of(&self, goal: &tower_store::GoalRecord) -> String {
+    pub(crate) fn engine_of(&self, goal: &tower_store::GoalRecord) -> String {
         let e = goal.contract.engine.trim();
         if e.is_empty() { self.settings().engine } else { e.to_string() }
     }
 
     /// The program to start for a goal: the demo engine for demo projects,
     /// the ACP bridge for Claude Code, Pi otherwise.
-    pub fn engine_program(&self, goal: &tower_store::GoalRecord) -> Option<PathBuf> {
+    pub(crate) fn engine_program(&self, goal: &tower_store::GoalRecord) -> Option<PathBuf> {
         if Path::new(&goal.project_root).starts_with(paths::real(&self.paths.demo_projects())) {
             let demo = self.paths.demo_engine();
             return demo.is_file().then_some(demo);
@@ -278,7 +282,7 @@ impl Inner {
     }
 
     /// How to start Claude Code's ACP adapter.
-    pub fn claude_acp_command(&self) -> String {
+    pub(crate) fn claude_acp_command(&self) -> String {
         let configured = self.settings().claude_acp_command;
         if !configured.trim().is_empty() {
             return configured;
@@ -295,7 +299,7 @@ impl Inner {
         format!("{} {}", q(&node), q(&installed.display().to_string()))
     }
 
-    pub fn pi_program(&self) -> Option<PathBuf> {
+    pub(crate) fn pi_program(&self) -> Option<PathBuf> {
         let configured = self.settings().pi_path;
         if !configured.trim().is_empty() {
             return Some(PathBuf::from(configured.trim()));
@@ -305,7 +309,7 @@ impl Inner {
 
     /// Extensions every engine loads: tower-goal first, then the ones the
     /// user listed explicitly (`~` expanded).
-    pub fn extensions(&self, settings: &Settings) -> Vec<PathBuf> {
+    pub(crate) fn extensions(&self, settings: &Settings) -> Vec<PathBuf> {
         let home = self.env.get("HOME").map(PathBuf::from);
         let mut list = vec![self.paths.extension_dir().join("index.ts")];
         for raw in settings.extra_extensions.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -320,7 +324,7 @@ impl Inner {
 
     /// Keeps the Mac awake exactly while engines run (macOS `caffeinate`,
     /// tied to this process so it never outlives Tower).
-    pub fn update_keep_awake(&self) {
+    pub(crate) fn update_keep_awake(&self) {
         let running = self.running_count() > 0;
         let mut guard = self.keep_awake.lock().unwrap_or_else(PoisonError::into_inner);
         match (running, guard.is_some()) {
@@ -343,14 +347,14 @@ impl Inner {
         }
     }
 
-    pub fn running_count(&self) -> usize {
+    pub(crate) fn running_count(&self) -> usize {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
     /// Goals that hold a slot: running, or being started (setting up a
     /// workspace can take minutes). A run is inserted while its start is
     /// still marked, so the two are counted once.
-    pub fn busy_count(&self) -> usize {
+    pub(crate) fn busy_count(&self) -> usize {
         let starting = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
         busy(&starting, &self.runs.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -371,7 +375,7 @@ impl Inner {
         Ok(())
     }
 
-    pub fn run_of(&self, goal: &str) -> Option<Arc<Run>> {
+    pub(crate) fn run_of(&self, goal: &str) -> Option<Arc<Run>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner).get(goal).cloned()
     }
 }

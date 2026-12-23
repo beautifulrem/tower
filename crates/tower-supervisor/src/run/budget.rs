@@ -12,7 +12,7 @@ use super::*;
 
 /// What the engine says it has spent.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Count {
+pub(super) struct Count {
     /// Its running count (none: it cannot price what it spends).
     pub usd: Option<f64>,
     /// Whether the count may leave out a call, when the engine says (the ACP
@@ -23,7 +23,7 @@ pub struct Count {
 }
 
 impl Count {
-    pub fn of(stats: &Value) -> Self {
+    pub(super) fn of(stats: &Value) -> Self {
         Self {
             usd: stats.get("cost").and_then(Value::as_f64).filter(|c| c.is_finite()),
             short: stats.get("costPending").and_then(Value::as_bool),
@@ -33,7 +33,7 @@ impl Count {
 
 /// One run's share of the goal's spend.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Ledger {
+pub(super) struct Ledger {
     /// The goal's spend before this run.
     carried: f64,
     /// The engine's count when the run started (none: it gave none, taken as 0).
@@ -55,23 +55,23 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    pub fn new(carried: f64) -> Self {
+    pub(super) fn new(carried: f64) -> Self {
         Self { carried, ..Self::default() }
     }
 
     /// The engine's count before the run's first message.
-    pub fn start(&mut self, base: Option<f64>) {
+    pub(super) fn start(&mut self, base: Option<f64>) {
         self.base = base.filter(|b| b.is_finite());
     }
 
     /// A message went to the engine, or it started a turn: it may be spending.
-    pub fn begin(&mut self) {
+    pub(super) fn begin(&mut self) {
         self.open = true;
     }
 
     /// The engine's count at a message or turn end, which covers every call
     /// that ended. Returns the goal's measured spend.
-    pub fn observe(&mut self, count: Count) -> f64 {
+    pub(super) fn observe(&mut self, count: Count) -> f64 {
         self.checked = true;
         if let Some(c) = count.usd.filter(|c| c.is_finite()) {
             self.measured = true;
@@ -86,7 +86,7 @@ impl Ledger {
     /// bridge, also for a call whose end was read before the stop), or, for
     /// an engine that does not say, if the count grew: an engine prices a call
     /// when it ends, and one cut short may never be.
-    pub fn stopped(&mut self, count: Option<Count>) {
+    pub(super) fn stopped(&mut self, count: Option<Count>) {
         let open = self.open;
         let Some(count) = count else {
             self.lost |= open;
@@ -103,18 +103,18 @@ impl Ledger {
     }
 
     /// The engine died: a call under way was never priced.
-    pub fn crashed(&mut self) {
+    pub(super) fn crashed(&mut self) {
         self.lost |= self.open;
     }
 
     /// The goal's measured spend: before this run, and in it.
-    pub fn total(&self) -> f64 {
+    pub(super) fn total(&self) -> f64 {
         self.carried + self.spent
     }
 
     /// The engine was asked and never gave a number, or a call it made was
     /// never priced: this run's spend is not all known.
-    pub fn unmeasured(&self) -> bool {
+    pub(super) fn unmeasured(&self) -> bool {
         (self.checked && !self.measured) || self.lost
     }
 }

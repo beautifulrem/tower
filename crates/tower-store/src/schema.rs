@@ -406,7 +406,7 @@ const MIGRATIONS: &[&str] = &[
 
 /// The schema an existing database is at, when a migration will run on it (`None`: a new database, one that is up
 /// to date, or one a newer Tower wrote, which `migrate` refuses).
-pub fn pending(conn: &Connection) -> crate::Result<Option<usize>> {
+pub(crate) fn pending(conn: &Connection) -> crate::Result<Option<usize>> {
     let current: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
     Ok((current > 0 && current < MIGRATIONS.len()).then_some(current))
 }
@@ -414,7 +414,7 @@ pub fn pending(conn: &Connection) -> crate::Result<Option<usize>> {
 /// Brings the schema up to date. A database a newer Tower wrote (a schema
 /// version this Tower does not know) is refused and left untouched: read
 /// with an older schema in mind, it would be misread and then written over.
-pub fn migrate(conn: &mut Connection) -> crate::Result<()> {
+pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {
     let current: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
     if current > MIGRATIONS.len() {
         return Err(crate::StoreError::NewerDatabase { found: current, known: MIGRATIONS.len() });

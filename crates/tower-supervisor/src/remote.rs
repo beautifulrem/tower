@@ -50,7 +50,7 @@ const REBIND_WAIT: Duration = Duration::from_secs(2);
 /// The running server, kept so it can be stopped, with the address it
 /// listens on, why it is not running when it should be, and an event bus
 /// that wakes connected SSE phone clients immediately on state changes.
-pub struct Remote {
+pub(crate) struct Remote {
     servers: Mutex<Vec<Arc<tiny_http::Server>>>,
     /// When the servers last stopped, and where they listened (see `bind`).
     released: Mutex<Option<(Instant, Vec<SocketAddr>)>>,
@@ -95,14 +95,14 @@ struct State {
 }
 
 /// A fresh 256-bit pairing token.
-pub fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
 /// Tailscale's address on this Mac, only while Tailscale is connected:
 /// the CLI keeps printing the last address after it stops, so the address
 /// must also be one this Mac can bind.
-pub fn tailscale_ip(env: &crate::shell_env::ShellEnv) -> Option<String> {
+pub(crate) fn tailscale_ip(env: &crate::shell_env::ShellEnv) -> Option<String> {
     let cli = env.which("tailscale").or_else(|| {
         let app = std::path::PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
         app.is_file().then_some(app)
@@ -117,7 +117,7 @@ pub fn tailscale_ip(env: &crate::shell_env::ShellEnv) -> Option<String> {
 /// Where to listen: Tailscale's address (the only encrypted way in), plus
 /// this Mac's address on the local network when the settings allow it.
 /// Empty: there is nowhere safe to listen.
-pub fn listen_hosts(env: &crate::shell_env::ShellEnv, local_network: bool) -> Vec<String> {
+pub(crate) fn listen_hosts(env: &crate::shell_env::ShellEnv, local_network: bool) -> Vec<String> {
     // Never every interface: the addresses a phone uses, by name. With the
     // local network allowed, this Mac's address on it (and loopback).
     let mut hosts: Vec<String> = tailscale_ip(env).into_iter().collect();
@@ -136,7 +136,7 @@ pub fn listen_hosts(env: &crate::shell_env::ShellEnv, local_network: bool) -> Ve
 
 /// Addresses the phone can use: the Tailscale address first (while it is
 /// connected), then the local network's.
-pub fn addresses(env: &crate::shell_env::ShellEnv) -> Vec<String> {
+pub(crate) fn addresses(env: &crate::shell_env::ShellEnv) -> Vec<String> {
     let mut out: Vec<String> = tailscale_ip(env).into_iter().collect();
     // The address the system would use to reach the outside (no packet is sent).
     if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
@@ -151,7 +151,7 @@ pub fn addresses(env: &crate::shell_env::ShellEnv) -> Vec<String> {
 }
 
 /// A QR code (SVG) for `text`.
-pub fn qr_svg(text: &str) -> String {
+pub(crate) fn qr_svg(text: &str) -> String {
     qrcode::QrCode::new(text.as_bytes())
         .map(|c| c.render::<qrcode::render::svg::Color<'_>>().min_dimensions(180, 180).quiet_zone(true).build())
         .unwrap_or_default()
@@ -159,11 +159,11 @@ pub fn qr_svg(text: &str) -> String {
 
 impl Remote {
     /// Signals all connected `/api/events` SSE clients to push a fresh state snapshot.
-    pub fn notify(&self) {
+    pub(crate) fn notify(&self) {
         let _ = self.events_tx.send(());
     }
 
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         if let Some(tx) = self.shutdown.lock().unwrap_or_else(PoisonError::into_inner).take() {
             let _ = tx.send(true);
         }
@@ -181,22 +181,22 @@ impl Remote {
     }
 
     /// The addresses it listens on (none when it is not running).
-    pub fn hosts(&self) -> Vec<String> {
+    pub(crate) fn hosts(&self) -> Vec<String> {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Why it is not running although it is turned on.
-    pub fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<String> {
         self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn set_problem(&self, problem: Option<String>) {
+    pub(crate) fn set_problem(&self, problem: Option<String>) {
         *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
     }
 
     /// Starts serving on `port` at each of `hosts` with `token`, replacing
     /// running servers.
-    pub fn start(&self, inner: &Arc<Inner>, hosts: &[String], port: u16, token: String) -> io::Result<()> {
+    pub(crate) fn start(&self, inner: &Arc<Inner>, hosts: &[String], port: u16, token: String) -> io::Result<()> {
         self.stop();
         // One deadline for every host, counted from the stop that released them.
         let (released, until) = match self.released.lock().unwrap_or_else(PoisonError::into_inner).clone() {

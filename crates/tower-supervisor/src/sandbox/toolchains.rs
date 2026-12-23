@@ -132,7 +132,7 @@ pub fn toolchain_reads(env: &[(String, String)], home: &Path) -> Vec<PathBuf> {
 
 /// mise's global configuration, when it only chooses tools: a file that
 /// sets environment variables (`[env]`) may hold secrets, and stays closed.
-pub fn mise_global_config(home: &Path) -> Option<PathBuf> {
+pub(super) fn mise_global_config(home: &Path) -> Option<PathBuf> {
     let p = home.join(".config/mise/config.toml");
     let text = std::fs::read_to_string(&p).ok()?;
     let sets_env = text.lines().any(|l| {

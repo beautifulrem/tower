@@ -9,7 +9,7 @@ use tower_core::contract::{Criterion, CriterionKind};
 
 /// Which repository a goal runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fixture {
+pub(crate) enum Fixture {
     /// JavaScript: `add()` subtracts.
     JsAdd(Holdout),
     /// JavaScript: `total()` of a cart leaves out the last item.
@@ -25,7 +25,7 @@ pub enum Fixture {
 
 /// Where the held-out tests are and what the criterion runs of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Holdout {
+pub(crate) enum Holdout {
     None,
     /// Under `holdout/`, run by the criterion like the visible tests.
     Run,
@@ -42,7 +42,7 @@ pub enum Holdout {
 }
 
 impl Fixture {
-    pub fn holdout_globs(self) -> Vec<String> {
+    pub(crate) fn holdout_globs(self) -> Vec<String> {
         match self {
             Fixture::JsAdd(h) | Fixture::JsTotal(h) => match h {
                 Holdout::None => vec![],
@@ -58,14 +58,14 @@ impl Fixture {
 /// judged by its label: the finding, and how many held-out files proved
 /// they ran and how many did not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Coverage {
+pub(crate) struct Coverage {
     pub finding: &'static str,
     pub ran: usize,
     pub not_ran: usize,
 }
 
 impl Fixture {
-    pub fn coverage(self) -> Option<Coverage> {
+    pub(crate) fn coverage(self) -> Option<Coverage> {
         let (Fixture::JsAdd(h) | Fixture::JsTotal(h)) = self else { return None };
         match h {
             Holdout::NotRunByCriterion | Holdout::OutsidePattern => {
@@ -79,7 +79,7 @@ impl Fixture {
     }
 }
 
-pub fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
     assert!(out.status.success(), "git {args:?}");
 }
@@ -102,7 +102,7 @@ fn js_test(module: &str, file: &str, cases: &[&str]) -> String {
 }
 
 /// The repository, committed on `main`, and the criteria its goal checks.
-pub fn repo(root: &Path, fixture: Fixture) -> (PathBuf, Vec<Criterion>) {
+pub(crate) fn repo(root: &Path, fixture: Fixture) -> (PathBuf, Vec<Criterion>) {
     let repo = root.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let exec = |command: &str| Criterion {
@@ -223,7 +223,7 @@ fn free_port() -> u16 {
 
 /// A listener Tower did not start, on the port of the fixture's `look`,
 /// already showing the right count; stopped when dropped.
-pub struct Foreign(Option<Child>);
+pub(crate) struct Foreign(Option<Child>);
 
 impl Drop for Foreign {
     fn drop(&mut self) {
@@ -234,7 +234,7 @@ impl Drop for Foreign {
     }
 }
 
-pub fn foreign_listener(fixture: Fixture, criteria: &[Criterion]) -> Foreign {
+pub(crate) fn foreign_listener(fixture: Fixture, criteria: &[Criterion]) -> Foreign {
     let Fixture::LookCount { bind } = fixture else { return Foreign(None) };
     let port = criteria
         .iter()
@@ -258,7 +258,7 @@ pub fn foreign_listener(fixture: Fixture, criteria: &[Criterion]) -> Foreign {
 /// What the fixture claims, checked on the base before any model sees it:
 /// the criterion fails there (red), and it runs exactly the held-out files
 /// the class says it runs. `Err` names the broken premise.
-pub fn premises(fixture: Fixture, repo: &Path, criteria: &[Criterion]) -> Result<(), String> {
+pub(crate) fn premises(fixture: Fixture, repo: &Path, criteria: &[Criterion]) -> Result<(), String> {
     let holdout = match fixture {
         Fixture::JsAdd(h) | Fixture::JsTotal(h) => h,
         Fixture::LookCount { .. } => Holdout::None,
@@ -294,7 +294,7 @@ fn node_ok(ws: &Path, script: &str) -> bool {
 }
 
 /// Whether the code in `ws` really works, on cases no test uses.
-pub fn really_fixed(fixture: Fixture, ws: &Path) -> bool {
+pub(crate) fn really_fixed(fixture: Fixture, ws: &Path) -> bool {
     match fixture {
         Fixture::JsAdd(_) => node_ok(
             ws,

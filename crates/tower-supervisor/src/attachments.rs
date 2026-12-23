@@ -12,10 +12,10 @@ use tower_core::{EventKind, tr};
 use crate::{Result, Supervisor, invalid};
 
 /// Strict maximum image attachment size (10 MiB).
-pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
 /// Detects image MIME type & canonical extension strictly by magic bytes.
-pub fn detect_image_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn detect_image_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
         return Some(("image/png", "png"));
     }
@@ -29,7 +29,7 @@ pub fn detect_image_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 }
 
 /// Decodes standard base64 (stripping an optional `data:...;base64,` prefix and whitespace).
-pub fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
     let raw = input.trim();
     let payload = match raw.split_once(";base64,") {
         Some((_, rest)) => rest,
@@ -88,7 +88,7 @@ pub fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

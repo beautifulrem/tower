@@ -18,7 +18,7 @@ use crate::{Inner, Result, Supervisor, invalid};
 
 /// Parsed standard 5-field cron expression (`minute hour dom month dow`, UTC).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CronSchedule {
+pub(crate) struct CronSchedule {
     minutes: [bool; 60],
     hours: [bool; 24],
     doms: [bool; 32],   // 1..=31
@@ -29,7 +29,7 @@ pub struct CronSchedule {
 }
 
 impl CronSchedule {
-    pub fn parse(expr: &str) -> std::result::Result<Self, String> {
+    pub(crate) fn parse(expr: &str) -> std::result::Result<Self, String> {
         let fields: Vec<&str> = expr.split_whitespace().collect();
         if fields.len() != 5 {
             return Err("cron expression must have exactly 5 fields: min hour dom month dow".into());
@@ -43,7 +43,7 @@ impl CronSchedule {
     }
 
     /// Whether a UTC Unix timestamp (in whole minutes since epoch) matches.
-    pub fn matches_minute(&self, unix_minute: i64) -> bool {
+    pub(crate) fn matches_minute(&self, unix_minute: i64) -> bool {
         let dt = utc_from_unix_minute(unix_minute);
         if !self.minutes[dt.minute as usize] || !self.hours[dt.hour as usize] || !self.months[dt.month as usize] {
             return false;
@@ -60,7 +60,7 @@ impl CronSchedule {
     }
 
     /// Next matching timestamp strictly after `after_ms`, searching up to 366 days ahead.
-    pub fn next_after(&self, after_ms: Millis) -> Option<Millis> {
+    pub(crate) fn next_after(&self, after_ms: Millis) -> Option<Millis> {
         let start_min = after_ms.div_euclid(60_000) + 1;
         let max_scan = 366 * 24 * 60;
         for offset in 0..max_scan {

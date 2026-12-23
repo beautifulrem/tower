@@ -17,7 +17,7 @@ use crate::api::{ReviewComment, ToastLevel};
 use crate::{Inner, Result, invalid, prompts, run, verify};
 
 /// The ways out of each pause reason, offered on its Needs-You card.
-pub fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choice> {
+pub(crate) fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choice> {
     use Choice::*;
     match reason {
         PauseReason::VerifyFailedLimit => vec![OneMoreRework, Abandon],
@@ -52,7 +52,7 @@ fn pick_option<'a>(options: &'a [String], response: &str) -> Option<&'a str> {
 
 /// Confirms or rejects an assumption card, with an optional note to the
 /// agent either way (`answer` can only carry one of the two).
-pub async fn answer_assumption(inner: &Arc<Inner>, inbox_id: &str, approved: bool, note: &str) -> Result<()> {
+pub(crate) async fn answer_assumption(inner: &Arc<Inner>, inbox_id: &str, approved: bool, note: &str) -> Result<()> {
     let item = inner.store(|s| s.inbox_item(inbox_id))?;
     if item.kind != InboxKind::Assumption {
         return Err(invalid(tr!(inner.lang(), "这不是一条假设", "This is not an assumption")));
@@ -64,7 +64,7 @@ pub async fn answer_assumption(inner: &Arc<Inner>, inbox_id: &str, approved: boo
     review_claim(inner, &item.goal_id, &resolved.engine_ref.unwrap_or_default(), approved, note.trim()).await
 }
 
-pub async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -> Result<()> {
+pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -> Result<()> {
     let item = inner.store(|s| s.inbox_item(inbox_id))?;
     let lang = inner.lang();
     if item.kind == InboxKind::ReviewReady {
@@ -289,7 +289,13 @@ fn last_failures(inner: &Inner, rec: &GoalRecord, reveal: bool) -> Result<Vec<pr
         .collect())
 }
 
-pub async fn review_claim(inner: &Arc<Inner>, goal: &str, claim_id: &str, approved: bool, note: &str) -> Result<()> {
+pub(crate) async fn review_claim(
+    inner: &Arc<Inner>,
+    goal: &str,
+    claim_id: &str,
+    approved: bool,
+    note: &str,
+) -> Result<()> {
     inner.append(goal, EventKind::ClaimReviewed { claim_id: claim_id.into(), approved })?;
     if !approved {
         // A steer for the agent, so it stays in English like every prompt.
@@ -307,7 +313,7 @@ pub async fn review_claim(inner: &Arc<Inner>, goal: &str, claim_id: &str, approv
     Ok(())
 }
 
-pub async fn request_changes(
+pub(crate) async fn request_changes(
     inner: &Arc<Inner>,
     goal: &str,
     summary: &str,
@@ -364,7 +370,7 @@ impl Drop for Accepting {
 /// Accepts a verified goal: the workspace must still be exactly what was
 /// verified, every human criterion must be checked, then the snapshot is
 /// sealed as one commit on a new local branch in the user's repository.
-pub async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
+pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     // Claimed before the state is read: a press that read `InReview` while
     // another accept seals would seal again, as a `-v2` branch.
     let _accepting = Accepting::claim(inner, goal)?;
@@ -592,7 +598,7 @@ fn slug(title: &str) -> Option<String> {
 }
 
 /// Lists the models the user's Pi can use, cached for ten minutes.
-pub async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
+pub(crate) async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
     if let Some((at, list)) = inner.models.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
         && at.elapsed() < Duration::from_secs(600)
     {

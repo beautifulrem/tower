@@ -43,14 +43,14 @@ pub(crate) fn remove_guard_leftovers(root: &std::path::Path) {
 mod tasks;
 pub(crate) use tasks::cancel_held;
 use tasks::{forget, live, run_again_if_asked};
-pub use tasks::{spawn, spawn_asked};
+pub(crate) use tasks::{spawn, spawn_asked};
 
 /// Before the agent's work counts: the criteria that have no baseline yet
 /// run on your own code in the verification sandbox, alongside the agent's
 /// first minutes. A criterion that cannot run there (a refused path, a
 /// missing tool, a setup that fails on your code) pauses the goal now, with
 /// the reason, instead of after the agent has spent its budget around it.
-pub fn preflight(inner: Arc<Inner>, goal: String) {
+pub(crate) fn preflight(inner: Arc<Inner>, goal: String) {
     let Ok(rec) = inner.store(|s| s.goal(&goal)) else { return };
     let Ok(detail) = inner.store(|s| s.detail(&goal)) else { return };
     let needs = detail

@@ -21,14 +21,14 @@ use crate::{Error, Inner, Result, actions, invalid, prompts, verify};
 /// Moves a goal whose engine is not running into `paused`, and raises a
 /// Needs-You item when leaving the pause needs a decision. A goal already
 /// paused stays as it is: a pause you made stands.
-pub fn pause_after_stop(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
+pub(crate) fn pause_after_stop(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
     record_pause(inner, goal, reason, detail, false)
 }
 
 /// A start that failed. Recorded even when the goal was already paused (a
 /// retry from its card, a continue at launch): the pause then carries the
 /// new failure, and there is a card to answer.
-pub fn pause_failed_start(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
+pub(crate) fn pause_failed_start(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
     record_pause(inner, goal, reason, detail, true)
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn settle(
 }
 
 /// The Needs-You card for a pause that needs a way out.
-pub fn paused_item(
+pub(crate) fn paused_item(
     rec: &tower_store::GoalRecord,
     reason: PauseReason,
     detail: &str,
@@ -119,7 +119,7 @@ pub fn paused_item(
 }
 
 /// Pauses a goal: stops its engine or verification, then records the pause.
-pub async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
+pub(crate) async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &str) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
     // Paused with a run still the goal's (one whose end is being recorded): its end is waited for below.
     if rec.state == LifecycleState::Paused && inner.run_of(goal).is_none() {
@@ -174,7 +174,7 @@ pub(crate) async fn report(inner: &Arc<Inner>, goal: &str, result: Result<()>) {
 
 /// Continues a paused goal. Each pause reason has one way out
 /// (`docs/03` §3.2.1); this is the default "continue" for all of them.
-pub async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
+pub(crate) async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
     let lang = inner.lang();
     if rec.state != LifecycleState::Paused {
@@ -237,7 +237,7 @@ fn kept_submission(inner: &Inner, goal: &str) -> Result<bool> {
 }
 
 /// Snapshots the workspace; returns the new pin when it changed.
-pub async fn repin(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
+pub(crate) async fn repin(inner: &Arc<Inner>, goal: &str) -> Result<Option<(String, Option<String>)>> {
     Ok(pin_now(inner, goal).await?.filter(|(new, old)| old.as_deref() != Some(new.as_str())))
 }
 
@@ -339,7 +339,7 @@ async fn human_edits(inner: &Arc<Inner>, goal: &str) -> Result<Vec<String>> {
     Ok(files)
 }
 
-pub async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
+pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Abandon).await;
     }
@@ -362,14 +362,14 @@ pub async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn steer(inner: &Arc<Inner>, goal: &str, text: &str) -> Result<String> {
+pub(crate) async fn steer(inner: &Arc<Inner>, goal: &str, text: &str) -> Result<String> {
     steer_with_queue(inner, goal, text, false).await
 }
 
 /// Sends a steering directive to a goal. When `queue` is `true`, queues the
 /// directive for the next turn (via `follow_up` when running) without
 /// interrupting an in-flight tool turn.
-pub async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue: bool) -> Result<String> {
+pub(crate) async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue: bool) -> Result<String> {
     let text = text.trim();
     let lang = inner.lang();
     if text.is_empty() {
@@ -399,7 +399,7 @@ pub async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue:
 }
 
 /// Answers an engine dialog previously turned into an inbox item.
-pub fn answer_dialog(inner: &Arc<Inner>, goal: &str, ui_id: &str, response: &str) -> Result<()> {
+pub(crate) fn answer_dialog(inner: &Arc<Inner>, goal: &str, ui_id: &str, response: &str) -> Result<()> {
     let run = inner.run_of(goal).ok_or_else(|| {
         invalid(tr!(
             inner.lang(),

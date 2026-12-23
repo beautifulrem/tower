@@ -9,7 +9,7 @@ use tower_verify::Cancel;
 use super::{to_paused, verify};
 use crate::{Inner, run};
 
-pub fn spawn(inner: Arc<Inner>, goal: String) {
+pub(crate) fn spawn(inner: Arc<Inner>, goal: String) {
     start(inner, goal, false);
 }
 
@@ -17,7 +17,7 @@ pub fn spawn(inner: Arc<Inner>, goal: String) {
 /// again"). If the last one is still winding down, yours runs when it is
 /// done even though it left the goal paused: an answer given quickly is
 /// never lost.
-pub fn spawn_asked(inner: Arc<Inner>, goal: String) {
+pub(crate) fn spawn_asked(inner: Arc<Inner>, goal: String) {
     start(inner, goal, true);
 }
 

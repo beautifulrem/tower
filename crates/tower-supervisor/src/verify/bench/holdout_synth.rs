@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// Field names (`id`, `filename`, `rationale`, `code`) align 1:1 with the UI
 /// `HoldoutDraft` DTO; `human_approved` is always `false` on generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyntheticHoldoutDraft {
+pub(crate) struct SyntheticHoldoutDraft {
     pub id: String,
     pub filename: String,
     pub rationale: String,
@@ -50,7 +50,7 @@ enum DraftLang {
 ///
 /// Every returned draft has `human_approved == false` and is strictly a proposal
 /// for human review before any file is written under `holdout/`.
-pub fn synthesize_holdout_drafts(
+pub(crate) fn synthesize_holdout_drafts(
     intent: &str,
     existing_tests: &[(String, String)],
     max_drafts: usize,

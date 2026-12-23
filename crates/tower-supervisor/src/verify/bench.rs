@@ -18,7 +18,7 @@ pub(crate) mod guard;
 mod held_out;
 pub(crate) use held_out::read_held_out_digest;
 use held_out::{HeldOutFiles, read_held_out};
-pub mod holdout_synth;
+pub(crate) mod holdout_synth;
 mod identity;
 mod looks;
 mod loopback;

@@ -6,7 +6,7 @@ use tower_core::view::{EnvIssue, EnvIssueKind, EnvironmentStatus};
 
 use crate::{Inner, sandbox};
 
-pub fn status(inner: &Inner) -> EnvironmentStatus {
+pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let pi = inner.pi_program();
     let pi_version = pi.as_ref().and_then(|p| {
         let out = std::process::Command::new(p).arg("--version").env_clear().envs(inner.env.pairs()).output().ok()?;
@@ -148,7 +148,7 @@ pub fn status(inner: &Inner) -> EnvironmentStatus {
 
 /// Diagnoses the Ubuntu 24.04+ AppArmor unprivileged userns restriction that
 /// blocks rootless `bwrap` sandboxing (`kernel.apparmor_restrict_unprivileged_userns = 1`).
-pub fn linux_apparmor_diagnostic(probe: &sandbox::LinuxEnvProbe, lang: tower_core::Lang) -> Option<EnvIssue> {
+pub(crate) fn linux_apparmor_diagnostic(probe: &sandbox::LinuxEnvProbe, lang: tower_core::Lang) -> Option<EnvIssue> {
     let diag = sandbox::detect_ubuntu_apparmor_restriction(probe)?;
     Some(EnvIssue {
         kind: EnvIssueKind::NoSandbox,

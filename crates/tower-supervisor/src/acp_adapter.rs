@@ -23,7 +23,7 @@ use crate::{Inner, Result, invalid};
 /// Security guarantee tier for a Tower coding engine (Engine Onboarding Trust Gate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EngineTrustLevel {
+pub(crate) enum EngineTrustLevel {
     /// Built-in tools are verifiably disabled (`tools: []` or explicit 7-tool
     /// replacement); every file and shell action flows through Tower's S2 sandbox.
     FullS2,
@@ -35,7 +35,7 @@ pub enum EngineTrustLevel {
 }
 
 impl EngineTrustLevel {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::FullS2 => "full_s2",
             Self::RestrictedS2 => "restricted_s2",
@@ -47,14 +47,14 @@ impl EngineTrustLevel {
 /// Wire protocol Tower uses to drive an engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EngineTransport {
+pub(crate) enum EngineTransport {
     NativeRpc,
     Acp,
 }
 
 /// Declarative specification for one supported engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EngineProfile {
+pub(crate) struct EngineProfile {
     pub id: &'static str,
     pub label: &'static str,
     pub transport: EngineTransport,
@@ -78,13 +78,13 @@ pub struct EngineProfile {
 }
 
 impl EngineProfile {
-    pub fn trust_note(&self, lang: Lang) -> &'static str {
+    pub(crate) fn trust_note(&self, lang: Lang) -> &'static str {
         lang.pick(self.trust_note_zh, self.trust_note_en)
     }
 }
 
 /// Declarative registry of built-in engines Tower knows how to drive.
-pub const PROFILES: &[EngineProfile] = &[
+pub(crate) const PROFILES: &[EngineProfile] = &[
     EngineProfile {
         id: "pi",
         label: "Pi",
@@ -163,40 +163,40 @@ pub const PROFILES: &[EngineProfile] = &[
 ];
 
 /// Looks up a declarative engine profile by id (case-insensitive).
-pub fn profile(engine_id: &str) -> Option<&'static EngineProfile> {
+pub(crate) fn profile(engine_id: &str) -> Option<&'static EngineProfile> {
     let id = engine_id.trim();
     PROFILES.iter().find(|p| p.id.eq_ignore_ascii_case(id))
 }
 
 /// Returns the trust level for `engine_id` (`Experimental` for unknown engines).
-pub fn trust_level(engine_id: &str) -> EngineTrustLevel {
+pub(crate) fn trust_level(engine_id: &str) -> EngineTrustLevel {
     profile(engine_id).map_or(EngineTrustLevel::Experimental, |p| p.trust_level)
 }
 
 /// Whether `engine_id` runs behind Tower's generic ACP bridge (`acp.ts`).
-pub fn is_acp(engine_id: &str) -> bool {
+pub(crate) fn is_acp(engine_id: &str) -> bool {
     let id = engine_id.trim();
     !id.is_empty() && !id.eq_ignore_ascii_case("pi")
 }
 
 /// The default Claude Code adapter directory under Tower's extension (kept for compatibility).
-pub fn dir(paths: &Paths) -> PathBuf {
+pub(crate) fn dir(paths: &Paths) -> PathBuf {
     paths.extension_dir().join("acp-adapter")
 }
 
 /// The default Claude Code adapter entry point once installed (kept for compatibility).
-pub fn entry(paths: &Paths) -> PathBuf {
+pub(crate) fn entry(paths: &Paths) -> PathBuf {
     dir(paths).join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")
 }
 
 /// The bundled adapter directory for `engine_id`, if that engine ships one.
-pub fn dir_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
+pub(crate) fn dir_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
     let p = profile(engine_id)?;
     p.adapter_dir.map(|d| paths.extension_dir().join(d))
 }
 
 /// The bundled adapter entry script for `engine_id`, if that engine ships one.
-pub fn entry_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
+pub(crate) fn entry_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
     let p = profile(engine_id)?;
     let d = dir_for(paths, engine_id)?;
     let primary = d.join(p.adapter_entry?);
@@ -215,7 +215,7 @@ pub fn entry_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
 
 /// Result of verifying an adapter's `package-lock.json` before running `npm ci`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockfileCheck {
+pub(crate) struct LockfileCheck {
     pub lockfile_sha256: String,
     pub package_count: usize,
     pub verified_package: String,
@@ -226,7 +226,10 @@ pub struct LockfileCheck {
 /// - Every non-root entry in `packages` must carry a valid SRI `integrity` hash
 ///   (`sha512-`, `sha384-`, or `sha256-`) and must not use `link: true` or `file:` paths.
 /// - `expected_package` (or `@zed-industries/codex-acp` for Codex) must be pinned.
-pub fn verify_lockfile(adapter_dir: &Path, expected_package: &str) -> std::result::Result<LockfileCheck, String> {
+pub(crate) fn verify_lockfile(
+    adapter_dir: &Path,
+    expected_package: &str,
+) -> std::result::Result<LockfileCheck, String> {
     let lock_path = adapter_dir.join("package-lock.json");
     let raw = std::fs::read(&lock_path).map_err(|e| format!("could not read {}: {e}", lock_path.display()))?;
     let lockfile_sha256 = crate::sha256_hex(&raw);
@@ -280,7 +283,7 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Resolves the shell command line (`TOWER_ACP_AGENT`) to launch an ACP engine.
-pub fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
+pub(crate) fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
     let id = engine_id.trim();
     if id.eq_ignore_ascii_case("claude-code") {
         return Some(inner.claude_acp_command());
@@ -304,7 +307,7 @@ pub fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
 
 /// Runtime availability snapshot for one engine (aligns with `EngineDescriptor`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EngineStatus {
+pub(crate) struct EngineStatus {
     pub id: String,
     pub label: String,
     pub trust_tier: EngineTrustLevel,
@@ -314,7 +317,7 @@ pub struct EngineStatus {
 }
 
 /// Inspects all built-in engines against the local environment and bundled lockfiles.
-pub fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
+pub(crate) fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
     let has_node = inner.env.which("node").is_some();
     let has_npm = inner.env.which("npm").is_some();
     let bridge_ready = inner.paths.extension_dir().join("acp.ts").is_file() && has_node;
@@ -352,7 +355,7 @@ pub fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
 static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Lockfile-verified installation for any ACP engine that ships a bundled npm adapter.
-pub async fn ensure_for(inner: &Arc<Inner>, engine_id: &str) -> Result<()> {
+pub(crate) async fn ensure_for(inner: &Arc<Inner>, engine_id: &str) -> Result<()> {
     let Some(prof) = profile(engine_id) else {
         return Ok(());
     };

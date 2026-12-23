@@ -41,7 +41,7 @@ fn editable_workspace(inner: &Arc<Inner>, goal: &str) -> Result<(GoalRecord, Pat
 /// is saved first, so the rollback itself can be undone; the undone work
 /// also stays in the trace and that run's snapshots. The change is the
 /// human's, recorded as such, and needs verifying again.
-pub async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Result<()> {
+pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let start = inner.store(|s| s.run_start_pin(goal, run_no))?.ok_or_else(|| {
@@ -55,7 +55,7 @@ pub async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Result<()>
 }
 
 /// Undoes the latest rollback: the workspace is as it was just before it.
-pub async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
+pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let saved = match inner.store(|s| s.last_event(goal, "rolled_back"))?.map(|e| e.event) {
@@ -104,7 +104,7 @@ async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &
 
 /// Replaces one file of the workspace with the human's own text (a small
 /// edit made in the review). Recorded as the human's edit.
-pub async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
+pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     if path.starts_with(".git") {
@@ -121,7 +121,7 @@ pub async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) 
 }
 
 /// Undoes one hunk of the reviewed change in the workspace.
-pub async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk: usize) -> Result<()> {
+pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk: usize) -> Result<()> {
     let (rec, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let (Some(base), Some(pin)) = (rec.base_commit.clone(), rec.pin.clone()) else {

@@ -14,7 +14,7 @@ use crate::{Result, Store, StoreError};
 
 /// A criterion's stored baseline: its command, whether it passed, and the
 /// stored reason it gave none.
-pub type Baseline = (String, bool, Option<String>);
+pub(crate) type Baseline = (String, bool, Option<String>);
 
 #[derive(Debug, Clone)]
 pub struct NewGoal {

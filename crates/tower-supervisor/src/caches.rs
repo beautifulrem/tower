@@ -35,7 +35,7 @@ const SEEDS: &[(&str, &str, &str)] = &[
 
 /// Environment that points every common package manager at the goal's
 /// private cache directory.
-pub fn env(cache: &Path) -> Vec<(String, String)> {
+pub(crate) fn env(cache: &Path) -> Vec<(String, String)> {
     let p = |sub: &str| cache.join(sub).display().to_string();
     vec![
         ("npm_config_cache".into(), p("npm")),
@@ -170,7 +170,7 @@ fn carries_no_userinfo(text: &str) -> bool {
 /// failed clone leaves an empty cache, which only costs downloads, and so
 /// does an ecosystem whose place in the cache is not a plain directory
 /// (the agent's doing): Tower seeds nothing through it.
-pub fn prepare(cache: &Path, home: &Path, repo: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn prepare(cache: &Path, home: &Path, repo: &Path) -> std::io::Result<PathBuf> {
     prepare_with(cache, home, repo, clone_tree)
 }
 

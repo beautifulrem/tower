@@ -152,15 +152,15 @@ pub(crate) mod test_support {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    pub struct TestClock(pub Arc<AtomicI64>);
+    pub(crate) struct TestClock(pub Arc<AtomicI64>);
 
     impl TestClock {
-        pub fn advance(&self, ms: i64) {
+        pub(crate) fn advance(&self, ms: i64) {
             self.0.fetch_add(ms, Ordering::SeqCst);
         }
     }
 
-    pub fn store() -> (Store, TestClock) {
+    pub(crate) fn store() -> (Store, TestClock) {
         let t = Arc::new(AtomicI64::new(1_000));
         let t2 = t.clone();
         let store = Store::open_in_memory_with_clock(move || t2.load(Ordering::SeqCst)).unwrap();

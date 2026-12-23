@@ -13,16 +13,16 @@ use tower_core::view::UpdateCheckResult;
 use tower_supervisor::Error;
 
 /// Default GitHub Releases updater manifest endpoint.
-pub const DEFAULT_ENDPOINT: &str = "https://github.com/beautifulrem/tower/releases/latest/download/latest.json";
+pub(crate) const DEFAULT_ENDPOINT: &str = "https://github.com/beautifulrem/tower/releases/latest/download/latest.json";
 
 /// Compile-time Ed25519 public key injected by `.github/workflows/release.yml`
 /// when signing updater artifacts. Empty in local/dev builds.
-pub fn configured_pubkey() -> Option<&'static str> {
+pub(crate) fn configured_pubkey() -> Option<&'static str> {
     option_env!("TOWER_UPDATER_PUBKEY").map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// Registers `tauri-plugin-updater` when a signing public key is configured.
-pub fn init_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, tauri_plugin_updater::Config> {
+pub(crate) fn init_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, tauri_plugin_updater::Config> {
     let mut builder = tauri_plugin_updater::Builder::new();
     if let Some(key) = configured_pubkey() {
         builder = builder.pubkey(key);
@@ -32,7 +32,7 @@ pub fn init_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, tauri_plugin_upda
 
 /// Checks for an available signed release without downloading or applying anything.
 #[tauri::command]
-pub async fn check_for_updates(app: AppHandle) -> UpdateCheckResult {
+pub(crate) async fn check_for_updates(app: AppHandle) -> UpdateCheckResult {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let Some(pubkey) = configured_pubkey() else {
         return UpdateCheckResult {
@@ -101,7 +101,7 @@ pub async fn check_for_updates(app: AppHandle) -> UpdateCheckResult {
 /// Downloads, verifies the Ed25519 signature of, and installs a pending update,
 /// then restarts Tower. Invoked ONLY on explicit user confirmation.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), Error> {
+pub(crate) async fn install_update(app: AppHandle) -> Result<(), Error> {
     let Some(pubkey) = configured_pubkey() else {
         return Err(Error::Invalid("Updater signing key is not configured in this build".into()));
     };

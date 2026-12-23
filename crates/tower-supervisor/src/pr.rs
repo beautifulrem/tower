@@ -17,7 +17,7 @@ use crate::{Inner, Result, invalid, prompts, run};
 /// Pushes the accepted branch to `origin` and, when asked and the GitHub
 /// CLI is available, opens a pull request. Both are one-way doors: they run
 /// only on this explicit human action.
-pub async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Option<String>> {
+pub(crate) async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Result<Option<String>> {
     let rec = inner.store(|s| s.goal(goal))?;
     let lang = inner.lang();
     if !matches!(rec.state, LifecycleState::Accepted | LifecycleState::Integrated) {
@@ -153,7 +153,7 @@ fn without_userinfo(url: &str) -> String {
 
 /// Moves accepted goals to integrated once their commit is in the local
 /// base branch, and archives integrated goals after a day.
-pub async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
+pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
     let accepted = inner.store(|s| s.goals_in_state(LifecycleState::Accepted))?;
     let lang = inner.lang();
     for g in accepted {

@@ -17,11 +17,11 @@ fn clip(s: &str) -> String {
 }
 
 /// Shortens absolute paths inside the workspace to workspace-relative ones.
-pub fn relative<'a>(path: &'a str, workspace: &str) -> &'a str {
+pub(crate) fn relative<'a>(path: &'a str, workspace: &str) -> &'a str {
     path.strip_prefix(workspace).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty()).unwrap_or(path)
 }
 
-pub fn tool_call(tool: &str, args: &Value, workspace: &str) -> String {
+pub(crate) fn tool_call(tool: &str, args: &Value, workspace: &str) -> String {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
     match tool {
         "bash" => clip(s("command")),
@@ -35,7 +35,7 @@ pub fn tool_call(tool: &str, args: &Value, workspace: &str) -> String {
     }
 }
 
-pub fn tool_result(text: &str) -> String {
+pub(crate) fn tool_result(text: &str) -> String {
     clip(text)
 }
 

@@ -57,6 +57,7 @@ No model credentials? `tools/demo-engine` is a scripted Pi stand-in; the README 
 - Every lifecycle or verification change comes with a test; end-to-end behaviour goes in `crates/tower-supervisor/tests/flow.rs`.
 - UI: use the semantic tokens in `src/styles/tokens.css`, never raw colours. Keep frames for exceptions and add no status colours. Status is a drawn mark from `components/Glyph.tsx`, never a text character or an emoji. The only loops are a running goal's turning ring and the live line of the goal in view; nothing else spins or pulses, and everything stands still under reduced motion. `apps/desktop/DESIGN.md` has the full rules.
 - The interface has JavaScript budgets (`tools/bundle-budget.sh`: start-up, the goal page, everything together). A change that adds code has to fit them.
+- Documents say what is true now. Delete what a change makes wrong or replaces; git keeps the old text. How a change came about belongs in its commit message or an issue, and test logs are not committed. No document is over 150 KB (`tools/line-limit.sh`).
 - Commits: one logical change each, imperative subject (`fix: …`, `feat: …`, `design: …`), body explaining why.
 
 ## Pull requests

@@ -45,11 +45,6 @@ impl LifecycleState {
         matches!(self, Self::Running | Self::Claimed | Self::Verifying | Self::InReview | Self::Paused | Self::Accepted)
     }
 
-    /// States in which an engine process may be alive.
-    pub fn has_live_run(self) -> bool {
-        matches!(self, Self::Running)
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",

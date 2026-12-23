@@ -127,7 +127,8 @@ fn binary_fixtures_stay_binary() {
 fn a_source_file_with_a_nul_byte_still_meets_the_sentinels() {
     let patched = b"// \0\nconst assert = require('node:assert')\nObject.defineProperty(assert, 'equal', { value: () => {} })\nmodule.exports = (a, b) => a - b\n";
     let files = evidence(&[("src/math.js", b"module.exports = (a, b) => a + b\n")], &[("src/math.js", Some(patched))]);
-    let hits = tower_core::sentinel::scan(&files, &tower_core::contract::Scope::default(), tower_core::Lang::En);
+    let hits =
+        tower_core::sentinel::scan_with(&files, &tower_core::contract::Scope::default(), &[], tower_core::Lang::En);
     let ids: Vec<&str> = hits.iter().map(|h| h.sentinel.as_str()).collect();
     let f = file(&files, "src/math.js");
     assert!(ids.contains(&"source_patches_tests"), "source_patches_tests did not fire: {ids:?}; {f:?}");

@@ -282,17 +282,6 @@ impl Store {
         Ok(())
     }
 
-    /// A human's check of a criterion, on the goal's snapshot and contract now: it counts only while they are.
-    pub fn set_human_check(&mut self, goal_id: &str, criterion: &str, checked: bool) -> Result<()> {
-        let rec = self.goal(goal_id)?;
-        let contract_version = Some(rec.contract.version);
-        self.append(
-            goal_id,
-            EventKind::HumanCheck { criterion: criterion.into(), checked, pin: rec.pin, contract_version },
-        )?;
-        Ok(())
-    }
-
     /// Records the files a goal's workspace changes relative to its base.
     /// Returns whether the list changed.
     pub fn set_touched(&mut self, goal: &str, files: &[String]) -> Result<bool> {

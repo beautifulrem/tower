@@ -1777,6 +1777,24 @@ async fn a_goal_in_setup_counts_against_the_limit() {
     wait_for(&h, &second, |g| g.state == LifecycleState::Running).await;
 }
 
+/// A ready goal waits, with slots free, until the goal it depends on is
+/// accepted; from then on the scheduler starts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_waits_for_the_goal_it_depends_on() {
+    let h = harness("pass").await;
+    let first = create(&h).await;
+    let second = create_with(&h, Contract { depends_on: vec![first.clone()], ..contract() }).await;
+    wait_for(&h, &first, |g| g.state == LifecycleState::InReview).await;
+    // Saving the settings schedules.
+    h.sup.save_settings(h.sup.settings()).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.sup.goal(&second).unwrap().summary.state, LifecycleState::Ready);
+    assert!(!start_ended(&h, &second), "it did not start before the first was accepted");
+    h.sup.accept(&first).await.unwrap();
+    h.sup.save_settings(h.sup.settings()).unwrap();
+    wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
+}
+
 /// Preparing a new workspace can fail after it exists (a local file that
 /// cannot be read): the goal pauses with a card, and the retry finishes
 /// preparing it instead of skipping what was left.

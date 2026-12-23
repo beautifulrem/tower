@@ -104,7 +104,7 @@ fn migrations_20_to_23_persist_all_new_entities_and_projections() {
     c2.depends_on = vec![g1.id.clone()];
     let g2 = s.create_goal(NewGoal { project_id: p.id.clone(), title: "Second".into(), contract: c2.clone() }).unwrap();
     s.append(&g2.id, EventKind::ContractRatified { contract: c2 }).unwrap();
-    assert_eq!(s.unmet_dependencies(&g2.id).unwrap(), vec![g1.id.clone()]);
+    assert_eq!(s.goal_dependencies(&g2.id).unwrap(), vec![g1.id.clone()]);
 
     // Mark g1 accepted -> dependency satisfied!
     for t in [
@@ -117,7 +117,6 @@ fn migrations_20_to_23_persist_all_new_entities_and_projections() {
     ] {
         s.transition(&g1.id, t, None, "").unwrap();
     }
-    assert!(s.unmet_dependencies(&g2.id).unwrap().is_empty());
 
     // Flaky criterion + look evidence + model escalation + port block + attachment projections.
     s.append(&g1.id, EventKind::Pinned { pin: "pin1".into(), files: 1, additions: 2, deletions: 0 }).unwrap();

@@ -463,13 +463,6 @@ impl Git {
 
     /// The diff `from → to` of `paths` only, with every file read as text
     /// (`--text`), for what must see changes git would call binary (F-087).
-    pub fn diff_text(&self, ws: &Path, from: &str, to: &str, paths: &[&str]) -> Result<Vec<DiffFile>> {
-        if paths.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.diff_text_in(ws, &self.hashed(ws, from, to)?, paths)
-    }
-
     fn diff_text_in(&self, ws: &Path, h: &crate::hashed::Hashed, paths: &[&str]) -> Result<Vec<DiffFile>> {
         let mut args = vec!["diff", "-M", "-U3", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
         args.extend([PLAIN_A, PLAIN_B, &h.from, &h.to, "--"]);

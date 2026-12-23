@@ -267,12 +267,6 @@ fn hit(id: &str, severity: u8, detail: String, lang: Lang) -> SentinelHit {
     SentinelHit { sentinel: id.into(), severity, title: sentinel_title(id, lang).unwrap_or(id).into(), detail }
 }
 
-/// Runs every sentinel over the diff between base and the verified pin.
-/// Titles and details are written in `lang`.
-pub fn scan(files: &[DiffFile], scope: &Scope, lang: Lang) -> Vec<SentinelHit> {
-    scan_with(files, scope, &[], lang)
-}
-
 /// Files a criterion command runs: scripts it executes (as the command, or
 /// through sh, bash, node, python, ruby…), and the task runner's file for
 /// `make`, `just`, `task` and `nox`. Not files it merely reads (a `grep`
@@ -779,6 +773,10 @@ mod tests {
             binary: false,
             hunks: vec![Hunk { header: "@@".into(), lines }],
         }
+    }
+
+    fn scan(files: &[DiffFile], scope: &Scope, lang: Lang) -> Vec<SentinelHit> {
+        scan_with(files, scope, &[], lang)
     }
 
     fn ids(hits: &[SentinelHit]) -> Vec<&str> {

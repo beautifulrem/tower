@@ -267,15 +267,6 @@ pub fn with_brief(brief: &str, message: &str) -> String {
     if message.starts_with('\n') { format!("{brief}{message}") } else { format!("{brief}\n{message}") }
 }
 
-/// Formats a human steering message together with any attached images.
-pub fn steer_with_attachments(text: &str, attachments: &[PromptAttachment]) -> String {
-    if attachments.is_empty() {
-        text.to_string()
-    } else {
-        format!("{}\n{}", text.trim(), attachments_section(attachments))
-    }
-}
-
 /// One failed criterion, as evidence for rework.
 #[derive(Debug, Clone)]
 pub struct Failure {
@@ -567,7 +558,6 @@ mod tests {
         let init = initial_with_attachments("Fix alignment", &c, &list);
         assert!(init.contains("## Attached images"));
         assert!(init.contains("bug.png"));
-        assert!(steer_with_attachments("look at header", &list).contains("## Attached images"));
 
         let loaded = load_image_attachments(&list, &[dir.path()]);
         assert_eq!(loaded.len(), 1, "outside attachment must never be loaded");

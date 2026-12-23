@@ -13,7 +13,7 @@
 //! the file it links). Reads, the network and processes are as before. A
 //! refused write makes git fail; the call fails with it and is never run
 //! again without the profile. Elsewhere this is not available and git runs
-//! as before (a known limitation; Landlock could express the same rule).
+//! as before (a known limitation).
 //!
 //! The root is never resolved from inside the repository: Tower's own
 //! directory above it is made canonical (Seatbelt judges real paths), its

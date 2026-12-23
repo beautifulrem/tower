@@ -23,8 +23,8 @@ Tower checks their work itself, in a clean checkout, before you ever see a green
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-light.png">
-  <img src="assets/screenshots/overview.png" alt="Tower overview: the goals that need you on top, each with its reason; running goals below with their live line, criteria, spend and engine">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-light.webp">
+  <img src="assets/screenshots/overview.webp" alt="Tower overview: the goals that need you on top, each with its reason; running goals below with their live line, criteria, spend and engine">
 </picture>
 
 <br>
@@ -61,8 +61,8 @@ For UI work, `look` criteria take before/after screenshots at desktop and phone 
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/goal.png" alt="Goal page: the verdict with the snapshot it was measured at, sentinels, the criteria and the contract"></td>
-<td width="50%"><img src="assets/screenshots/peek.png" alt="Quick peek: what a goal is doing now, its evidence and its budget, without leaving the board"></td>
+<td width="50%"><img src="assets/screenshots/goal.webp" alt="Goal page: the verdict with the snapshot it was measured at, sentinels, the criteria and the contract"></td>
+<td width="50%"><img src="assets/screenshots/peek.webp" alt="Quick peek: what a goal is doing now, its evidence and its budget, without leaving the board"></td>
 </tr>
 <tr>
 <td align="center"><b>Goal page</b>: one verdict, with the snapshot it was measured at</td>
@@ -75,8 +75,8 @@ A pass that the checks above caught reads **Passed, doesn't count**, in amber, w
 ### 🔔 One place for what needs you
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/inbox-light.png">
-  <img src="assets/screenshots/inbox.png" alt="Needs you: a held-out failure shown only to you, an assumption to approve or reject, and a failed CI run, each as one card">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/inbox-light.webp">
+  <img src="assets/screenshots/inbox.webp" alt="Needs you: a held-out failure shown only to you, an assumption to approve or reject, and a failed CI run, each as one card">
 </picture>
 
 Agents don't interrupt you with chat. Whatever needs a decision becomes one card in **Needs you** (`⌘2`), and amber is used for nothing else.
@@ -109,7 +109,7 @@ Every `bash` command goes through a real POSIX shell parser first. Commands that
 
 ### 🔍 Review built for evidence
 
-<img src="assets/screenshots/review.png" alt="Review: the verdict and its snapshot in the header, files grouped by risk, and one hunk with its own actions">
+<img src="assets/screenshots/review.webp" alt="Review: the verdict and its snapshot in the header, files grouped by risk, and one hunk with its own actions">
 
 - **Risk first.** Changes come in units of up to 300 lines, riskiest first. Moved code and formatting-only changes are folded away.
 - **A snapshot timeline.** Compare everything, the changes since your last review, the last turn, or any two runs.
@@ -121,8 +121,8 @@ Every `bash` command goes through a real POSIX shell parser first. Commands that
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/learning.png" alt="Learning: proposed rules waiting for your approval, and per-model results"></td>
-<td width="50%"><img src="assets/screenshots/operations.png" alt="Operations: scheduled goals, the merge queue and disk use per goal"></td>
+<td width="50%"><img src="assets/screenshots/learning.webp" alt="Learning: proposed rules waiting for your approval, and per-model results"></td>
+<td width="50%"><img src="assets/screenshots/operations.webp" alt="Operations: scheduled goals, the merge queue and disk use per goal"></td>
 </tr>
 <tr>
 <td><b>Learning</b> (<code>⌘3</code>)

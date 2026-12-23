@@ -23,8 +23,8 @@
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-light.png">
-  <img src="assets/screenshots/overview.png" alt="Tower 概览：需要你的 Goal 排在最上面，各带原因；下面是正在运行的 Goal 及其实时状态、验收标准、花费和引擎">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-light.webp">
+  <img src="assets/screenshots/overview.webp" alt="Tower 概览：需要你的 Goal 排在最上面，各带原因；下面是正在运行的 Goal 及其实时状态、验收标准、花费和引擎">
 </picture>
 
 <br>
@@ -61,8 +61,8 @@ Agent 声称完成时，Tower 把成果固定成快照，在一份新的、不�
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/goal.png" alt="Goal 页：结论和它所依据的快照、哨兵、验收标准、合同"></td>
-<td width="50%"><img src="assets/screenshots/peek.png" alt="快速查看：不离开看板就能看一个 Goal 正在做什么、有哪些证据、花了多少预算"></td>
+<td width="50%"><img src="assets/screenshots/goal.webp" alt="Goal 页：结论和它所依据的快照、哨兵、验收标准、合同"></td>
+<td width="50%"><img src="assets/screenshots/peek.webp" alt="快速查看：不离开看板就能看一个 Goal 正在做什么、有哪些证据、花了多少预算"></td>
 </tr>
 <tr>
 <td align="center"><b>Goal 页</b>：一个结论，带着它所依据的快照</td>
@@ -75,8 +75,8 @@ Agent 声称完成时，Tower 把成果固定成快照，在一份新的、不�
 ### 🔔 需要你的事，都在一个地方
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/inbox-light.png">
-  <img src="assets/screenshots/inbox.png" alt="需要你：只给你看的保留测试失败、一条等你批准或拒绝的假设、一次失败的 CI，各是一张卡片">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/inbox-light.webp">
+  <img src="assets/screenshots/inbox.webp" alt="需要你：只给你看的保留测试失败、一条等你批准或拒绝的假设、一次失败的 CI，各是一张卡片">
 </picture>
 
 Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 **需要你**（`⌘2`）里的一张卡片；琥珀色不用在别的任何地方。
@@ -109,7 +109,7 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 
 ### 🔍 为证据而设计的审阅
 
-<img src="assets/screenshots/review.png" alt="审阅：顶部是结论和它的快照，文件按风险分组，每一块改动有自己的操作">
+<img src="assets/screenshots/review.webp" alt="审阅：顶部是结论和它的快照，文件按风险分组，每一块改动有自己的操作">
 
 - **风险优先**：改动切成每份最多 300 行，风险高的在前；只挪了位置的代码和只改格式的部分折叠起来。
 - **快照时间线**：看全部改动、上次审阅以来的改动、最后一轮，或任意两次运行的对比。
@@ -121,8 +121,8 @@ Agent 不会用聊天消息打断你。凡是需要你决定的事，都变成 *
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/learning.png" alt="学习：等你批准的规则提议，以及按模型统计的结果"></td>
-<td width="50%"><img src="assets/screenshots/operations.png" alt="运维：定时 Goal、合并队列和每个 Goal 的磁盘占用"></td>
+<td width="50%"><img src="assets/screenshots/learning.webp" alt="学习：等你批准的规则提议，以及按模型统计的结果"></td>
+<td width="50%"><img src="assets/screenshots/operations.webp" alt="运维：定时 Goal、合并队列和每个 Goal 的磁盘占用"></td>
 </tr>
 <tr>
 <td><b>学习</b>（<code>⌘3</code>）：从你的审阅评论和失败的检查里提炼规则，每条经你批准才生效；还有按模型统计的首次通过率、返工轮数、每个被接受 Goal 的花费。</td>

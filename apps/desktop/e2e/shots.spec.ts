@@ -8,7 +8,8 @@
  *   SHOTS=/tmp/shots SHOTS_ONLY=review tools/e2e.sh e2e/shots.spec.ts   (names containing "review")
  *   SHOTS=/tmp/shots SHOTS_NOW=2026-11-27T05:11:00 tools/e2e.sh e2e/shots.spec.ts   (every screen at one moment)
  *
- * The `final-*` screens are the README's pictures (assets/screenshots).
+ * The `final-*` screens are the README's pictures, kept in assets/screenshots as lossless WebP
+ * (`cwebp -lossless -m 6 -q 100`: the same pixels in a quarter of the bytes).
  * `tools/screenshot.sh` captures the real window instead, when the screen is
  * unlocked.
  */

@@ -632,9 +632,6 @@
 .chip-obs {
   border: 1px dashed var(--border-strong);
 }
-.chip-fact {
-  border: 1px solid var(--border);
-}
 /* Your register as a chip: the human stamp's solid left rule, text-1. A reading only you were given. */
 .chip-you {
   padding-left: 6px;
@@ -644,18 +641,6 @@
 }
 .chip .sep {
   padding: 0;
-}
-.chip-button {
-  display: inline-flex;
-  align-items: center;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-}
-.chip-button:hover .fact,
-.chip-button:hover {
-  color: var(--text-1);
 }
 
 /* Claim: the source gutter (6em), secondary text, never green. */
@@ -747,13 +732,6 @@
    firmly as a refutation, not dimmed like a claim without evidence. */
 .consistency-cannot_confirm {
   color: var(--text-1);
-}
-.ledger-evidence {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-  color: var(--text-3);
 }
 
 .criteria-bar {
@@ -1216,8 +1194,7 @@ input[type="radio"] {
 .radio input {
   margin-top: 3px;
 }
-.radio-desc,
-.check-desc {
+.radio-desc {
   grid-column: 2;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
@@ -1368,23 +1345,6 @@ input[type="radio"] {
   font-size: var(--fs-meta);
   color: var(--text-2);
 }
-.next-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font-size: var(--fs-meta);
-  color: var(--text-2);
-}
-.next-line:hover {
-  color: var(--text-1);
-}
-.next-line .sep {
-  padding: 0;
-}
 /* One line, one sentence: each goal is named in at most 24em — room for an id, a state word and its reason, which
    is the one word the briefing exists for — and ends in an ellipsis, three of them and a count; the bar never
    wraps, whatever the window — "Since" and its time stay together. */
@@ -1401,19 +1361,6 @@ input[type="radio"] {
 }
 .today-bar .link {
   flex: 0 0 auto;
-}
-.today-brief {
-  display: flex;
-  align-items: center;
-  gap: 2px 12px;
-  min-width: 0;
-  margin-left: auto;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.today-brief .briefing-title {
-  color: var(--text-3);
-  font-weight: 400;
 }
 
 .quick {
@@ -2235,7 +2182,6 @@ input[type="radio"] {
   word-break: break-word;
 }
 /* Machine values (globs, paths, branches) in mono; the labels stay in the UI face. */
-.rail-dl-code dd,
 .rail-dl dd.mono {
   font-family: var(--font-mono);
   font-feature-settings: var(--font-features-mono);
@@ -2673,10 +2619,6 @@ input[type="radio"] {
   max-height: 200px;
   overflow: auto;
 }
-.watch-stream-text {
-  color: var(--text-2);
-  white-space: pre-wrap;
-}
 
 .trace {
   display: flex;
@@ -3070,15 +3012,6 @@ input[type="radio"] {
   height: 7px;
   background: var(--text-2);
   border-radius: 1px;
-}
-.unit-crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-feature-settings: var(--font-features-mono);
-  font-size: 12px;
-  color: var(--text-2);
 }
 
 .review-diff {
@@ -4101,15 +4034,6 @@ input[type="radio"] {
 }
 .settings-block .section-title {
   margin-bottom: var(--sp-3);
-}
-.settings-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-3);
-}
-.settings-head .section-title {
-  margin: 0;
 }
 /* Each term's name, then its value: the names set flush left in their own column, like the defined terms of the
    contract's summary rail (Intent, Scope fence), not right-aligned like a generic preferences form. */

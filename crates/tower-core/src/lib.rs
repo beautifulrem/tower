@@ -29,7 +29,7 @@ pub use contract::{
     AttachmentRef, Autonomy, Budget, Contract, ContractIssue, Criterion, CriterionKind, SandboxTier, Scope,
 };
 pub use event::{EventKind, Source};
-pub use honesty::{ClaimKind, Consistency, Provenance};
+pub use honesty::{ClaimKind, Consistency};
 pub use i18n::Lang;
 pub use lifecycle::{LifecycleState, PauseReason, Transition, TransitionError};
 pub use mode::Mode;

@@ -15,7 +15,7 @@
 
 ## 7.1 诚实语法的数据规则
 
-每个事件都带来源，只有四种：事实、观测、说法、人（`crates/tower-core/src/honesty.rs` 的 `Provenance`，事件到来源的对应在 `crates/tower-core/src/event.rs`）。
+每个事件都带来源（`crates/tower-core/src/event.rs` 的 `Source`，事件到来源的对应也在那里）。诚实语法用其中四种：事实、观测、说法、人；第五种 `System` 是 Tower 自己的记账。
 
 | 来源 | 谁产生 | 能做什么 |
 |---|---|---|

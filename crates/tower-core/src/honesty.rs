@@ -8,22 +8,6 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Where a piece of information came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum Provenance {
-    /// Computed by the harness: diffs, exit codes, test counts, hashes.
-    Fact,
-    /// Seen in the agent's own environment (e.g. the agent ran the tests and
-    /// they passed there). Useful, but not verified.
-    Observation,
-    /// Said by the agent.
-    Claim,
-    /// Decided by a human. Immutable.
-    Human,
-}
-
 /// What the agent is claiming, via the `log` and `submit` tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

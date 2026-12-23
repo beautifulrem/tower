@@ -27,7 +27,7 @@ import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
 import { act, state, toast } from "../../lib/store";
-import { type ExtCriterionView, qualifiers } from "../goal/ext";
+import { qualifiers } from "../goal/ext";
 import { toComment } from "./types";
 
 const TAIL_LINES = 4;
@@ -83,8 +83,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
       <Show when={!props.loading} fallback={<Loading />}>
         <div class="verify-list">
           <For each={criteria()} fallback={<Empty title={t("goal.noCriteria")} inline />}>
-            {(raw) => {
-              const c = raw as ExtCriterionView;
+            {(c) => {
               const pills = () => qualifiers(c, props.detail?.sentinels, criteria().map((x) => x.criterion.id)).filter((p) => !p[3]);
               return (
                 <div class="verify-item">

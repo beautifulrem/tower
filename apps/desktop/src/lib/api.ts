@@ -18,27 +18,25 @@ import type { ProjectPatch } from "../gen/ProjectPatch";
 import type { ProjectView } from "../gen/ProjectView";
 import type { RemoteInfo } from "../gen/RemoteInfo";
 import type { PushStatus } from "../gen/PushStatus";
+import type { AttachmentRef } from "../gen/AttachmentRef";
+import type { CalibrationRow } from "../gen/CalibrationRow";
+import type { EngineDescriptor } from "../gen/EngineDescriptor";
+import type { HoldoutDraft } from "../gen/HoldoutDraft";
+import type { MemoryProposal } from "../gen/MemoryProposal";
+import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
+import type { NewScheduledGoalInput } from "../gen/NewScheduledGoalInput";
+import type { ProposalStatus } from "../gen/ProposalStatus";
+import type { SandboxPosture } from "../gen/SandboxPosture";
+import type { ScheduledGoal } from "../gen/ScheduledGoal";
+import type { SnapshotPoint } from "../gen/SnapshotPoint";
+import type { StorageInventory } from "../gen/StorageInventory";
+import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import { noteDetail } from "./discounted";
 import type { ReviewComment } from "../gen/ReviewComment";
 import type { ReviewView } from "../gen/ReviewView";
 import type { Settings } from "../gen/Settings";
 import type { TraceEntry } from "../gen/TraceEntry";
 import type { UiUpdate } from "../gen/UiUpdate";
-import type {
-  AttachmentRef,
-  CalibrationRow,
-  EngineDescriptor,
-  HoldoutDraft,
-  MemoryProposal,
-  MergeQueueEntry,
-  NewScheduledGoalInput,
-  ProposalStatus,
-  SandboxPosture,
-  ScheduledGoal,
-  SnapshotPoint,
-  StorageInventory,
-  UpdateCheckResult,
-} from "./apiTypes";
 
 export const api = {
   startupRoute: () => invoke<string | null>("startup_route"),

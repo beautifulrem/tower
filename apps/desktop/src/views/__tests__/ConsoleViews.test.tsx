@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CalibrationRow, MemoryProposal, MergeQueueEntry, ScheduledGoal, StorageInventory } from "../../lib/apiTypes";
+import type { CalibrationRow } from "../../gen/CalibrationRow";
+import type { MemoryProposal } from "../../gen/MemoryProposal";
+import type { MergeQueueEntry } from "../../gen/MergeQueueEntry";
+import type { ScheduledGoal } from "../../gen/ScheduledGoal";
+import type { StorageInventory } from "../../gen/StorageInventory";
 
 const mockProposals: MemoryProposal[] = [
   {

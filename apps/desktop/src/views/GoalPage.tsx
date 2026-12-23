@@ -17,7 +17,7 @@ import { api, errorText } from "../lib/api";
 import { clock } from "../lib/format";
 import { t, withLater } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
-import { effectiveEngine, engineLabel, hasIssue, pauseLabel, stateLabel } from "../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, pauseLabel, stateLabel } from "../lib/labels";
 import { linger } from "../lib/linger";
 import { useMenu } from "../lib/menu";
 import { go } from "../lib/nav";
@@ -25,7 +25,8 @@ import { act, onTrace, state, toast } from "../lib/store";
 import { ContractRail } from "./goal/ContractRail";
 import { GoalActions } from "./goal/GoalActions";
 import { GoalBlocks, HighSentinels } from "./goal/GoalBlocks";
-import { type ExtGoalDetail, type ExtGoalSummary, trustTierOf } from "./goal/ext";
+import type { GoalDetail } from "../gen/GoalDetail";
+import type { GoalSummary } from "../gen/GoalSummary";
 
 const Trace = lazy(withLater(() => import("./Learning").then((m) => ({ default: m.Trace }))));
 const SteerBox = lazy(() => import("./Learning").then((m) => ({ default: m.SteerBox })));
@@ -39,8 +40,7 @@ export function GoalPage(props: { id: string }) {
   const [detail, { refetch, mutate }] = createResource(() => props.id, api.goal);
   const [watch, setWatch] = createSignal(false);
   const detailOk = () => settled(detail);
-  const extDetail = () => detailOk() as ExtGoalDetail | undefined;
-  const summary = () => (state.goals[props.id] ?? detailOk()?.summary) as ExtGoalSummary | undefined;
+  const summary = () => state.goals[props.id] ?? detailOk()?.summary;
 
   let timer: number | undefined;
   const soon = () => {
@@ -100,17 +100,17 @@ export function GoalPage(props: { id: string }) {
     () => t("keys.goalScope"),
   );
 
-  const showStateWord = (g: ExtGoalSummary) => !["running", "verifying", "claimed"].includes(g.state) && !(g.state === "in_review" && g.verified_pin);
-  const overWall = (g: ExtGoalSummary) => !!g.run_started_at && state.now - g.run_started_at > g.budget.wall_minutes * 60_000;
+  const showStateWord = (g: GoalSummary) => !["running", "verifying", "claimed"].includes(g.state) && !(g.state === "in_review" && g.verified_pin);
+  const overWall = (g: GoalSummary) => !!g.run_started_at && state.now - g.run_started_at > g.budget.wall_minutes * 60_000;
 
   const knownFiles = createMemo(() => {
     const out = new Set<string>();
     for (const o of summary()?.overlaps ?? []) for (const f of o.files) out.add(f);
-    for (const f of extDetail()?.local_files ?? []) out.add(f);
+    for (const f of detailOk()?.local_files ?? []) out.add(f);
     return [...out];
   });
 
-  const eng = () => effectiveEngine(extDetail()?.contract.engine || summary()?.engine, state.settings?.engine);
+  const eng = () => effectiveEngine(detailOk()?.contract.engine || summary()?.engine, state.settings?.engine);
 
   return (
     <Show
@@ -155,7 +155,7 @@ export function GoalPage(props: { id: string }) {
                 <div class="goal-identity">
                   <span class="code-val t2">{g().id}</span>
                   <span>{g().project_name}</span>
-                  <Show when={extDetail()?.contract}><span>{t("goal.contractV", { v: extDetail()!.contract.version })}</span></Show>
+                  <Show when={detailOk()?.contract}><span>{t("goal.contractV", { v: detailOk()!.contract.version })}</span></Show>
                   {/* The run, always: the live line below never repeats it (review 20, record only). */}
                   <Show when={g().run_no > 0}>
                     <span>
@@ -170,9 +170,9 @@ export function GoalPage(props: { id: string }) {
                     <Show when={g().state === "in_review" && !g().verified_pin}><span>{t("honesty.notMachineVerified")}</span></Show>
                   </Show>
                   <Show when={state.settings?.muted_goals.includes(g().id)}><span class="t3">{t("quiet.muted")}</span></Show>
-                  <Show when={trustTierOf(eng()) === "experimental"}><span class="wb-exception wb-exception-danger">{t("trust.experimental")}</span></Show>
+                  <Show when={engineTrustTier(eng()) === "experimental"}><span class="wb-exception wb-exception-danger">{t("trust.experimental")}</span></Show>
                   <Show when={hasIssue(state.env, "no_sandbox")}><span class="wb-exception wb-exception-warn">{t("goal.noSandbox")}</span></Show>
-                  <Show when={extDetail()?.escalated_model}>{(m) => <span class="wb-exception wb-exception-warn code-val">{t("goal.escalatedTo", { model: m() })}</span>}</Show>
+                  <Show when={detailOk()?.escalated_model}>{(m) => <span class="wb-exception wb-exception-warn code-val">{t("goal.escalatedTo", { model: m() })}</span>}</Show>
                   <Show when={g().state === "running" && overWall(g())}><span class="over-wall">{t("goal.overWall")}</span></Show>
                 </div>
               </div>
@@ -217,7 +217,7 @@ export function GoalPage(props: { id: string }) {
                 <div class="annunciator"><LiveLine goal={g()} large hideTarget={inbox().length > 0} /></div>
               </Show>
               {/* What makes the evidence itself doubtful comes before any decision: a high sentinel, with its lines. */}
-              <Show when={!watch() && extDetail()}>{(d) => <HighSentinels d={d()} />}</Show>
+              <Show when={!watch() && detailOk()}>{(d) => <HighSentinels d={d()} />}</Show>
               <Show when={shownInbox.list().length > 0}>
                 <div class="goal-decisions">
                   <For each={shownInbox.list()}>
@@ -225,8 +225,8 @@ export function GoalPage(props: { id: string }) {
                   </For>
                 </div>
               </Show>
-              <Show when={!watch()} fallback={<WatchPanel id={props.id} detail={extDetail()} g={g()} onExit={() => setWatch(false)} />}>
-                <Show when={extDetail()} fallback={<Failed error={!detail.loading && detail.error} onRetry={() => void refetch()} pending={<GoalSkeleton />} />}>
+              <Show when={!watch()} fallback={<WatchPanel id={props.id} detail={detailOk()} g={g()} onExit={() => setWatch(false)} />}>
+                <Show when={detailOk()} fallback={<Failed error={!detail.loading && detail.error} onRetry={() => void refetch()} pending={<GoalSkeleton />} />}>
                   {(d) => <GoalBlocks d={d()} hasDecision={inbox().length > 0} undoable={undoable()} onUndoRollback={undoRollback} />}
                 </Show>
               </Show>
@@ -242,7 +242,7 @@ export function GoalPage(props: { id: string }) {
             </div>
             <Show when={!watch()}>
               <aside class="goal-rail">
-                <Show when={extDetail()}>{(d) => <ContractRail d={d()} />}</Show>
+                <Show when={detailOk()}>{(d) => <ContractRail d={d()} />}</Show>
               </aside>
             </Show>
           </div>
@@ -262,7 +262,7 @@ function GoalSkeleton() {
   );
 }
 
-function WatchPanel(props: { id: string; detail?: ExtGoalDetail; g: ExtGoalSummary; onExit: () => void }) {
+function WatchPanel(props: { id: string; detail?: GoalDetail; g: GoalSummary; onExit: () => void }) {
   const stream = () => state.streams[props.id] ?? "";
   return (
     <div class="watch">

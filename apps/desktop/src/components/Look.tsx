@@ -12,7 +12,6 @@ import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 
 import type { LookView } from "../gen/LookView";
 import { api } from "../lib/api";
-import type { LookViewExt } from "../lib/apiTypes";
 import { t } from "../lib/i18n";
 import { DangerMark, Icon } from "./Glyph";
 import { ProvenanceFrame } from "./ProvenanceFrame";
@@ -101,8 +100,7 @@ function ConsoleErrorsBlock(props: { errors?: string[]; inline?: boolean }) {
 
 /** The two thumbnails under a criterion row, with optional viewport tabs and console error facts. */
 export function LookStrip(props: { look: LookView; title: string }) {
-  const ext = () => props.look as LookViewExt;
-  const hasMobile = () => !!(ext().mobile_base || ext().mobile_pin);
+  const hasMobile = () => !!(props.look.mobile_base || props.look.mobile_pin);
   const [vp, setVp] = createSignal<ViewportTab>("desktop");
   const [open, setOpen] = createSignal(false);
   // WebKit does not focus a button on click, so the overlay cannot find its way back by itself: the thumbnail that opened it is remembered.
@@ -115,8 +113,8 @@ export function LookStrip(props: { look: LookView; title: string }) {
     setOpen(false);
     opener?.focus({ preventScroll: true });
   };
-  const activeBase = () => (vp() === "mobile" && hasMobile() ? ext().mobile_base ?? null : props.look.base);
-  const activePin = () => (vp() === "mobile" && hasMobile() ? ext().mobile_pin ?? null : props.look.pin);
+  const activeBase = () => (vp() === "mobile" && hasMobile() ? props.look.mobile_base ?? null : props.look.base);
+  const activePin = () => (vp() === "mobile" && hasMobile() ? props.look.mobile_pin ?? null : props.look.pin);
   return (
     <div class="look-wrap">
       <Show when={hasMobile()}>
@@ -126,9 +124,9 @@ export function LookStrip(props: { look: LookView; title: string }) {
         <Shot file={activeBase()} error={props.look.base_error} label={t("look.before")} onOpen={openFrom} />
         <Shot file={activePin()} error={props.look.pin_error} label={t("look.after")} onOpen={openFrom} />
       </div>
-      <ConsoleErrorsBlock errors={ext().console_errors} inline />
+      <ConsoleErrorsBlock errors={props.look.console_errors} inline />
       <Show when={open()}>
-        <LookCompare look={ext()} title={props.title} initialViewport={vp()} onClose={close} />
+        <LookCompare look={props.look} title={props.title} initialViewport={vp()} onClose={close} />
       </Show>
     </div>
   );
@@ -138,7 +136,7 @@ type Mode = "side" | "onion" | "diff";
 const MODES: Mode[] = ["side", "onion", "diff"];
 
 /** Large: side by side, one over the other with a slider, or the difference (what moved lights up). */
-function LookCompare(props: { look: LookViewExt; title: string; initialViewport?: ViewportTab; onClose: () => void }) {
+function LookCompare(props: { look: LookView; title: string; initialViewport?: ViewportTab; onClose: () => void }) {
   const [mode, setMode] = createSignal<Mode>("side");
   const [vp, setVp] = createSignal<ViewportTab>(props.initialViewport ?? "desktop");
   const [mix, setMix] = createSignal(50);

@@ -15,21 +15,22 @@ import { LookStepsEdit as LookSteps } from "../components/LookSteps";
 import { ContractSkeleton } from "../components/ContractSkeleton";
 import { BaseTestsNotice } from "../components/TestCheck";
 import { Button, ClauseHead, Failed, Field, IconButton, Select, Toggle, fitUnit } from "../components/ui";
+import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
-import { effectiveEngine, engineLabel, modelsFor } from "../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
 import { act, goalList, state } from "../lib/store";
 import { engineOptions, thinkingOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";
 import { AttachChips, collectImages, extractImages } from "./goal/SteerBox";
-import { type AttachmentRef, type ExtContract, trustTierOf } from "./goal/ext";
+import type { PreviewedAttachment } from "./goal/ext";
 
-export function blankContract(intent = "", testCommand: string | null = null): ExtContract {
+export function blankContract(intent = "", testCommand: string | null = null): Contract {
   return {
     version: 1,
     intent,
@@ -72,7 +73,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const editingId = props.draftId ?? props.amendId;
   const [projectId, setProjectId] = createSignal(props.projectId ?? state.projects[0]?.id ?? "");
   const [title, setTitle] = createSignal("");
-  const [c, setC] = createStore<ExtContract>(blankContract());
+  const [c, setC] = createStore<Contract>(blankContract());
   const [issues, setIssues] = createSignal<ContractIssue[]>([]);
   const [busy, setBusy] = createSignal(false);
   const [touched, setTouched] = createSignal(!!editingId);
@@ -156,8 +157,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
 
   // A saved draft's or contract's images change with the save, not before: one removed here is deleted once the
   // contract without it is saved, and one added here is deleted if you leave without saving.
-  const removed: AttachmentRef[] = [];
-  const added: AttachmentRef[] = [];
+  const removed: PreviewedAttachment[] = [];
+  const added: PreviewedAttachment[] = [];
   // An upload that lands after the editor saved or closed is in no contract: its file goes at once.
   let closed = false;
   const addImages = (files: File[]) =>
@@ -166,11 +167,11 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
       added.push(ref);
       setC("attachments", (l) => [...(l ?? []), ref]);
     });
-  const removeAtt = (att: AttachmentRef) => {
+  const removeAtt = (att: PreviewedAttachment) => {
     setC("attachments", (l) => (l ?? []).filter((x) => x.id !== att.id));
     if (editingId) removed.push(att);
   };
-  const drop = (atts: AttachmentRef[]) => {
+  const drop = (atts: PreviewedAttachment[]) => {
     if (editingId) for (const a of atts.splice(0)) void api.deleteAttachment?.(editingId, a.id).catch(() => {});
   };
   const markSaved = () => {
@@ -185,7 +186,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     // ⌘↩ is not a button: a second press while the first save is in flight must not create the goal twice.
     if (busy() || !ready() || loadFailed()) return;
     const contract = structuredClone(unwrap(c));
-    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as AttachmentRef; return rest; });
+    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
     setBusy(true);
     try {
       if (props.amendId) {
@@ -398,7 +399,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                     </span>
                   </span>
                 </summary>
-                <Field label={t("chrome.engine")} hint={t(`trust.${trustTierOf(engine())}`)}>
+                <Field label={t("chrome.engine")} hint={t(`trust.${engineTrustTier(engine())}`)}>
                   <Select value={c.engine} options={[{ value: "", label: t("contract.engineDefault", { engine: engineLabel(effectiveEngine("", state.settings?.engine)) }) }, ...engineOptions()]} onChange={(v) => (setC("engine", v), setC("model", ""), setC("escalation_model", ""))} />
                 </Field>
                 <Field label={t("contract.model")}>

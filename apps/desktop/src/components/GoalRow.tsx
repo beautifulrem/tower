@@ -8,7 +8,6 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 
 import type { GoalSummary } from "../gen/GoalSummary";
-import type { GoalSummaryExt } from "../lib/apiTypes";
 import { ago, count, usd, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
 import { effectiveEngine, engineLabel, statusWord } from "../lib/labels";
@@ -22,7 +21,7 @@ import { PrLine, prSummary } from "./Pr";
 import { Button } from "./ui";
 
 export function GoalRow(props: { goal: GoalSummary; selected?: boolean; onSelect?: () => void; onPeek?: () => void }) {
-  const g = () => props.goal as GoalSummaryExt;
+  const g = () => props.goal;
   const open = () => go({ name: "goal", id: g().id });
   // One column, one quantity: when the goal last changed, in the heartbeat's own units. The run's elapsed time lives in the live line.
   const age = () => ago(g().updated_at, state.now);

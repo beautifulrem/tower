@@ -25,7 +25,6 @@ import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
 import { VIRTUAL_THRESHOLD } from "../../lib/virtualDiff";
 import { type Range, hunkWordRanges, segment } from "../../lib/worddiff";
-import { type ExtDiffFile, type ExtHunk } from "../goal/ext";
 import { type VRow, VirtualBody, flattenBlocks, lineAnchor } from "./VirtualBody";
 import { copyLines, selectLine } from "./diffSelect";
 import { type Anchor, type Block, type Composing, type Reveals, sameAnchor } from "./types";
@@ -74,16 +73,14 @@ export function FileDiff(props: FileDiffProps) {
   const total = () => (props.lines === undefined || props.lines === null ? null : props.lines.length);
   const expandable = () => gapsOf(props.file, null).length > 0;
 
-  // AST semantic noise state: moved_unchanged & formatting_only hunks collapse by default, expandable per hunk.
+  // AST semantic noise state: moved and formatting-only hunks collapse by default, expandable per hunk.
   const [noiseExpanded, setNoiseExpanded] = createSignal<Record<number, boolean>>({});
   // A file the change adds or deletes is new or gone line for line: none of it is folded away as moved or reformatted,
   // whatever the hint says.
   const noiseOf = (index: number | null): "moved" | "formatting" | null => {
     if (index === null || props.file.status === "added" || props.file.status === "deleted") return null;
-    const ef = props.file as ExtDiffFile;
-    const eh = props.file.hunks[index] as ExtHunk | undefined;
-    if (props.movedHunks?.includes(index) || ef.moved_hunks?.includes(index) || eh?.moved_unchanged) return "moved";
-    if (props.formattingHunks?.includes(index) || ef.formatting_hunks?.includes(index) || eh?.formatting_only) return "formatting";
+    if (props.movedHunks?.includes(index)) return "moved";
+    if (props.formattingHunks?.includes(index)) return "formatting";
     return null;
   };
   const toggleNoise = (index: number) => setNoiseExpanded((m) => ({ ...m, [index]: !m[index] }));

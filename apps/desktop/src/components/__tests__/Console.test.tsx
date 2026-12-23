@@ -4,10 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoalSummary } from "../../gen/GoalSummary";
 import type { InboxItem } from "../../gen/InboxItem";
 import type { TraceEntry } from "../../gen/TraceEntry";
-import type { GoalDetailExt, GoalSummaryExt, LookViewExt } from "../../lib/apiTypes";
+import type { GoalDetail } from "../../gen/GoalDetail";
+import type { LookView } from "../../gen/LookView";
 import { invoked } from "../../test/setup";
 
-const mockSummary: GoalSummaryExt = {
+const mockSummary: GoalSummary = {
     id: "G-0001",
     project_id: "p1",
     project_name: "shop",
@@ -73,7 +74,7 @@ const mockGoalDetail = {
         held_out: false,
         held_out_proof: null,
         flaky: true,
-      } as GoalDetailExt["criteria"][number]["verified"],
+      } as GoalDetail["criteria"][number]["verified"],
       passed_on_base: false,
       base_error: null,
       look: null,
@@ -107,7 +108,7 @@ const mockGoalDetail = {
   rolled_back: false,
   can_undo_rollback: false,
   escalated_model: "claude-opus-4",
-} as unknown as GoalDetailExt;
+} as unknown as GoalDetail;
 
 vi.mock("../../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
@@ -259,7 +260,7 @@ describe("TelemetryStrip", () => {
 
 describe("LookStrip visual evidence upgrades", () => {
   it("renders browser console error Facts and switches desktop/mobile viewports", async () => {
-    const look: LookViewExt = {
+    const look: LookView = {
       base: "base-desktop.png",
       pin: "pin-desktop.png",
       base_error: null,

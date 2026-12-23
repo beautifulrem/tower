@@ -4,16 +4,17 @@
  */
 import { createStore, produce, reconcile } from "solid-js/store";
 
+import type { EngineDescriptor } from "../gen/EngineDescriptor";
 import type { EnvironmentStatus } from "../gen/EnvironmentStatus";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import type { ProjectView } from "../gen/ProjectView";
 import type { QuietHours } from "../gen/QuietHours";
+import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { Settings } from "../gen/Settings";
 import type { ToastLevel } from "../gen/ToastLevel";
 import type { TraceEntry } from "../gen/TraceEntry";
 import { api, errorText, onOpen, onUpdate } from "./api";
-import type { EngineDescriptor, SandboxPosture } from "./apiTypes";
 import { ensureLocale, localeOf } from "./i18n";
 import { go, route } from "./nav";
 import { setThemeChoice } from "./theme";

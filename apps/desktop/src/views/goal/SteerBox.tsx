@@ -10,7 +10,7 @@ import { api, errorText } from "../../lib/api";
 import { matchText } from "../../lib/fuzzy";
 import { t } from "../../lib/i18n";
 import { act, toast } from "../../lib/store";
-import type { AttachmentRef } from "./ext";
+import type { PreviewedAttachment } from "./ext";
 
 const IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
 
@@ -20,7 +20,7 @@ export function extractImages(dt: DataTransfer | null | undefined): File[] {
   return (raw.length ? raw : Array.from(dt.files ?? [])).filter((f) => IMG_RE.test(f.type) && f.size <= 8 * 1048576);
 }
 
-export async function attachImageFile(file: File, goalId?: string): Promise<AttachmentRef> {
+export async function attachImageFile(file: File, goalId?: string): Promise<PreviewedAttachment> {
   const dataUrl = await new Promise<string>((res, rej) => {
     const r = new FileReader();
     r.onload = () => res(String(r.result ?? ""));
@@ -33,7 +33,7 @@ export async function attachImageFile(file: File, goalId?: string): Promise<Atta
   return { ...saved, preview: dataUrl };
 }
 
-export async function collectImages(files: File[], goalId: string | undefined, add: (ref: AttachmentRef) => void) {
+export async function collectImages(files: File[], goalId: string | undefined, add: (ref: PreviewedAttachment) => void) {
   for (const f of files) {
     try {
       add(await attachImageFile(f, goalId));
@@ -43,7 +43,7 @@ export async function collectImages(files: File[], goalId: string | undefined, a
   }
 }
 
-export function AttachChips(props: { items: AttachmentRef[]; onRemove: (a: AttachmentRef) => void }) {
+export function AttachChips(props: { items: PreviewedAttachment[]; onRemove: (a: PreviewedAttachment) => void }) {
   return (
     <Show when={props.items.length > 0}>
       <div class="att-list">
@@ -71,7 +71,7 @@ export function atTokenAt(text: string, caret: number): { start: number; query: 
 export function SteerBox(props: { id: string; running: boolean; files?: string[] }) {
   const [text, setText] = createSignal("");
   const [mode, setMode] = createSignal<SteerMode>(props.running ? "now" : "queue");
-  const [atts, setAtts] = createSignal<AttachmentRef[]>([]);
+  const [atts, setAtts] = createSignal<PreviewedAttachment[]>([]);
   const [drag, setDrag] = createSignal(false);
   const [receipt, setReceipt] = createSignal<string | null>(null);
   const [wsFiles, setWsFiles] = createSignal<string[]>([]);

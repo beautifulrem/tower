@@ -9,14 +9,15 @@ import { LifecycleGlyph } from "../../components/Glyph";
 import { IconButton, Kbd } from "../../components/ui";
 import { usd, usdLimit } from "../../lib/format";
 import { t } from "../../lib/i18n";
-import { effectiveEngine, engineLabel, hasIssue } from "../../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, hasIssue } from "../../lib/labels";
 import { go } from "../../lib/nav";
 import { state, toast } from "../../lib/store";
-import { type ExtGoalDetail, sandboxTag, trustLabel, trustTierOf } from "./ext";
+import type { GoalDetail } from "../../gen/GoalDetail";
+import { sandboxTag, trustLabel } from "./ext";
 
 const pct = (a: number, b: number) => (b <= 0 || a <= 0 ? "0%" : (a / b) * 100 < 1 ? "<1%" : `${Math.round((a / b) * 100)}%`);
 
-export function ContractRail(props: { d: ExtGoalDetail }) {
+export function ContractRail(props: { d: GoalDetail }) {
   const c = () => props.d.contract;
   const g = () => props.d.summary;
   const eng = () => effectiveEngine(c().engine, state.settings?.engine);
@@ -95,7 +96,7 @@ export function ContractRail(props: { d: ExtGoalDetail }) {
       </div>
 
       <div class="rail-block">
-        <div class="rail-head"><span>{t("chrome.engine")}</span><span class="grow" /><span class="meta t3">{trustLabel(trustTierOf(eng()))}</span></div>
+        <div class="rail-head"><span>{t("chrome.engine")}</span><span class="grow" /><span class="meta t3">{trustLabel(engineTrustTier(eng()))}</span></div>
         <dl class="rail-dl">
           <Show when={c().engine && c().engine !== effectiveEngine("", state.settings?.engine)}><dt>{t("goal.engineName")}</dt><dd>{engineLabel(c().engine)}</dd></Show>
           <dt>{t("contract.model")}</dt><dd classList={{ mono: /^[\w.-]+\/[\w.:-]+$/.test(model()) }}>{model() || t("common.engineDefault", { engine: engineLabel(eng()) })}</dd>

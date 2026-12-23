@@ -6,7 +6,7 @@ import { Button, IconButton } from "../../components/ui";
 import { api, errorText } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { toast } from "../../lib/store";
-import type { HoldoutDraft } from "./ext";
+import type { HoldoutDraft } from "../../gen/HoldoutDraft";
 
 export function HoldoutDrafts(props: { projectId: string; intent: string; onClose: () => void }) {
   const [drafts, setDrafts] = createSignal<HoldoutDraft[]>([]);

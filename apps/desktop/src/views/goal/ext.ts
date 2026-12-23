@@ -1,123 +1,14 @@
-/**
- * Forward-compatible DTO extensions, safe optional Tauri calls, shared image
- * attachment helpers, and compact bilingual labels for the Command Deck,
- * Review Theater, and Contract Studio.
- */
+/** What qualifies a criterion's pass, the trust and sandbox labels, and the attachment type the composers share. */
 import { heldOrTampered } from "../../lib/discounted";
 import { t } from "../../lib/i18n";
-import { engineTrustTier } from "../../lib/labels";
-import type { Contract } from "../../gen/Contract";
-import type { CriterionResultView } from "../../gen/CriterionResultView";
+import type { AttachmentRef } from "../../gen/AttachmentRef";
 import type { CriterionView } from "../../gen/CriterionView";
-import type { DiffFile } from "../../gen/DiffFile";
-import type { GoalDetail } from "../../gen/GoalDetail";
-import type { GoalSummary } from "../../gen/GoalSummary";
-import type { Hunk } from "../../gen/Hunk";
-import type { LookView } from "../../gen/LookView";
+import type { EngineTrustTier } from "../../gen/EngineTrustTier";
 import type { SentinelHit } from "../../gen/SentinelHit";
-import type { ReviewUnit } from "../../gen/ReviewUnit";
-import type { ReviewView } from "../../gen/ReviewView";
 
-export type SandboxTier = "default" | "micro_vm";
-export type EngineTrustTier = "full_s2" | "restricted_s2" | "experimental";
+/** An attachment with its image as a data URL, held only while the message or the contract is being written. */
+export type PreviewedAttachment = AttachmentRef & { preview?: string };
 
-export interface AttachmentRef {
-  id: string;
-  name: string;
-  mime: string;
-  path: string;
-  size_bytes: number;
-  created_at: number;
-  /** Transient client preview URL (data URL) before persistence or in mock/demo mode. */
-  preview?: string;
-}
-
-import type { SnapshotPoint } from "../../gen/SnapshotPoint";
-export type { SnapshotPoint };
-
-export interface HoldoutDraft {
-  id: string;
-  filename: string;
-  rationale: string;
-  code: string;
-}
-
-export interface SandboxPosture {
-  backend_name: string;
-  warnings: string[];
-}
-
-export interface EngineDescriptor {
-  id: string;
-  label: string;
-  trust_tier: EngineTrustTier;
-  installed: boolean;
-  available: boolean;
-  note: string;
-}
-
-export type ExtContract = Contract & {
-  escalation_model?: string;
-  escalation_after_reworks?: number;
-  attachments?: AttachmentRef[];
-  sandbox_tier?: SandboxTier;
-  depends_on?: string[];
-};
-
-export type ExtGoalSummary = GoalSummary & {
-  sandbox_tier?: SandboxTier;
-  port_base?: number | null;
-  depends_on?: string[];
-};
-
-export type ExtGoalDetail = GoalDetail & {
-  summary: ExtGoalSummary;
-  contract: ExtContract;
-  attachments?: AttachmentRef[];
-  merge_queue_position?: number | null;
-  escalated_model?: string | null;
-};
-
-export type ExtLookView = LookView & {
-  console_errors?: string[];
-  mobile_base?: string | null;
-  mobile_pin?: string | null;
-};
-
-export type ExtCriterionResult = CriterionResultView & {
-  flaky?: boolean | null;
-  console_errors?: string[];
-  mobile_look?: ExtLookView | null;
-};
-
-export type ExtCriterionView = CriterionView & {
-  verified: ExtCriterionResult | null;
-  look: ExtLookView | null;
-};
-
-export type ExtHunk = Hunk & {
-  moved_unchanged?: boolean;
-  formatting_only?: boolean;
-};
-
-export type ExtDiffFile = DiffFile & {
-  moved_hunks?: number[];
-  formatting_hunks?: number[];
-};
-
-export type ExtReviewUnit = ReviewUnit & {
-  unit_claim_summary?: string | null;
-};
-
-export type ExtReviewView = ReviewView & {
-  units: ExtReviewUnit[];
-  files: ExtDiffFile[];
-  snapshots?: SnapshotPoint[];
-  moved_hunks?: Record<string, number[] | undefined>;
-  formatting_hunks?: Record<string, number[] | undefined>;
-};
-
-export const trustTierOf = engineTrustTier;
 export const trustLabel = (tier: EngineTrustTier) => t(`trust.${tier}`);
 /** The sandbox a goal runs under. The contract's `sandbox_tier` is not read by any run, so it is not what this says. */
 export const sandboxTag = (noSb: boolean) => t(noSb ? "chrome.sandboxOff" : "chrome.sandboxOn");
@@ -137,7 +28,7 @@ const RANK = ["ok", "fact", "obs", "attn", "danger"];
  * say the same thing), in the weightier of its tones: a high sentinel behind it makes it a question for you on every
  * criterion it names. A pass never wears danger red: what stands against a pass is a question for you, in the attention ground.
  */
-export function qualifiers(cur: ExtCriterionView, sents: SentinelHit[] = [], ids?: string[]): [string, string, string?, 1?][] {
+export function qualifiers(cur: CriterionView, sents: SentinelHit[] = [], ids?: string[]): [string, string, string?, 1?][] {
   const ver = cur.verified;
   if (cur.criterion.kind.type !== "exec" || !ver) return [];
   const out: [string, string, string?, 1?][] = [];

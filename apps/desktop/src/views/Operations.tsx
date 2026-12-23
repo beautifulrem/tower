@@ -8,8 +8,10 @@ import { ALL, DataTable, MeterCell, ProjectFilter, SecHead, SmBtn, inPlace } fro
 import { Icon, LifecycleGlyph, NoticeMark } from "../components/Glyph";
 import { Select, Toggle, settled } from "../components/ui";
 import type { Contract } from "../gen/Contract";
+import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
+import type { ScheduledGoal } from "../gen/ScheduledGoal";
+import type { StorageInventory } from "../gen/StorageInventory";
 import { api } from "../lib/api";
-import type { MergeQueueEntry, ScheduledGoal, StorageInventory } from "../lib/apiTypes";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
 import { cronWords } from "../lib/cron";

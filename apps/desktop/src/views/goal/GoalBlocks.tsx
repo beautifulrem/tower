@@ -10,6 +10,7 @@ import { ConsistencyBadge, HumanStamp } from "../../components/Honesty";
 import { Claim } from "../../components/HonestyCore";
 import { Button, Empty, Kbd, Prose, Section } from "../../components/ui";
 import type { ClaimView } from "../../gen/ClaimView";
+import type { GoalDetail } from "../../gen/GoalDetail";
 import type { RunView } from "../../gen/RunView";
 import type { SentinelHit } from "../../gen/SentinelHit";
 import { api } from "../../lib/api";
@@ -20,7 +21,6 @@ import { ask } from "../../lib/native";
 import { go, goProjectSetting } from "../../lib/nav";
 import { act, toast } from "../../lib/store";
 import { CriterionRow } from "./CriterionRow";
-import { type ExtCriterionView, type ExtGoalDetail } from "./ext";
 
 /** The workspace can be edited by hand only while the agent is not in it. */
 export const editable = (s: string) => s === "paused" || s === "in_review";
@@ -38,7 +38,7 @@ function dedupe(claims: ClaimView[], keep: number): { shown: ClaimView[]; hidden
   return { shown: unique.slice(0, keep).reverse(), hidden: claims.length - Math.min(unique.length, keep) };
 }
 
-export function GoalBlocks(props: { d: ExtGoalDetail; hasDecision: boolean; undoable: boolean; onUndoRollback: () => void }) {
+export function GoalBlocks(props: { d: GoalDetail; hasDecision: boolean; undoable: boolean; onUndoRollback: () => void }) {
   const d = () => props.d;
   const g = () => d().summary;
   const editedSinceVerify = () => editable(g().state) && d().criteria.some((c) => c.verified?.stale);
@@ -84,7 +84,7 @@ export function GoalBlocks(props: { d: ExtGoalDetail; hasDecision: boolean; undo
 
       <Section title={t("goal.criteria")}>
         <For each={d().criteria}>
-          {(c) => <CriterionRow goalId={g().id} c={c as ExtCriterionView} state={g().state} base={d().base_commit} sentinels={d().sentinels} ids={d().criteria.map((x) => x.criterion.id)} told={props.hasDecision && g().pause_reason === "criteria_cannot_run"} />}
+          {(c) => <CriterionRow goalId={g().id} c={c} state={g().state} base={d().base_commit} sentinels={d().sentinels} ids={d().criteria.map((x) => x.criterion.id)} told={props.hasDecision && g().pause_reason === "criteria_cannot_run"} />}
         </For>
         <Show when={!d().has_held_out_tests && g().progress.machine > 0}>
           <p class="meta held-out-none">
@@ -269,7 +269,7 @@ const HOLDOUT = /(?:[^\s/]+\/)?holdout\/\S*/;
 const SENSITIVE = /\S*\/\.(ssh|aws|gnupg|netrc|npmrc|docker)\S*|\S*\.env\b/;
 
 /** High sentinels, above the decisions: what makes the evidence itself doubtful, each with its lines. */
-export function HighSentinels(props: { d: ExtGoalDetail }) {
+export function HighSentinels(props: { d: GoalDetail }) {
   const high = () => props.d.sentinels.filter((h) => h.severity >= 3);
   return (
     <Show when={high().length}>

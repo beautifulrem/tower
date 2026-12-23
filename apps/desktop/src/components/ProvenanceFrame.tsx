@@ -9,7 +9,8 @@
  */
 import type { JSX } from "solid-js";
 
-import type { EngineTrustTier, TaintLevel } from "../lib/apiTypes";
+import type { EngineTrustTier } from "../gen/EngineTrustTier";
+import type { TaintLevel } from "../gen/TaintLevel";
 import { t } from "../lib/i18n";
 import { DangerMark, Icon, NoticeMark } from "./Glyph";
 

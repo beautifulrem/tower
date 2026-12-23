@@ -8,7 +8,7 @@ import type { LifecycleState } from "../gen/LifecycleState";
 import type { Mode } from "../gen/Mode";
 import type { OptionTone } from "../gen/OptionTone";
 import type { PauseReason } from "../gen/PauseReason";
-import type { EngineTrustTier } from "./apiTypes";
+import type { EngineTrustTier } from "../gen/EngineTrustTier";
 import { caveats, notEvidence } from "./discounted";
 import { t } from "./i18n";
 import { livenessOf, state } from "./store";

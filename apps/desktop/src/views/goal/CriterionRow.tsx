@@ -6,17 +6,18 @@ import { For, Show, createMemo, createSignal, lazy } from "solid-js";
 
 import { Icon, NotEvidenceMark, ResultMark } from "../../components/Glyph";
 import { BaselineLine, CanaryLine, HeldOutLine, LoopbackLine, ObsChip } from "../../components/Honesty";
+import type { CriterionView } from "../../gen/CriterionView";
 import type { SentinelHit } from "../../gen/SentinelHit";
 import { api } from "../../lib/api";
 import { heldOrTampered } from "../../lib/discounted";
 import { ago, duration, short } from "../../lib/format";
 import { t, withLater } from "../../lib/i18n";
 import { act, state } from "../../lib/store";
-import { type ExtCriterionView, qualifiers } from "./ext";
+import { qualifiers } from "./ext";
 
 const LookStrip = lazy(withLater(() => import("../Learning").then((m) => ({ default: m.LookStrip }))));
 
-export function CriterionRow(props: { goalId: string; c: ExtCriterionView; state: string; base?: string | null; sentinels?: SentinelHit[]; ids?: string[]; told?: boolean }) {
+export function CriterionRow(props: { goalId: string; c: CriterionView; state: string; base?: string | null; sentinels?: SentinelHit[]; ids?: string[]; told?: boolean }) {
   const c = () => props.c;
   const v = () => c().verified;
   const [open, setOpen] = createSignal(false);

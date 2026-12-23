@@ -3,13 +3,14 @@ import { For, Show, createMemo } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import type { GoalDetail } from "../../gen/GoalDetail";
+import type { ReviewView } from "../../gen/ReviewView";
+import type { SnapshotPoint } from "../../gen/SnapshotPoint";
 import { dayClock, short } from "../../lib/format";
 import { t } from "../../lib/i18n";
-import { type ExtReviewView, type SnapshotPoint } from "../goal/ext";
 
 export type ReviewScope = "all" | "since_last" | "last_turn" | "compare";
 
-export function buildSnapshots(view: ExtReviewView | undefined, detail: GoalDetail | undefined, previous: string | null): SnapshotPoint[] {
+export function buildSnapshots(view: ReviewView | undefined, detail: GoalDetail | undefined, previous: string | null): SnapshotPoint[] {
   // The latest pin ends the list (the supervisor lists the verifier's after it), so a range's default end is "Latest".
   if (view?.snapshots?.length) return [...view.snapshots.filter((p) => p.kind !== "pin"), ...view.snapshots.filter((p) => p.kind === "pin")];
   const out: SnapshotPoint[] = [], seen = new Set<string>();

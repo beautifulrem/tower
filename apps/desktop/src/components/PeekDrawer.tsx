@@ -6,7 +6,6 @@ import { For, Show, createEffect, createResource, onCleanup, onMount } from "sol
 
 import type { GoalSummary } from "../gen/GoalSummary";
 import { api } from "../lib/api";
-import type { CriterionResultExt, GoalDetailExt, GoalSummaryExt } from "../lib/apiTypes";
 import { ago, duration, short, usd, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
@@ -26,8 +25,8 @@ import { Button, trapTab } from "./ui";
 const pct = (v: number, m: number) => (m > 0 ? Math.min(100, (v / m) * 100) : 0);
 
 export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
-  const g = (): GoalSummaryExt | undefined => state.goals[props.goalId] as GoalSummaryExt | undefined;
-  const [detail] = createResource(() => props.goalId, (id) => api.goal(id).catch(() => null) as Promise<GoalDetailExt | null>);
+  const g = (): GoalSummary | undefined => state.goals[props.goalId];
+  const [detail] = createResource(() => props.goalId, (id) => api.goal(id).catch(() => null));
   let panel!: HTMLDivElement;
   const focusPanel = () => panel?.focus({ preventScroll: true });
   onMount(focusPanel);
@@ -133,7 +132,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                   <div class="peek-crit-list" hidden={!detail()?.criteria?.length}>
                     <For each={detail()?.criteria ?? []}>
                       {(c) => {
-                        const ver = c.verified as CriterionResultExt | null;
+                        const ver = c.verified;
                         const kind = c.canary === "tampered" || (ver?.passed && !ver.stale && heldOrTampered(c, detail()?.sentinels)) ? "tampered" : ver ? (ver.passed ? "pass" : "fail") : c.observed ? (c.observed.passed ? "obs-pass" : "obs-fail") : "pending";
                         return (
                           <div class="peek-crit-item">

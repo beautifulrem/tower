@@ -18,9 +18,9 @@ import { SETTINGS_CLAUSES, SettingsIndex } from "./SettingsIndex";
 import type { ProjectView } from "../gen/ProjectView";
 import type { PushStatus } from "../gen/PushStatus";
 import type { QuietHours } from "../gen/QuietHours";
+import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import type { Settings as SettingsT } from "../gen/Settings";
 import { api, errorText } from "../lib/api";
-import type { SettingsExt, UpdateCheckResult } from "../lib/apiTypes";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
 import { engineLabel, engineTrustTier, envGauges, envIssueLabel, modelsFor } from "../lib/labels";
@@ -87,7 +87,7 @@ function Segmented<T extends string>(props: { value: T; options: { value: T; lab
 }
 
 export function Settings() {
-  const [s, setS] = createSignal<SettingsExt | null>(null);
+  const [s, setS] = createSignal<SettingsT | null>(null);
   const [models] = createResource(() => api.models().catch(() => null));
   const [theme, setTheme] = createSignal<ThemeChoice>(themeChoice());
   const [size, setSize] = createSignal<SizeChoice>(sizeChoice());
@@ -96,7 +96,7 @@ export function Settings() {
   const [installing, setInstalling] = createSignal(false);
   const saved = useSavedStamp();
   const [loadFailed, setLoadFailed] = createSignal<unknown>(null);
-  const load = () => (setLoadFailed(null), api.settings().then((v) => (setS(v as SettingsExt), (last = JSON.stringify(s()))), setLoadFailed));
+  const load = () => (setLoadFailed(null), api.settings().then((v) => (setS(v), (last = JSON.stringify(s()))), setLoadFailed));
   onMount(load);
   // Leaving by a key straight after typing: WebKit sends no focusout for a field that is removed, so save on the way out.
   onCleanup(() => void commit());
@@ -169,8 +169,8 @@ export function Settings() {
     await act(refreshEnvironment);
     setRechecking(false);
   };
-  const patch = (p: Partial<SettingsExt>) => setS((cur) => (cur ? { ...cur, ...p } : cur));
-  const patchNow = (p: Partial<SettingsExt>) => {
+  const patch = (p: Partial<SettingsT>) => setS((cur) => (cur ? { ...cur, ...p } : cur));
+  const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
     return commit();
   };

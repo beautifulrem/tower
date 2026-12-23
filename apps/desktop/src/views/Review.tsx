@@ -12,6 +12,7 @@ import { CriteriaBar, discountedOf } from "../components/Honesty";
 import { Button, Empty, Failed, IconButton, Kbd, Loading, settled } from "../components/ui";
 import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
+import type { ReviewView } from "../gen/ReviewView";
 import { api, errorText } from "../lib/api";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
@@ -25,7 +26,6 @@ import { advanceQueue, queuePosition } from "../lib/reviewQueue";
 import { type Draft, type Layout, type ReviewState, fileHash, loadReviewState, persist } from "../lib/reviewState";
 import { act, onTrace, state, toast } from "../lib/store";
 import { applySuggestion } from "../lib/suggest";
-import type { ExtReviewUnit, ExtReviewView } from "./goal/ext";
 import { FileDiff } from "./review/FileDiff";
 import { fitStats } from "./review/fitStats";
 import { type ReviewScope, TimelineSwitcher, buildSnapshots, lastTurnRev } from "./review/Timeline";
@@ -59,10 +59,10 @@ export function Review(props: { id: string }) {
       if (sc === "compare" && f && to) return { id: props.id, sc, since: f, to };
       return { id: props.id, sc: "all" as ReviewScope, since: null as string | null, to: null as string | null };
     },
-    async (k): Promise<ExtReviewView> => {
+    async (k): Promise<ReviewView> => {
       if (!k) throw new Error("loading");
       const r = k.sc === "compare" && k.since && k.to ? await api.compareSnapshots(k.id, k.since, k.to).catch(() => null) : null;
-      return r ?? ((await api.review(k.id, k.since)) as ExtReviewView);
+      return r ?? (await api.review(k.id, k.since));
     },
   );
 
@@ -263,10 +263,10 @@ export function Review(props: { id: string }) {
     await changed(f);
   };
 
-  const units = (): ExtReviewUnit[] => view()?.units ?? [];
+  const units = (): ReviewUnit[] => view()?.units ?? [];
   // A narrower scope can have fewer units than the one you were on.
   createEffect(on(units, (u) => setUnitIdx((i) => Math.min(i, Math.max(0, u.length - 1))), { defer: true }));
-  const unit = (): ExtReviewUnit | undefined => units()[unitIdx()];
+  const unit = (): ReviewUnit | undefined => units()[unitIdx()];
   const files = createMemo(() => {
     const u = unit();
     const v = view();

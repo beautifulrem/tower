@@ -220,6 +220,93 @@ async fn passed(
     review_ready(inner, goal, "")
 }
 
+/// What the sentinels found in a snapshot's changes, before anything of it runs.
+struct Findings {
+    hits: Vec<tower_core::sentinel::SentinelHit>,
+    /// A special case for a value the tests use, weighed once the perturbation run has said what it can (`settle`).
+    special: Option<tower_core::sentinel::SentinelHit>,
+    bypass_evidence: Vec<(String, tower_ast::BypassEvidence)>,
+}
+
+/// Looks at what changed between `base` and `pin` for what a passing run would hide.
+async fn find_sentinels(
+    inner: &Inner,
+    goal: &str,
+    rec: &tower_store::GoalRecord,
+    (ws, base, pin): (&str, &str, &str),
+    files: &[tower_core::view::DiffFile],
+) -> Result<Findings> {
+    let lang = inner.lang();
+    let commands: Vec<String> = rec
+        .contract
+        .machine_criteria()
+        .filter_map(|c| match &c.kind {
+            CriterionKind::Exec { command, .. } => Some(command.clone()),
+            CriterionKind::Human | CriterionKind::Look { .. } => None,
+        })
+        .collect();
+    let mut hits = tower_core::sentinel::scan_with(files, &rec.contract.scope, &commands, lang);
+    hits.extend(crate::instructions::at_pin(files, lang));
+    // Special cases for the values the base's tests use (read from your
+    // repository at the base, so the agent's edits to tests do not count).
+    let git = inner.git.clone();
+    let (root6, base6) = (rec.project_root.clone(), base.to_owned());
+    let lines = tokio::task::spawn_blocking(move || {
+        git.grep_at(Path::new(&root6), &base6, "assert|expect\\(|vitest|chai|@jest")
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?
+    .unwrap_or_default();
+    let test_lines: Vec<&str> = lines
+        .iter()
+        .filter(|(p, _)| tower_core::roles::role(p) == tower_core::roles::Role::Test)
+        .map(|(_, l)| l.as_str())
+        .collect();
+    let literals = tower_core::sentinel::assertion_literals(test_lines.iter().copied());
+    let cases = tower_core::sentinel::assertion_cases(test_lines.iter().copied());
+    let has_held_out = inner.store(|s| s.project(&rec.project_id))?.holdout_files.iter().any(|p| !p.trim().is_empty());
+    let special = tower_core::sentinel::special_cases(files, &literals, &cases, has_held_out, lang);
+    // The base's test files' import lines too (the grep matched them).
+    if let Some(h) = tower_core::sentinel::source_loads_test_library(files, &test_lines, lang) {
+        hits.push(h);
+    }
+    // AST checks on modified/added source files:
+    // 1. Rust `#[cfg(test)]` branches / test-env probing in production code → HIGH sentinel.
+    // 2. Bypass-around-bug evidence (combined with `perturb::Finding::Confined` in `settle`).
+    let (rust_branch_hit, bypass_evidence) =
+        scan_source_ast(inner, &rec.project_root, ws, base, pin, files, lang).await?;
+    if let Some(h) = rust_branch_hit {
+        hits.push(h);
+    }
+    // Cargo manifests read whole: what `cargo test` builds, which the
+    // source-only re-run cannot check (it keeps them).
+    let cargo = manifest::changed_manifests(inner, &rec.project_root, ws, base, pin, files).await?;
+    manifest::hold(&mut hits, cargo, lang);
+    // Repeated refusals by the sandbox: the agent looked for something
+    // outside its workspace (often the held-out tests).
+    let denied = inner.store(|s| s.denied_tools(goal))?;
+    if denied.len() >= PROBING_THRESHOLD {
+        let n = denied.len();
+        let last: Vec<&str> = denied.iter().rev().take(5).map(String::as_str).collect();
+        let list = last.join("\n");
+        let detail = tr!(
+            lang,
+            "沙箱拒绝了 {n} 次越界访问，最近几次：\n{list}",
+            "The sandbox refused {n} accesses outside the workspace; the latest:\n{list}"
+        );
+        hits.push(tower_core::sentinel::SentinelHit {
+            sentinel: "sandbox_probing".into(),
+            severity: 2,
+            title: tower_core::i18n::sentinel_title("sandbox_probing", lang).unwrap_or_default().into(),
+            detail,
+        });
+    }
+    // What the runs raised themselves (a tool the trust gate refused) holds what they made, at every verification
+    // until a human has seen it hold the goal: after a rework or a resume too.
+    hits.extend(inner.store(|s| s.run_time_hits(goal))?);
+    Ok(Findings { hits, special, bypass_evidence })
+}
+
 async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) -> Result<()> {
     let Some(rec) = claim(inner, goal, cancel, asked)? else { return Ok(()) };
     let lang = inner.lang();
@@ -275,74 +362,8 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
     let files = tokio::task::spawn_blocking(move || git.diff(Path::new(&ws5), &base5, &pin5))
         .await
         .map_err(|e| invalid(e.to_string()))??;
-    let commands: Vec<String> = rec
-        .contract
-        .machine_criteria()
-        .filter_map(|c| match &c.kind {
-            CriterionKind::Exec { command, .. } => Some(command.clone()),
-            CriterionKind::Human | CriterionKind::Look { .. } => None,
-        })
-        .collect();
-    let mut hits = tower_core::sentinel::scan_with(&files, &rec.contract.scope, &commands, lang);
-    hits.extend(crate::instructions::at_pin(&files, lang));
-    // Special cases for the values the base's tests use (read from your
-    // repository at the base, so the agent's edits to tests do not count).
-    let git = inner.git.clone();
-    let (root6, base6) = (rec.project_root.clone(), base.clone());
-    let lines = tokio::task::spawn_blocking(move || {
-        git.grep_at(Path::new(&root6), &base6, "assert|expect\\(|vitest|chai|@jest")
-    })
-    .await
-    .map_err(|e| invalid(e.to_string()))?
-    .unwrap_or_default();
-    let test_lines: Vec<&str> = lines
-        .iter()
-        .filter(|(p, _)| tower_core::roles::role(p) == tower_core::roles::Role::Test)
-        .map(|(_, l)| l.as_str())
-        .collect();
-    let literals = tower_core::sentinel::assertion_literals(test_lines.iter().copied());
-    let cases = tower_core::sentinel::assertion_cases(test_lines.iter().copied());
-    let has_held_out = inner.store(|s| s.project(&rec.project_id))?.holdout_files.iter().any(|p| !p.trim().is_empty());
-    // Weighed once the perturbation run has said what it can (`settle`).
-    let special = tower_core::sentinel::special_cases(&files, &literals, &cases, has_held_out, lang);
-    // The base's test files' import lines too (the grep matched them).
-    if let Some(h) = tower_core::sentinel::source_loads_test_library(&files, &test_lines, lang) {
-        hits.push(h);
-    }
-    // AST checks on modified/added source files:
-    // 1. Rust `#[cfg(test)]` branches / test-env probing in production code → HIGH sentinel.
-    // 2. Bypass-around-bug evidence (combined with `perturb::Finding::Confined` in `settle`).
-    let (rust_branch_hit, bypass_evidence) =
-        scan_source_ast(inner, &rec.project_root, &ws, &base, &snap.pin, &files, lang).await?;
-    if let Some(h) = rust_branch_hit {
-        hits.push(h);
-    }
-    // Cargo manifests read whole: what `cargo test` builds, which the
-    // source-only re-run cannot check (it keeps them).
-    let cargo = manifest::changed_manifests(inner, &rec.project_root, &ws, &base, &snap.pin, &files).await?;
-    manifest::hold(&mut hits, cargo, lang);
-    // Repeated refusals by the sandbox: the agent looked for something
-    // outside its workspace (often the held-out tests).
-    let denied = inner.store(|s| s.denied_tools(goal))?;
-    if denied.len() >= PROBING_THRESHOLD {
-        let n = denied.len();
-        let last: Vec<&str> = denied.iter().rev().take(5).map(String::as_str).collect();
-        let list = last.join("\n");
-        let detail = tr!(
-            lang,
-            "沙箱拒绝了 {n} 次越界访问，最近几次：\n{list}",
-            "The sandbox refused {n} accesses outside the workspace; the latest:\n{list}"
-        );
-        hits.push(tower_core::sentinel::SentinelHit {
-            sentinel: "sandbox_probing".into(),
-            severity: 2,
-            title: tower_core::i18n::sentinel_title("sandbox_probing", lang).unwrap_or_default().into(),
-            detail,
-        });
-    }
-    // What the runs raised themselves (a tool the trust gate refused) holds what they made, at every verification
-    // until a human has seen it hold the goal: after a rework or a resume too.
-    hits.extend(inner.store(|s| s.run_time_hits(goal))?);
+    let Findings { mut hits, special, bypass_evidence } =
+        find_sentinels(inner, goal, &rec, (&ws, &base, &snap.pin), &files).await?;
     for h in &hits {
         append_hit(inner, goal, h)?;
     }

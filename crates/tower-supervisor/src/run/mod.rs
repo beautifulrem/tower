@@ -11,7 +11,7 @@ use tower_core::i18n::Choice;
 use tower_core::lifecycle::Transition;
 use tower_core::view::{InboxKind, LiveLine};
 use tower_core::{EventKind, LifecycleState, Millis, Mode, PauseReason, tr};
-use tower_pi::{Engine, EngineConfig, ImageAttachment};
+use tower_pi::{Engine, EngineConfig};
 use tower_store::NewInboxItem;
 
 use crate::paths::real;
@@ -317,24 +317,7 @@ pub(crate) fn start_claimed<'a>(
     starting: Starting,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
     Box::pin(async move {
-        let r = start_run_inner(inner, goal_id, purpose, message, Vec::new(), false, starting).await;
-        hand_on(inner, goal_id, &r).await;
-        r
-    })
-}
-
-/// Starts a run carrying multimodal image attachments alongside `message`.
-#[allow(dead_code)]
-pub fn start_run_with_images<'a>(
-    inner: &'a Arc<Inner>,
-    goal_id: &'a str,
-    purpose: &'a str,
-    message: String,
-    images: Vec<ImageAttachment>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    Box::pin(async move {
-        let starting = Starting::claim_one(inner, goal_id)?;
-        let r = start_run_inner(inner, goal_id, purpose, message, images, false, starting).await;
+        let r = start_run_inner(inner, goal_id, purpose, message, false, starting).await;
         hand_on(inner, goal_id, &r).await;
         r
     })
@@ -347,7 +330,7 @@ fn start_scheduled<'a>(
     message: String,
     starting: Starting,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    Box::pin(start_run_inner(inner, goal_id, purpose, message, Vec::new(), true, starting))
+    Box::pin(start_run_inner(inner, goal_id, purpose, message, true, starting))
 }
 
 /// `only_if_ready`: the scheduler's starts, which must not start a goal that
@@ -357,7 +340,6 @@ async fn start_run_inner(
     goal_id: &str,
     purpose: &str,
     message: String,
-    images: Vec<ImageAttachment>,
     only_if_ready: bool,
     _starting: Starting,
 ) -> Result<()> {
@@ -498,7 +480,7 @@ async fn start_run_inner(
         inner.append(goal_id, EventKind::tower_note(text))?;
         return Ok(());
     }
-    launch(inner, &goal, &run, rx, message, images, session).await
+    launch(inner, &goal, &run, rx, message, session).await
 }
 
 /// A run that has begun: its engine gets its readers and its first message.
@@ -508,7 +490,6 @@ async fn launch(
     run: &Arc<Run>,
     rx: tokio::sync::mpsc::UnboundedReceiver<tower_pi::EngineOutput>,
     message: String,
-    images: Vec<ImageAttachment>,
     session: session::Session,
 ) -> Result<()> {
     let (goal_id, lang) = (goal.id.as_str(), inner.lang());
@@ -539,7 +520,7 @@ async fn launch(
     if run.flags().stopping.is_some() {
         return Ok(());
     }
-    let (message, images, brief) = session::opening(inner, goal, resumed, message, images);
+    let (message, images, brief) = session::opening(inner, goal, resumed, message);
     inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone(), brief })?;
     // The run thinks from the moment its message goes. Written before it is sent: written after, it landed over a call
     // the engine had already started (iteration 20, one flow run in ten). Under the mode's lock, like every write of
@@ -953,7 +934,7 @@ done"#;
         });
         assert!(begin(inner, &run, LifecycleState::Ready, "initial", None).unwrap());
         pause(inner, &id, PauseReason::Human, "").await.unwrap();
-        launch(inner, &goal, &run, rx, "go".into(), Vec::new(), session).await.unwrap();
+        launch(inner, &goal, &run, rx, "go".into(), session).await.unwrap();
 
         let rec = inner.store(|s| s.goal(&id)).unwrap();
         assert_eq!((rec.state, rec.mode), (LifecycleState::Paused, Mode::Idle));

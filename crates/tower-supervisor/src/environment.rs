@@ -161,12 +161,6 @@ pub fn linux_apparmor_diagnostic(probe: &sandbox::LinuxEnvProbe, lang: tower_cor
     })
 }
 
-/// Summarizes active sandbox posture, MicroVM availability, and diagnostics.
-#[allow(dead_code)]
-pub fn sandbox_posture(env: &[(String, String)]) -> sandbox::SandboxPostureSummary {
-    sandbox::posture_summary(env)
-}
-
 /// Whether a program is really there. macOS ships `/usr/bin/python3` as a
 /// stub that offers to install the developer tools (with a dialog) when
 /// they are missing, so that one counts only with the tools installed.
@@ -216,12 +210,5 @@ mod tests {
         let mut fixed = probe;
         fixed.bwrap_apparmor_profile_present = true;
         assert!(linux_apparmor_diagnostic(&fixed, tower_core::Lang::En).is_none());
-    }
-
-    #[test]
-    fn sandbox_posture_reports_backends() {
-        let posture = sandbox_posture(&[]);
-        assert!(!posture.backend_name.is_empty());
-        assert_eq!(posture.capabilities.len(), 3);
     }
 }

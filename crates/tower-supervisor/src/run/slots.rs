@@ -35,8 +35,6 @@ pub(crate) fn already_starting(inner: &Inner) -> crate::Error {
     invalid(tr!(inner.lang(), "这个目标正在启动", "This goal is already starting"))
 }
 
-impl Starting {}
-
 impl Drop for Starting {
     fn drop(&mut self) {
         self.inner.starting.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.goal);

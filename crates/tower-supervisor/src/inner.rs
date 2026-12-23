@@ -286,7 +286,7 @@ impl Inner {
         if let Some(p) = self.env.which("claude-agent-acp") {
             return p.display().to_string();
         }
-        // The copy Tower installed from its lockfile (`acp_adapter::ensure`
+        // The copy Tower installed from its lockfile (`acp_adapter::ensure_for`
         // runs before every Claude Code run); never a download at run time.
         let installed = crate::acp_adapter::entry(&self.paths);
         let node = self.env.which("node").map_or_else(|| "node".to_string(), |n| n.display().to_string());

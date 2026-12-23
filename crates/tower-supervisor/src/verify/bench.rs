@@ -18,7 +18,6 @@ pub(crate) mod guard;
 mod held_out;
 pub(crate) use held_out::read_held_out_digest;
 use held_out::{HeldOutFiles, read_held_out};
-#[allow(dead_code)]
 pub mod holdout_synth;
 mod identity;
 mod looks;
@@ -27,8 +26,7 @@ mod perturb_run;
 mod processes;
 mod source_only;
 mod trust;
-// For the verify module's tests.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(super) use checks::paths_gone;
 pub(super) use checks::{confirmed_refusal, sentinel_hit, tests_ran};
 use guard::{Guard, Phase};

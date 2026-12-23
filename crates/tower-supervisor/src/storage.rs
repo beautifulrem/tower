@@ -325,45 +325,6 @@ pub fn reclaim_goal_sync(paths: &Paths, meta: &GoalStorageMeta) -> Result<Reclai
     Ok(ReclaimResult { goal_id: meta.goal_id.clone(), freed_bytes, removed_paths })
 }
 
-/// Safely reclaims each goal in `metas`, preserving all protected goals and
-/// returning per-goal results (never aborts remaining eligible goals on refusal).
-pub async fn reclaim_goals(
-    paths: Paths,
-    metas: Vec<GoalStorageMeta>,
-) -> Vec<Result<ReclaimResult, (String, ReclaimError)>> {
-    tokio::task::spawn_blocking(move || {
-        metas
-            .into_iter()
-            .map(|m| {
-                let id = m.goal_id.clone();
-                reclaim_goal_sync(&paths, &m).map_err(|e| (id, e))
-            })
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
-}
-
-/// Builds [`GoalStorageMeta`] entries directly from the supervisor's store
-/// (for wiring into `Supervisor` / Tauri storage inventory commands).
-#[allow(dead_code)]
-pub(crate) fn collect_goal_metas(inner: &crate::Inner) -> crate::Result<Vec<GoalStorageMeta>> {
-    let summaries = inner.store(|s| s.summaries())?;
-    Ok(summaries
-        .into_iter()
-        .map(|g| GoalStorageMeta {
-            goal_id: g.id,
-            project_id: g.project_id,
-            project_name: g.project_name,
-            title: g.title,
-            state: g.state,
-            open_inbox_count: g.needs_you,
-            unmerged: g.state.is_unmerged_work(),
-            dirty: None,
-        })
-        .collect())
-}
-
 fn find_orphans(paths: &Paths, known: &BTreeSet<&str>) -> Vec<OrphanDiskEntry> {
     let mut by_id: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for bucket in ["work", "tmp", "verify"] {

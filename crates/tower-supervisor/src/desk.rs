@@ -69,7 +69,6 @@ impl Supervisor {
         look::data_url(&self.inner.paths.root.join("evidence"), file)
     }
 
-    /// Undoes the latest rollback.
     /// Opens a goal's workspace in the user's editor, a terminal, or Finder.
     /// Editing while the goal is paused is the "I'll fix it" path: the next resume
     /// tells the agent which files the human changed.

@@ -1,4 +1,4 @@
-//! Pure, deterministic diff-scoped micro-mutation & synthetic holdout draft generator.
+//! Pure, deterministic synthetic holdout draft generator.
 //!
 //! Strictly obeys Tower's Honesty Grammar (`docs/00` R1):
 //! - Never writes files to disk and never activates holdouts automatically.
@@ -9,10 +9,6 @@
 //!   and contract intent (zero LLM claims, zero hidden side effects).
 
 use serde::{Deserialize, Serialize};
-
-mod mutate;
-#[allow(unused_imports)]
-pub use mutate::{DiffMutation, MutationKind, diff_scoped_mutations};
 
 /// A human-reviewable synthetic holdout test draft.
 ///
@@ -537,18 +533,6 @@ fn stable_hash(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generates_deterministic_diff_scoped_mutations_only_on_changed_lines() {
-        let src = "export const total = (price, qty, off) => {\n  if (qty >= 10) return (price - off) * qty\n  return price * qty\n}\n";
-        let m1 = diff_scoped_mutations("src/price.mjs", src, &[2], 10);
-        let m2 = diff_scoped_mutations("src/price.mjs", src, &[2], 10);
-        assert_eq!(m1, m2, "strictly deterministic");
-        assert!(m1.iter().all(|m| m.line == 2));
-        assert!(m1.iter().any(|m| m.kind == MutationKind::ComparisonOp && m.mutated.contains("qty > 10")));
-        assert!(m1.iter().any(|m| m.kind == MutationKind::ArithmeticOp && m.mutated.contains("price + off")));
-        assert!(m1.iter().any(|m| m.kind == MutationKind::BoundaryOffset && m.mutated.contains("11")));
-    }
 
     #[test]
     fn synthesizes_human_reviewable_holdout_drafts_never_auto_approved() {

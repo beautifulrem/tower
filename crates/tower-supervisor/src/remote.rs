@@ -159,15 +159,8 @@ pub fn qr_svg(text: &str) -> String {
 
 impl Remote {
     /// Signals all connected `/api/events` SSE clients to push a fresh state snapshot.
-    #[allow(dead_code)]
     pub fn notify(&self) {
         let _ = self.events_tx.send(());
-    }
-
-    /// Number of currently connected `/api/events` SSE subscribers.
-    #[allow(dead_code)]
-    pub fn active_sse_clients(&self) -> usize {
-        self.sse_clients.load(Ordering::Relaxed)
     }
 
     pub fn stop(&self) {

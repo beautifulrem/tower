@@ -7,6 +7,7 @@
 
 use tower_core::Contract;
 use tower_core::i18n::pause_label;
+use tower_pi::ImageAttachment;
 use tower_store::GoalRecord;
 
 use super::*;
@@ -58,7 +59,6 @@ pub(super) fn opening(
     goal: &GoalRecord,
     resumed: bool,
     message: String,
-    images: Vec<ImageAttachment>,
 ) -> (String, Vec<ImageAttachment>, Option<u32>) {
     let visible = agent_contract(inner, goal);
     let taken = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
@@ -67,14 +67,13 @@ pub(super) fn opening(
     let since = inner.store(|s| s.last_event(&goal.id, "session_attached")).ok().flatten().map(|e| e.seq);
     let known = taken.filter(|(seq, _)| since.is_some_and(|s| *seq > s)).map(|(_, v)| v);
     if goal.run_no > 0 && resumed && known == Some(visible.version) {
-        return (message, images, None);
+        return (message, Vec::new(), None);
     }
     let facts = facts(inner, goal, &visible, taken.map(|(_, v)| v));
     let text = prompts::with_brief(&prompts::brief(&goal.title, &visible, &facts), &message);
     // A new session gets the contract's images too; a resumed one has them.
-    let mut all = if resumed { Vec::new() } else { contract_images(inner, goal, &visible) };
-    all.extend(images);
-    (text, all, Some(visible.version))
+    let images = if resumed { Vec::new() } else { contract_images(inner, goal, &visible) };
+    (text, images, Some(visible.version))
 }
 
 /// What Tower recorded about the goal, for its brief: results of Tower's

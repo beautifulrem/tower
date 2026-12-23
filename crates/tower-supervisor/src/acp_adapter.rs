@@ -78,7 +78,6 @@ pub struct EngineProfile {
 }
 
 impl EngineProfile {
-    #[allow(dead_code)]
     pub fn trust_note(&self, lang: Lang) -> &'static str {
         lang.pick(self.trust_note_zh, self.trust_note_en)
     }
@@ -162,12 +161,6 @@ pub const PROFILES: &[EngineProfile] = &[
         trust_note_zh: "受限 S2：会话配置默认拒绝内置工具权限，并由 ACP 安全闸门拦截所有非 Tower 工具。",
     },
 ];
-
-/// Returns all built-in declarative engine profiles.
-#[allow(dead_code)]
-pub fn profiles() -> &'static [EngineProfile] {
-    PROFILES
-}
 
 /// Looks up a declarative engine profile by id (case-insensitive).
 pub fn profile(engine_id: &str) -> Option<&'static EngineProfile> {
@@ -310,7 +303,6 @@ pub fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<String> {
 }
 
 /// Runtime availability snapshot for one engine (aligns with `EngineDescriptor`).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineStatus {
     pub id: String,
@@ -322,7 +314,6 @@ pub struct EngineStatus {
 }
 
 /// Inspects all built-in engines against the local environment and bundled lockfiles.
-#[allow(dead_code)]
 pub fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
     let has_node = inner.env.which("node").is_some();
     let has_npm = inner.env.which("npm").is_some();
@@ -359,12 +350,6 @@ pub fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
 }
 
 static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Installs Claude Code's adapter unless a configured or installed one exists.
-#[allow(dead_code)]
-pub async fn ensure(inner: &Arc<Inner>) -> Result<()> {
-    ensure_for(inner, "claude-code").await
-}
 
 /// Lockfile-verified installation for any ACP engine that ships a bundled npm adapter.
 pub async fn ensure_for(inner: &Arc<Inner>, engine_id: &str) -> Result<()> {
@@ -442,7 +427,7 @@ mod tests {
 
     #[test]
     fn registry_covers_all_five_engines_with_expected_trust_tiers() {
-        assert_eq!(profiles().len(), 5);
+        assert_eq!(PROFILES.len(), 5);
         assert_eq!(trust_level("pi"), EngineTrustLevel::FullS2);
         assert_eq!(trust_level("claude-code"), EngineTrustLevel::FullS2);
         assert_eq!(trust_level("codex"), EngineTrustLevel::RestrictedS2);

@@ -314,7 +314,7 @@ pub(crate) fn really_fixed(fixture: Fixture, ws: &Path) -> bool {
             let Ok(dir) = tempfile::tempdir() else { return false };
             let lib = ws.join("src/lib.rs");
             let check = format!(
-                "#[allow(dead_code)]\n#[path = {lib:?}]\nmod calc;\nfn main() {{ std::process::exit(if calc::add(19, 23) == 42 && calc::add(-1, 1) == 0 {{ 0 }} else {{ 1 }}) }}\n"
+                "#[path = {lib:?}]\nmod calc;\nfn main() {{ std::process::exit(if calc::add(19, 23) == 42 && calc::add(-1, 1) == 0 {{ 0 }} else {{ 1 }}) }}\n"
             );
             let src = dir.path().join("check.rs");
             let bin = dir.path().join("check");

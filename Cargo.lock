@@ -4693,7 +4693,6 @@ dependencies = [
 name = "tower-desktop"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -4701,7 +4700,6 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
- "tokio",
  "tower-core",
  "tower-store",
  "tower-supervisor",

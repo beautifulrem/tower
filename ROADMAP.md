@@ -1,6 +1,6 @@
 # Roadmap
 
-What has shipped and what comes next. The reasoning is in `docs/00` (vision), `docs/14` (the design's own roadmap) and `docs/18-evolution-roadmap.md`; the detail of each change is in [`CHANGELOG.md`](CHANGELOG.md).
+What has shipped and what comes next. The reasoning is in `docs/00-vision-and-principles.md` and `docs/18-evolution-roadmap.md`; the detail of each change is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Shipped
 

@@ -457,7 +457,7 @@ export function Stamp(props: { pin: string; tampered?: boolean; qualified?: stri
 }
 
 /**
- * The verified seal (docs/12 §4.4): green never appears without the pin it
+ * The verified seal (docs/12 §12.5.2): green never appears without the pin it
  * was measured on. One component, used everywhere the verdict is shown.
  * `tampered` is the seal withheld: every command passed on this pin, but a
  * must-fail canary passed too, so the pass is not evidence — the attention

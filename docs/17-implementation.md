@@ -187,7 +187,7 @@ SECURITY.md 的“性质 → 测试”对应表由 `tools/security-tests.mjs` �
 
 `pnpm check` 运行全部检查：
 
-- `tower-core`：状态机的不变式（声称不能跳过验证、只有人的验收通向归档、终态不再变化）、合同校验、范围围栏、一致性判定、评审单元；运行器默认收集的测试文件名（`tests/test_files_by_convention.rs`）、Cargo 清单里决定测试的设置（`tests/cargo_test_settings.rs`）、对用管道的标准的警告（`tests/piped_criteria.rs`）。
+- `tower-core`：状态机的不变式（声称不能跳过验证、没有人的验收到不了已验收、终态不再变化）、合同校验、范围围栏、一致性判定、评审单元；运行器默认收集的测试文件名（`tests/test_files_by_convention.rs`）、Cargo 清单里决定测试的设置（`tests/cargo_test_settings.rs`）、对用管道的标准的警告（`tests/piped_criteria.rs`）。
 - `tower-store`：转移经状态机、过期的状态变更被拒绝且整笔回滚、两轨进度只认当前快照、账本判定、收件箱只处理一次、不同 Goal 的说法不互相覆盖；`tests/evidence_scope.rs`：通过只在它的合同版本与那次验证的发现下算数，人工勾选只对勾选时的快照与合同版本有效，验证之后开始的运行让它的通过过期，不稳定标记保留到验证结束；`src/inputs.rs` 与 `goals.rs`、`schema.rs` 的测试：setup、保留测试模式和内容各自让结果过期，改回去又计入，较早的 Tower 验证过、未验收的 Goal 升级后要再验证；`tests/backup.rs`：迁移前先备份，没有备份不迁移，损坏的数据库被拒绝且不被写入。
 - `tower-pi`：对脚本化的 Pi 测试分帧（JSON 字符串中的 U+2028 不会切开记录）、关联、对话框往返、错误与退出。
 - `tower-git`：真实临时仓库上的完整隔离链路，包括 squash 合并后的合入判定；`tests/satellite_hardening.rs` 逐条复现针对 Tower 的 git 的攻击：嵌套仓库、全局过滤器、替换引用、`info/attributes`、隐藏改动块的属性、被忽略规则匹配的已跟踪文件、并发快照、检出里只有基线的历史、浅克隆与 SHA-256 仓库、经链接写 `FETCH_HEAD` 与 index、带引号的路径、准备失败的残留、commit-graph 与被换掉的对象（证据读取失败而不是少显示）、诚实改动经哈希对象库读出与普通 git 一致。`tests/write_confinement.rs`（macOS）：工作区与验证检出里 reflog、index 处的链接，以及目录本身是链接时，Tower 的 git 不写到仓库外，诚实的快照、恢复与验证照常；`tests/evidence_text.rs`：含 NUL 字节的测试文件与源文件在证据里仍有行；`tests/prepare_recovery.rs`：中断的准备被重建，持有 Tower 引用的工作区与不是普通目录的东西从不被删除，`.git` 下通往 Tower 引用的链接、硬链接到外面文件或 FIFO 的 `packed-refs` 不被跟随、读取或打开，工作区保留；`src/seal_tests.rs`：只封存验证跑过的那棵树。

@@ -12,7 +12,7 @@
 //! whatever the file holds, an entry removed under a tree written in the real
 //! one's place stays removed, and git checks no blob's, subtree's or commit's
 //! hash when a reset checks it out, so an object written under another's id
-//! is what the reset writes (`docs/backend-evolution/evidence/FR-02.md`).
+//! is what the reset writes.
 //! What Tower knows of the revision is recorded first, before any code under
 //! test ran in the checkout: its commit, every path `ls-tree` lists
 //! with its mode and object id, and each file's size, its owner's executable

@@ -2,6 +2,8 @@
 
 > 本表由审计的结构化记录生成，再按根因合并（合并依据见 `evidence/audit-findings.md` 末尾完整性评审的“重叠与矛盾”）。每条发现一个稳定编号 `F-NNN`，审计时的编号（`DOM-01`、`SEC-02` 等）保留为别名，可在 `evidence/audit-findings.md` 中查到原始记录：执行路径、根因、影响、建议修法、建议测试，以及每位复核者的结论与理由。
 
+> 审计与实施期间的证据文件（`evidence/…`）以及 `ROADMAP.md`、`FINAL_REVIEW.md`、`RESEARCH.md`、`BASELINE.md` 在标签 `docs-archive-2026-12` 的 `docs/backend-evolution/` 下，例如 `git show docs-archive-2026-12:docs/backend-evolution/evidence/FR-02.md`。代码注释与测试按 `F-NNN` 引用本表。`F-` 之外的编号只在处置里出现。
+
 ## 证据等级
 
 - **已复现（审计）**：审计者在临时目录里用实验复现过（合成数据，不触碰真实用户文件或终端）。

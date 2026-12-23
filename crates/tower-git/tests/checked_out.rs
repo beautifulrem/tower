@@ -1,7 +1,7 @@
 //! FR-02: a verification checkout's tracked files after a reset are the revision's as git checked it out there
 //! before code under test ran, whatever that code did to the checkout's `.git/index` or `.git/objects` (which it can
-//! write), or the reset is an error. The attacks are the ones `docs/backend-evolution/evidence/FR-02.md` ran with
-//! Tower's own confined git; here they are done with plain git in the checkout, as code under test would.
+//! write), or the reset is an error. The attacks were first run through Tower's own confined git;
+//! here they are done with plain git in the checkout, as code under test would.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -425,9 +425,9 @@ fn the_recorded_paths_do_not_come_from_the_index() {
 }
 
 /// Two tracked paths that are one file here (APFS ignores case) hold whichever git wrote last, and a reset can swap
-/// them (`docs/backend-evolution/evidence/FR-02.md`), so recording refuses: for a snapshot that adds `test/math.test.js`
-/// (weak) beside the base's `test/Math.test.js` (strict), whose bytes the strict path then holds, and for a checkout
-/// of a revision that tracks both. Skipped where the temp directory tells case apart.
+/// them, so recording refuses: for a snapshot that adds `test/math.test.js` (weak) beside the base's
+/// `test/Math.test.js` (strict), whose bytes the strict path then holds, and for a checkout of a revision that tracks
+/// both. Skipped where the temp directory tells case apart.
 #[test]
 fn tracked_paths_that_are_one_file_here_are_refused() {
     let tmp = tempfile::tempdir().unwrap();

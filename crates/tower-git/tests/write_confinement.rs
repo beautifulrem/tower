@@ -1,4 +1,4 @@
-//! ADR-244 (`docs/backend-evolution` F-085, F-086): Tower's own git, run
+//! ADR-244 (`docs/findings.md` F-085, F-086): Tower's own git, run
 //! outside the sandbox in a repository the agent can write (its workspace,
 //! or a verification checkout code under test ran in), writes nothing
 //! outside that repository, whatever links the agent planted where git

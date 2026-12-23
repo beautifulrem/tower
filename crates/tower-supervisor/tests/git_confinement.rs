@@ -1,5 +1,5 @@
 //! Tower's own git in the repositories the agent can write, seen from the
-//! supervisor (`docs/backend-evolution` WP7, ADR-244): what a refused write
+//! supervisor (ADR-244): what a refused write
 //! does to the goal (F-085, F-086), what the sentinels see of a test file
 //! git calls binary (F-087), what acceptance seals (F-088), and what reads
 //! of a workspace see (F-089). Plus the guard that code under test cannot

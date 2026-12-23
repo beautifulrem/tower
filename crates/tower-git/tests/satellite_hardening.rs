@@ -1,6 +1,6 @@
 //! Tower's own git runs outside the sandbox, in directories the agent can
 //! write (its workspace, a verification checkout its criteria ran in). These
-//! tests are the attacks of `docs/backend-evolution` F-001–F-006: nothing the
+//! tests are the attacks of F-001–F-006 (`docs/findings.md`): nothing the
 //! agent can write there, and nothing in your own global git configuration,
 //! may make Tower's git run a command, or make the evidence (the pin, its
 //! diff and stats, the sealed tree) differ from what the verifier runs.

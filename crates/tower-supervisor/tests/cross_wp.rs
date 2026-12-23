@@ -515,7 +515,7 @@ fn assert_held_naming(sup: &Supervisor, id: &str, g: &GoalSummary, path: &str) {
     assert!(hit.detail.lines().any(|l| l == path), "{path} in {}", hit.detail);
 }
 
-/// WP2 left this to WP1 (WP2.md, review round 1, comment 5): `packed-refs` must stay writable for the agent's own
+/// WP2 left this to WP1: `packed-refs` must stay writable for the agent's own
 /// `gc`, so it can write a replace ref there that swaps the pin's tree for one without the instruction file it
 /// moved in. The look at the pin reads the base-to-pin diff through Tower's git, which never follows a replace ref
 /// (ADR-241): the goal stops, naming the file. The control shows the ref is live: git that honours replace refs does
@@ -692,7 +692,7 @@ async fn override_finding(sup: &Supervisor, id: &str) {
 /// held, not evidence, not drawn as verified — before your override, after it and after a restart; accepting only
 /// after you overrode it, and the seal names the override (it still writes `Tower-Verified`, ADR-109). Nothing the
 /// pull request says outside the agent's quoted claim calls the pass verified. (A command that picks tests by name
-/// is not covered: the canary cannot tell there, see XWP.md.)
+/// is not covered: the canary cannot tell there.)
 #[test]
 fn a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified() {
     if !node_ok() {
@@ -778,7 +778,7 @@ async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not
 /// The control, and what the design says (`07` §7.10.3, WP4 F-022): an unchecked runner identity on its own is a
 /// caveat, not a hold. The pass counts, the projection says "assertions not checked" beside it, the seal is the
 /// plain verified one, and the pull request still marks the criterion verified and names the verified snapshot (the
-/// control for the fixes in `pr.rs`). The pull request does not yet say the caveat: that is an open issue (XWP.md),
+/// control for the fixes in `pr.rs`). The pull request does not yet say the caveat: that is an open issue,
 /// so this asserts the mark, not the whole line.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {

@@ -71,7 +71,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - The MicroVM sandbox tier is no longer offered or shown: no run ever used it, so a goal set to it ran under the macOS Seatbelt sandbox while the contract editor, Settings, the goal page and the peek drawer said MicroVM. The contract and Settings now state the OS sandbox every run uses and that MicroVM is not connected to runs yet; a tier stored earlier is kept and ignored.
 
 ### Removed
-- The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Every run is under macOS Seatbelt, as before; contracts and settings saved with the MicroVM tier still load.
+- The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.
 
 ### Security
 - Changing the phone page's settings while Tower's 20-second check runs no longer brings the old settings back: a page you turned off stays off (before, it could keep serving with the old token, while Settings showed it off, until you changed the settings again or quit), a new token is the one that works, and a local network you turned off is not listened on again. The change takes effect when the save returns.

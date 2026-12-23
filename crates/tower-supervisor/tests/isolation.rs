@@ -3,31 +3,22 @@
 //! comes only from the app the verification started. Each needs the OS
 //! sandbox and passes trivially without it (other systems).
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{Lang, LifecycleState};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-#[derive(Default)]
-struct Collect(Mutex<Vec<UiUpdate>>);
-
-impl UiSink for Collect {
-    fn emit(&self, u: UiUpdate) {
-        self.0.lock().unwrap().push(u);
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
+use common::{git, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -43,33 +34,12 @@ async fn harness(scenario: &str) -> Harness {
 /// With `home`, the agent and the verifier see that home (your real one,
 /// for toolchains such as rustup that live there).
 async fn harness_with_home(scenario: &str, real_home: Option<PathBuf>) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let home = real_home.unwrap_or_else(|| root.join("home"));
     std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(Collect::default()),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let env = [("HOME", home.to_str().unwrap()), ("PI_FAKE_SCENARIO", scenario)];
+    let sup = start(&root, "fake_pi.py", &env, Arc::new(NullSink)).await;
     Harness { _tmp: tmp, root, repo, sup }
 }
 
@@ -93,15 +63,7 @@ async fn create(h: &Harness, contract: Contract) -> String {
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    for _ in 0..1200 {
-        let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let trace = h.sup.trace(id, None, 50).unwrap();
-    panic!("goal never reached the expected state\ntrace: {trace:#?}");
+    goals::wait_for(&h.sup, id, Duration::from_secs(60), pred).await
 }
 
 async fn wait_question(h: &Harness, id: &str) -> tower_core::view::InboxItem {

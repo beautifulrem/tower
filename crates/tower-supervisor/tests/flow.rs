@@ -1,5 +1,9 @@
 //! End-to-end goal flows against a scripted engine and real git.
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -11,6 +15,8 @@ use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
 
+use common::{config, git, new_repo, start, temp_root};
+
 #[derive(Default)]
 struct Collect(Mutex<Vec<UiUpdate>>);
 
@@ -18,12 +24,6 @@ impl UiSink for Collect {
     fn emit(&self, u: UiUpdate) {
         self.0.lock().unwrap().push(u);
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 struct Harness {
@@ -40,36 +40,13 @@ async fn harness(scenario: &str) -> Harness {
 /// With `home`, the agent and the verifier see that home (your real one,
 /// for toolchains such as rustup that live there).
 async fn harness_with_home(scenario: &str, real_home: Option<PathBuf>) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let home = real_home.unwrap_or_else(|| root.join("home"));
     std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
     let sink = Arc::new(Collect::default());
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        sink.clone(),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    // English, so the flows do not depend on the machine's language.
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let env = [("HOME", home.to_str().unwrap()), ("PI_FAKE_SCENARIO", scenario)];
+    let sup = start(&root, "fake_pi.py", &env, sink.clone()).await;
     Harness { _tmp: tmp, repo, sup, sink }
 }
 
@@ -428,16 +405,7 @@ async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) -> tower_core::view:
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    for _ in 0..1200 {
-        let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-    let trace = h.sup.trace(id, None, 50).unwrap();
-    panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+    goals::wait_for(&h.sup, id, Duration::from_secs(60), pred).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1665,17 +1633,7 @@ async fn a_goal_that_cannot_continue_after_a_restart_raises_a_card() {
     let Harness { _tmp, repo, sup, sink } = h;
     drop(sup);
     let root = std::fs::canonicalize(_tmp.path()).unwrap();
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), root.join("home").display().to_string()),
-    ]);
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        sink.clone(),
-    )
-    .await
-    .unwrap();
+    let sup = Supervisor::start(config(&root, &[]), sink.clone()).await.unwrap();
     let h = Harness { _tmp, repo, sup, sink };
     wait_inbox(&h, &id, InboxKind::Paused).await;
     let g = h.sup.goal(&id).unwrap().summary;

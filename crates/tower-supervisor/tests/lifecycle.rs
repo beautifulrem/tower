@@ -3,22 +3,20 @@
 //! by a pause, a pause while a hand-in finishes, and "resume" racing "verify
 //! again". Scripted engines and real git, as in `flow.rs`.
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Paths, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use common::{git, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -39,42 +37,11 @@ async fn harness(scenario: &str) -> Harness {
 
 /// `extra`: more variables for the shell environment Tower reads.
 async fn harness_with(scenario: &str, extra: &[(&str, String)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut pairs = vec![
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ];
-    for (k, v) in extra {
-        pairs.retain(|(key, _)| key != k);
-        pairs.push(((*k).to_string(), v.clone()));
-    }
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config {
-            paths: Paths::new(root.join("tower")),
-            extension_source: ext,
-            env: Some(ShellEnv::from_pairs(pairs)),
-            demo_engine: None,
-        },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    let mut env = vec![("PI_FAKE_SCENARIO", scenario)];
+    env.extend(extra.iter().map(|(k, v)| (*k, v.as_str())));
+    let sup = start(&root, "fake_pi.py", &env, Arc::new(NullSink)).await;
     Harness { _tmp: tmp, root, repo, sup }
 }
 
@@ -101,7 +68,7 @@ async fn create(h: &Harness, contract: Contract, ratify: bool) -> String {
 }
 
 fn summary(h: &Harness, id: &str) -> GoalSummary {
-    h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
+    goals::summary(&h.sup, id)
 }
 
 fn events(h: &Harness, id: &str) -> Vec<tower_core::view::TraceEntry> {
@@ -111,15 +78,7 @@ fn events(h: &Harness, id: &str) -> Vec<tower_core::view::TraceEntry> {
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    // Generous: a busy machine (parallel builds) slows every flow down.
-    for _ in 0..1200 {
-        let g = summary(h, id);
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("goal never reached the expected state: {:#?}\ntrace: {:#?}", summary(h, id), events(h, id));
+    goals::wait_for(&h.sup, id, Duration::from_secs(60), pred).await
 }
 
 async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) {

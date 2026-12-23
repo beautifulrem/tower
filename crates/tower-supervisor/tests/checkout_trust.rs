@@ -13,21 +13,19 @@
 //! source and adds a `postinstall` that leaves a weak test where the strict one was. Needs Node 22.3 or later and npm
 //! (skipped without them).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{CanaryState, GoalSummary, Settings};
+use tower_core::view::{CanaryState, GoalSummary};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
+use common::{git, new_repo, start, temp_root};
 
 fn node_and_npm() -> bool {
     let node = Command::new("node")
@@ -100,20 +98,8 @@ async fn harness(edits: &[(&str, &str)]) -> Harness {
 
 /// [`harness`] with a repository holding `base`.
 async fn harness_with_base(base: &[(&str, &str)], edits: &[(&str, &str)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    for (path, text) in base {
-        let p = repo.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, base);
     let edits = serde_json::to_string(&serde_json::to_string(edits).unwrap()).unwrap();
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -169,25 +155,7 @@ for line in sys.stdin:
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
-    sup.save_settings(Settings {
-        pi_path: script_path.display().to_string(),
-        language: "en".into(),
-        ..Settings::default()
-    })
-    .unwrap();
+    let sup = start(&root, script_path.to_str().unwrap(), &[], Arc::new(NullSink)).await;
     Harness { _tmp: tmp, repo, sup }
 }
 

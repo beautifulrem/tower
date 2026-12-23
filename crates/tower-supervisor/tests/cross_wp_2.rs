@@ -5,6 +5,10 @@
 //! confinement of Tower's git (WP7); and a database from before the second batch opened by this Tower (WP6b, WP6a,
 //! WP8). Every flow is real: the scripted engines, real git, the real bridge for ACP.
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -13,14 +17,9 @@ use std::time::Duration;
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, MergeQueueStatus, ProjectView, Settings, TraceEntry};
 use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Paths, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use common::{git, new_repo, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -41,44 +40,17 @@ impl Harness {
     }
 }
 
-fn config(root: &Path, scenario: &str, extra: &[(String, String)]) -> Config {
-    let mut pairs = vec![
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), root.join("home").display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ];
-    pairs.extend(extra.iter().cloned());
-    Config {
-        paths: Paths::new(root.join("tower")),
-        extension_source: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
-        env: Some(ShellEnv::from_pairs(pairs)),
-        demo_engine: None,
-    }
-}
-
 async fn start(root: &Path, scenario: &str, extra: &[(String, String)]) -> Supervisor {
-    let sup = Supervisor::start(config(root, scenario, extra), Arc::new(NullSink)).await.unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    // English, so the flows do not depend on the machine's language.
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..sup.settings() })
-        .unwrap();
-    sup
+    let mut env = vec![("PI_FAKE_SCENARIO", scenario)];
+    env.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    common::start(root, "fake_pi.py", &env, Arc::new(NullSink)).await
 }
 
 /// A repository with one commit and a supervisor whose scripted Pi plays `scenario`, with `extra` in the environment
 /// Tower and its engines see.
 async fn harness_with(scenario: &str, extra: &[(&str, &str)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(root.join("home")).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let extra: Vec<(String, String)> = extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let sup = start(&root, scenario, &extra).await;
     Harness { _tmp: tmp, root, repo, sup, scenario: scenario.into(), extra }
@@ -151,7 +123,7 @@ async fn create(h: &Harness, contract: Contract) -> String {
 }
 
 fn summary(h: &Harness, id: &str) -> GoalSummary {
-    h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
+    goals::summary(&h.sup, id)
 }
 
 fn events(h: &Harness, id: &str) -> Vec<TraceEntry> {
@@ -184,15 +156,7 @@ fn errors(h: &Harness, id: &str) -> Vec<String> {
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    // Generous: a busy machine (parallel builds) slows every flow down.
-    for _ in 0..2400 {
-        let g = summary(h, id);
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("goal never reached the expected state: {:#?}\ntrace: {:#?}", summary(h, id), names(&events(h, id)));
+    goals::wait_for(&h.sup, id, Duration::from_secs(120), pred).await
 }
 
 async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {

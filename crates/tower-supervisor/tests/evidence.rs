@@ -2,6 +2,8 @@
 //! special cases weighed by a perturbation run, and the canary for criteria
 //! whose base did not run. Each repository is a minimal, labelled fixture.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -13,10 +15,7 @@ use tower_core::{Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
+use common::{git, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -27,38 +26,9 @@ struct Harness {
 /// A repository holding `files`, committed, and a supervisor whose fake
 /// engine plays `scenario`.
 async fn harness(scenario: &str, files: &[(&str, &str)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    for (path, text) in files {
-        let p = repo.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, files);
+    let sup = start(&root, "fake_pi.py", &[("PI_FAKE_SCENARIO", scenario)], Arc::new(NullSink)).await;
     Harness { _tmp: tmp, repo, sup }
 }
 
@@ -413,21 +383,8 @@ async fn harness_full(
     tower_dir: &str,
     home_bin: &[(&str, &str)],
 ) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    for (path, text) in base_files {
-        let p = repo.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, base_files);
 
     let edits_json = serde_json::to_string(agent_edits).unwrap();
     let script_path = root.join("scripted_pi.py");

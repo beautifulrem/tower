@@ -1,31 +1,21 @@
 //! Store and infrastructure (backend evolution WP6b): one Tower per data folder (F-036), phone actions that finish
 //! once started (F-038), and the merge queue's re-verification (F-031).
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, MergeQueueStatus, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-#[derive(Default)]
-struct Collect(Mutex<Vec<UiUpdate>>);
-
-impl UiSink for Collect {
-    fn emit(&self, u: UiUpdate) {
-        self.0.lock().unwrap().push(u);
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use common::{config, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -34,37 +24,10 @@ struct Harness {
     sup: Supervisor,
 }
 
-fn config(root: &Path, scenario: &str) -> Config {
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), root.join("home").display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    Config {
-        paths: Paths::new(root.join("tower")),
-        extension_source: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
-        env: Some(env),
-        demo_engine: None,
-    }
-}
-
 async fn harness(scenario: &str) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(root.join("home")).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    let sup = Supervisor::start(config(&root, scenario), Arc::new(Collect::default())).await.unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    // English, so the flows do not depend on the machine's language.
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    let sup = start(&root, "fake_pi.py", &[("PI_FAKE_SCENARIO", scenario)], Arc::new(NullSink)).await;
     Harness { _tmp: tmp, root, repo, sup }
 }
 
@@ -95,21 +58,11 @@ async fn create(h: &Harness) -> String {
 }
 
 fn summary(h: &Harness, id: &str) -> GoalSummary {
-    h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
+    goals::summary(&h.sup, id)
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    // Generous: a busy machine (parallel builds) slows every flow down.
-    for _ in 0..1200 {
-        let g = summary(h, id);
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let g = summary(h, id);
-    let trace = h.sup.trace(id, None, 60).unwrap();
-    panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+    goals::wait_for(&h.sup, id, Duration::from_secs(60), pred).await
 }
 
 async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) -> tower_core::view::InboxItem {
@@ -145,7 +98,7 @@ async fn a_second_tower_on_the_same_data_folder_is_refused_and_touches_nothing()
     let checkout = h.root.join("tower/verify").join(&id).join("in-use");
     std::fs::create_dir_all(&checkout).unwrap();
 
-    let second = Supervisor::start(config(&h.root, "hold"), Arc::new(Collect::default())).await;
+    let second = Supervisor::start(config(&h.root, &[("PI_FAKE_SCENARIO", "hold")]), Arc::new(NullSink)).await;
     // Whatever it started is stopped before anything is asserted.
     if let Ok(s) = &second {
         s.shutdown().await;
@@ -174,7 +127,7 @@ async fn the_data_folder_is_free_again_once_tower_has_quit() {
     let Harness { _tmp, root, repo, sup } = h;
     drop(sup);
 
-    let sup = Supervisor::start(config(&root, "hold"), Arc::new(Collect::default())).await.unwrap();
+    let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "hold")]), Arc::new(NullSink)).await.unwrap();
     let h = Harness { _tmp, root, repo, sup };
     let g = wait_for(&h, &id, |g| g.state == LifecycleState::Running).await;
     assert!(g.run_no >= 1);
@@ -209,7 +162,7 @@ async fn a_tower_that_died_leaves_the_data_folder_free() {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(child.0.stdout.take().unwrap()), &mut line).unwrap();
     assert_eq!(line.trim(), "locked");
 
-    let held = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await;
+    let held = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await;
     if let Ok(s) = &held {
         s.shutdown().await;
     }
@@ -218,7 +171,7 @@ async fn a_tower_that_died_leaves_the_data_folder_free() {
     // The other process dies without letting go.
     let _ = child.0.kill();
     let _ = child.0.wait();
-    let after = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await;
+    let after = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await;
     if let Ok(s) = &after {
         s.shutdown().await;
     }
@@ -457,7 +410,7 @@ async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
         .update_merge_queue_status(&id, MergeQueueStatus::Retesting, &[])
         .unwrap();
 
-    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await.unwrap();
     let h = Harness { _tmp, root, repo, sup };
     wait_reverified(&h, &id).await;
 
@@ -488,7 +441,7 @@ async fn a_re_verification_a_quit_cut_short_still_judges_accepted_work() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     std::fs::remove_file(ws.join("done.txt")).unwrap();
 
-    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await.unwrap();
     let h = Harness { _tmp, root, repo, sup };
     wait_reverified(&h, &id).await;
 
@@ -637,7 +590,7 @@ async fn a_re_verification_cut_off_after_its_record_does_not_carry_changed_work(
         )
         .unwrap();
 
-    let sup = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await.unwrap();
+    let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await.unwrap();
     let h = Harness { _tmp, root, repo, sup };
     wait_reverified(&h, &id).await;
 
@@ -729,7 +682,7 @@ async fn a_tower_started_while_the_last_one_ends_waits_for_it() {
     std::io::BufRead::read_line(&mut std::io::BufReader::new(child.0.stdout.take().unwrap()), &mut line).unwrap();
     assert_eq!(line.trim(), "locked");
 
-    let started = Supervisor::start(config(&root, "pass"), Arc::new(Collect::default())).await;
+    let started = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await;
     if let Ok(s) = &started {
         s.shutdown().await;
     }

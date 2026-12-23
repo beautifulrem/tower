@@ -6,68 +6,27 @@
 //! Against the scripted engine (`fixtures/fake_pi.py`, which keeps a session
 //! file as Pi does) and real git. Only the supervisor's public API is used.
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings, TraceEntry};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-#[derive(Default)]
-struct Collect(Mutex<Vec<UiUpdate>>);
-
-impl UiSink for Collect {
-    fn emit(&self, u: UiUpdate) {
-        self.0.lock().unwrap().push(u);
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn new_repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    repo
-}
+use common::{new_repo, temp_root};
 
 fn fake_pi() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py").display().to_string()
 }
 
-/// Tower on the data folder in `root` (a new one, or the one a previous
-/// Tower left), with the scripted engine playing `scenario`.
 async fn start(root: &Path, scenario: &str) -> Supervisor {
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(Collect::default()),
-    )
-    .await
-    .unwrap();
-    // English, so the flows do not depend on the machine's language.
-    sup.save_settings(Settings { pi_path: fake_pi(), language: "en".into(), ..sup.settings() }).unwrap();
-    sup
+    common::start(root, "fake_pi.py", &[("PI_FAKE_SCENARIO", scenario)], Arc::new(NullSink)).await
 }
 
 struct Harness {
@@ -77,9 +36,8 @@ struct Harness {
 }
 
 async fn harness(scenario: &str) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = new_repo(&root);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let sup = start(&root, scenario).await;
     Harness { _tmp: tmp, repo, sup }
 }
@@ -133,16 +91,7 @@ async fn wait_inbox(sup: &Supervisor, id: &str, kind: InboxKind) -> tower_core::
 }
 
 async fn wait_for(sup: &Supervisor, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    for _ in 0..1200 {
-        let g = sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let g = sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-    let trace = sup.trace(id, None, 80).unwrap();
-    panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+    goals::wait_for(sup, id, Duration::from_secs(60), pred).await
 }
 
 /// The goal's trace, oldest first.
@@ -375,9 +324,8 @@ async fn an_edit_made_while_paused_is_the_humans() {
 /// run is not recorded as the human's.
 #[test]
 fn a_forced_quit_in_a_rework_run_does_not_record_the_agents_edits_as_the_humans() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = new_repo(&root);
+    let (_tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
 
     let (root1, repo1) = (root.clone(), repo.clone());
     let id = std::thread::spawn(move || {

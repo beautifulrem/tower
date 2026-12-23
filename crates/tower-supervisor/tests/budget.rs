@@ -1,27 +1,18 @@
 //! The goal's budget across runs (F-039): spend and wall-clock time belong to the goal, not to one run or one
 //! engine process, and spend an engine could not price is not shown as measured.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-struct Quiet;
-
-impl UiSink for Quiet {
-    fn emit(&self, _: UiUpdate) {}
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
+use common::{new_repo, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -29,52 +20,16 @@ struct Harness {
     sup: Supervisor,
 }
 
-/// A fresh repository in `root`.
-fn new_repo(root: &Path) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    repo
-}
-
 /// A supervisor whose home is in `root`, whose engine is the scripted Pi in `scenario`, with `env` added.
 async fn start(root: &Path, scenario: &str, env: &[(&str, &str)]) -> Supervisor {
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut pairs = vec![
-        ("PATH".to_string(), std::env::var("PATH").unwrap()),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ];
-    pairs.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config {
-            paths: Paths::new(root.join("tower")),
-            extension_source: ext,
-            env: Some(ShellEnv::from_pairs(pairs)),
-            demo_engine: None,
-        },
-        Arc::new(Quiet),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
-    sup
+    let env = [&[("PI_FAKE_SCENARIO", scenario)], env].concat();
+    common::start(root, "fake_pi.py", &env, Arc::new(NullSink)).await
 }
 
 /// A supervisor on a fresh repository whose engine is the scripted Pi in `scenario`, with `env` added.
 async fn harness(scenario: &str, env: &[(&str, &str)]) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = new_repo(&root);
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let sup = start(&root, scenario, env).await;
     Harness { _tmp: tmp, repo, sup }
 }
@@ -470,9 +425,8 @@ async fn a_saved_session_that_does_not_load_does_not_hide_the_new_sessions_spend
 /// the last count; the next Tower recovers the goal with its spend not shown as measured.
 #[test]
 fn a_run_cut_short_by_a_forced_quit_is_not_shown_as_measured() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = new_repo(&root);
+    let (_tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
     let root1 = root.clone();
     let id = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();

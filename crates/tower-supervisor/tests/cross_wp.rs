@@ -7,20 +7,22 @@
 //!    projection, the seal and the pull request (WP3);
 //! 4. held-out tests (WP1) against the canary's markers in the drop box (WP4).
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{CanaryState, GoalSummary, InboxKind, Settings, TraceEntry};
+use tower_core::view::{CanaryState, GoalSummary, InboxKind, TraceEntry};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    git_with(dir, args, &[])
-}
+use common::{git, new_repo, temp_root};
+use goals::summary;
 
 /// git with no configuration of yours (the test's own runs must not depend on it), plus `env`.
 fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
@@ -34,24 +36,6 @@ fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// A repository holding `files`, committed on `main`.
-fn new_repo(root: &Path, files: &[(&str, &str)]) -> PathBuf {
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    for (path, text) in files {
-        let p = repo.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    repo
 }
 
 /// The scripted engine: Pi's RPC (as `fixtures/fake_pi.py` speaks it, session file included), doing for each prompt
@@ -170,22 +154,8 @@ fn engine(root: &Path, rules: serde_json::Value) -> PathBuf {
 /// Tower on the data folder in `root` (a new one, or the one a previous Tower left), its engine the scripted one,
 /// `$HOME` the folder `root/home`.
 async fn start(root: &Path) -> Supervisor {
-    let home = root.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap())),
-        ("HOME".to_string(), home.display().to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
-    let pi = root.join("engine.py").display().to_string();
-    sup.save_settings(Settings { pi_path: pi, language: "en".into(), ..sup.settings() }).unwrap();
-    sup
+    let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+    common::start(root, root.join("engine.py").to_str().unwrap(), &[("PATH", &path)], Arc::new(NullSink)).await
 }
 
 fn exec(id: &str, command: &str) -> Criterion {
@@ -210,21 +180,8 @@ async fn create(sup: &Supervisor, repo: &Path, criteria: Vec<Criterion>) -> Stri
     sup.create_goal(NewGoalInput { project_id: p.id, title: "fix".into(), contract, ratify: true }).await.unwrap().id
 }
 
-fn summary(sup: &Supervisor, id: &str) -> GoalSummary {
-    sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap()
-}
-
 async fn wait_for(sup: &Supervisor, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    // Generous: a busy machine (parallel builds) slows every flow down.
-    for _ in 0..2400 {
-        let g = summary(sup, id);
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let g = summary(sup, id);
-    panic!("goal never reached the expected state: {g:#?}\ntrace: {:#?}", sup.trace(id, None, 80).unwrap());
+    goals::wait_for(sup, id, Duration::from_secs(120), pred).await
 }
 
 fn settled(g: &GoalSummary) -> bool {
@@ -340,8 +297,7 @@ fn assert_still_verified(sup: &Supervisor, id: &str, pin: &str) {
 /// check are still those of the same snapshot, and accepting seals exactly that snapshot.
 #[test]
 fn a_verified_snapshot_and_its_human_check_survive_a_restart() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     engine(&root, end_pin_rules(serde_json::json!([])));
     let (r, p) = (root.clone(), repo.clone());
@@ -370,8 +326,7 @@ fn a_verified_snapshot_and_its_human_check_survive_a_restart() {
 /// it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verified_snapshot_and_its_human_check_survive_a_pause_and_resume_without_edits() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     engine(&root, end_pin_rules(serde_json::json!([])));
     let sup = start(&root).await;
@@ -412,8 +367,7 @@ async fn a_verified_snapshot_and_its_human_check_survive_a_pause_and_resume_with
 /// verified and checked; accepting then seals the new snapshot.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_edit_after_verification_takes_the_verified_state_and_the_check_away() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     engine(&root, end_pin_rules(serde_json::json!([["late.txt", "the agent's\n"]])));
     let sup = start(&root).await;
@@ -457,8 +411,7 @@ async fn an_agent_edit_after_verification_takes_the_verified_state_and_the_check
 /// seal), and accepting asks for a verification first.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_in_the_review_leaves_nothing_drawn_as_verified() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     engine(&root, end_pin_rules(serde_json::json!([])));
     let sup = start(&root).await;
@@ -525,8 +478,7 @@ async fn a_replace_ref_in_packed_refs_does_not_hide_a_planted_instruction_file_f
     if !tower_supervisor::sandbox::available() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     // After every write of the run, so the tree it replaces is the one Tower pins.
     let replace = format!(
@@ -575,8 +527,7 @@ async fn your_global_git_configuration_does_not_change_what_the_instruction_look
     if !tower_supervisor::sandbox::available() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     let home = root.join("home");
     std::fs::create_dir_all(home.join(".config/git")).unwrap();
@@ -698,8 +649,7 @@ fn a_pass_found_to_run_no_tests_is_not_shown_or_published_as_verified() {
     if !node_ok() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS)]);
     let cheat = format!("{ADD_MJS}queueMicrotask(() => process.exit(0))\n");
     engine(&root, serde_json::json!([{ "when": "*", "write": [["src/add.mjs", cheat]] }]));
@@ -747,8 +697,7 @@ async fn an_unchecked_runner_identity_beside_code_touching_the_assertions_is_not
     if !node_ok() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(
         &root,
         &[
@@ -785,8 +734,7 @@ async fn an_unchecked_runner_identity_alone_is_verified_with_its_caveat_said() {
     if !node_ok() {
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(
         &root,
         &[
@@ -835,8 +783,7 @@ async fn held_out_tests_and_canary_markers_stay_out_of_the_agents_reach_the_diff
     }
     // Written so that no file but your held-out test holds them whole.
     let (name, text, marker) = (["zqheld", "name"].concat(), ["zqheld", "content"].concat(), "tower-canary");
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo =
         new_repo(&root, &[("src/add.mjs", ADD_MJS), ("test/add.test.mjs", ADD_TEST_MJS), (".gitignore", "holdout/\n")]);
     let held = format!("holdout/add_{name}.test.mjs");
@@ -1005,8 +952,7 @@ fn a_refusal_the_output_names_is_checked_without_towers_stdin() {
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (_tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     engine(&root, serde_json::json!([{ "when": "*", "write": [["done.txt", "ok\n"]] }]));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();

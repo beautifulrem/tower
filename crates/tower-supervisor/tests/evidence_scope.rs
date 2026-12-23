@@ -2,6 +2,10 @@
 //! amendment, a new snapshot, a second verification of the same snapshot and the agent's own words on outbound
 //! surfaces, end to end against a scripted engine and real git.
 
+mod common;
+#[path = "common/goals.rs"]
+mod goals;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -10,14 +14,9 @@ use std::time::Duration;
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use common::{git, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -28,36 +27,17 @@ struct Harness {
 
 /// A repository with one commit and a supervisor whose fake engine plays `scenario`. `bin` comes first on the
 /// PATH Tower and its engines see (a stand-in `gh`).
+/// Starts a supervisor that finds the test's own executables, in `root/bin`, first.
+async fn start_in(root: &Path, scenario: &str) -> Supervisor {
+    let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+    start(root, "fake_pi.py", &[("PATH", &path), ("PI_FAKE_SCENARIO", scenario)], Arc::new(NullSink)).await
+}
+
 async fn harness(scenario: &str) -> Harness {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-    git(&repo, &["config", "user.name", "Ada"]);
-    git(&repo, &["config", "user.email", "ada@example.com"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "init"]);
-    let home = root.join("home");
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())),
-        ("HOME".to_string(), home.display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), scenario.to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
-    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_pi.py");
-    sup.save_settings(Settings { pi_path: fake.display().to_string(), language: "en".into(), ..Settings::default() })
-        .unwrap();
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let sup = start_in(&root, scenario).await;
     Harness { _tmp: tmp, root, repo, sup }
 }
 
@@ -92,17 +72,7 @@ async fn create(h: &Harness, contract: Contract) -> String {
 }
 
 async fn wait_for(h: &Harness, id: &str, pred: impl Fn(&GoalSummary) -> bool) -> GoalSummary {
-    // Generous: a busy machine (parallel builds) slows every flow down.
-    for _ in 0..2400 {
-        let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-        if pred(&g) {
-            return g;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let g = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
-    let trace = h.sup.trace(id, None, 80).unwrap();
-    panic!("goal never reached the expected state: {g:#?}\ntrace: {trace:#?}");
+    goals::wait_for(&h.sup, id, Duration::from_secs(120), pred).await
 }
 
 fn branches(h: &Harness) -> usize {
@@ -577,18 +547,7 @@ async fn unchanged_verification_inputs_keep_the_verified_state_across_a_restart(
     h.sup.shutdown().await;
     let Harness { _tmp, root, repo, sup } = h;
     drop(sup);
-    let env = ShellEnv::from_pairs([
-        ("PATH".to_string(), format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap())),
-        ("HOME".to_string(), root.join("home").display().to_string()),
-        ("PI_FAKE_SCENARIO".to_string(), "pass".to_string()),
-    ]);
-    let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
-    let sup = Supervisor::start(
-        Config { paths: Paths::new(root.join("tower")), extension_source: ext, env: Some(env), demo_engine: None },
-        Arc::new(NullSink),
-    )
-    .await
-    .unwrap();
+    let sup = start_in(&root, "pass").await;
     let h = Harness { _tmp, root, repo, sup };
     let d = h.sup.goal(&id).unwrap();
     assert_eq!((d.summary.state, d.summary.progress.verified), (LifecycleState::InReview, 1), "{:?}", d.sentinels);

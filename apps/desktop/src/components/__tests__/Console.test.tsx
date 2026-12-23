@@ -156,7 +156,7 @@ vi.mock("../../lib/store", async () => {
     pulse: {},
     unseenActivity: 0,
     remoteProblem: null,
-    sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, microvm_available: true, warnings: [] },
+    sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] },
     engines: [{ id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" }],
     now: Date.now(),
   });
@@ -237,7 +237,7 @@ describe("TelemetryStrip", () => {
       expect(gauge.querySelector(".mark-attention")).toBeNull();
     } finally {
       set("env", { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [] });
-      set("sandboxPosture", { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, microvm_available: true, warnings: [] });
+      set("sandboxPosture", { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] });
     }
   });
 

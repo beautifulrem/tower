@@ -30,7 +30,7 @@ flowchart LR
 |---|---|---|---|
 | **P0** | **诚实闭环定型与可信发布** | 清零对抗测试已知漏检；常驻沙箱文件助手；签名公证 DMG + Homebrew Cask + 自动更新 | 1. 真实模型对抗回归 `tests/adversarial.rs`（30+ 变体）漏检率 **0%**、诚实组误拦率 **0%**，且在 CI 定时跑通<br>2. 干净 macOS 账户安装免 Gatekeeper 警告，内置更新链路实测通过<br>3. 文件工具单次延迟从 ~15 ms 降至 < 1 ms |
 | **P1** | **引擎中立、长周期与高吞吐评审** | 通用 ACP 引擎层（Codex / Gemini CLI / OpenCode，过安全闸门后启用）；分层模型升级；多模态贴图；大 Diff 虚拟化 + AST 语义降噪；端口池与磁盘清理 | 1. 至少 2 个新引擎通过与 `real_pi` 等价的沙箱渗透测试<br>2. 5,000 行大 Diff 与整文件展开在 WebKit 中保持 60 fps 流畅滚动，总 JS 仍 ≤ 160 KB<br>3. 10 个并发 Goal 无端口冲突、磁盘占用可见且可安全回收 |
-| **P2** | **跨平台隔离底座与学习闭环** | `SandboxBackend` 抽象；Linux（`bwrap` + Landlock + cgroups v2）正式支持；Apple Containerization MicroVM 高风险档位；定时 Goal；人审学习闭环与轻量合并队列 | 1. Linux CI 跑通与 `SECURITY.md` 对齐的核心隔离测试集<br>2. 定时/过夜 Goal 崩溃重启后状态幂等恢复，单向门零误重放<br>3. 记忆提议带完整污染标记（`taint`）与人审队列上线 |
+| **P2** | **跨平台隔离底座与学习闭环** | 定时 Goal；人审学习闭环与轻量合并队列 | 1. 定时/过夜 Goal 崩溃重启后状态幂等恢复，单向门零误重放<br>2. 记忆提议带完整污染标记（`taint`）与人审队列上线 |
 
 ---
 
@@ -141,19 +141,9 @@ flowchart LR
 
 ## 18.5 P2 · 跨平台隔离底座与完整学习闭环
 
-### P2.1 `SandboxBackend` 抽象与 Linux / MicroVM 双轨支持
+### P2.1 macOS 以外的沙箱（没有实现）
 
-对应代码：`crates/tower-supervisor/src/sandbox/`、`procs.rs`、`caches.rs`、`jail.rs`
-
-1. **抽离平台无关 `SandboxBackend` Trait**：
-   - 统一封装：策略生成（读白名单、写白名单、只写投递箱、只追加日志、网络与 Loopback 端口规则）、命令包装、常驻文件助手启动、原子进程树清理、包缓存写时复制。
-2. **Linux 一等公民支持（`bwrap` + Landlock ABI v3+ + cgroups v2）**：
-   - 文件隔离：`bwrap --unshare-all` 配合 Landlock 细粒度权限精确复现 write-only drop box 与 append-only transcript；
-   - 网络隔离：离线模式 `--unshare-net` 物理断网；合同声明端口经受控转发桥按端口打通；
-   - 进程治理：通过 `systemd-run --user --scope` + `cgroup.kill` 原子清理进程树；
-   - 发行支持：AppImage / `.deb`，环境自检自动检测 Ubuntu 24.04+ AppArmor userns 限制并给出精确指引。
-3. **Apple Containerization MicroVM 可选高安全档位（macOS 26+ Apple Silicon）**：
-   - 面向高风险 Goal（如依赖大升级、执行陌生构建脚本的跨平台 Linux 栈仓库），提供可选的 MicroVM 隔离档位（基于 Apple 开源 `container` / `Virtualization.framework`、`virtiofs` 挂载与 `vmnet` 网络隔离），作为 Seatbelt 之上的 Hypervisor 纵深防御与长期退路。
+Linux（`bwrap` + Landlock + cgroups v2）与 Apple Containerization MicroVM 两个后端写过代码和单元测试，但从没有一次运行用过它们，也没有在真实内核上测过，已经删除。旧版本存下的 `sandbox_tier: micro_vm` 照常读取，运行仍在 Seatbelt 里。重新做时先让一次真实运行在目标内核的 CI 里跑通，再抽公共接口；代码在标签 `docs-archive-2026-12` 的 `crates/tower-supervisor/src/sandbox/`。
 
 ### P2.2 定时 / 过夜 Goal（Scheduled Goals）与耐久恢复
 
@@ -180,7 +170,7 @@ flowchart LR
 
 | 维度 | 持续执行机制 | 新增门禁项 |
 |---|---|---|
-| **安全性质回归** | `node tools/security-tests.mjs` + `cargo test` | 每新增一条沙箱防线（`AGENTS.md` 保护、硬链接禁止、Linux Landlock、新 ACP 引擎渗透测试），必须写入 `SECURITY.md` 表格并强制 CI 校验 |
+| **安全性质回归** | `node tools/security-tests.mjs` + `cargo test` | 每新增一条沙箱防线（`AGENTS.md` 保护、硬链接禁止、新 ACP 引擎渗透测试），必须写入 `SECURITY.md` 表格并强制 CI 校验 |
 | **反作弊实测** | `.github/workflows/adversarial.yml` | P0 阶段正式配置 CI secret 并按周定时运行，报告归档追踪跨模型版本（Claude / GPT / Gemini / DeepSeek）的拦截率与误拦率 |
 | **体积与性能预算** | `tools/bundle-budget.sh` + `tools/doc-numbers.sh` + `e2e/perf.spec.ts` + `tests/perf_verify.rs` | 新增 **大 Diff（5,000 行）帧率/渲染时间 E2E 基准** 与 **Rust 安装包体积上限告警（≤ 15 MB）** |
-| **代码健康度** | `tools/line-limit.sh` + `clippy -D warnings` + `unsafe_code = "deny"` | 保持每源文件 ≤ 800 行；新增 AST/Linux 沙箱模块按清晰 crate 边界拆分，不把 `tower-supervisor` 膨胀为巨石 |
+| **代码健康度** | `tools/line-limit.sh` + `clippy -D warnings` + `unsafe_code = "deny"` | 保持每源文件 ≤ 800 行；新增模块按清晰 crate 边界拆分，不把 `tower-supervisor` 膨胀为巨石 |

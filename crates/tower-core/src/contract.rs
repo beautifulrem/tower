@@ -32,10 +32,10 @@ pub struct AttachmentRef {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SandboxTier {
-    /// Host OS sandbox (macOS Seatbelt or Linux bwrap+Landlock).
+    /// The OS sandbox (macOS Seatbelt), which every run uses.
     #[default]
     Default,
-    /// Optional hypervisor microVM tier (Apple Containerization on macOS 26+ Apple Silicon).
+    /// Offered by earlier builds and never used by a run: kept so a contract or settings saved with it still load.
     MicroVm,
 }
 
@@ -651,6 +651,15 @@ mod tests {
         assert!(c.attachments.is_empty());
         assert_eq!(c.sandbox_tier, SandboxTier::Default);
         assert!(c.depends_on.is_empty());
+    }
+
+    #[test]
+    fn a_contract_saved_with_the_microvm_tier_still_loads() {
+        let mut saved = serde_json::to_value(Contract::quick("Fix", None, Lang::En)).unwrap();
+        saved["sandbox_tier"] = "micro_vm".into();
+        let c: Contract = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(c.sandbox_tier, SandboxTier::MicroVm);
+        assert_eq!(serde_json::to_value(&c).unwrap(), saved);
     }
 
     #[test]

@@ -35,14 +35,13 @@ What has shipped and what comes next. The reasoning is in `docs/00` (vision), `d
 
 ## Written, not yet in use
 
-- **Linux and MicroVM sandboxes.** The Linux backend (`bubblewrap`, Landlock, cgroups v2) and the Apple Containerization MicroVM backend (macOS 26+, Apple Silicon) are written and unit-tested, but no run uses them yet. Today only macOS Seatbelt sandboxes a goal. The contract editor and Settings say so, and no longer offer the MicroVM tier. On Linux and Windows the agent's commands are fenced by path only, and the environment check says so.
 - **The real-model anti-cheat regression.** `tools/adversarial.sh` exists and does not pass yet. `docs/17-implementation.md` §17.7 lists the classes it still misses.
 
 ## Next
 
 - **A signed release.** Apple notarization and the update-signing keys need to be set as CI secrets (`RELEASING.md`). Until then a stable release would be unsigned and not notarized (there is none yet), and Tower does not check for updates. The nightly prereleases are signed ad hoc and never check for updates, whatever secrets are set: signing them needs a signing step that runs none of the build's code.
 - **The adversarial run in CI.** `.github/workflows/adversarial.yml` runs `tools/adversarial.sh` nightly with a real model once the repository variable `TOWER_ADVERSARIAL` is `on` and the `CLINE_API_KEY` secret is set. Until then each run reads "skipped".
-- **Sandboxes beyond macOS.** Wire the Linux backend into runs and test it on a real kernel in CI.
+- **Sandboxes beyond macOS.** A Linux backend that real runs use, tested on a real kernel in CI. On Linux and Windows the agent's commands are fenced by path only today, and the environment check says so.
 - **Remote and multi-machine runs.** An optional `serve` daemon and remote workspace runners, under the same contract and verification rules.
 
 Have a use case that does not fit? Open an issue describing the problem.

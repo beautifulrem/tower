@@ -638,7 +638,7 @@ pub struct Settings {
     /// Default number of failed reworks before model escalation (default 2).
     #[serde(default = "default_escalation_after")]
     pub default_escalation_after_reworks: u32,
-    /// Default execution sandbox isolation tier (`default` or `micro_vm`).
+    /// Kept as saved; every run uses the OS sandbox whatever it says.
     #[serde(default)]
     pub default_sandbox_tier: SandboxTier,
     /// Automatically rerun a failing visible criterion once to detect flaky tests.

@@ -225,7 +225,7 @@ describe("the contract studio", () => {
       const summary = container.querySelector(".clause-summary-items")!.textContent!;
       expect(summary).toContain("Default OS Sandbox");
       expect(summary).not.toContain("MicroVM");
-      expect(container.textContent).toContain("MicroVM is not connected to runs yet");
+      expect(container.textContent).toContain("Every run uses the OS kernel sandbox.");
       expect(container.textContent).not.toContain("Apple Containerization");
     } finally {
       draft.tier = "default";

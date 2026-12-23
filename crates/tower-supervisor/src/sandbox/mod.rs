@@ -20,24 +20,11 @@
 
 use std::path::{Path, PathBuf};
 
-pub mod backend;
 mod browser;
-pub mod container;
-pub mod linux;
 mod ports;
 mod toolchains;
 
-pub use backend::{
-    CleanupTarget, MacSeatbeltBackend, PreparedProfile, SandboxBackend, SandboxCapabilities, SandboxDiagnostic,
-    SandboxKind, SandboxPostureSummary, WrappedCommand, all_capabilities, default_backend, posture_summary,
-    select_backend,
-};
 pub use browser::{BrowserSpec, browser_profile};
-pub use container::{AppleContainerBackend, AppleContainerConfig, AppleContainerProbe};
-pub use linux::{
-    BwrapSpec, CgroupSpec, LandlockAccessFs, LandlockRule, LandlockRuleset, LinuxEnvProbe, LinuxSandboxBackend,
-    PortBridgeSpec, detect_ubuntu_apparmor_restriction, parse_apparmor_userns_sysctl,
-};
 pub use ports::{COMMON_PROXY_PORTS, Listener, listeners, listening_ports, port_free, proxy_ports};
 pub use toolchains::{developer_dir, path_toolchains, toolchain_env, toolchain_reads};
 pub use tower_core::env_cause::loopback_refusal;
@@ -268,8 +255,7 @@ pub struct Spec {
     /// the criteria), and whatever it leaves in `.git` (an index mark, an
     /// object under another's id, a replacement in `packed-refs`) is what
     /// git in a later criterion reads. Off for the agent's workspace, where
-    /// the agent's own commits write there. Seatbelt only: the Linux and
-    /// MicroVM backends do not read it.
+    /// the agent's own commits write there.
     pub git_read_only: bool,
 }
 

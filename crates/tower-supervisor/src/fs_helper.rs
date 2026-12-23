@@ -1,8 +1,7 @@
 //! Persistent sandboxed filesystem helper (`docs/18` §18.3 P0.2).
 //!
-//! Runs once inside a goal's OS sandbox profile (Seatbelt on macOS,
-//! `bwrap` + Landlock on Linux) and serves newline-delimited JSON RPC requests
-//! over stdin/stdout for `read`, `access`, `write`, `mkdir`, `mime`, and
+//! Runs once inside a goal's Seatbelt profile and serves newline-delimited
+//! JSON RPC requests over stdin/stdout for `read`, `access`, `write`, `mkdir`, `mime`, and
 //! `ping`. This preserves the exact OS kernel enforcement boundary while
 //! eliminating the ~15 ms per-call `sandbox-exec` spawn overhead.
 //!

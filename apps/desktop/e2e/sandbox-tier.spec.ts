@@ -1,22 +1,21 @@
 /**
- * The MicroVM sandbox tier is written but no run uses it: every goal runs under the OS sandbox (Seatbelt). The
- * interface therefore never offers the tier and never labels a goal with it, on a Mac that could run a MicroVM and
- * for settings and contracts stored with the tier.
+ * Earlier builds offered a MicroVM sandbox tier that no run used: every goal runs under the OS sandbox (Seatbelt). The
+ * interface therefore never offers the tier and never labels a goal with it, for settings and contracts stored with it.
  */
 import { expect, test } from "@playwright/test";
 
 import { openTower } from "./tauri";
 
 const stored = (F: Record<string, any>) => {
-  F.sandboxPosture = { backend_name: "macOS Seatbelt (S2)", microvm_available: true, warnings: [] };
+  F.sandboxPosture = { backend_name: "macOS Seatbelt (S2)", warnings: [] };
   F.settings = { ...F.settings, default_sandbox_tier: "micro_vm" };
   F["goal-G-0001"].contract.sandbox_tier = "micro_vm";
   F["goal-G-0001"].summary.sandbox_tier = "micro_vm";
 };
 
 for (const [lang, name, reason] of [
-  ["en", "Sandbox tier", "Every run uses the OS kernel sandbox. MicroVM is not connected to runs yet."],
-  ["zh-CN", "沙箱档位", "每次运行都在系统内核沙箱里，MicroVM 尚未接入运行。"],
+  ["en", "Sandbox tier", "Every run uses the OS kernel sandbox."],
+  ["zh-CN", "沙箱档位", "每次运行都在系统内核沙箱里。"],
 ] as const)
   test(`Settings names the sandbox every run uses and offers no MicroVM default (${lang})`, async ({ page }) => {
     await openTower(page, "settings", { lang, enrich: stored });

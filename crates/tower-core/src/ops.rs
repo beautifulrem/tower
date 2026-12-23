@@ -294,12 +294,11 @@ pub struct EngineDescriptor {
     pub note: String,
 }
 
-/// Active sandbox backend posture shown in Chrome & Operations.
+/// The OS sandbox in use, shown in Chrome & Operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SandboxPosture {
     pub backend_name: String,
-    pub microvm_available: bool,
     pub warnings: Vec<String>,
 }
 

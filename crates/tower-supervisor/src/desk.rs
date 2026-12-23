@@ -232,9 +232,16 @@ impl Supervisor {
             .collect()
     }
 
-    /// Reports the active OS sandbox posture and optional MicroVM availability.
+    /// The OS sandbox the agent's commands run in, or why there is none.
     pub fn sandbox_posture(&self) -> SandboxPosture {
-        let s = sandbox::posture_summary(&self.inner.env.pairs());
-        SandboxPosture { backend_name: s.backend_name, microvm_available: s.microvm_available, warnings: s.warnings }
+        if sandbox::available() {
+            return SandboxPosture { backend_name: "macOS Seatbelt (S2)".into(), warnings: Vec::new() };
+        }
+        let why = if cfg!(target_os = "macos") {
+            "/usr/bin/sandbox-exec was not found on this Mac."
+        } else {
+            "No OS sandbox backend is active on this host; path fencing only."
+        };
+        SandboxPosture { backend_name: "None (path-only)".into(), warnings: vec![why.into()] }
     }
 }

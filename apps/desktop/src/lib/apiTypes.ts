@@ -140,7 +140,6 @@ export interface EngineDescriptor {
 
 export interface SandboxPosture {
   backend_name: string;
-  microvm_available: boolean;
   warnings: string[];
 }
 

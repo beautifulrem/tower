@@ -89,7 +89,7 @@ interface State {
    * can say it and Settings can show the way out.
    */
   remoteProblem: string | null;
-  /** Detected OS sandbox backend & microVM posture. */
+  /** The OS sandbox in use. */
   sandboxPosture: SandboxPosture | null;
   /** Engine descriptors with trust tiers from backend. */
   engines: EngineDescriptor[];

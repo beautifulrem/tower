@@ -218,7 +218,7 @@ export async function openTower(
             case "validate_contract":
               return [];
             case "sandbox_posture":
-              return F.sandboxPosture ?? { backend_name: "macOS Seatbelt (S2)", microvm_available: false, warnings: [] };
+              return F.sandboxPosture ?? { backend_name: "macOS Seatbelt (S2)", warnings: [] };
             case "engines":
               return (
                 F.engines ?? [

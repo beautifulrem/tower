@@ -419,8 +419,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                     <input class="num" type="number" min="1" max="10" value={c.escalation_after_reworks ?? 2} onInput={(e) => setC("escalation_after_reworks", Number(e.currentTarget.value) || 1)} />
                   </Field>
                 </Show>
-                {/* Stated, not chosen: no run reads `sandbox_tier` (the MicroVM backend is written but not connected), so a
-                    contract stored with that tier reads as what it runs under too. */}
+                {/* Stated, not chosen: no run reads `sandbox_tier`, so a contract stored with the old MicroVM tier
+                    reads as what it runs under too. */}
                 <div class="field">
                   <span class="field-label">{t("settings.sandboxBackend")}</span>
                   <span>{t("contract.sandboxDefault")}</span>

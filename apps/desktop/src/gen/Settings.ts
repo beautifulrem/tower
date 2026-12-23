@@ -90,7 +90,7 @@ default_escalation_model: string,
  */
 default_escalation_after_reworks: number, 
 /**
- * Default execution sandbox isolation tier (`default` or `micro_vm`).
+ * Kept as saved; every run uses the OS sandbox whatever it says.
  */
 default_sandbox_tier: SandboxTier, 
 /**

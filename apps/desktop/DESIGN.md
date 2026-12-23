@@ -295,7 +295,7 @@ Latin tracking tightens with size (−0.003em at 13px down to −0.012em on titl
 
 A fixed macOS frame: 52px title bar, a sidebar of 232px (204px at ≤1200px window width), and content on a 4px spacing grid (`sp-1`–`sp-10`). Two widths govern content. Anything you **read** (decision cards, forms, long text) sits within an 840px reading width, with sentences held at a 72ch measure. **Instruments** (board rows, criteria, diffs) run full width.
 
-The title bar is an instrument strip: a breadcrumb on the left and a borderless row of `tnum` gauges on the right (Needs-you count, runs, heartbeat, spend, sandbox, quiet hours, engine, search). A gauge gets a frame only when it is an exception, for example the sandbox gauge on an amber ground when unsandboxed.
+The title bar is an instrument strip: a breadcrumb on the left and a borderless row of `tnum` gauges on the right (Needs-you count, runs, heartbeat, spend, sandbox, quiet hours, engine, search). A gauge gets a frame only when it is an exception, for example the sandbox gauge, with the notice mark, when unsandboxed.
 
 The board is a **flight-strip table**. "Needs you" decision lines come first, then running goals in 40px rows on one fixed column grid (glyph · goal · live · criteria · change · spend · updated · identity). A 22px header row sits inside the first group and shares one hairline with the strips. Columns compress between 1241–1560px, and the identity column gives way first. Group headings are scale titles: 12/500 ink-3, then a tabular count, then a hairline running to the right edge.
 

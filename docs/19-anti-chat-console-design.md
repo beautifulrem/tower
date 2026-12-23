@@ -26,7 +26,7 @@ At any instant, a single glance at Tower's Mission Board answers the five North-
 
 1. **Borderless Instrument Title Bar (`TelemetryStrip`)**:
    - **Lights-Out Exception Discipline**: normal readings sit on one quiet, borderless `tnum` baseline—swept `RunsGauge` (`1/4 running`), engine heartbeat, cumulative spend (`$0.11`), sandbox backend (`Seatbelt S2`), quiet hours, remote phone icon, active engine (`Pi`), and a borderless search button (`⌘K`).
-   - **Frame Exceptions Only**: the amber needs-you mark (the `!` disc) and its count appear *only* when at least one goal is blocked on a human decision; the sandbox readout acquires an amber frame *only* when unsandboxed (`S0`) or carrying kernel warnings.
+   - **Frame Exceptions Only**: the amber needs-you mark (the `!` disc) and its count appear *only* when at least one goal is blocked on a human decision; the sandbox readout acquires a frame and the notice mark, no amber, *only* when unsandboxed (`S0`) or carrying warnings.
 
 2. **Pinned Decision Gate Strip & Understated `36px` Command Line (`Overview`)**:
    - A quiet `36px` quick-start command bar (`›` prompt + inline shortcut hints) spans the board's top edge alongside the project filter.
@@ -34,7 +34,7 @@ At any instant, a single glance at Tower's Mission Board answers the five North-
 
 3. **Horizontal Flight Strips (`GoalRow`)**:
    - **Anchored Flight-Strip Header**: `.flight-strip-head` (`Goal · Live · Criteria · Change · Spend · Updated · Identity`) sits directly inside the first active goal group above `.board-rows`—never floating detached between `Needs you` and `Running`—sharing a single `1px` hairline with the strips below.
-   - **Dual-Track Evidence Gauge**: Verified Harness Facts render as solid green precision bars; tampered-canary passes render as solid amber bars (never green); Agent-environment Observations render as **dashed hollow neutral** bars; pending criteria render as crisp outlined hairlines.
+   - **Dual-Track Evidence Gauge**: Verified Harness Facts render as solid green precision bars; tampered-canary passes render as solid amber bars (never green); Agent-environment Observations render as **hatched neutral** bars; pending criteria render as crisp outlined hairlines.
    - **Budget Burn Micro-Bar & Inline Overlap Notice**: a `2px` calibrated track beneath the spend figure with a vertical soft-cap tick, plus a quiet inline overlap notice (the outlined `i` mark and `Overlaps G-0004`) without pill boxes.
 
 ---

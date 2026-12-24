@@ -64,7 +64,7 @@ impl Supervisor {
         for e in queue.into_iter().filter(|e| e.status == MergeQueueStatus::Retesting) {
             match inner.store(|s| s.goal(&e.goal_id)).map(|g| g.state) {
                 Ok(LifecycleState::Accepted) => verify::spawn_asked(inner.clone(), e.goal_id),
-                _ => crate::merge_queue::after_verification(inner, &e.goal_id).await,
+                _ => crate::merge_queue::after_verification(inner, &e.goal_id, true).await,
             }
         }
         let quit: Vec<_> = inner

@@ -46,6 +46,7 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
         if !cancel.is_cancelled() {
             run_again_if_asked(&inner, &goal);
         }
+        let ran = result.is_ok();
         if let Err(e) = result
             && !cancel.is_cancelled()
         {
@@ -65,7 +66,7 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
             run::report(&inner, &goal, r).await;
         }
         // A merge-queue entry this verification was retesting says how it ended (F-031).
-        crate::merge_queue::after_verification(&inner, &goal).await;
+        crate::merge_queue::after_verification(&inner, &goal, ran).await;
     });
 }
 

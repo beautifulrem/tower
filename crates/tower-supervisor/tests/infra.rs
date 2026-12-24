@@ -15,7 +15,7 @@ use std::time::Duration;
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, MergeQueueStatus, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
-use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
+use tower_supervisor::{NewGoalInput, NullSink, Paths, Supervisor};
 
 use common::{config, git, new_repo, start, temp_root};
 
@@ -698,6 +698,40 @@ async fn a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting() {
     h.sup.shutdown().await;
     assert_eq!(during, Some(MergeQueueStatus::Retesting), "{queue:?}");
     assert_eq!(after, Some(MergeQueueStatus::Ready));
+}
+
+/// Runs `sql` on Tower's store from outside, as a full disk or a damaged file would get in its way.
+fn meddle(h: &Harness, sql: &str) {
+    let db = Paths::new(h.root.join("tower")).db();
+    let run = "import sqlite3, sys\ndb = sqlite3.connect(sys.argv[1], timeout=20)\ndb.executescript(sys.argv[2])\n";
+    assert!(Command::new("python3").args(["-c", run]).arg(db).arg(sql).status().unwrap().success());
+}
+
+/// The state of `id` can no longer be changed.
+fn freeze(h: &Harness, id: &str) {
+    meddle(
+        h,
+        &format!(
+            "CREATE TRIGGER frozen BEFORE INSERT ON events WHEN NEW.kind = 'state_changed' AND NEW.goal_id = '{id}'
+             BEGIN SELECT RAISE(ABORT, 'frozen'); END;"
+        ),
+    );
+}
+
+/// "Verify again" that fails before anything is verified does not leave the entry ready, as if it had passed: it waits
+/// for a check again (F-031).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_verification_that_never_began_does_not_read_as_ready() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let started = count(&h, &id, "verify_started");
+    freeze(&h, &id);
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_reverified(&h, &id).await;
+
+    assert_eq!(count(&h, &id, "verify_started"), started, "nothing was verified");
+    assert_eq!(summary(&h, &id).state, LifecycleState::Accepted);
+    assert_eq!(queue_entry(&h, &id).map(|e| e.status), Some(MergeQueueStatus::Queued));
 }
 
 /// Whether another process can take `lock` now.

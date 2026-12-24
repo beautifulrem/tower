@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- A queued goal whose “Verify again” could not even begin goes back to waiting in the merge queue; before, it showed as ready, as if it had passed.
 - An answer you write on a pause card is taken as one of its choices only when the card offers that choice; another card's button text is a note to the agent.
 - Quitting Tower no longer starts a goal that was waiting for a free slot; it starts the next time Tower opens.
 - When the run after your requested changes or a rework cannot start, the goal pauses with a card; before, it stayed "running" with no agent until Tower was restarted.

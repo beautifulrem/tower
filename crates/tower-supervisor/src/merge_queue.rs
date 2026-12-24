@@ -141,8 +141,9 @@ pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Me
 /// After any verification of `goal` ends (passed, failed, cancelled or unable to run), its queue entry says where the
 /// goal now is (F-031). Gone to review or a pause, however the verification was asked for: out of the queue until
 /// accepted again. Accepted again after a retest: git's word on the merge, from a fresh check. Still verifying
-/// (another verification began): left to that one.
-pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str) {
+/// (another verification began): left to that one. Still accepted because the verification failed before it began
+/// (no `check_again`): waiting for a check again, never ready as if it had passed.
+pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str, check_again: bool) {
     let Ok(entry) = inner.store(|s| s.merge_queue_entry(goal)) else { return };
     let Ok(state) = inner.store(|s| s.goal(goal)).map(|g| g.state) else { return };
     match state {
@@ -158,8 +159,15 @@ pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str) {
             return;
         }
     }
-    if let Err(e) = check(inner, &entry.project_id).await {
-        tracing::warn!(goal, error = %e, "merge queue check after a verification failed");
+    let checked = check_again
+        && match check(inner, &entry.project_id).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(goal, error = %e, "merge queue check after a verification failed");
+                false
+            }
+        };
+    if !checked {
         // Never left retesting: the entry goes back to waiting for a check.
         let _ = inner.store(|s| s.update_merge_queue_status(goal, MergeQueueStatus::Queued, &[]));
     }

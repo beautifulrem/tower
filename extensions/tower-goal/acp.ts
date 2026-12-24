@@ -34,8 +34,6 @@ import { fileURLToPath } from "node:url";
 import { ACP_TOOLS, type ImageInput, type Json, buildPromptBlocks, parseImages } from "./acp_tools.ts";
 import { engineProfile } from "./engines.ts";
 import {
-	type Autonomy,
-	type Scope,
 	TEXT,
 	checkBash,
 	checkRead,
@@ -45,6 +43,7 @@ import {
 	evaluatePermission,
 	isAllow,
 	langOf,
+	loadContract,
 	sandboxed,
 	scrubEnv,
 } from "./policy.ts";
@@ -112,26 +111,6 @@ function allowedReadRoots(): string[] {
 		...(AGENT_TMP ? [realOrSelf(AGENT_TMP)] : []),
 		...(ATTACHMENTS_DIR ? [realOrSelf(ATTACHMENTS_DIR)] : []),
 	];
-}
-
-interface ContractFile {
-	autonomy: Autonomy;
-	scope: Scope;
-}
-
-function loadContract(): ContractFile {
-	const fallback: ContractFile = { autonomy: "cautious", scope: { include: [], exclude: [], readonly: [] } };
-	const path = process.env.TOWER_CONTRACT;
-	if (!path) return { ...fallback, autonomy: "standard" };
-	try {
-		const c = JSON.parse(readFileSync(path, "utf8"));
-		return {
-			autonomy: c.autonomy ?? "standard",
-			scope: { include: c.scope?.include ?? [], exclude: c.scope?.exclude ?? [], readonly: c.scope?.readonly ?? [] },
-		};
-	} catch {
-		return fallback;
-	}
 }
 
 function absolute(raw: string): string {
@@ -207,7 +186,7 @@ async function mcpServer() {
 	const socketPath = process.env.TOWER_BRIDGE_SOCKET;
 	if (!socketPath) throw new Error("TOWER_BRIDGE_SOCKET is not set");
 	const bridge = bridgeClient(socketPath);
-	const contract = loadContract();
+	const contract = loadContract(process.env.TOWER_CONTRACT);
 	const ops = PROFILE ? sandboxedOperations(PROFILE) : null;
 	const readFile = (p: string) => (ops ? ops.read.readFile(p) : Promise.resolve(readFileSync(p)));
 	const writeFile = async (p: string, content: string) => {

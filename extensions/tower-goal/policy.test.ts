@@ -60,6 +60,30 @@ test("globs follow the usual conventions", () => {
 	assert.ok(!globToRegExp("a.ts").test("a_ts"));
 });
 
+// A contract that cannot be read has no scope to go by, and no scope is not "the whole workspace".
+test("with an unreadable contract every write is asked about and commands are cautious", () => {
+	const dir = mkdtempSync(join(tmpdir(), "tower-contract-"));
+	const path = join(dir, "contract.json");
+	try {
+		const unreadable = [undefined, "", "{\"autonomy\":\"autonomous\",\"scope\":{\"include\":[\"src/**\"]", "null", '{"autonomy":"autonomous","scope":{"include":"src/**"}}', '{"autonomy":"anything","scope":{}}'];
+		for (const text of unreadable) {
+			rmSync(path, { force: true });
+			if (text !== undefined) writeFileSync(path, text);
+			const contract = policyModule.loadContract(path);
+			assert.equal(contract.autonomy, "cautious", text);
+			assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts").verdict, "unreadable", text);
+			assert.equal(checkWrite(contract.scope, "/w", "/etc/hosts").verdict, "outside_workspace", text);
+		}
+		writeFileSync(path, '{"autonomy":"autonomous","scope":{"include":["src/**"]}}');
+		const contract = policyModule.loadContract(path);
+		assert.equal(contract.autonomy, "autonomous");
+		assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts").verdict, "allowed");
+		assert.equal(checkWrite(contract.scope, "/w", "/w/README.md").verdict, "outside_scope");
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
+});
+
 test("writes are fenced by the contract scope", () => {
 	const scope = { include: ["src/**"], exclude: ["src/legacy/**"], readonly: ["**/*.snap"] };
 	const ws = "/w/G-0001";
@@ -73,7 +97,7 @@ test("writes are fenced by the contract scope", () => {
 
 // Review 21: an approval's code block holds the path alone, so its reason says what the agent asks to do with it.
 test("a path's approval reason names the write it asks for", () => {
-	for (const verdict of ["readonly", "excluded", "outside_scope"] as const) {
+	for (const verdict of ["readonly", "excluded", "outside_scope", "unreadable"] as const) {
 		assert.match(TEXT[verdict].en, /^write to a path /);
 		assert.match(TEXT[verdict].zh, /^写入/);
 	}

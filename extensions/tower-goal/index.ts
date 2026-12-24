@@ -29,7 +29,7 @@
  * with exactly these 7 tools enabled.
  */
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -37,8 +37,6 @@ import { createBashTool, createEditTool, createReadTool, createWriteTool } from 
 import { Type } from "typebox";
 
 import {
-	type Autonomy,
-	type Scope,
 	TEXT,
 	checkBash,
 	checkRead,
@@ -47,17 +45,12 @@ import {
 	declinedWrite,
 	isAllow,
 	langOf,
+	loadContract,
 	sandboxed,
 	scrubEnv,
 	withDefaultTimeout,
 } from "./policy.ts";
 import { sandboxedOperations } from "./sandboxfs.ts";
-
-interface ContractFile {
-	autonomy: Autonomy;
-	scope: Scope;
-	criteria: Array<{ id: string; title: string }>;
-}
 
 const WORKSPACE = realOrSelf(process.env.TOWER_WORKSPACE ?? process.cwd());
 const SANDBOX_PROFILE = process.env.TOWER_SANDBOX_PROFILE;
@@ -88,23 +81,6 @@ function resolveThroughLinks(abs: string): string {
 	return [realOrSelf(existing), ...rest].join("/");
 }
 
-function loadContract(): ContractFile {
-	const path = process.env.TOWER_CONTRACT;
-	const fallback: ContractFile = { autonomy: "standard", scope: { include: [], exclude: [], readonly: [] }, criteria: [] };
-	if (!path) return fallback;
-	try {
-		const c = JSON.parse(readFileSync(path, "utf8"));
-		return {
-			autonomy: c.autonomy ?? "standard",
-			scope: { include: c.scope?.include ?? [], exclude: c.scope?.exclude ?? [], readonly: c.scope?.readonly ?? [] },
-			criteria: (c.criteria ?? []).map((x: { id: string; title: string }) => ({ id: x.id, title: x.title })),
-		};
-	} catch {
-		// A missing or corrupt contract must not widen permissions: fall back to cautious.
-		return { ...fallback, autonomy: "cautious" };
-	}
-}
-
 function dialogTitle(payload: Record<string, unknown>): string {
 	return `tower:${JSON.stringify(payload)}`;
 }
@@ -113,7 +89,7 @@ const OPTIONS = [TEXT.allow[LANG], TEXT.deny[LANG]];
 
 export default function towerGoal(pi: ExtensionAPI) {
 	// Read once per run: the contract cannot change under a running agent.
-	const contract = loadContract();
+	const contract = loadContract(process.env.TOWER_CONTRACT);
 
 	const bash = createBashTool(WORKSPACE, {
 		spawnHook: ({ command, cwd, env }) => {

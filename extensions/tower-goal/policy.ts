@@ -5,6 +5,8 @@
  * No Pi imports, so it can be tested directly with `node --test`.
  */
 
+import { readFileSync } from "node:fs";
+
 import { type Pipeline, type SimpleCommand, parseShell } from "./shell_parse.ts";
 
 export type Autonomy = "cautious" | "standard" | "autonomous";
@@ -15,7 +17,13 @@ export interface Scope {
 	readonly: string[];
 }
 
-export type WriteVerdict = "allowed" | "outside_scope" | "excluded" | "readonly" | "outside_workspace";
+/** The part of the contract file the gates go by; `scope` is null when the file could not be read. */
+export interface ContractFile {
+	autonomy: Autonomy;
+	scope: Scope | null;
+}
+
+export type WriteVerdict = "allowed" | "outside_scope" | "excluded" | "readonly" | "unreadable" | "outside_workspace";
 
 /** The human's interface language (Tower passes it as `TOWER_LANG`). */
 export type Lang = "zh" | "en";
@@ -38,6 +46,7 @@ export const TEXT = {
 	readonly: { zh: "写入合同设为只读的路径", en: "write to a path the contract makes read-only" },
 	excluded: { zh: "写入合同排除的路径", en: "write to a path the contract excludes" },
 	outside_scope: { zh: "写入合同范围围栏之外的路径", en: "write to a path outside the contract's scope fence" },
+	unreadable: { zh: "写入一个路径，而合同读不出来，不知道是否允许", en: "write to a path while the contract cannot be read, so whether it allows it is unknown" },
 } satisfies Record<string, Text>;
 
 /**
@@ -46,7 +55,7 @@ export const TEXT = {
  * bridge). `choice` is the dialog's answer: none when no one answered (Tower closed the question as the run stopped, or
  * the dialog's time ran out), and then the agent is told so, never that a person said no (review 23).
  */
-export function declinedWrite(verdict: "readonly" | "excluded" | "outside_scope", rel: string, choice: string | undefined): string {
+export function declinedWrite(verdict: Exclude<WriteVerdict, "allowed" | "outside_workspace">, rel: string, choice: string | undefined): string {
 	const what = `${TEXT[verdict].en}: ${rel}`;
 	const said = choice === undefined ? `No one answered whether you may ${what}, so it was not written` : `The human declined to let you ${what}`;
 	return `${said}. Stay inside the contract's scope or ask_user.`;
@@ -106,13 +115,33 @@ function matchesAny(globs: string[], rel: string): boolean {
 	return globs.some((g) => globToRegExp(g).test(rel));
 }
 
+/**
+ * Reads the contract Tower wrote for this run. One that is missing, cut short or not a contract widens nothing: commands
+ * are gated as in cautious mode, and no write counts as inside a scope nobody could read.
+ */
+export function loadContract(path: string | undefined): ContractFile {
+	if (!path) return { autonomy: "standard", scope: { include: [], exclude: [], readonly: [] } };
+	try {
+		const { autonomy = "standard", scope = {} } = JSON.parse(readFileSync(path, "utf8"));
+		const { include = [], exclude = [], readonly = [] } = scope;
+		if (!["cautious", "standard", "autonomous"].includes(autonomy)) throw new Error(`unknown autonomy ${autonomy}`);
+		for (const globs of [include, exclude, readonly]) {
+			if (!Array.isArray(globs)) throw new Error("a scope list is not a list");
+		}
+		return { autonomy, scope: { include, exclude, readonly } };
+	} catch {
+		return { autonomy: "cautious", scope: null };
+	}
+}
+
 /** Same precedence as tower-core's ScopeFence: readonly, exclude, include. */
-export function checkWrite(scope: Scope, workspace: string, absPath: string): { verdict: WriteVerdict; rel: string } {
+export function checkWrite(scope: Scope | null, workspace: string, absPath: string): { verdict: WriteVerdict; rel: string } {
 	const root = workspace.endsWith("/") ? workspace : `${workspace}/`;
 	const normalized = normalize(absPath);
 	if (!normalized.startsWith(root)) return { verdict: "outside_workspace", rel: absPath };
 	const rel = normalized.slice(root.length);
 	if (rel === ".git" || rel.startsWith(".git/")) return { verdict: "outside_workspace", rel };
+	if (!scope) return { verdict: "unreadable", rel };
 	if (matchesAny(scope.readonly, rel)) return { verdict: "readonly", rel };
 	if (matchesAny(scope.exclude, rel)) return { verdict: "excluded", rel };
 	if (scope.include.length > 0 && !matchesAny(scope.include, rel)) return { verdict: "outside_scope", rel };

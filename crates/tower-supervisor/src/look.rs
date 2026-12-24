@@ -592,7 +592,8 @@ mod tests {
             ),
         )
         .unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // Below the ports the system gives to whoever asks for any: another test cannot be given it meanwhile.
+        let port = (17100..17200).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()).unwrap();
         let mut app = std::process::Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
             .arg(&sb)

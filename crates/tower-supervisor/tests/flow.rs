@@ -5,6 +5,8 @@ mod common;
 mod goals;
 #[path = "common/phone.rs"]
 mod phone;
+#[path = "common/ports.rs"]
+mod ports;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +20,7 @@ use tower_supervisor::shell_env::ShellEnv;
 use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
 
 use common::{config, git, new_repo, start, temp_root};
+use ports::free_port;
 
 #[derive(Default)]
 struct Collect(Mutex<Vec<UiUpdate>>);
@@ -1350,7 +1353,7 @@ async fn look_criteria_get_before_and_after_screenshots() {
         return;
     }
     let h = harness("pass").await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port(3);
     let mut c = contract();
     c.criteria.push(Criterion {
         id: "C2".into(),
@@ -1683,7 +1686,7 @@ async fn look_steps_happen_before_the_picture() {
         return;
     }
     let h = harness("page").await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port(4);
     let mut c = contract();
     c.criteria[0].kind = CriterionKind::Exec { command: "test -f index.html".into(), timeout_secs: 30 };
     for (id, steps) in

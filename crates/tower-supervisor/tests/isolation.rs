@@ -6,6 +6,8 @@
 mod common;
 #[path = "common/goals.rs"]
 mod goals;
+#[path = "common/ports.rs"]
+mod ports;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -19,6 +21,7 @@ use tower_core::{Lang, LifecycleState};
 use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
 use common::{git, new_repo, start, temp_root};
+use ports::{free_port, listening};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -74,18 +77,6 @@ async fn wait_question(h: &Harness, id: &str) -> tower_core::view::InboxItem {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("no question from {id}");
-}
-
-/// A free port from the range these tests use (17000–17100), so parallel
-/// suites on this machine do not collide.
-fn free_port(slot: u16) -> u16 {
-    (17000 + slot * 20..17100)
-        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok() && !listening(*p))
-        .unwrap_or_else(|| TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port())
-}
-
-fn listening(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
 }
 
 fn sandbox() -> bool {

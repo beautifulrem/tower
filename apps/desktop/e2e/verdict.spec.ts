@@ -692,17 +692,23 @@ for (const [lang, word, review] of [["en", "Needs you", "To review"], ["zh-CN", 
 // Review 7 P3-02, review 8 R8-P3-01: a running goal's state is said once, by "Now" under the peek's head, so the head never
 // lags or contradicts it: not "Running" over "Silent", and not "Silent" over "Needs you" when a silent run is
 // waiting for your answer (the supervisor sets waiting_on_you on a question; no tool runs until you answer).
-const g2Waiting = (F: Record<string, any>) => {
+const g2 = (F: Record<string, any>) => [F.goals.find((x: any) => x.id === "G-0002"), F["goal-G-0002"]?.summary].filter(Boolean);
+// Heard from three minutes ago, whenever the demo was seeded: seeded less than two minutes ago, its run is not silent yet.
+const g2Silent = (F: Record<string, any>) => {
   enrichRich(F);
+  for (const g of g2(F)) g.updated_at = Date.now() - 3 * 60_000;
+};
+const g2Waiting = (F: Record<string, any>) => {
+  g2Silent(F);
   const q = F.inbox.find((i: any) => i.kind === "assumption");
   const title = F.goals.find((x: any) => x.id === "G-0002").title;
   F.inbox.push({ ...structuredClone(q), id: "ib-g2-question", goal_id: "G-0002", goal_title: title, kind: "question", subject: "Which rounding does the ledger use?" });
-  for (const g of [F.goals.find((x: any) => x.id === "G-0002"), F["goal-G-0002"]?.summary]) if (g) Object.assign(g, { needs_you: 1, mode: "waiting_on_you" });
+  for (const g of g2(F)) Object.assign(g, { needs_you: 1, mode: "waiting_on_you" });
 };
 // Silence is what the desk knows (no event for two minutes), never "Unresponsive", the supervisor's word for a host it
 // cannot hear (iteration 15 follow-up, D144).
 for (const [lang, words] of [["en", { running: "Running", silent: "Silent", waiting: "Needs you" }], ["zh-CN", { running: "运行中", silent: "已沉默", waiting: "等你" }]] as const)
-  for (const [name, enrich, now] of [["silent", enrichRich, "silent"], ["silent and waiting for your answer", g2Waiting, "waiting"]] as const)
+  for (const [name, enrich, now] of [["silent", g2Silent, "silent"], ["silent and waiting for your answer", g2Waiting, "waiting"]] as const)
     test(`the peek's head of a ${name} run leaves its state to Now (${lang})`, async ({ page }) => {
       await openTower(page, "overview", { enrich, lang });
       await settled(page, "overview");

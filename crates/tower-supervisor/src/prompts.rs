@@ -48,7 +48,10 @@ always preferred over workarounds or weakening tests.\n\
 - Write log, ask_user and submit text in {language}."
     );
     for (label, text) in memory.iter().filter(|(_, t)| !t.trim().is_empty()) {
-        s.push_str(&format!("\n\n### {label} (written by the human; follow it)\n{}", clip(text.trim(), MEMORY_CHARS)));
+        s.push_str(&format!(
+            "\n\n### {label} (written by the human; follow it)\n{}",
+            newest_lines(text.trim(), MEMORY_CHARS)
+        ));
     }
     s
 }
@@ -56,8 +59,28 @@ always preferred over workarounds or weakening tests.\n\
 /// Each memory block is bounded so the resident prompt stays small.
 pub const MEMORY_CHARS: usize = 800;
 
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+/// The last whole lines of `s` within `n` characters, after a "…" for what
+/// is left out: rules are added at the end, so the newest are kept. A last
+/// line longer than that is cut at its end.
+fn newest_lines(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut left = n;
+    let mut start = s.len();
+    for line in s.split_inclusive('\n').rev() {
+        let chars = line.chars().count();
+        if chars > left {
+            break;
+        }
+        left -= chars;
+        start -= line.len();
+    }
+    if start < s.len() {
+        return format!("…\n{}", &s[start..]);
+    }
+    let last = s.lines().last().unwrap_or_default();
+    format!("{}…", last.chars().take(n).collect::<String>())
 }
 
 fn autonomy_label(a: Autonomy) -> &'static str {
@@ -479,6 +502,19 @@ mod tests {
         let with = system_section("G-0001", &[("Project memory", "金额一律用 Money 类型")], "English");
         assert!(with.contains("Project memory"));
         assert!(with.contains("in English."));
+    }
+
+    /// Approved rules are added at the end, so a long memory loses its start.
+    #[test]
+    fn a_long_memory_keeps_its_newest_rules_whole() {
+        let old: String = (0..60).map(|i| format!("- Old rule number {i}\n")).collect();
+        let s = system_section("G-0001", &[("Project memory", &format!("{old}- Newest rule\n"))], "English");
+        assert!(s.ends_with("- Old rule number 59\n- Newest rule"), "{s}");
+        assert!(!s.contains("rule number 0\n") && s.contains("follow it)\n…\n- Old rule number "), "{s}");
+        // One line longer than the limit has no newer part to keep.
+        let line = "x".repeat(MEMORY_CHARS + 1);
+        let s = system_section("G-0001", &[("Project memory", &line)], "English");
+        assert!(s.ends_with(&format!("\n{}…", "x".repeat(MEMORY_CHARS))), "{s}");
     }
 
     #[test]

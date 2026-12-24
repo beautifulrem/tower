@@ -866,3 +866,25 @@ async fn a_reminder_the_engine_refuses_pauses_the_goal() {
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::IdleWithoutSubmit)));
     assert_eq!(run_ends(&h, &id).len(), 1, "its engine was stopped");
 }
+
+/// F-129: the engine dies while Tower is still starting the run. That run ends once, as a crash, and you can try again
+/// at once: its end was recorded twice, adding its time twice to the wall clock, and the start waited 30 seconds for
+/// the dead engine.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_dies_while_its_run_starts_ends_it_once() {
+    let h = harness("dies_at_launch").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let crashed = |g: &GoalSummary| g.pause_reason == Some(PauseReason::EngineCrash) && g.mode == Mode::Idle;
+    wait_for(&h, &id, |g| g.run_no == 1 && crashed(g)).await;
+
+    let started_again = async {
+        while h.sup.resume(&id).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(10), started_again).await;
+    assert!(in_time.is_ok(), "the start still waits for the dead engine");
+    wait_for(&h, &id, |g| g.run_no == 2 && crashed(g)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(run_ends(&h, &id), [(1, "crashed".into()), (2, "crashed".into())]);
+}

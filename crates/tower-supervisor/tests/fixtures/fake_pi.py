@@ -26,6 +26,7 @@ the behaviour:
   submit_linger    create done.txt and submit; once Tower closes stdin, take
                    3 s to exit (a slow engine shutdown after a hand-in)
   blocked_linger   submit(outcome: "blocked"); then exit as slowly
+  dies_at_launch   exit when Tower first asks what the session cost
   ask_then_fail  as Pi does, its message ends, then it asks a question and
                  waits; once resumed after a pause, submits without the
                  file; on the rework prompt creates it
@@ -660,6 +661,8 @@ for line in sys.stdin:
     t, cid = cmd.get("type"), cmd.get("id")
     if t == "get_state":
         respond(cid, t, {"sessionFile": session, "sessionId": "s"})
+    elif t == "get_session_stats" and scenario == "dies_at_launch":
+        os._exit(3)
     elif t == "get_session_stats":
         respond(cid, t, {"cost": cost[0]})
     elif t == "get_available_models":

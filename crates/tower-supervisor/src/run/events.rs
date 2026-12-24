@@ -594,11 +594,17 @@ async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
 }
 
 async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_tail: &str) {
-    let stopping = run.flags().stopping;
-    if stopping.is_some() {
-        // Tower stopped it; the stopping path records the outcome.
-        return;
-    }
+    // This crash is the run's end, unless Tower was stopping it (the stopping path records that end). Claimed as a stop
+    // is, so a start still under way ends where it is instead of recording a second one (F-129).
+    let end = {
+        let _mode = run.lock_mode();
+        let mut flags = run.flags();
+        if flags.stopping.is_some() {
+            return;
+        }
+        flags.stopping = Some(Stop::Pause(PauseReason::EngineCrash));
+        EndOwner(run.clone())
+    };
     let g = run.goal_id.as_str();
     remove_run(inner, run);
     let tail: String = tail(stderr_tail.trim(), 2_000).to_string();
@@ -622,7 +628,7 @@ async fn on_exit(inner: &Arc<Inner>, run: &Arc<Run>, code: Option<i32>, stderr_t
             .and_then(|_| pause_after_stop(inner, g, PauseReason::EngineCrash, &detail)),
         Err(e) => Err(e),
     };
-    report(inner, g, r).await;
+    ended(inner, end, r).await;
     schedule(inner).await;
 }
 

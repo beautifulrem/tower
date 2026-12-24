@@ -191,7 +191,9 @@ impl Engine {
         command["id"] = Value::String(id.clone());
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), tx);
-        if self.send(command).is_err() {
+        // After the insert: an engine that has exited fails what is pending once, so a request made later would wait
+        // out its whole time limit.
+        if self.has_exited() || self.send(command).is_err() {
             self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             return Err(EngineError::Closed);
         }
@@ -399,9 +401,10 @@ async fn wait_loop(
     kill_group(pid);
     let _ = reader.await;
     let _ = stderr_task.await;
+    // Before the pending requests end: one made from here on sees it.
+    done.store(true, Ordering::SeqCst);
     pending.lock().map(|mut p| p.clear()).ok();
     let stderr_tail = stderr.lock().map(|s| s.clone()).unwrap_or_default();
-    done.store(true, Ordering::SeqCst);
     let _ = out.send(EngineOutput::Exited { code: status.and_then(|s| s.code()), stderr_tail });
     exited.notify_waiters();
 }

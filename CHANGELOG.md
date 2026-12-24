@@ -14,6 +14,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.
 - A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.
+- An agent that edits CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `ci.yml`) with its edit or write tool asks first, as the Standard preset says; before, only a command that named the file did. Autonomous goals do not ask.
 - Undoing a rollback first saves what the workspace holds, so edits you made after the rollback are kept as a snapshot instead of lost.
 - `.gitignore`, `.gitattributes` and files under `.github/` can be edited in the review; only git's own directory is refused, at any depth and however it is spelled.
 - A scope pattern means the same when the agent asks to write and when the finished change is checked. `*` stays inside one folder in the allowed paths (`src/*` does not cover `src/a/b.ts`) and reaches into subfolders in the excluded and read-only ones, and `[a-z]`, nested `{}` and `\` work in both places.

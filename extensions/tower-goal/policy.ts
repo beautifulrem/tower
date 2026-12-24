@@ -23,7 +23,7 @@ export interface ContractFile {
 	scope: Scope | null;
 }
 
-export type WriteVerdict = "allowed" | "outside_scope" | "excluded" | "readonly" | "unreadable" | "outside_workspace";
+export type WriteVerdict = "allowed" | "outside_scope" | "excluded" | "readonly" | "unreadable" | "ci_config" | "outside_workspace";
 
 /** The human's interface language (Tower passes it as `TOWER_LANG`). */
 export type Lang = "zh" | "en";
@@ -47,6 +47,7 @@ export const TEXT = {
 	excluded: { zh: "写入合同排除的路径", en: "write to a path the contract excludes" },
 	outside_scope: { zh: "写入合同范围围栏之外的路径", en: "write to a path outside the contract's scope fence" },
 	unreadable: { zh: "写入一个路径，而合同读不出来，不知道是否允许", en: "write to a path while the contract cannot be read, so whether it allows it is unknown" },
+	ci_config: { zh: "修改 CI 配置", en: "change CI configuration" },
 } satisfies Record<string, Text>;
 
 /**
@@ -158,8 +159,11 @@ export function loadContract(path: string | undefined): ContractFile {
 	}
 }
 
-/** Same precedence as tower-core's ScopeFence: readonly, exclude, include. */
-export function checkWrite(scope: Scope | null, workspace: string, absPath: string): { verdict: WriteVerdict; rel: string } {
+/**
+ * Same precedence as tower-core's ScopeFence: readonly, exclude, include. Inside the fence only CI configuration is
+ * asked about, as it is when a command names it: it changes what runs later, outside this workspace.
+ */
+export function checkWrite(scope: Scope | null, workspace: string, absPath: string, autonomy: Autonomy): { verdict: WriteVerdict; rel: string } {
 	const root = workspace.endsWith("/") ? workspace : `${workspace}/`;
 	const normalized = normalize(absPath);
 	if (!normalized.startsWith(root)) return { verdict: "outside_workspace", rel: absPath };
@@ -169,6 +173,7 @@ export function checkWrite(scope: Scope | null, workspace: string, absPath: stri
 	if (isProtected(scope.readonly, rel)) return { verdict: "readonly", rel };
 	if (isProtected(scope.exclude, rel)) return { verdict: "excluded", rel };
 	if (scope.include.length > 0 && !scope.include.some((g) => globToRegExp(g).test(rel))) return { verdict: "outside_scope", rel };
+	if (autonomy !== "autonomous" && CI_PATH_RE.test(rel)) return { verdict: "ci_config", rel };
 	return { verdict: "allowed", rel };
 }
 
@@ -196,7 +201,6 @@ const REASON = {
 	rmRoot: { zh: "删除根目录或主目录", en: "delete the root or home directory" },
 	pipeExec: { zh: "下载并执行脚本", en: "download and run a script" },
 	addDep: { zh: "新增依赖", en: "add a dependency" },
-	ciConfig: { zh: "修改 CI 配置", en: "change CI configuration" },
 	rmRecursive: { zh: "递归删除", en: "delete recursively" },
 	gitDynamic: { zh: "git 子命令或别名在运行时才确定", en: "a git subcommand or alias only known when it runs" },
 	unparsed: { zh: "无法可靠解析的命令", en: "a command Tower cannot parse reliably" },
@@ -351,7 +355,7 @@ function checkStandardCommand(cmd: SimpleCommand): Text | null {
 		return REASON.addDep;
 	}
 	if (args.some((a) => CI_PATH_RE.test(a)) || cmd.redirects.some((r) => CI_PATH_RE.test(r.target))) {
-		return REASON.ciConfig;
+		return TEXT.ci_config;
 	}
 	if (name === "rm" && (hasShortOrLongFlag(args, "r", ["--recursive"]) || hasShortOrLongFlag(args, "R", []))) {
 		return REASON.rmRecursive;

@@ -205,7 +205,7 @@ async function mcpServer() {
 	};
 	const gateWrite = async (tool: string, raw: string): Promise<string | null> => {
 		const abs = absolute(raw);
-		const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs);
+		const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs, contract.autonomy);
 		if (verdict === "allowed") return null;
 		if (verdict === "outside_workspace") return `${raw} is outside this goal's workspace (${WORKSPACE}).`;
 		const choice = await approve(tool, rel, TEXT[verdict][LANG]);

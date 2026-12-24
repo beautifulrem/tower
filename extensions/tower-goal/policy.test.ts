@@ -66,7 +66,7 @@ test("scope patterns match what tower-core's fence matches", () => {
 	const cases = JSON.parse(readFileSync(table, "utf8")) as Array<["include" | "protect", string, string, boolean]>;
 	for (const [list, pattern, path, matches] of cases) {
 		const scope = { include: [], exclude: [], readonly: [], [list === "include" ? "include" : "readonly"]: [pattern] };
-		const verdict = checkWrite(scope, "/w", `/w/${path}`).verdict;
+		const verdict = checkWrite(scope, "/w", `/w/${path}`, "standard").verdict;
 		assert.equal(verdict === (list === "include" ? "allowed" : "readonly"), matches, `${list} ${pattern} against ${path}: ${verdict}`);
 	}
 	for (const malformed of ["src/{a", "src/a}", "src/[a", "src/\\", "v[9-0]"]) assert.throws(() => globToRegExp(malformed), malformed);
@@ -83,14 +83,14 @@ test("with an unreadable contract every write is asked about and commands are ca
 			if (text !== undefined) writeFileSync(path, text);
 			const contract = policyModule.loadContract(path);
 			assert.equal(contract.autonomy, "cautious", text);
-			assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts").verdict, "unreadable", text);
-			assert.equal(checkWrite(contract.scope, "/w", "/etc/hosts").verdict, "outside_workspace", text);
+			assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts", contract.autonomy).verdict, "unreadable", text);
+			assert.equal(checkWrite(contract.scope, "/w", "/etc/hosts", contract.autonomy).verdict, "outside_workspace", text);
 		}
 		writeFileSync(path, '{"autonomy":"autonomous","scope":{"include":["src/**"]}}');
 		const contract = policyModule.loadContract(path);
 		assert.equal(contract.autonomy, "autonomous");
-		assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts").verdict, "allowed");
-		assert.equal(checkWrite(contract.scope, "/w", "/w/README.md").verdict, "outside_scope");
+		assert.equal(checkWrite(contract.scope, "/w", "/w/src/a.ts", contract.autonomy).verdict, "allowed");
+		assert.equal(checkWrite(contract.scope, "/w", "/w/README.md", contract.autonomy).verdict, "outside_scope");
 	} finally {
 		rmSync(dir, { recursive: true });
 	}
@@ -99,12 +99,27 @@ test("with an unreadable contract every write is asked about and commands are ca
 test("writes are fenced by the contract scope", () => {
 	const scope = { include: ["src/**"], exclude: ["src/legacy/**"], readonly: ["**/*.snap"] };
 	const ws = "/w/G-0001";
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/a.ts").verdict, "allowed");
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/legacy/a.ts").verdict, "excluded");
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/a.snap").verdict, "readonly");
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/README.md").verdict, "outside_scope");
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/../G-0002/src/a.ts").verdict, "outside_workspace");
-	assert.equal(checkWrite(scope, ws, "/w/G-0001/.git/config").verdict, "outside_workspace");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/a.ts", "standard").verdict, "allowed");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/legacy/a.ts", "standard").verdict, "excluded");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/src/a.snap", "standard").verdict, "readonly");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/README.md", "standard").verdict, "outside_scope");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/../G-0002/src/a.ts", "standard").verdict, "outside_workspace");
+	assert.equal(checkWrite(scope, ws, "/w/G-0001/.git/config", "standard").verdict, "outside_workspace");
+});
+
+// The contract screen promises that `standard` asks before changing CI, whichever tool changes it.
+test("writing CI configuration is asked about unless the goal is autonomous", () => {
+	const scope = { include: [], exclude: [], readonly: [] };
+	const verdict = (path: string, autonomy: "cautious" | "standard" | "autonomous", s = scope) => checkWrite(s, "/w", `/w/${path}`, autonomy).verdict;
+	for (const path of [".github/workflows/ci.yml", ".github/workflows/new.yaml", ".gitlab-ci.yml", "sub/ci.yml"]) {
+		assert.equal(verdict(path, "standard"), "ci_config", path);
+		assert.equal(verdict(path, "cautious"), "ci_config", path);
+		assert.equal(verdict(path, "autonomous"), "allowed", path);
+		// The fence speaks first, in every preset.
+		assert.equal(verdict(path, "autonomous", { ...scope, readonly: ["**"] }), "readonly", path);
+	}
+	for (const path of ["src/ci.ts", ".github/CODEOWNERS", "docs/ci.md"]) assert.equal(verdict(path, "standard"), "allowed", path);
+	assert.match(declinedWrite("ci_config", ".gitlab-ci.yml", "Deny"), /^The human declined to let you change CI configuration: \.gitlab-ci\.yml\. /);
 });
 
 // Review 21: an approval's code block holds the path alone, so its reason says what the agent asks to do with it.

@@ -220,7 +220,7 @@ export default function towerGoal(pi: ExtensionAPI) {
 		if (name === "edit" || name === "write") {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			const abs = resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
-			const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs);
+			const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs, contract.autonomy);
 			if (verdict === "allowed") return undefined;
 			if (verdict === "outside_workspace") {
 				return { block: true, reason: `Tower: ${raw} is outside this goal's workspace. Only files inside ${WORKSPACE} may be changed.` };

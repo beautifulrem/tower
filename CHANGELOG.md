@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- Saving settings, issuing a new phone-page token or running a project's check no longer makes the app quit unexpectedly.
 - The scoreboard shows “—” instead of 0% as the first-pass rate of a model whose goals had no machine criteria, and leaves them out of the average.
 - The trace shows as “You” only what you wrote: the sentence Tower puts around your answer to an assumption or your review is no longer shown as yours, nor proposed as one of your rules when the goal is accepted.
 - Settings and the contract editor no longer say every run is sandboxed on a system without a sandbox.

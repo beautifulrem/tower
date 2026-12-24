@@ -226,7 +226,7 @@ impl Remote {
         for server in &servers {
             let server = server.clone();
             let weak = Arc::downgrade(inner);
-            let rt = tokio::runtime::Handle::current();
+            let rt = inner.runtime.clone();
             let token = Arc::new(token.clone());
             let req_sem = req_sem.clone();
             let sse_sem = sse_sem.clone();
@@ -966,6 +966,32 @@ mod tests {
         assert!(with_new.contains(" 200"), "the new token: {with_new:?}");
         let with_old = api_state_says(port, &old, " 401");
         assert!(with_old.contains(" 401"), "the old token: {with_old:?}");
+    }
+
+    /// The desktop app calls these on its main thread, which runs no async runtime: what they start in the background
+    /// must not need one there (it panicked, and took the app with it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn settings_and_checks_work_from_a_thread_without_a_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _old) = phone_page_on(tmp.path()).await;
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let init =
+            "git init -q -b main && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init";
+        assert!(std::process::Command::new("sh").args(["-c", init]).current_dir(&repo).status().unwrap().success());
+        let project = sup.add_project(repo.to_str().unwrap()).await.unwrap().id;
+        let new = new_token();
+
+        let (desk, token) = (crate::Supervisor { inner: sup.inner.clone() }, new.clone());
+        std::thread::spawn(move || {
+            desk.save_settings(tower_core::view::Settings { remote_token: token, ..desk.settings() }).unwrap();
+            desk.check_project(&project).unwrap();
+        })
+        .join()
+        .expect("neither needs a runtime on the caller's thread");
+
+        let answer = api_state_says(port, &new, " 200");
+        assert!(answer.contains(" 200"), "the page follows the save: {answer:?}");
     }
 
     /// A port another program holds is not waited for: only an address the page itself just released is (F-144).

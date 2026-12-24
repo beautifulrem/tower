@@ -62,7 +62,7 @@ impl Supervisor {
             }
         }
         let inner = self.inner.clone();
-        tokio::spawn(async move { run::schedule(&inner).await });
+        self.inner.runtime.spawn(async move { run::schedule(&inner).await });
         Ok(())
     }
 

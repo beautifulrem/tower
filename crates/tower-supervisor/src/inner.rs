@@ -28,6 +28,9 @@ pub(crate) struct Inner {
     /// never wait behind single-writer event appends (`docs/18` P1.3).
     pub(crate) read_pool: Option<ReadPool>,
     pub sink: Arc<dyn UiSink>,
+    /// Where Tower's background work runs. What a caller without a runtime can reach (the desktop app's main thread:
+    /// saving settings, checking a project) starts its work here, never on the caller's own.
+    pub runtime: tokio::runtime::Handle,
     pub runs: Mutex<HashMap<String, Arc<Run>>>,
     pub verifications: Mutex<HashMap<String, Cancel>>,
     /// Verification and preflight tasks still running per goal, cancelled or

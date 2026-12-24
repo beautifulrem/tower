@@ -20,7 +20,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Starts the check in the background; the project view updates when it ends.
 pub(crate) fn spawn(inner: Arc<Inner>, project_id: String) {
-    tokio::spawn(async move {
+    inner.runtime.clone().spawn(async move {
         if let Err(e) = check(&inner, &project_id).await {
             tracing::info!(project = %project_id, error = %e, "project check did not run");
         }

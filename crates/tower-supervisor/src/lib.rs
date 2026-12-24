@@ -181,6 +181,7 @@ impl Supervisor {
             store: Mutex::new(store),
             read_pool,
             sink,
+            runtime: tokio::runtime::Handle::current(),
             runs: Mutex::default(),
             verifications: Mutex::default(),
             verify_again: Mutex::default(),

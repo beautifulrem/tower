@@ -41,7 +41,7 @@ pub(crate) fn remove_guard_leftovers(root: &std::path::Path) {
 }
 
 mod tasks;
-pub(crate) use tasks::cancel_held;
+pub(crate) use tasks::{cancel_held, start_held};
 use tasks::{forget, live, run_again_if_asked};
 pub(crate) use tasks::{spawn, spawn_asked};
 

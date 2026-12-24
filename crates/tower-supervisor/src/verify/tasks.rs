@@ -22,23 +22,31 @@ pub(crate) fn spawn_asked(inner: Arc<Inner>, goal: String) {
 }
 
 fn start(inner: Arc<Inner>, goal: String, asked: bool) {
-    let cancel = Cancel::default();
-    {
-        let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Asked for after the quit: nothing starts in the Tower that quit (F-141).
-        if inner.is_quitting() {
-            return;
-        }
-        if v.contains_key(&goal) {
-            // Run again once this one is done, never twice at once.
-            let mut again = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let e = again.entry(goal).or_default();
-            *e |= asked;
-            return;
-        }
-        v.insert(goal.clone(), cancel.clone());
+    start_held(&inner, &mut inner.verifications(), goal, asked);
+}
+
+/// `start` for a caller that holds the verifications' lock, across a change of its own.
+pub(crate) fn start_held(
+    inner: &Arc<Inner>,
+    verifications: &mut std::collections::HashMap<String, Cancel>,
+    goal: String,
+    asked: bool,
+) {
+    // Asked for after the quit: nothing starts in the Tower that quit (F-141).
+    if inner.is_quitting() {
+        return;
     }
-    let winding = live(&inner, &goal);
+    if verifications.contains_key(&goal) {
+        // Run again once this one is done, never twice at once.
+        let mut again = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let e = again.entry(goal).or_default();
+        *e |= asked;
+        return;
+    }
+    let cancel = Cancel::default();
+    verifications.insert(goal.clone(), cancel.clone());
+    let winding = live(inner, &goal);
+    let inner = inner.clone();
     tokio::spawn(async move {
         let _winding = winding;
         let result = verify(&inner, &goal, &cancel, asked).await;

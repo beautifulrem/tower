@@ -74,8 +74,10 @@ impl Supervisor {
         if rec.workspace.is_none() {
             return Err(invalid(tr!(lang, "没有工作区，无法重新验证", "There is no workspace to verify again")));
         }
+        // Both at once for one that ends meanwhile (`after_verification`).
+        let mut verifications = self.inner.verifications();
         self.inner.store(|s| s.update_merge_queue_status(goal_id, MergeQueueStatus::Retesting, &[]))?;
-        verify::spawn_asked(self.inner.clone(), goal_id.to_string());
+        verify::start_held(&self.inner, &mut verifications, goal_id.to_string(), true);
         Ok(())
     }
 }
@@ -109,12 +111,7 @@ pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Me
             // Being verified again, before its first step has moved it: left retesting, as below, until that
             // verification ends and settles the entry (`after_verification`).
             LifecycleState::Accepted
-                if e.status == MergeQueueStatus::Retesting
-                    && inner
-                        .verifications
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains_key(&e.goal_id) => {}
+                if e.status == MergeQueueStatus::Retesting && inner.verifications().contains_key(&e.goal_id) => {}
             LifecycleState::Accepted => active.push((e.goal_id.clone(), branch)),
             LifecycleState::Verifying => {}
             _ => {
@@ -167,9 +164,54 @@ pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str, check_aga
                 false
             }
         };
+    // Never left retesting: the entry goes back to waiting for a check, unless one asked for meanwhile retests it.
     if !checked {
-        // Never left retesting: the entry goes back to waiting for a check.
-        let _ = inner.store(|s| s.update_merge_queue_status(goal, MergeQueueStatus::Queued, &[]));
+        let verifications = inner.verifications();
+        if !verifications.contains_key(goal) {
+            let _ = inner.store(|s| s.update_merge_queue_status(goal, MergeQueueStatus::Queued, &[]));
+        }
     }
     inner.emit_goal_now(goal);
+}
+
+#[cfg(test)]
+mod tests {
+    use tower_core::Lang;
+    use tower_core::contract::Contract;
+    use tower_core::lifecycle::Transition;
+
+    use super::*;
+
+    /// "Verify again" asked for the moment an earlier one failed: the failed one's end does not take the entry out of
+    /// `retesting` under the new one, which left it waiting for a check after a pass.
+    #[tokio::test]
+    async fn a_failed_verification_leaves_the_entry_to_the_one_running_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+        let contract = Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let steps = [
+            Transition::Ratify,
+            Transition::RunStarted,
+            Transition::Submitted,
+            Transition::VerifyStarted,
+            Transition::VerifyPassed,
+            Transition::Accept,
+        ];
+        let inner = &sup.inner;
+        for step in steps {
+            inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+        inner.store(|s| s.enqueue_merge(&goal, &project_id)).unwrap();
+        inner.store(|s| s.update_merge_queue_status(&goal, MergeQueueStatus::Retesting, &[])).unwrap();
+        let status = || inner.store(|s| s.merge_queue_entry(&goal)).unwrap().status;
+
+        inner.verifications().insert(goal.clone(), tower_verify::Cancel::default());
+        after_verification(inner, &goal, false).await;
+        assert_eq!(status(), MergeQueueStatus::Retesting);
+        inner.verifications().remove(&goal);
+        after_verification(inner, &goal, false).await;
+        assert_eq!(status(), MergeQueueStatus::Queued, "none runs now");
+    }
 }

@@ -10,6 +10,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What needs no Mac runs on Linux: GitHub gives an account five macOS jobs at a time, and the jobs below take them all.
+  fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check and test the interface
+        run: |
+          pnpm --dir apps/desktop check
+          pnpm --dir apps/desktop test
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+
+      - name: Rust formatting, no source file over 800 lines, and every test SECURITY.md names exists and runs
+        run: |
+          cargo fmt --all --check
+          tools/line-limit.sh
+          node tools/security-tests.mjs
+
   code:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.
     runs-on: macos-latest
@@ -31,19 +61,12 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Type-check and build the interface
+      # The desktop crate embeds the build. Its size is checked here: gzip on macOS is the one the budgets were set with.
+      - name: Build the interface, within its size budgets
         run: |
-          pnpm --dir apps/desktop check
-          pnpm --dir apps/desktop test
           pnpm --dir apps/desktop build
           tools/bundle-budget.sh
           tools/doc-numbers.sh
-
-      - name: Rust formatting, no source file over 800 lines, and every test SECURITY.md names exists and runs
-        run: |
-          cargo fmt --all --check
-          tools/line-limit.sh
-          node tools/security-tests.mjs
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -135,14 +158,15 @@ jobs:
 
   # The one check branch protection asks for. It runs whatever happened above: a skipped check counts as passed.
   check:
-    needs: [code, interface]
+    needs: [fast, code, interface]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         env:
+          FAST: ${{ needs.fast.result }}
           CODE: ${{ needs.code.result }}
           INTERFACE: ${{ needs.interface.result }}
         run: |
-          echo "code: $CODE, interface: $INTERFACE"
-          [ "$CODE" = success ] && [ "$INTERFACE" = success ]
+          echo "fast: $FAST, code: $CODE, interface: $INTERFACE"
+          [ "$FAST" = success ] && [ "$CODE" = success ] && [ "$INTERFACE" = success ]

@@ -9,7 +9,10 @@ export default class DealtShards implements Reporter {
     const shard = config.shard;
     if (!shard) return;
     testRun.skipSharding();
-    suite.allTests().forEach((test, i) => {
+    // A project another one depends on runs in full in every shard: Playwright lets none of its tests be left out.
+    const needed = new Set(suite.suites.flatMap((s) => s.project()?.dependencies ?? []));
+    const dealt = suite.suites.filter((s) => !needed.has(s.project()?.name ?? "")).flatMap((s) => s.allTests());
+    dealt.forEach((test, i) => {
       if (i % shard.total !== shard.current - 1) testRun.exclude(test);
     });
   }

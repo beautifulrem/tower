@@ -121,9 +121,9 @@ pub(crate) const PROFILES: &[EngineProfile] = &[
         transport: EngineTransport::Acp,
         trust_level: EngineTrustLevel::RestrictedS2,
         builtins_disabled: false,
-        adapter_dir: Some("codex-acp-adapter"),
-        adapter_package: Some("@agentclientprotocol/codex-acp"),
-        adapter_entry: Some("node_modules/@agentclientprotocol/codex-acp/dist/index.js"),
+        adapter_dir: None,
+        adapter_package: None,
+        adapter_entry: None,
         binary_candidates: &["codex-acp"],
         default_args: &["--sandbox", "read-only", "--ask-for-approval", "untrusted"],
         env_overrides: &[("CODEX_SANDBOX_NETWORK_DISABLED", "1")],
@@ -197,20 +197,7 @@ pub(crate) fn dir_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
 
 /// The bundled adapter entry script for `engine_id`, if that engine ships one.
 pub(crate) fn entry_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
-    let p = profile(engine_id)?;
-    let d = dir_for(paths, engine_id)?;
-    let primary = d.join(p.adapter_entry?);
-    if primary.is_file() {
-        return Some(primary);
-    }
-    // Codex ACP is distributed under both `@agentclientprotocol/codex-acp` and `@zed-industries/codex-acp`.
-    if p.id == "codex" {
-        let zed = d.join("node_modules/@zed-industries/codex-acp/dist/index.js");
-        if zed.is_file() {
-            return Some(zed);
-        }
-    }
-    Some(primary)
+    Some(dir_for(paths, engine_id)?.join(profile(engine_id)?.adapter_entry?))
 }
 
 /// Result of verifying an adapter's `package-lock.json` before running `npm ci`.
@@ -225,7 +212,7 @@ pub(crate) struct LockfileCheck {
 /// - Must be valid JSON with `lockfileVersion >= 2`.
 /// - Every non-root entry in `packages` must carry a valid SRI `integrity` hash
 ///   (`sha512-`, `sha384-`, or `sha256-`) and must not use `link: true` or `file:` paths.
-/// - `expected_package` (or `@zed-industries/codex-acp` for Codex) must be pinned.
+/// - `expected_package` must be pinned.
 pub(crate) fn verify_lockfile(
     adapter_dir: &Path,
     expected_package: &str,
@@ -246,8 +233,6 @@ pub(crate) fn verify_lockfile(
     let mut count = 0usize;
     let mut verified_package = None;
     let expected_key = format!("node_modules/{expected_package}");
-    let alt_key = (expected_package == "@agentclientprotocol/codex-acp")
-        .then(|| "node_modules/@zed-industries/codex-acp".to_string());
 
     for (key, entry) in packages {
         if key.is_empty() {
@@ -268,8 +253,8 @@ pub(crate) fn verify_lockfile(
         if !valid_sri {
             return Err(format!("lockfile entry `{key}` is missing a valid SRI integrity hash"));
         }
-        if key == &expected_key || alt_key.as_deref() == Some(key.as_str()) {
-            verified_package = Some(key.trim_start_matches("node_modules/").to_string());
+        if key == &expected_key {
+            verified_package = Some(expected_package.to_string());
         }
     }
 
@@ -445,13 +430,19 @@ mod tests {
         assert!(is_acp("opencode"));
     }
 
+    /// Every adapter a profile names ships with Tower, its package pinned.
     #[test]
     fn bundled_claude_adapter_lockfile_passes_sri_verification() {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal/acp-adapter");
-        let check = verify_lockfile(&bundled, "@agentclientprotocol/claude-agent-acp").expect("bundled lockfile valid");
-        assert_eq!(check.verified_package, "@agentclientprotocol/claude-agent-acp");
-        assert!(check.package_count >= 1);
-        assert_eq!(check.lockfile_sha256.len(), 64);
+        let extension = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
+        let bundled: Vec<_> =
+            PROFILES.iter().filter_map(|p| Some((p.id, p.adapter_dir?, p.adapter_package?))).collect();
+        assert!(bundled.iter().any(|(id, ..)| *id == "claude-code"));
+        for (id, dir, package) in bundled {
+            let check = verify_lockfile(&extension.join(dir), package).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(check.verified_package, package);
+            assert!(check.package_count >= 1);
+            assert_eq!(check.lockfile_sha256.len(), 64);
+        }
     }
 
     #[test]
@@ -486,19 +477,19 @@ mod tests {
         let err = verify_lockfile(tmp.path(), "@agentclientprotocol/codex-acp").unwrap_err();
         assert!(err.contains("unpinned resolved"), "{err}");
 
-        let good_zed = serde_json::json!({
+        let good = serde_json::json!({
             "lockfileVersion": 3,
             "packages": {
                 "": { "name": "test" },
-                "node_modules/@zed-industries/codex-acp": {
+                "node_modules/@agentclientprotocol/codex-acp": {
                     "version": "0.1.0",
-                    "resolved": "https://registry.npmjs.org/@zed-industries/codex-acp/-/codex-acp-0.1.0.tgz",
+                    "resolved": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-0.1.0.tgz",
                     "integrity": "sha512-deadbeef=="
                 }
             }
         });
-        std::fs::write(tmp.path().join("package-lock.json"), good_zed.to_string()).unwrap();
+        std::fs::write(tmp.path().join("package-lock.json"), good.to_string()).unwrap();
         let ok = verify_lockfile(tmp.path(), "@agentclientprotocol/codex-acp").unwrap();
-        assert_eq!(ok.verified_package, "@zed-industries/codex-acp");
+        assert_eq!(ok.verified_package, "@agentclientprotocol/codex-acp");
     }
 }

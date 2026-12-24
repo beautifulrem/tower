@@ -60,12 +60,24 @@ test("globs follow the usual conventions", () => {
 	assert.ok(!globToRegExp("a.ts").test("a_ts"));
 });
 
+// The same table runs against tower-core's ScopeFence (contract.rs), which judges the finished change.
+test("scope patterns match what tower-core's fence matches", () => {
+	const table = new URL("../../crates/tower-core/tests/scope_cases.json", import.meta.url);
+	const cases = JSON.parse(readFileSync(table, "utf8")) as Array<["include" | "protect", string, string, boolean]>;
+	for (const [list, pattern, path, matches] of cases) {
+		const scope = { include: [], exclude: [], readonly: [], [list === "include" ? "include" : "readonly"]: [pattern] };
+		const verdict = checkWrite(scope, "/w", `/w/${path}`).verdict;
+		assert.equal(verdict === (list === "include" ? "allowed" : "readonly"), matches, `${list} ${pattern} against ${path}: ${verdict}`);
+	}
+	for (const malformed of ["src/{a", "src/a}", "src/[a", "src/\\", "v[9-0]"]) assert.throws(() => globToRegExp(malformed), malformed);
+});
+
 // A contract that cannot be read has no scope to go by, and no scope is not "the whole workspace".
 test("with an unreadable contract every write is asked about and commands are cautious", () => {
 	const dir = mkdtempSync(join(tmpdir(), "tower-contract-"));
 	const path = join(dir, "contract.json");
 	try {
-		const unreadable = [undefined, "", "{\"autonomy\":\"autonomous\",\"scope\":{\"include\":[\"src/**\"]", "null", '{"autonomy":"autonomous","scope":{"include":"src/**"}}', '{"autonomy":"anything","scope":{}}'];
+		const unreadable = [undefined, "", "{\"autonomy\":\"autonomous\",\"scope\":{\"include\":[\"src/**\"]", "null", '{"autonomy":"autonomous","scope":{"include":"src/**"}}', '{"autonomy":"anything","scope":{}}', "5", "[]", '{"scope":"src/**"}', '{"scope":["src/**"]}', '{"scope":{"readonly":[5]}}'];
 		for (const text of unreadable) {
 			rmSync(path, { force: true });
 			if (text !== undefined) writeFileSync(path, text);

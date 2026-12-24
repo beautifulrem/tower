@@ -5,7 +5,7 @@
 //! is enforced by the harness (the `tower-goal` extension asks before any
 //! write outside it); criteria are run by the verifier, not by the agent.
 
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -458,6 +458,9 @@ impl Contract {
 }
 
 /// Compiled scope fence. Paths are relative to the workspace root and use `/`.
+///
+/// A pattern is read in the way that lets the agent write less: `*` and `?` stay inside one directory in `include`,
+/// and cross directories in `exclude` and `readonly`. `policy.ts` reads them the same way.
 #[derive(Debug, Clone)]
 pub struct ScopeFence {
     include: Option<GlobSet>,
@@ -476,17 +479,17 @@ pub enum WriteVerdict {
 
 impl ScopeFence {
     pub fn compile(scope: &Scope) -> Result<Self, globset::Error> {
-        fn set(globs: &[String]) -> Result<GlobSet, globset::Error> {
+        fn set(globs: &[String], one_directory: bool) -> Result<GlobSet, globset::Error> {
             let mut b = GlobSetBuilder::new();
             for g in globs {
-                b.add(Glob::new(g)?);
+                b.add(GlobBuilder::new(g).literal_separator(one_directory).build()?);
             }
             b.build()
         }
         Ok(Self {
-            include: if scope.include.is_empty() { None } else { Some(set(&scope.include)?) },
-            exclude: set(&scope.exclude)?,
-            readonly: set(&scope.readonly)?,
+            include: if scope.include.is_empty() { None } else { Some(set(&scope.include, true)?) },
+            exclude: set(&scope.exclude, false)?,
+            readonly: set(&scope.readonly, false)?,
         })
     }
 
@@ -625,6 +628,23 @@ mod tests {
         assert_eq!(fence.check_write("src/legacy/a.ts"), WriteVerdict::Excluded);
         assert_eq!(fence.check_write("src/x/__snapshots__/a.snap"), WriteVerdict::ReadOnly);
         assert_eq!(fence.check_write("README.md"), WriteVerdict::OutsideScope);
+    }
+
+    /// The extension's gate (`policy.ts`) and this fence read the same patterns: both run this table, so they cannot
+    /// drift apart. `protect` stands for `exclude` and `readonly`.
+    #[test]
+    fn scope_patterns_match_what_the_extensions_gate_matches() {
+        let cases: Vec<(String, String, String, bool)> =
+            serde_json::from_str(include_str!("../tests/scope_cases.json")).unwrap();
+        for (list, pattern, path, matches) in cases {
+            let globs = vec![pattern.clone()];
+            let (scope, matched) = match list.as_str() {
+                "include" => (Scope { include: globs, ..Scope::default() }, WriteVerdict::Allowed),
+                _ => (Scope { exclude: globs, ..Scope::default() }, WriteVerdict::Excluded),
+            };
+            let verdict = ScopeFence::compile(&scope).unwrap().check_write(&path);
+            assert_eq!(verdict == matched, matches, "{list} {pattern} against {path}: {verdict:?}");
+        }
     }
 
     #[test]

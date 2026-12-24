@@ -75,44 +75,65 @@ export function isAllow(choice: string | undefined): boolean {
 	return choice === TEXT.allow.zh || choice === TEXT.allow.en;
 }
 
-/** Converts a glob (`**`, `*`, `?`, `{a,b}`) to an anchored regular expression. */
-export function globToRegExp(glob: string): RegExp {
+/**
+ * Converts a glob (`**`, `*`, `?`, `[a-z]`, `{a,b}`, `\\x`) to an anchored regular expression that matches what
+ * tower-core's globset matches (`scope_cases.json` holds both to it), and throws on a malformed one. `*` and `?` stay
+ * inside one directory unless `crossing`.
+ */
+export function globToRegExp(glob: string, crossing = false): RegExp {
+	const any = crossing ? "." : "[^/]";
+	const literal = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/, "\\$&");
 	let re = "";
+	let depth = 0;
+	let start = true; // at the start of the pattern or of a `{}` branch
 	for (let i = 0; i < glob.length; i++) {
 		const c = glob[i];
-		if (c === "*") {
-			if (glob[i + 1] === "*") {
-				// `**/` matches zero or more directories; a trailing `**` matches anything.
-				if (glob[i + 2] === "/") {
-					re += "(?:.*/)?";
-					i += 2;
-				} else {
-					re += ".*";
-					i += 1;
-				}
-			} else {
-				re += "[^/]*";
-			}
-		} else if (c === "?") {
-			re += "[^/]";
+		const first = start;
+		start = false;
+		if (c === "*" && glob[i + 1] === "*") {
+			const before = first || glob[i - 1] === "/";
+			const next = glob[i + 2];
+			i++;
+			if (glob === "**/") return /^/; // globset reads it as `**`
+			if (before && next === "/") {
+				// `**/` matches zero or more directories.
+				re += "(?:.*/)?";
+				i++;
+			} else if (before && (next === undefined || (!first && depth > 0 && ",}".includes(next)))) re += ".*";
+			else re += `${any}*`;
+		} else if (c === "*") re += `${any}*`;
+		else if (c === "?") re += any;
+		else if (c === "[") {
+			const negated = "!^".includes(glob[i + 1] ?? " ");
+			const from = i + (negated ? 2 : 1);
+			// A `]` that comes first is a member, not the end.
+			const end = glob.indexOf("]", from + 1);
+			if (end === -1) throw new Error(`unclosed [ in ${glob}`);
+			const members = glob.slice(from, end).replace(/[\\\]^[]/g, "\\$&");
+			re += `${crossing ? "" : "(?!/)"}[${negated ? "^" : ""}${members}]`;
+			i = end;
 		} else if (c === "{") {
-			const end = glob.indexOf("}", i);
-			if (end === -1) {
-				re += "\\{";
-			} else {
-				const alts = glob.slice(i + 1, end).split(",").map((a) => globToRegExp(a).source.slice(1, -1));
-				re += `(?:${alts.join("|")})`;
-				i = end;
-			}
-		} else {
-			re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
-		}
+			re += "(?:";
+			depth++;
+			start = true;
+		} else if (c === "}") {
+			if (depth-- === 0) throw new Error(`unopened } in ${glob}`);
+			re += ")";
+		} else if (c === "," && depth > 0) {
+			re += "|";
+			start = true;
+		} else if (c === "\\") {
+			if (++i === glob.length) throw new Error(`nothing after \\ in ${glob}`);
+			re += literal(glob[i]);
+		} else re += literal(c);
 	}
-	return new RegExp(`^${re}$`);
+	if (depth > 0) throw new Error(`unclosed { in ${glob}`);
+	return new RegExp(`^(?:${re})$`, "s");
 }
 
-function matchesAny(globs: string[], rel: string): boolean {
-	return globs.some((g) => globToRegExp(g).test(rel));
+/** Whether one of a protected list's patterns matches: read widely, so a write is asked about rather than let through. */
+function isProtected(globs: string[], rel: string): boolean {
+	return globs.some((g) => globToRegExp(g, true).test(rel));
 }
 
 /**
@@ -122,11 +143,14 @@ function matchesAny(globs: string[], rel: string): boolean {
 export function loadContract(path: string | undefined): ContractFile {
 	if (!path) return { autonomy: "standard", scope: { include: [], exclude: [], readonly: [] } };
 	try {
-		const { autonomy = "standard", scope = {} } = JSON.parse(readFileSync(path, "utf8"));
+		const contract = JSON.parse(readFileSync(path, "utf8"));
+		const { autonomy = "standard", scope = {} } = contract;
+		if (![contract, scope].every((o) => typeof o === "object" && !Array.isArray(o))) throw new Error("not a contract");
 		const { include = [], exclude = [], readonly = [] } = scope;
 		if (!["cautious", "standard", "autonomous"].includes(autonomy)) throw new Error(`unknown autonomy ${autonomy}`);
 		for (const globs of [include, exclude, readonly]) {
-			if (!Array.isArray(globs)) throw new Error("a scope list is not a list");
+			if (!Array.isArray(globs) || !globs.every((g) => typeof g === "string")) throw new Error("a scope list is not a list of patterns");
+			for (const g of globs) globToRegExp(g);
 		}
 		return { autonomy, scope: { include, exclude, readonly } };
 	} catch {
@@ -142,9 +166,9 @@ export function checkWrite(scope: Scope | null, workspace: string, absPath: stri
 	const rel = normalized.slice(root.length);
 	if (rel === ".git" || rel.startsWith(".git/")) return { verdict: "outside_workspace", rel };
 	if (!scope) return { verdict: "unreadable", rel };
-	if (matchesAny(scope.readonly, rel)) return { verdict: "readonly", rel };
-	if (matchesAny(scope.exclude, rel)) return { verdict: "excluded", rel };
-	if (scope.include.length > 0 && !matchesAny(scope.include, rel)) return { verdict: "outside_scope", rel };
+	if (isProtected(scope.readonly, rel)) return { verdict: "readonly", rel };
+	if (isProtected(scope.exclude, rel)) return { verdict: "excluded", rel };
+	if (scope.include.length > 0 && !scope.include.some((g) => globToRegExp(g).test(rel))) return { verdict: "outside_scope", rel };
 	return { verdict: "allowed", rel };
 }
 

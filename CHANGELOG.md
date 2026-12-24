@@ -14,6 +14,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.
 - A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.
+- A scope pattern means the same when the agent asks to write and when the finished change is checked. `*` stays inside one folder in the allowed paths (`src/*` does not cover `src/a/b.ts`) and reaches into subfolders in the excluded and read-only ones, and `[a-z]`, nested `{}` and `\` work in both places.
 - When the contract file an agent run reads is damaged, every write asks you first; before, the scope fence was dropped and the whole workspace counted as allowed.
 - A new phone-page token, or the local network turned on or off while the page is on, no longer leaves the page off with "Address already in use" until the next check: the page waits, at most 2 seconds, for the listener it replaced to close.
 - The Verify sheet of a goal that has machine criteria but no verified snapshot (after your edit in review, or a contract change) says it is not machine-verified, instead of saying it has no machine criteria.

@@ -75,7 +75,8 @@ pub(super) async fn hand_on(inner: &Arc<Inner>, goal: &str, result: &Result<()>)
 /// a goal you paused or abandoned meanwhile must not start. The check, the
 /// transition and the insert happen under the store's lock, so a pause or
 /// abandon lands either before (the start gives up) or after (it finds the
-/// run and stops it, its `RunEnded` after this `RunStarted`).
+/// run and stops it, its `RunEnded` after this `RunStarted`). None begins
+/// once Tower is quitting: the goal starts with the next Tower (F-052).
 pub(super) fn begin(
     inner: &Arc<Inner>,
     run: &Arc<Run>,
@@ -85,7 +86,7 @@ pub(super) fn begin(
 ) -> Result<bool> {
     let goal = run.goal_id.as_str();
     let began = inner.store(|s| {
-        if s.goal(goal)?.state != seen {
+        if inner.is_quitting() || s.goal(goal)?.state != seen {
             return Ok(None);
         }
         let mut entries = Vec::new();

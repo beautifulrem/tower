@@ -230,6 +230,9 @@ pub(crate) fn schedule(inner: &Arc<Inner>) -> std::pin::Pin<Box<dyn std::future:
 }
 
 async fn schedule_inner(inner: &Arc<Inner>) {
+    if inner.is_quitting() {
+        return;
+    }
     let max = inner.settings().max_concurrent as usize;
     let ready = inner.store(|s| s.goals_in_state(LifecycleState::Ready)).unwrap_or_default();
     for g in ready {
@@ -465,6 +468,9 @@ async fn start_run_inner(
         // Nothing reads this engine yet (its events stay in `rx`).
         run.engine.shutdown(Duration::from_secs(5)).await;
         inner.set_mode(goal_id, Mode::Idle)?;
+        if inner.is_quitting() {
+            return Ok(());
+        }
         let text = tr!(
             lang,
             "启动期间目标被暂停或放弃，这次运行没有开始",

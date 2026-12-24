@@ -910,3 +910,21 @@ async fn requested_changes_that_cannot_start_pause_the_goal() {
     h.sup.resume(&id).await.unwrap();
     wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no == 2).await;
 }
+
+/// F-052: quitting pauses the goal that runs, and the slot it frees is not handed on: the goal that waited for it
+/// starts with the next Tower, not in the one that is closing.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_starts_no_goal_that_waited_for_a_slot() {
+    let h = harness("ask").await;
+    h.sup.save_settings(Settings { max_concurrent: 1, ..h.sup.settings() }).unwrap();
+    let first = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &first, InboxKind::Question).await;
+    let second = create(&h, contract_with("test -f done.txt"), true).await;
+    assert_eq!(summary(&h, &second).state, LifecycleState::Ready);
+
+    h.sup.shutdown().await;
+    quiet(&h, &second).await;
+    let g = summary(&h, &second);
+    assert_eq!((g.state, g.run_no), (LifecycleState::Ready, 0), "{:#?}", events(&h, &second));
+    assert!(g.mode != Mode::Starting && h.sup.goal(&second).unwrap().workspace.is_none(), "nothing prepared it");
+}

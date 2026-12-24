@@ -26,7 +26,7 @@ fn start(inner: Arc<Inner>, goal: String, asked: bool) {
     {
         let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Asked for after the quit: nothing starts in the Tower that quit (F-141).
-        if inner.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+        if inner.is_quitting() {
             return;
         }
         if v.contains_key(&goal) {

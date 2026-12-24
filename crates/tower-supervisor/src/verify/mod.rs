@@ -65,7 +65,7 @@ pub(crate) fn preflight(inner: Arc<Inner>, goal: String) {
     {
         let mut v = inner.verifications.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // After the quit, as a verification (F-141).
-        if inner.quitting.load(std::sync::atomic::Ordering::SeqCst) || v.contains_key(&goal) {
+        if inner.is_quitting() || v.contains_key(&goal) {
             return;
         }
         v.insert(goal.clone(), cancel.clone());

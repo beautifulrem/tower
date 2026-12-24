@@ -276,6 +276,12 @@ impl Supervisor {
 
     /// Pauses every running goal so it resumes on next launch (`ADR-017`).
     pub async fn shutdown(&self) {
+        // First, so no slot freed below goes to a goal that waited for one. Under the store's lock, as a run begins:
+        // each has begun by now, and is paused here, or does not begin (F-052).
+        let _ = self.inner.store(|_| {
+            self.inner.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
         let runs: Vec<String> =
             self.inner.runs.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         let note = tr!(self.inner.lang(), "Tower 退出", "Tower quit");
@@ -284,10 +290,9 @@ impl Supervisor {
         }
         {
             // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
-            // here does not start once they have wound down, and nothing asked for from now on starts (F-141: a
-            // hand-in recorded just before the quit). The next start verifies what needs it.
+            // here does not start once they have wound down, and nothing asked for since the quit began starts (F-141:
+            // a hand-in recorded just before it). The next start verifies what needs it.
             let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
-            self.inner.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
             self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
             for (_, c) in verifications.drain() {
                 c.cancel();

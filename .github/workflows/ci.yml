@@ -83,9 +83,20 @@ jobs:
       - name: Extension tests
         run: node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts
 
-  # Beside the other tests, not after them: each of the two takes about a quarter of an hour.
+  # Beside the other tests, not after them, and shared out: on these runners Playwright drives one browser at a time.
+  # Together the parts are every test, once.
   interface:
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: "1"
+            tests: --project=webkit --shard=1/2
+          - part: "2"
+            tests: --project=webkit --shard=2/2
+          - part: speed
+            tests: --project=perf --no-deps
     steps:
       - uses: actions/checkout@v7
 
@@ -112,13 +123,13 @@ jobs:
       - name: Interface end-to-end tests (WebKit, accessibility)
         run: |
           pnpm --dir apps/desktop exec playwright install webkit
-          tools/e2e.sh
+          tools/e2e.sh ${{ matrix.tests }}
 
       - name: Keep the end-to-end evidence of a failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.part }}
           path: apps/desktop/test-results
           retention-days: 7
 
@@ -128,7 +139,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Both jobs passed
+      - name: Every job passed
         env:
           CODE: ${{ needs.code.result }}
           INTERFACE: ${{ needs.interface.result }}

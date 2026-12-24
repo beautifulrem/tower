@@ -488,7 +488,8 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
             tracing::warn!(goal, %verified, %found, "the pin's tree in the workspace is not the one verified");
             return Err(changed());
         }
-        r => r?,
+        Err(e) => return Err(branch_problem(lang, e)),
+        Ok(sealed) => sealed,
     };
     inner.append(goal, EventKind::BranchWritten { branch: written.clone(), commit })?;
     // Say what acceptance leaves unresolved instead of dropping it silently.
@@ -541,6 +542,29 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         inner.toast(goal, ToastLevel::Warning, text);
     }
     Ok(written)
+}
+
+/// What stopped the branch from being written, with a way on: a branch of yours is never moved or overwritten.
+fn branch_problem(lang: tower_core::Lang, e: tower_git::GitError) -> crate::Error {
+    use tower_git::GitError::*;
+    invalid(match e {
+        BranchBlocked { branch, by } => tr!(
+            lang,
+            "你的仓库有一个叫 {by} 的分支，git 因此无法再建 {branch}。给它改名，然后再验收。",
+            "Your repository has a branch named {by}, so git cannot create {branch}. Rename it, then accept again."
+        ),
+        BranchMoved { branch } => tr!(
+            lang,
+            "{branch} 已不在 Tower 上次写入的提交上（你可能改过它），Tower 不会移动它。把它改名或删除，然后再验收：Tower 会重新写一个。",
+            "{branch} is not where Tower left it (you may have changed it), and Tower does not move it. Rename or delete it, then accept again: Tower writes it anew."
+        ),
+        BranchCheckedOut { branch, at } => tr!(
+            lang,
+            "{branch} 正检出在 {at}。在那里切到别的分支，然后再验收。",
+            "{branch} is checked out in {at}. Switch to another branch there, then accept again."
+        ),
+        e => return e.into(),
+    })
 }
 
 /// `overridden`: the sentinels whose high-severity findings held the verified snapshot until you overrode them,

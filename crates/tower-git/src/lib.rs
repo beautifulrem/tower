@@ -79,6 +79,14 @@ pub enum GitError {
         when(*.at_checkout)
     )]
     IndexNotAsCheckedOut { rev: String, path: String, more: usize, at_checkout: bool },
+    /// The user's branch `by` keeps git from creating `branch` (`tower` and `tower/x` cannot both exist).
+    #[error("branch {by} exists, so git cannot create {branch}")]
+    BranchBlocked { branch: String, by: String },
+    /// The sealed branch holds other commits than Tower wrote: moving it would drop the user's.
+    #[error("branch {branch} is not at the commit Tower wrote")]
+    BranchMoved { branch: String },
+    #[error("branch {branch} is checked out in {at}")]
+    BranchCheckedOut { branch: String, at: String },
 }
 
 pub type Result<T> = std::result::Result<T, GitError>;
@@ -328,6 +336,14 @@ impl Git {
         branch: &str,
         message: &str,
     ) -> Result<String> {
+        let full = format!("refs/heads/{branch}");
+        if self.resolve(project_root, &full).is_ok_and(|tip| tip != previous) {
+            return Err(GitError::BranchMoved { branch: branch.into() });
+        }
+        let at = self.run_trim(project_root, &["for-each-ref", "--format=%(worktreepath)", &full])?;
+        if !at.is_empty() {
+            return Err(GitError::BranchCheckedOut { branch: branch.into(), at });
+        }
         let who = self.identity(project_root);
         // The previous seal lives in the user's repository; bring it here
         // (never writing FETCH_HEAD: a link the agent planted there would
@@ -336,12 +352,17 @@ impl Git {
         self.ws_run(ws, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &root, previous])?;
         let tree = self.tree_to_seal(ws, snap)?;
         let commit = self.commit_tree_with_message(ws, &tree, previous, message, &who)?;
-        let refspec = format!("{commit}:refs/heads/{branch}");
+        let refspec = format!("{commit}:{full}");
         self.run(project_root, &["fetch", "--quiet", "--no-tags", &ws.to_string_lossy(), &refspec])?;
         Ok(commit)
     }
 
     fn publish(&self, project_root: &Path, ws: &Path, commit: &str, branch: &str) -> Result<(String, String)> {
+        for (i, _) in branch.match_indices('/') {
+            if self.resolve(project_root, &format!("refs/heads/{}", &branch[..i])).is_ok() {
+                return Err(GitError::BranchBlocked { branch: branch.into(), by: branch[..i].into() });
+            }
+        }
         let commit = commit.to_string();
         let mut name = branch.to_string();
         let mut n = 2;

@@ -470,6 +470,37 @@ async fn a_goal_sent_back_leaves_the_queue_at_the_next_check() {
     assert!(queue_entry(&h, &id).is_none());
 }
 
+/// What keeps an accept from writing its branch is said in words with a way on, and a branch you changed is never
+/// moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accept_your_branches_stop_says_which_and_leaves_them_alone() {
+    let h = harness("pass").await;
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    git(&h.repo, &["branch", "tower"]);
+    let blocked = h.sup.accept(&id).await.unwrap_err().to_string();
+    git(&h.repo, &["branch", "-m", "tower", "mine"]);
+    let branch = h.sup.accept(&id).await.unwrap();
+    assert!(blocked.starts_with("Your repository has a branch named tower,"), "{blocked}");
+
+    h.sup.request_changes(&id, "One more thing", Vec::new()).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no >= 2).await;
+    git(&h.repo, &["checkout", "--quiet", &branch]);
+    let checked_out = h.sup.accept(&id).await.unwrap_err().to_string();
+    assert!(checked_out.starts_with(&format!("{branch} is checked out in ")), "{checked_out}");
+
+    git(&h.repo, &["commit", "--quiet", "--amend", "-m", "my words"]);
+    let yours = git(&h.repo, &["rev-parse", "HEAD"]);
+    git(&h.repo, &["checkout", "--quiet", "main"]);
+    let changed = h.sup.accept(&id).await.unwrap_err().to_string();
+    assert!(changed.starts_with(&format!("{branch} is not where Tower left it")), "{changed}");
+    assert_eq!(git(&h.repo, &["rev-parse", &branch]), yours);
+
+    git(&h.repo, &["branch", "-m", &branch, "kept"]);
+    assert_eq!(h.sup.accept(&id).await.unwrap(), branch, "written anew");
+    h.sup.shutdown().await;
+}
+
 /// A repository on no branch says so, instead of claiming that it has no commits.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_detached_repository_without_main_asks_for_a_branch() {

@@ -31,6 +31,7 @@ impl Supervisor {
                 "The contract cannot be ratified yet: {message}"
             )));
         }
+        run::refuse_circle(&self.inner, id, &rec.contract)?;
         self.inner.append(id, EventKind::ContractRatified { contract: rec.contract })?;
         self.inner.transition(id, Transition::Ratify, None, "")?;
         run::schedule(&self.inner).await;
@@ -51,6 +52,7 @@ impl Supervisor {
         if !contract.is_ratifiable() {
             return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
         }
+        run::refuse_circle(&self.inner, id, &contract)?;
         contract.version = rec.contract.version + 1;
         self.inner.append(id, EventKind::ContractRatified { contract })?;
         self.inner.emit_goal_now(id);

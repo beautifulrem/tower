@@ -97,6 +97,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A note you write to the agent while its goal is not running now reaches it however the goal starts again: a first start, an automatic rework, requested changes or a CI fix, not only when you press Resume. A note sent while the agent is handing in waits for the next run instead of failing with "pi is not running".
 - Continuing a paused goal while every slot is taken no longer loses why it stopped and which files you edited: the agent is told both when its turn comes.
 - An agent that stops without handing in, and whose engine then refuses the reminder, pauses its goal with a card at once instead of leaving it "running" until its time ran out.
+- Goals that would wait for each other for ever are refused when you ratify or amend the contract that closes the circle, and a goal whose dependency you abandoned or deleted pauses with a card that says so (Retry starts it without waiting). Both stayed "ready" for ever with no word.
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

@@ -1795,6 +1795,66 @@ async fn a_goal_waits_for_the_goal_it_depends_on() {
     wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
 }
 
+/// A goal whose dependency was abandoned would wait for ever: it pauses with a card that names it. Retrying is your
+/// call to start without it, which holds while the goal waits for a slot too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_whose_dependency_is_abandoned_asks_you() {
+    let h = harness("hold").await;
+    h.sup.save_settings(Settings { max_concurrent: 1, ..h.sup.settings() }).unwrap();
+    let first = create(&h).await;
+    let second = create_with(&h, Contract { depends_on: vec![first.clone()], ..contract() }).await;
+    let third = create(&h).await;
+    wait_for(&h, &first, |g| g.state == LifecycleState::Running && g.needs_you > 0).await;
+    h.sup.abandon(&first).await.unwrap();
+    let card = wait_inbox(&h, &second, InboxKind::Paused).await;
+    assert!(card.body.contains(&first) && card.body.contains("abandoned"), "{card:?}");
+    wait_for(&h, &third, |g| g.state == LifecycleState::Running && g.needs_you > 0).await;
+    h.sup.answer(&card.id, "Retry").await.unwrap();
+    assert_eq!(h.sup.goal(&second).unwrap().summary.state, LifecycleState::Ready, "the third has the slot");
+    h.sup.abandon(&third).await.unwrap();
+    wait_for(&h, &second, |g| g.state == LifecycleState::Running).await;
+    h.sup.abandon(&second).await.unwrap();
+}
+
+/// The same when the goal it depends on is deleted with its project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_whose_dependency_was_deleted_asks_you() {
+    let h = harness("hold").await;
+    let first = create(&h).await;
+    let elsewhere = h._tmp.path().join("elsewhere");
+    let project_id = h.sup.add_project(new_repo(&elsewhere, &[]).to_str().unwrap()).await.unwrap().id;
+    let waits = Contract { depends_on: vec![first.clone()], ..contract() };
+    let input = NewGoalInput { project_id, title: "waits".into(), contract: waits, ratify: false };
+    let second = h.sup.create_goal(input).await.unwrap().id;
+    h.sup.abandon(&first).await.unwrap();
+    h.sup.remove_project(&h.sup.goal(&first).unwrap().summary.project_id).await.unwrap();
+    h.sup.ratify(&second).await.unwrap();
+    let card = wait_inbox(&h, &second, InboxKind::Paused).await;
+    assert!(card.body.contains(&first) && card.body.contains("deleted"), "{card:?}");
+}
+
+/// Goals that wait for each other would never start: the contract that closes the circle is refused, whether it is
+/// ratified or amended.
+#[tokio::test(flavor = "multi_thread")]
+async fn dependencies_that_form_a_circle_are_refused() {
+    let h = harness("hold").await;
+    let first = create(&h).await;
+    let second = create_with(&h, Contract { depends_on: vec![first.clone()], ..contract() }).await;
+    let third = create_with(&h, Contract { depends_on: vec![second.clone()], ..contract() }).await;
+    let circle = Contract { depends_on: vec![third.clone()], ..contract() };
+    let refused = h.sup.amend_contract(&first, circle).await.unwrap_err().to_string();
+    assert!(refused.contains(&format!("{first} → {third} → {second} → {first}")), "{refused}");
+    assert_eq!(h.sup.goal(&first).unwrap().contract.version, 1, "not amended");
+
+    let project_id = h.sup.goal(&first).unwrap().summary.project_id;
+    let input = NewGoalInput { project_id, title: "itself".into(), contract: contract(), ratify: false };
+    let draft = h.sup.create_goal(input).await.unwrap().id;
+    h.sup.update_draft(&draft, "itself", &Contract { depends_on: vec![draft.clone()], ..contract() }).unwrap();
+    h.sup.ratify(&draft).await.unwrap_err();
+    assert_eq!(h.sup.goal(&draft).unwrap().summary.state, LifecycleState::Draft);
+    h.sup.abandon(&first).await.unwrap();
+}
+
 /// The other ways a dependency stops holding a goal back start it too:
 /// archiving the goal it waited for, and an amendment that drops it.
 #[tokio::test(flavor = "multi_thread")]

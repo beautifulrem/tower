@@ -233,23 +233,14 @@ async fn schedule_inner(inner: &Arc<Inner>) {
     let max = inner.settings().max_concurrent as usize;
     let ready = inner.store(|s| s.goals_in_state(LifecycleState::Ready)).unwrap_or_default();
     for g in ready {
-        if inner.busy_count() >= max {
-            break;
-        }
-        // Respect cross-goal dependencies (`Contract.depends_on`): wait until
-        // every prerequisite goal has been accepted, integrated, or archived.
-        if !g.contract.depends_on.is_empty() {
-            let deps_met = g.contract.depends_on.iter().all(|dep_id| {
-                inner.read_store(|s| s.goal(dep_id)).is_ok_and(|dep| {
-                    matches!(
-                        dep.state,
-                        LifecycleState::Accepted | LifecycleState::Integrated | LifecycleState::Archived
-                    )
-                })
+        // Looked at with no slot free too: a goal that can never start says so.
+        let waits = !g.contract.depends_on.is_empty()
+            && dependencies::waits(inner, &g).unwrap_or_else(|e| {
+                tracing::warn!(goal = %g.id, "could not look at what it depends on: {e}");
+                true
             });
-            if !deps_met {
-                continue;
-            }
+        if waits || inner.busy_count() >= max {
+            continue;
         }
         // The goal brief (and the contract's images) go before this message
         // whenever the run's session does not know the contract (`launch`).
@@ -699,6 +690,7 @@ fn fail_to_start(inner: &Arc<Inner>, goal_id: &str, detail: &str) -> Result<()> 
 mod asks;
 mod budget;
 mod config;
+mod dependencies;
 mod events;
 mod session;
 mod slots;
@@ -706,6 +698,7 @@ pub(crate) use asks::{between, settle_held, settle_mode};
 use asks::{on_ui_request, report_mode};
 pub(crate) use config::agent_contract;
 use config::engine_config;
+pub(crate) use dependencies::refuse_circle;
 use events::pump;
 pub(crate) use events::{sandbox_denied, stop_engine};
 pub(crate) use slots::{Starting, already_starting};

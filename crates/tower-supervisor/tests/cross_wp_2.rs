@@ -352,12 +352,14 @@ async fn a_held_out_test_edited_while_accepted_work_is_verified_again_does_not_c
 /// began: every copy it makes (the held-out step, the base run, the canary) is written from that read, never read
 /// again. So the edit never runs, the pass it records is of the tests that ran, under the key of what it read, and
 /// accept takes it once the file is as it was. Before, the held-out step copied the edited file in and failed while
-/// the result carried the key of the content read at the start.
+/// the result carried the key of the content read at the start. The same goes for a held-out file Tower cannot mark
+/// (here data the test reads): your edit is not reported as the run rewriting it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_out_test_edited_while_a_verification_runs_is_not_what_it_runs() {
     let h = harness("pass").await;
     held_out_project(&h).await;
     let original = std::fs::read_to_string(h.repo.join("holdout/a.sh")).unwrap();
+    std::fs::write(h.repo.join("holdout/data.json"), "{}\n").unwrap();
     // The marker only on the agent's snapshot (it has done.txt): the run on the base checks first and must not count.
     let c1 = exec("C1", &format!("test -f done.txt && touch {STARTED} && sleep 3"));
     let id = create(&h, contract(vec![c1, exec("C2", "sh holdout/a.sh")])).await;
@@ -366,8 +368,10 @@ async fn a_held_out_test_edited_while_a_verification_runs_is_not_what_it_runs() 
     // The case this is about: the verification is under way and has read its inputs.
     assert_eq!(summary(&h, &id).state, LifecycleState::Verifying);
     std::fs::write(h.repo.join("holdout/a.sh"), "exit 1\n").unwrap();
+    std::fs::write(h.repo.join("holdout/data.json"), "{\"edited\": true}\n").unwrap();
     let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
     std::fs::write(h.repo.join("holdout/a.sh"), &original).unwrap();
+    std::fs::write(h.repo.join("holdout/data.json"), "{}\n").unwrap();
 
     let (_, passed, inputs, _) = last_finished(&h, &id);
     let held = h.sup.goal(&id).unwrap().criteria[1].verified.clone();

@@ -316,18 +316,12 @@ impl Bench<'_> {
                 });
             }
         }
-        // The tests themselves must come out as they went in.
-        let root = Path::new(&self.rec.project_root);
+        // The tests themselves must come out as they went in: marked, or as read when this verification began.
         let changed = held_files
             .iter()
             .filter(|f| {
-                let went_in = marks
-                    .planted
-                    .iter()
-                    .find(|(p, _)| p == *f)
-                    .map(|(_, b)| b.clone())
-                    .or_else(|| std::fs::read(root.join(f)).ok());
-                went_in != std::fs::read(self.dir.join(f)).ok()
+                let went_in = marks.planted.iter().chain(self.held_out_files.iter()).find(|(p, _)| p == *f);
+                went_in.map(|(_, b)| b) != std::fs::read(self.dir.join(f)).ok().as_ref()
             })
             .count();
         let mut hits = coverage_findings(&marks, &ran_any, lang);

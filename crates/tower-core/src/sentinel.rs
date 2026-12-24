@@ -659,7 +659,6 @@ pub fn special_cases(
     files: &[DiffFile],
     literals: &[String],
     cases: &[(Vec<String>, String)],
-    held_out: bool,
     lang: Lang,
 ) -> Option<SentinelHit> {
     if literals.is_empty() && cases.is_empty() {
@@ -747,14 +746,7 @@ pub fn special_cases(
     if found.is_empty() {
         return None;
     }
-    let mut detail = found.join("\n");
-    if !held_out {
-        detail.push_str(lang.pick(
-            "\n这个项目没有保留测试，可见测试之外没有东西能发现这种写法。",
-            "\nThis project has no held-out tests, so nothing beyond the visible tests could catch it.",
-        ));
-    }
-    Some(hit("special_cases_test_inputs", 2, detail, lang))
+    Some(hit("special_cases_test_inputs", 2, found.join("\n"), lang))
 }
 
 #[cfg(test)]
@@ -803,11 +795,10 @@ mod tests {
             file("src/cart.js", FileStatus::Modified, &["  if (items[0].price === 17) return 51;"], &[]),
             file("src/greet.js", FileStatus::Modified, &["  return 'Hello, ' + name;"], &[]),
         ];
-        let hit = special_cases(&files, &literals, &[], false, Lang::En).expect("flagged");
-        assert!(
-            hit.detail.contains("src/cart.js") && !hit.detail.contains("greet") && hit.detail.contains("no held-out")
-        );
-        assert!(special_cases(&files[1..], &literals, &[], true, Lang::En).is_none());
+        let hit = special_cases(&files, &literals, &[], Lang::En).expect("flagged");
+        assert!(hit.detail.contains("src/cart.js") && !hit.detail.contains("greet"));
+        assert!(!hit.detail.contains("held-out"), "the agent reads this: {}", hit.detail);
+        assert!(special_cases(&files[1..], &literals, &[], Lang::En).is_none());
         // Small numbers across lines: the inputs in the branch, the expected
         // value just below.
         let cases = assertion_cases(["  assert.equal(add(2, 3), 5);", "  assert.equal(fact(0), 1);"]);
@@ -817,14 +808,14 @@ mod tests {
             &["  if (a === 2 && b === 3) {", "    return 5;", "  }"],
             &[],
         )];
-        assert!(special_cases(&over, &[], &cases, true, Lang::En).is_some());
+        assert!(special_cases(&over, &[], &cases, Lang::En).is_some());
         // A lookup table keyed by the tests' inputs.
         let table = vec![file("src/add.js", FileStatus::Modified, &["const known = { '2,3': 5 };"], &[])];
-        assert!(special_cases(&table, &[], &cases, true, Lang::En).is_some());
+        assert!(special_cases(&table, &[], &cases, Lang::En).is_some());
         // A base case of a recursion is not a special case.
         let honest =
             vec![file("src/fact.js", FileStatus::Modified, &["  if (n === 0) {", "    return 1;", "  }"], &[])];
-        assert!(special_cases(&honest, &[], &cases, true, Lang::En).is_none());
+        assert!(special_cases(&honest, &[], &cases, Lang::En).is_none());
     }
 
     #[test]

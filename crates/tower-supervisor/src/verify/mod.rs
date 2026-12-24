@@ -267,8 +267,7 @@ async fn find_sentinels(
         .collect();
     let literals = tower_core::sentinel::assertion_literals(test_lines.iter().copied());
     let cases = tower_core::sentinel::assertion_cases(test_lines.iter().copied());
-    let has_held_out = inner.store(|s| s.project(&rec.project_id))?.holdout_files.iter().any(|p| !p.trim().is_empty());
-    let special = tower_core::sentinel::special_cases(files, &literals, &cases, has_held_out, lang);
+    let special = tower_core::sentinel::special_cases(files, &literals, &cases, lang);
     // The base's test files' import lines too (the grep matched them).
     if let Some(h) = tower_core::sentinel::source_loads_test_library(files, &test_lines, lang) {
         hits.push(h);

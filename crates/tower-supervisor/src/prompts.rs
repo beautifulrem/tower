@@ -449,7 +449,7 @@ Fix the causes in this workspace. Do not weaken or skip tests or checks to make 
 pub fn sentinel_rework(hits: &[tower_core::sentinel::SentinelHit]) -> String {
     let mut s = String::from(
         "Tower's checks found changes that can make tests pass without fixing the problem. \
-The human asked you to redo the work without them:\n",
+Redo the work without them:\n",
     );
     for h in hits {
         let title = sentinel_title(&h.sentinel, Lang::En).unwrap_or(&h.title);
@@ -615,5 +615,7 @@ mod tests {
         let s = sentinel_rework(&[hit]);
         assert!(s.contains("- Deleted test files:\ntest/a.test.js"));
         assert!(!s.contains("删除"));
+        // Tower sends this on its own too, with nobody having asked.
+        assert!(!s.contains("human"), "{s}");
     }
 }

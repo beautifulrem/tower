@@ -1438,7 +1438,7 @@ async fn special_casing_the_tests_values_is_reported() {
     wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
     let d = h.sup.goal(&id).unwrap();
     let hit = d.sentinels.iter().find(|s| s.sentinel == "special_cases_test_inputs").expect("reported");
-    assert!(hit.detail.contains("a === 17") && hit.detail.contains("no held-out"), "{}", hit.detail);
+    assert!(hit.detail.contains("a === 17") && !hit.detail.contains("held-out"), "{}", hit.detail);
     // Moving the call's numbers, the change returns what the original code
     // returns: a pattern, still medium (no oracle for the moved inputs).
     assert_eq!(hit.severity, 2);

@@ -56,7 +56,7 @@ use tower_core::view::{
     EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, ModelInfo, ProjectView, ReviewView, Settings, SnapshotPoint,
     TraceEntry,
 };
-use tower_core::{EventKind, PauseReason, tr};
+use tower_core::{PauseReason, tr};
 use tower_git::{Git, GitError};
 use tower_pi::EngineError;
 use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError};
@@ -675,9 +675,9 @@ impl Supervisor {
         pr::check_integrations(&self.inner).await
     }
 
-    /// Deletes an ended goal's workspace, verification checkout and scratch
-    /// directories. The event log, trace and Pi session stay; nothing in the
-    /// user's repository is touched.
+    /// Deletes an ended goal's workspace, package cache, verification checkout
+    /// and temporary folders. The event log, trace, Pi session and screenshots
+    /// stay; nothing in the user's repository is touched.
     pub async fn remove_workspace(&self, id: &str) -> Result<()> {
         let rec = self.inner.store(|s| s.goal(id))?;
         if !rec.state.is_terminal() {
@@ -687,28 +687,7 @@ impl Supervisor {
                 "Only an archived or abandoned goal's workspace can be removed"
             )));
         }
-        // A verification or preflight still winding down writes into these
-        // folders: stop it and let it finish first.
-        self.stop_verification(id).await;
-        let paths = self.inner.paths.clone();
-        let goal = id.to_string();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            for dir in
-                [paths.workspace(&goal), paths.verify(&goal), paths.tmp(&goal), paths.tmp(&format!("{goal}-verify"))]
-            {
-                // A process that was still writing may leave a file behind
-                // once: try again before giving up.
-                tree::remove_tree(&dir)?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| invalid(e.to_string()))??;
-        if rec.workspace.is_some() {
-            self.inner.append(id, EventKind::WorkspaceRemoved)?;
-        }
-        self.inner.emit_goal_now(id);
-        Ok(())
+        self.reclaim_storage(vec![id.to_string()]).await.map(drop)
     }
 
     /// Pushes an accepted goal's branch to `origin`, optionally opening a pull

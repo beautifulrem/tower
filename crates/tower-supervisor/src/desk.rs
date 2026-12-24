@@ -200,10 +200,12 @@ impl Supervisor {
                 let lang = self.inner.lang();
                 return Err(invalid(tr!(lang, "拒绝清理 {id}：{reason}", "Refused to reclaim {id}: {reason}")));
             }
+            // A verification or preflight still winding down writes into these
+            // folders: stop it and let it finish first.
+            self.stop_verification(&id).await;
             let res = crate::storage::reclaim_goal(self.inner.paths.clone(), meta)
                 .await
                 .map_err(|e| invalid(e.to_string()))?;
-            let _ = crate::ports_pool::release_for_root(&self.inner.paths.root, &id);
             if self.inner.read_store(|s| s.goal(&id)).is_ok_and(|g| g.workspace.is_some()) {
                 let _ = self.inner.append(&id, tower_core::EventKind::WorkspaceRemoved);
                 self.inner.emit_goal_now(&id);

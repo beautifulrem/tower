@@ -93,6 +93,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A goal's block of ten local ports goes back to the pool when Tower archives it a day after its merge, and when you abandon it while it is starting; blocks earlier versions kept are released at the next start. Before, they were never given back, and goals would in the end have run without ports of their own.
 - The "May be stuck" card goes away when the run it is about is paused, handed in or abandoned, and "CI failed" when the checks no longer fail, or the goal is merged, archived or abandoned. They stayed open until you answered them.
 - Removing a project also deletes its goals' screenshots, and the disk use Tower shows counts folders of every kind that no goal owns. Cleaning up a goal whose package cache holds read-only folders (Go's module cache) no longer fails.
+- "Remove workspace" on a goal's page also deletes its package cache, as cleaning it up in the disk panel does, and that clean-up now stops a verification still running in the folders first.
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

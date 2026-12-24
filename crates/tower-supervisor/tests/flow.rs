@@ -639,11 +639,21 @@ async fn pausing_stops_the_engine_and_resume_continues() {
     h.sup.abandon(&id).await.unwrap();
     wait_for(&h, &id, |g| g.state == LifecycleState::Abandoned).await;
 
-    // An ended goal's workspace can be deleted; the record stays.
+    // An ended goal's workspace can be deleted, with its package cache (Go
+    // leaves its module cache read-only); the record and what it shows stay.
     let ws = h.sup.goal(&id).unwrap().workspace.unwrap();
     assert!(Path::new(&ws).exists());
+    let root = Path::new(&ws).parent().and_then(Path::parent).unwrap();
+    let (cache, shots) = (root.join("goals").join(&id).join("cache"), root.join("evidence").join(&id));
+    let go_mod = cache.join("go/pkg/mod/example.com/m@v1");
+    std::fs::create_dir_all(&go_mod).unwrap();
+    std::fs::write(go_mod.join("go.mod"), "module m\n").unwrap();
+    std::fs::set_permissions(&go_mod, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+    std::fs::create_dir_all(&shots).unwrap();
     h.sup.remove_workspace(&id).await.unwrap();
     assert!(!Path::new(&ws).exists());
+    assert!(!cache.exists(), "the package cache goes with it");
+    assert!(shots.exists(), "the screenshots stay with the record");
     assert!(h.sup.goal(&id).unwrap().workspace.is_none());
     assert!(!h.sup.trace(&id, None, 10).unwrap().is_empty());
 }

@@ -31,7 +31,7 @@ import { act, drafts, state, toast } from "../lib/store";
 import { Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
 import { Claim, CriteriaBar } from "./HonestyCore";
 import { PrLine } from "./Pr";
-import { Button, IconButton, Kbd, Prose } from "./ui";
+import { Button, clauses, IconButton, Kbd, Prose } from "./ui";
 
 const kindLabel = (k: InboxItem["kind"]): string => t(`inboxKind.${k}`);
 
@@ -495,7 +495,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
               <TextBox />
             </Show>
             <p class="decision-note heldout-note">
-              <NoticeMark /> <span>{t("decision.heldOutNote")}</span>
+              <NoticeMark /> <span>{clauses(t("decision.heldOutNote"))}</span>
             </p>
           </Show>
           <Show when={networkDecision()}>

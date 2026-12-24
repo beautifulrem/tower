@@ -32,7 +32,10 @@ test("the masthead is quiet untracked meta in Chinese too (no tracked capitals a
   const widths = await body.evaluate((el) => {
     const r = document.createRange();
     r.selectNodeContents(el);
-    return [...r.getClientRects()].map((x) => x.width / parseFloat(getComputedStyle(el).fontSize));
+    // One line is several boxes: a <wbr> parts them.
+    const lines = new Map<number, number>();
+    for (const x of r.getClientRects()) lines.set(x.bottom, (lines.get(x.bottom) ?? 0) + x.width / parseFloat(getComputedStyle(el).fontSize));
+    return [...lines.values()];
   });
   for (const w of widths) expect(w).toBeGreaterThan(4);
 });
@@ -42,6 +45,25 @@ test("Chinese text is measured in characters (em), not in Latin digits (ch): 28 
   await openTower(page, "overview", { lang: "zh-CN", enrich: (F) => ((F.goals = []), (F.inbox = [])) });
   await expect(page.locator(".empty-body").first()).toBeVisible();
   expect(await measure(".empty-body")).toBeCloseTo(28, 1);
+  // Too narrow for all of it on one line, it breaks after a clause, whichever way WebKit reads `keep-all`.
+  const lines = await page.locator(".empty-body").first().evaluate((el) => {
+    el.style.width = "20em";
+    const out: string[] = [];
+    let top = NaN;
+    for (const node of el.childNodes)
+      for (let i = 0; i < (node.nodeValue ?? "").length; i++) {
+        const r = document.createRange();
+        r.setStart(node, i);
+        r.setEnd(node, i + 1);
+        const at = [...r.getClientRects()].at(-1)!.top;
+        if (Math.abs(at - top) > 4 || !out.length) out.push("");
+        top = at;
+        out[out.length - 1] += node.nodeValue![i];
+      }
+    return out;
+  });
+  expect(lines.length).toBeGreaterThan(1);
+  for (const line of lines.slice(0, -1)) expect(line).toMatch(/[，；：、。 ]$/);
   await openTower(page, "inbox", { lang: "zh-CN" });
   await expect(page.locator(".decision-body").first()).toBeVisible();
   expect(await measure(".decision-body")).toBeCloseTo(40, 1);

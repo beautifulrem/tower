@@ -370,7 +370,7 @@
   line-height: var(--lh-meta);
   text-wrap: pretty;
 }
-/* A Chinese reason is two or three short clauses: it breaks between them (at a space or after their punctuation),
+/* A Chinese reason is two or three short clauses: it breaks between them (at a space or after their punctuation, `clauses`),
    never inside a word such as 生成; a clause longer than the line still breaks wherever it must. */
 :root[lang="zh-CN"] .empty-body {
   word-break: keep-all;

@@ -376,6 +376,8 @@ async function bridgeMain() {
 
 	const socketPath = join(mkdtempSync(join(tmpdir(), "tower-")), "bridge.sock");
 	const server = createServer((sock) => {
+		// A server that went away before its answer: nobody waits for it, and the run goes on.
+		sock.on("error", () => {});
 		lines(sock, async (l) => {
 			const m = parse(l);
 			if (!m) return;

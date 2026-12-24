@@ -26,6 +26,8 @@ gives it on `session/new` (Tower's), and supports test modes via FAKE_ACP_MODE:
     and serde_json do), echoes the prompt, runs Tower's bash with a command
     whose output holds U+2028/U+2029, asks a question holding them, says
     each result back, and submits a summary holding one
+  - hangs_up: ends calls on sockets of its own, closed before the bridge
+    can answer, then ends its turn
   - crash: logs, then dies in the middle of its prompt
   - hang: logs, then works until the client cancels the prompt, and ends it
     `cancelled` (priced, as an adapter that reports a cancelled prompt's cost)
@@ -326,6 +328,13 @@ for line in sys.stdin:
                     "criteria": [],
                 },
             )
+        elif MODE == "hangs_up":
+            import socket
+
+            for n in range(50):
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.connect(env["TOWER_BRIDGE_SOCKET"])
+                    s.sendall((dumps({"type": "tool_end", "id": n, "callId": f"h{n}", "name": "log", "text": "", "error": False}) + "\n").encode())
         elif MODE == "idle":
             say(sid, "Thinking it over. ")
         elif MODE == "crash":

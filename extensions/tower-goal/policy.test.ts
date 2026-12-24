@@ -792,6 +792,12 @@ test("ACP bridge penetration test hard-rejects unauthorized built-in tools and e
 	assert.deepEqual(report.tower_read, { outcome: "selected", optionId: "a1" }, "mcp__tower__read must be allowed");
 });
 
+// Each call's end is answered on the socket it came on; a server that is gone by then is no reason to end the run (F-138).
+test("ACP bridge outlives an MCP server that closes its socket before the answer", async () => {
+	const events = await runBridgeSession("hangs_up", "claude-code", { type: "prompt", message: "go" });
+	assert.ok(events.some((e) => e.type === "tool_execution_end"), "the call was taken");
+});
+
 test("ACP bridge starts one session when a steer arrives while the prompt starts it", async () => {
 	const events = await runBridgeSession("blocked", "claude-code", [
 		{ type: "prompt", message: "first" },

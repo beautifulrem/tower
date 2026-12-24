@@ -421,10 +421,14 @@ async fn with_env_file(h: &Harness, setup_command: &str) {
 }
 
 fn set_setup(h: &Harness, project_id: &str, setup_command: &str) {
+    set_local(h, project_id, &[".env"], setup_command);
+}
+
+fn set_local(h: &Harness, project_id: &str, local_files: &[&str], setup_command: &str) {
     let patch = tower_store::ProjectPatch {
         base_branch: "main".into(),
         test_command: None,
-        local_files: vec![".env".into()],
+        local_files: local_files.iter().map(ToString::to_string).collect(),
         memory: String::new(),
         setup_command: setup_command.into(),
         holdout_files: vec![],
@@ -479,6 +483,32 @@ async fn setup_added_before_a_retry_does_not_see_the_local_files() {
     assert!(ws.join(".env").exists(), "the failed start copied it");
     set_setup(&h, &h.sup.projects().unwrap()[0].id, "touch ran; cp .env seen || true");
     h.sup.save_settings(Settings { engine: "pi".into(), ..h.sup.settings() }).unwrap();
+    h.sup.answer(&card.id, "Retry").await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert!(ws.join("ran").exists() && !ws.join("seen").exists(), "the setup command read .env");
+    assert_eq!(std::fs::read_to_string(ws.join(".env")).unwrap(), "API_TOKEN=local\n");
+}
+
+/// The same when copying them stopped halfway: what was copied before the file that could not be is not left for a
+/// setup command added since.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_added_after_a_copy_cut_short_does_not_see_the_local_files() {
+    let h = harness("pass").await;
+    // `z` is a file on the branch and a folder with a `.env` in your checkout.
+    std::fs::write(h.repo.join("z"), "").unwrap();
+    git(&h.repo, &["add", "z"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "z"]);
+    with_env_file(&h, "").await;
+    std::fs::remove_file(h.repo.join("z")).unwrap();
+    std::fs::create_dir(h.repo.join("z")).unwrap();
+    std::fs::write(h.repo.join("z/.env"), "").unwrap();
+    let project = h.sup.projects().unwrap()[0].id.clone();
+    set_local(&h, &project, &[".env", "z/.env"], "");
+    let id = create(&h).await;
+    let card = wait_inbox(&h, &id, InboxKind::Paused).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    assert!(ws.join(".env").exists() && ws.join("z").is_file(), "copied up to the one that could not be");
+    set_setup(&h, &project, "touch ran; cp .env seen || true");
     h.sup.answer(&card.id, "Retry").await.unwrap();
     wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
     assert!(ws.join("ran").exists() && !ws.join("seen").exists(), "the setup command read .env");

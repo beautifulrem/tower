@@ -563,17 +563,30 @@ async fn finish_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws
     if inner.store(|s| s.last_event(&goal.id, "setup_finished"))?.is_none() {
         setup_workspace(inner, goal, ws).await?;
     }
-    if !inner.store(|s| s.project(&goal.project_id))?.local_files.is_empty() {
+    let project = inner.store(|s| s.project(&goal.project_id))?;
+    if project.local_files.is_empty() {
+        return Ok(());
+    }
+    let (paths, id, git) = (inner.paths.clone(), goal.id.clone(), inner.git.clone());
+    let (root, patterns) = (PathBuf::from(&project.root), project.local_files);
+    let files = tokio::task::spawn_blocking(move || {
         // What setup left running would see them too.
-        let (paths, id) = (inner.paths.clone(), goal.id.clone());
-        tokio::task::spawn_blocking(move || crate::procs::stop_agent_leftovers(&paths, &id))
-            .await
-            .map_err(|e| invalid(e.to_string()))?;
+        crate::procs::stop_agent_leftovers(&paths, &id);
+        git.local_files(&root, &patterns)
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))??;
+    if files.is_empty() {
+        return Ok(());
     }
-    let copied = copy_local_files(inner, goal, ws).await?;
-    if !copied.is_empty() {
-        inner.append(&goal.id, EventKind::LocalFilesCopied { files: copied })?;
-    }
+    // Recorded first: a copy cut short halfway leaves some of them, and a setup command added before the next start
+    // must not see those either (`setup_workspace`). These and no others, so none is copied that is not recorded.
+    let these: Vec<String> = files.iter().map(|f| globset::escape(f)).collect();
+    inner.append(&goal.id, EventKind::LocalFilesCopied { files })?;
+    let (git, root, ws) = (inner.git.clone(), PathBuf::from(&project.root), ws.to_path_buf());
+    tokio::task::spawn_blocking(move || git.copy_local_files(&root, &ws, &these))
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
     Ok(())
 }
 
@@ -606,11 +619,16 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
     }
     inner.set_mode(&goal.id, Mode::Starting)?;
     // A start that failed before there was a setup command copied the local
-    // files already; they come back after setup. Writing first refuses a path
-    // that leads out of the workspace.
+    // files already, or some of them; they come back after setup. Writing
+    // first refuses a path that leads out of the workspace.
     for event in inner.store(|s| s.events_of(&goal.id, &["local_files_copied"]))? {
         let EventKind::LocalFilesCopied { files } = event else { continue };
         for file in files {
+            if let Err(e) = std::fs::symlink_metadata(ws.join(&file))
+                && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+            {
+                continue;
+            }
             tower_git::write_inside(ws, &file, b"")?;
             std::fs::remove_file(ws.join(&file))?;
         }

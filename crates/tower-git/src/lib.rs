@@ -424,6 +424,17 @@ impl Git {
         Ok(copied)
     }
 
+    /// What [`Git::copy_local_files`] would copy.
+    pub fn local_files(&self, project_root: &Path, patterns: &[String]) -> Result<Vec<String>> {
+        let mut files = Vec::new();
+        self.each_ignored(project_root, patterns, |rel, _| {
+            files.push(rel.to_string());
+            Ok(())
+        })?;
+        files.sort();
+        Ok(files)
+    }
+
     /// Reads the held-out tests, the git-ignored files matching `patterns` (the selection
     /// [`Git::copy_local_files`] makes), one by one, in place: `each` gets every file's path and content. A
     /// verification reads them this way once and writes its copies (with [`write_inside`], named nowhere else in

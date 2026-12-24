@@ -928,3 +928,20 @@ async fn quitting_starts_no_goal_that_waited_for_a_slot() {
     assert_eq!((g.state, g.run_no), (LifecycleState::Ready, 0), "{:#?}", events(&h, &second));
     assert!(g.mode != Mode::Starting && h.sup.goal(&second).unwrap().workspace.is_none(), "nothing prepared it");
 }
+
+/// F-051: the words of an option the card does not offer are a note, not that choice: a goal paused for want of a
+/// hand-in does not go to review because you happened to write the sentinel card's button.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_written_answer_is_only_ever_one_of_the_cards_own_choices() {
+    let h = harness("idle").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+    let card = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id).unwrap();
+    let other = tower_core::i18n::Choice::OverrideSentinel.label(Lang::En);
+    assert!(card.allow_text && !card.options.iter().any(|o| o == other), "{card:#?}");
+
+    h.sup.answer(&card.id, other).await.unwrap();
+    wait_for(&h, &id, |g| g.run_no == 2).await;
+    assert!(!events(&h, &id).iter().any(|e| e.event.name() == "verify_started"), "nothing was verified");
+    assert!(second_runs_first_message(&h, &id).await.contains(other), "the agent reads what you wrote");
+}

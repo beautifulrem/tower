@@ -100,7 +100,11 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -
             let note = if approved || choice == Some(Choice::Reject) { "" } else { response };
             review_claim(inner, goal, &claim_id, approved, note).await?;
         }
-        InboxKind::Paused => on_pause_choice(inner, goal, response).await?,
+        InboxKind::Paused => {
+            // Only what this card offers is a choice; the words of another card's button are a note (F-051).
+            let choice = item.options.iter().any(|o| o == response).then(|| Choice::parse(response)).flatten();
+            on_pause_choice(inner, goal, choice, response).await?
+        }
         InboxKind::Stalled => match Choice::parse(response) {
             Some(Choice::KeepWaiting) => {}
             Some(Choice::Pause) => {
@@ -121,10 +125,10 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -
     Ok(())
 }
 
-async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, response: &str) -> Result<()> {
+async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>, response: &str) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
     let lang = inner.lang();
-    match Choice::parse(response) {
+    match choice {
         Some(Choice::Abandon) => run::abandon(inner, goal).await,
         Some(Choice::Reverify) => {
             verify::spawn_asked(inner.clone(), goal.into());

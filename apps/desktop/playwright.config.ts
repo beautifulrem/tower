@@ -14,7 +14,7 @@ export default defineConfig({
   // Playwright's 5 s default to draw, which is not what these tests are about (perf.spec.ts measures speed).
   expect: { timeout: 10_000 },
   fullyParallel: true,
-  reporter: process.env.CI ? "list" : "line",
+  reporter: [[process.env.CI ? "list" : "line"], ["./e2e/shards.ts"]],
   use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1440, height: 900 } },
   projects: [
     { name: "webkit", use: webkit, testIgnore: /perf\.spec\.ts/ },

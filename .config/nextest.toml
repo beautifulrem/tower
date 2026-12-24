@@ -1,0 +1,12 @@
+# nextest runs each test in a process of its own, and the tests of every binary side by side. These compare or bound the
+# time of their own work: they run alone, and first, so that nothing has to finish before they start.
+[[profile.default.overrides]]
+filter = '''
+binary(perf)
+| test(large_diffs_scan_quickly)
+| test(cargo_config_reaches_the_cache_without_credentials)
+| test(in_one_pass)
+| test(neither_overflow_nor_crawl)
+'''
+threads-required = "num-test-threads"
+priority = 100

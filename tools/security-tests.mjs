@@ -54,7 +54,8 @@ function moduleFiles(segments) {
 }
 
 const ci = read(".github/workflows/ci.yml");
-if (!/cargo test --workspace\b/.test(ci)) throw new Error("ci.yml no longer runs `cargo test --workspace`");
+// Not the run of the ignored tests alone.
+if (!/cargo nextest run --workspace\b(?!.*--run-ignored)/.test(ci)) throw new Error("ci.yml no longer runs `cargo nextest run --workspace`");
 const nodeLine = ci.split("\n").find((l) => /node --test /.test(l)) ?? "";
 const nodeFiles = [...nodeLine.matchAll(/(extensions\/\S+\.test\.ts)/g)].map((m) => m[1]);
 const nodeTitles = nodeFiles.flatMap((f) => [...read(f).matchAll(/\b(?:test|it)\(\s*(["'`])(.*?)\1/g)].map((m) => ({ f, title: m[2] })));

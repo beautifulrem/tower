@@ -402,11 +402,25 @@ pub(in crate::verify) fn unchecked_detail_for(
     let mut lines = Vec::new();
     for (command, coverage) in commands {
         match coverage {
-            Coverage::NoHook(language) => lines.push(tr!(
-                lang,
-                "`{command}`（{language}）：这个语言没有可以在测试代码之前装入检查的入口，断言入口的身份没有被检查；必败金丝雀改写测试自己的期望值，是这里唯一的检查。",
-                "`{command}` ({language}): this language has no hook for loading a check before the test code, so the identity of the assertion entry points was not checked; the must-fail canary, which changes the tests' own expected values, is the only check here."
-            )),
+            Coverage::NoHook(language) => {
+                let canary = match *language {
+                    "Rust" => tr!(
+                        lang,
+                        "必败金丝雀改写测试自己的期望值，是这里唯一的检查。",
+                        "the must-fail canary, which changes the tests' own expected values, is the only check here."
+                    ),
+                    _ => tr!(
+                        lang,
+                        "Tower 在这个语言里也不放必败金丝雀，所以没有检查过这些断言会不会失败。",
+                        "Tower plants no must-fail canary in this language either, so nothing checked that these assertions can fail."
+                    ),
+                };
+                lines.push(tr!(
+                    lang,
+                    "`{command}`（{language}）：这个语言没有可以在测试代码之前装入检查的入口，断言入口的身份没有被检查；{canary}",
+                    "`{command}` ({language}): this language has no hook for loading a check before the test code, so the identity of the assertion entry points was not checked; {canary}"
+                ));
+            }
             Coverage::Guarded if missing > 0 && finished > 0 => lines.push(tr!(
                 lang,
                 "`{command}`：{started} 个受守卫进程中有 {missing} 个启动了守卫却未提交退出结论（仅 {finished} 个交卷；可能被强制终止或绕过了退出钩子），其余进程的结果不能掩盖未交卷进程。",
@@ -530,7 +544,12 @@ mod tests {
         assert_eq!(coverage("sh check.sh"), Coverage::Unknown);
         assert_eq!(coverage("test -f done.txt"), Coverage::Unknown);
         let text = unchecked_detail(&[("cargo test".into(), Coverage::NoHook("Rust"))], Lang::En).unwrap();
-        assert!(text.contains("Rust") && text.contains("canary"), "{text}");
+        assert!(text.contains("Rust") && text.contains("is the only check here"), "{text}");
+        // Only Rust among these has a canary.
+        for language in ["Go", "Java", "Swift", ".NET"] {
+            let text = unchecked_detail(&[(language.into(), Coverage::NoHook(language))], Lang::En).unwrap();
+            assert!(text.contains("plants no must-fail canary") && !text.contains("only check here"), "{text}");
+        }
         assert!(unchecked_detail(&[("sh x.sh".into(), Coverage::Unknown)], Lang::En).is_none());
     }
 

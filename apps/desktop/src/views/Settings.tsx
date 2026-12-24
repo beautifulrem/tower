@@ -235,7 +235,7 @@ export function Settings() {
           </For>
         </div>
         <p class="meta env-paths">
-          <Show when={state.env?.pi_path && state.settings?.engine !== "claude-code"}>
+          <Show when={state.env?.pi_path && engine() === "pi"}>
             <span class="t3">Pi</span>
             <span class="code-val t2 break">{state.env!.pi_path}</span>
           </Show>

@@ -107,7 +107,7 @@ export const zhLater = {
     howTitle: "一个目标怎样结束",
     envCheck: "环境检查",
     piWhat: "Tower 用 Pi 作为 Agent 引擎。",
-    piNotEngine: "当前引擎是 Claude Code；Pi 不是必需的。",
+    piNotEngine: "当前引擎是 {engine}；Pi 不是必需的。",
     modelsLoading: "正在查询可用模型…",
     models: (p: { n: number }) => `${p.n} 个可用模型`,
     noModels: "Pi 还没有可用的模型",

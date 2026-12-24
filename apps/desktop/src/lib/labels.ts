@@ -225,7 +225,7 @@ export function envIssueLabel(issue: EnvIssue, env: EnvironmentStatus | null | u
 
 /** One reading of Settings › Environment's gauge strip: a name, a mark and a value, like the title bar's gauges. */
 export interface EnvGauge {
-  key: "pi" | "claude" | "git" | "sandbox" | "identity";
+  key: string;
   label: string;
   /** `ok` is a quiet check (Tower's own self-test, never the verifier's green); the others are the marks' usual registers. */
   mark: "ok" | "danger" | "attention" | "notice";
@@ -235,16 +235,17 @@ export interface EnvGauge {
 }
 
 /**
- * The environment as a line of readings: the engine (Pi's version, or Claude
- * Code), git's version, the sandbox, the git identity. Each problem's mark is
+ * The environment as a line of readings: the engine (Pi's version, or whether
+ * another one is there), git's version, the sandbox, the git identity. Each problem's mark is
  * the one its check row carries below, so the strip and the rows agree.
  */
 export function envGauges(env: EnvironmentStatus | null | undefined, engine: string | undefined): EnvGauge[] {
   if (!env) return [];
   const out: EnvGauge[] = [];
-  if (engine === "claude-code") {
-    const missing = hasIssue(env, "claude_missing");
-    out.push({ key: "claude", label: "Claude Code", mark: missing ? "danger" : "ok", value: missing ? t("settings.notFound") : t("settings.gaugeReady") });
+  const id = effectiveEngine("", engine);
+  if (id !== "pi") {
+    const missing = hasIssue(env, "claude_missing") || hasIssue(env, "engine_missing");
+    out.push({ key: id, label: engineLabel(id), mark: missing ? "danger" : "ok", value: missing ? t("settings.notFound") : t("settings.gaugeReady") });
   } else {
     const broken = env.issues.find((i) => i.kind === "pi_missing" || i.kind === "pi_broken" || i.kind === "pi_too_old");
     const version = env.pi_version?.split(" ")[0] ?? "";

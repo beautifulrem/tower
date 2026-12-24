@@ -112,7 +112,7 @@ export const enLater: DictLater = {
     howTitle: "How a goal ends",
     envCheck: "Environment check",
     piWhat: "Tower uses Pi as its agent engine.",
-    piNotEngine: "The engine is Claude Code; Pi is not required.",
+    piNotEngine: "The engine is {engine}; Pi is not required.",
     modelsLoading: "Looking up available models…",
     models: (p) => `${p.n} ${plural(p.n, "model", "models")} available`,
     noModels: "Pi has no models available yet",

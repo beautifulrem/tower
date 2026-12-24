@@ -20,7 +20,7 @@ import type { EnvIssue } from "../gen/EnvIssue";
 import type { LifecycleState } from "../gen/LifecycleState";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
-import { envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
+import { effectiveEngine, engineLabel, envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
 import { refreshEnvironment, state, toast } from "../lib/store";
 
 /**
@@ -110,6 +110,7 @@ function SampleCard() {
 export function Welcome() {
   const [models, { refetch }] = createResource(() => api.models().catch(() => null));
   const env = () => state.env;
+  const engine = () => effectiveEngine("", state.settings?.engine);
   const issues = () => env()?.issues ?? [];
   const piIssue = () => issues().find((i) => i.kind === "pi_missing" || i.kind === "pi_broken" || i.kind === "pi_too_old");
   const piNote = () => issues().find((i) => i.kind === "pi_untested");
@@ -125,10 +126,10 @@ export function Welcome() {
    * problem. Copied, the primary becomes Check again: the next step after running the fix.
    */
   const redFix = (): { cmd: string } | { login: true } | null => {
-    if (piOk() === false && state.settings?.engine !== "claude-code") return { cmd: fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent" };
-    if (piOk() === true && modelCount() === 0) return { login: true };
+    if (piOk() === false && engine() === "pi") return { cmd: fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent" };
+    if (piOk() === true && engine() === "pi" && modelCount() === 0) return { login: true };
     if (env() && !env()!.git_version) return { cmd: fixFor(issues().find((i) => i.kind === "git_missing")) ?? "xcode-select --install" };
-    if (state.settings?.engine === "claude-code" && claudeIssue()?.fix) return { cmd: claudeIssue()!.fix! };
+    if (claudeIssue()?.fix) return { cmd: claudeIssue()!.fix! };
     const blocking = other().find((i) => i.blocking && i.fix);
     return blocking ? { cmd: blocking.fix! } : null;
   };
@@ -153,7 +154,7 @@ export function Welcome() {
         <Check
           ok={piOk()}
           title={piOk() ? `Pi ${env()?.pi_version ?? ""}` : piIssue() ? envIssueLabel(piIssue()!, env()) : t("envIssue.pi_missing")}
-          detail={piOk() ? (piNote() ? envIssueLabel(piNote()!, env()) : env()?.pi_path ?? undefined) : state.settings?.engine === "claude-code" ? t("welcome.piNotEngine") : t("welcome.piWhat")}
+          detail={piOk() ? (piNote() ? envIssueLabel(piNote()!, env()) : env()?.pi_path ?? undefined) : engine() === "pi" ? t("welcome.piWhat") : t("welcome.piNotEngine", { engine: engineLabel(engine()) })}
           fix={piOk() === false ? (fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent") : undefined}
         />
         <Show when={piOk()}>
@@ -180,7 +181,7 @@ export function Welcome() {
           />
         </Show>
         {/* Claude Code as the chosen engine: its own check, with the trust model in one line. */}
-        <Show when={state.settings?.engine === "claude-code"}>
+        <Show when={engine() === "claude-code"}>
           <Check
             ok={env() ? !claudeIssue() : null}
             title={claudeIssue() ? envIssueLabel(claudeIssue()!, env()) : t("welcome.claudeOk")}

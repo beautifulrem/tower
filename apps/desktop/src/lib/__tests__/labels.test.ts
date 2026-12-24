@@ -45,6 +45,8 @@ describe("the environment gauge strip", () => {
   it("reads the chosen engine: Claude Code in Pi's place, and no identity gauge without git", () => {
     expect(reading(full, "claude-code")[0]).toBe("Claude Code ok ready");
     expect(reading(with_("claude_missing"), "claude-code")[0]).toBe("Claude Code danger Not found");
+    expect(reading(with_("pi_missing"), "codex")[0]).toBe("Codex ok ready");
+    expect(reading(with_("engine_missing"), "codex")[0]).toBe("Codex danger Not found");
     expect(reading({ ...full, git_version: null } as EnvironmentStatus)).toEqual(["Pi ok 1.4.2", "git danger Not found", "Sandbox ok on"]);
     expect(envGauges(null, "pi")).toEqual([]);
   });

@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- With Codex, Gemini CLI or OpenCode as the default engine, the welcome page and Settings show that engine's state instead of asking you to install or log in to Pi.
 - A Claude Code or other ACP run no longer ends as a crash when the tool server closes its connection before Tower has answered it.
 - The package cache of a verification or a project check is removed even when it holds read-only folders, as Go leaves in its module cache; before, these piled up on disk.
 - One goal whose merge, schedule or changed files cannot be recorded no longer holds up the same check for every other goal.

@@ -516,6 +516,8 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     }
     inner.transition(goal, Transition::Accept, None, "")?;
     inner.withdraw(goal, &[InboxKind::ReviewReady, InboxKind::Assumption], &tr!(lang, "已验收", "Accepted"));
+    // A goal may have waited for this one.
+    run::schedule(inner).await;
     // Best-effort calibration & learning loop mining on acceptance (`docs/09` §9.6).
     let _ = crate::learning::record_calibration(inner, goal);
     let _ = crate::learning::mine_proposals_on_accept(inner, goal);

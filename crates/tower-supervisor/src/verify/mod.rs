@@ -214,7 +214,10 @@ async fn passed(
     let stands =
         now.contract.version == version && now.verified_version == Some(version) && now.verified_now() == Some(pin);
     if carried && stands {
-        return inner.transition(goal, Transition::AcceptanceCarried, None, note);
+        inner.transition(goal, Transition::AcceptanceCarried, None, note)?;
+        // A goal ratified while this one ran again waited for it.
+        run::schedule(inner).await;
+        return Ok(());
     }
     inner.transition(goal, Transition::VerifyPassed, None, note)?;
     review_ready(inner, goal, "")

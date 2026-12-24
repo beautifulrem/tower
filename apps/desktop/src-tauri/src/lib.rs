@@ -362,8 +362,8 @@ async fn ratify(sup: Sup<'_>, id: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn amend_contract(sup: Sup<'_>, id: String, contract: Contract) -> Res<()> {
-    sup.amend_contract(&id, contract)
+async fn amend_contract(sup: Sup<'_>, id: String, contract: Contract) -> Res<()> {
+    sup.amend_contract(&id, contract).await
 }
 
 #[tauri::command]
@@ -412,8 +412,8 @@ async fn accept(sup: Sup<'_>, id: String) -> Res<String> {
 }
 
 #[tauri::command]
-fn archive(sup: Sup<'_>, id: String) -> Res<()> {
-    sup.archive(&id)
+async fn archive(sup: Sup<'_>, id: String) -> Res<()> {
+    sup.archive(&id).await
 }
 
 #[tauri::command]

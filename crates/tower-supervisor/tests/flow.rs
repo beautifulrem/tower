@@ -1749,7 +1749,7 @@ async fn a_goal_in_setup_counts_against_the_limit() {
 }
 
 /// A ready goal waits, with slots free, until the goal it depends on is
-/// accepted; from then on the scheduler starts it.
+/// accepted; accepting it starts the one that waited.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_goal_waits_for_the_goal_it_depends_on() {
     let h = harness("pass").await;
@@ -1762,8 +1762,23 @@ async fn a_goal_waits_for_the_goal_it_depends_on() {
     assert_eq!(h.sup.goal(&second).unwrap().summary.state, LifecycleState::Ready);
     assert!(!start_ended(&h, &second), "it did not start before the first was accepted");
     h.sup.accept(&first).await.unwrap();
-    h.sup.save_settings(h.sup.settings()).unwrap();
     wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
+}
+
+/// The other ways a dependency stops holding a goal back start it too:
+/// archiving the goal it waited for, and an amendment that drops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_or_dropping_a_dependency_starts_the_goal_that_waited() {
+    let h = harness("pass").await;
+    let first = create(&h).await;
+    let waits = Contract { depends_on: vec![first.clone()], ..contract() };
+    let (second, third) = (create_with(&h, waits.clone()).await, create_with(&h, waits).await);
+    wait_for(&h, &first, |g| g.state == LifecycleState::InReview).await;
+    h.sup.amend_contract(&second, contract()).await.unwrap();
+    wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(h.sup.goal(&third).unwrap().summary.state, LifecycleState::Ready, "still waiting for the first");
+    h.sup.archive(&first).await.unwrap();
+    wait_for(&h, &third, |g| g.state == LifecycleState::InReview).await;
 }
 
 /// Preparing a new workspace can fail after it exists (a local file that

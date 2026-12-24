@@ -197,7 +197,7 @@ async fn an_amended_contract_reaches_the_resumed_session() {
         title: "two.txt 存在".into(),
         kind: CriterionKind::Exec { command: "test -f two.txt".into(), timeout_secs: 30 },
     });
-    h.sup.amend_contract(&id, c).unwrap();
+    h.sup.amend_contract(&id, c).await.unwrap();
     let version = h.sup.goal(&id).unwrap().contract.version;
     h.sup.resume(&id).await.unwrap();
 

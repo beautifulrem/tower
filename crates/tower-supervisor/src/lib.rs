@@ -685,11 +685,13 @@ impl Supervisor {
         actions::accept(&self.inner, id).await
     }
 
-    pub fn archive(&self, id: &str) -> Result<()> {
+    pub async fn archive(&self, id: &str) -> Result<()> {
         self.inner.transition(id, Transition::Archive, None, "")?;
         let _ = crate::ports_pool::release_for_root(&self.inner.paths.root, id);
         let reason = tr!(self.inner.lang(), "已归档", "Archived");
         self.inner.withdraw(id, &[InboxKind::ReviewReady, InboxKind::Assumption, InboxKind::Paused], &reason);
+        // A goal may have waited for this one.
+        run::schedule(&self.inner).await;
         Ok(())
     }
 

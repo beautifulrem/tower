@@ -94,7 +94,7 @@ async fn amending_a_criterion_in_review_needs_verifying_again() {
 
     let mut amended = h.sup.goal(&id).unwrap().contract;
     amended.criteria[0] = exec("C1", "test -f done.txt && test -f other.txt");
-    h.sup.amend_contract(&id, amended).unwrap();
+    h.sup.amend_contract(&id, amended).await.unwrap();
 
     let d = h.sup.goal(&id).unwrap();
     assert_eq!(d.summary.progress.verified, 0, "the amended C1 never ran");
@@ -115,7 +115,7 @@ async fn a_criterion_added_after_verification_runs_before_accept_and_the_seal_na
 
     let mut amended = h.sup.goal(&id).unwrap().contract;
     amended.criteria.push(exec("C2", "test -f done.txt"));
-    h.sup.amend_contract(&id, amended).unwrap();
+    h.sup.amend_contract(&id, amended).await.unwrap();
     // H1 judged again, as the amended contract has it (a check is bound to the version too).
     h.sup.human_check(&id, "H1", true).unwrap();
     let err = h.sup.accept(&id).await.expect_err("C2 never ran");
@@ -192,7 +192,7 @@ async fn rewording_a_human_criterion_needs_checking_it_again() {
 
     let mut amended = h.sup.goal(&id).unwrap().contract;
     amended.criteria[1].title = "the page loads in under a second".into();
-    h.sup.amend_contract(&id, amended).unwrap();
+    h.sup.amend_contract(&id, amended).await.unwrap();
     h.sup.retry_verify(&id).await.unwrap();
     let finished = || {
         h.sup

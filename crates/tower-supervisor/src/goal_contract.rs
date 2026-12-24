@@ -39,7 +39,7 @@ impl Supervisor {
 
     /// Amends a ratified contract (new version). Tower goes by it at once (the
     /// caps, the next verification); the agent gets it with its next run.
-    pub fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
+    pub async fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
         let rec = self.inner.store(|s| s.goal(id))?;
         if rec.state == LifecycleState::Draft {
             return self.update_draft(id, &rec.title, &contract);
@@ -54,6 +54,8 @@ impl Supervisor {
         contract.version = rec.contract.version + 1;
         self.inner.append(id, EventKind::ContractRatified { contract })?;
         self.inner.emit_goal_now(id);
+        // It may no longer depend on what held it back.
+        run::schedule(&self.inner).await;
         Ok(())
     }
 

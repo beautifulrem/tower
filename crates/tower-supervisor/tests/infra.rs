@@ -301,6 +301,24 @@ async fn a_queued_goal_verified_again_is_ready_to_merge() {
     assert!(h.sup.inbox().unwrap().iter().all(|i| i.goal_id != id), "nothing needs you");
 }
 
+/// A goal ratified while the accepted goal it depends on is being verified again waits, and starts once the
+/// acceptance is carried over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_acceptance_starts_the_goal_that_waited_for_it() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt && sleep 2")).await;
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    let waits = Contract { depends_on: vec![id.clone()], ..contract_with("test -f done.txt") };
+    let second = create_with(&h, waits).await;
+    wait_reverified(&h, &id).await;
+    assert_eq!(summary(&h, &id).state, LifecycleState::Accepted);
+    wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
+    let trace = |id: &str| h.sup.trace(id, None, 2000).unwrap();
+    let at = |id: &str, kind: &str| trace(id).iter().filter(|e| e.event.name() == kind).map(|e| e.at).max().unwrap();
+    assert!(at(&second, "run_started") >= at(&id, "verify_finished"), "it waited");
+}
+
 /// The work in the goal's workspace changed after it was accepted: the new snapshot passes, but it is not what you
 /// accepted, so it goes back to review and leaves the queue until you accept it again.
 #[tokio::test(flavor = "multi_thread")]
@@ -590,7 +608,7 @@ async fn an_amendment_while_accepted_work_is_verified_again_sends_it_to_review()
     wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
     let mut amended = h.sup.goal(&id).unwrap().contract;
     amended.criteria[0].title = "done.txt exists (amended)".into();
-    h.sup.amend_contract(&id, amended).unwrap();
+    h.sup.amend_contract(&id, amended).await.unwrap();
 
     wait_reverified(&h, &id).await;
 

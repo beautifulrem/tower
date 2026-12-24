@@ -726,3 +726,75 @@ async fn a_pause_during_a_verification_with_no_machine_criterion_records_no_verd
     assert_eq!(verdicts(&h, &id), 1, "one verdict, the resume's: {:#?}", events(&h, &id));
     assert_eq!(errors(&h, &id), Vec::<String>::new(), "trace: {:#?}", events(&h, &id));
 }
+
+// ---- What you write while the goal is not running -------------------------------------------------------------------
+
+/// How often `note` is in the first message of the goal's run `run_no`, once that run has one.
+async fn times_told(h: &Harness, id: &str, run_no: u32, note: &str) -> usize {
+    wait_until("the run's first message", || !prompts_of_run(h, id, run_no).is_empty()).await;
+    prompts_of_run(h, id, run_no)[0].matches(note).count()
+}
+
+/// A note written before the goal ever ran is in the first run's message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_before_the_first_run_reaches_it() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), false).await;
+    h.sup.steer(&id, "NOTE-EARLY keep it short").await.unwrap();
+    h.sup.ratify(&id).await.unwrap();
+    assert_eq!(times_told(&h, &id, 1, "NOTE-EARLY").await, 1);
+}
+
+/// F-139, F-130: a note written while the hand-in finishes or is verified, with no pause, is in the message of the
+/// automatic rework that follows; Tower says the next run gets it instead of failing on the engine that is going.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_after_the_hand_in_reaches_the_automatic_rework() {
+    let h = harness("submit_linger").await;
+    let id = create(&h, contract_with("sleep 2; test -f never.txt"), true).await;
+    wait_for(&h, &id, |g| g.mode == Mode::Settled).await;
+    let answer = h.sup.steer(&id, "NOTE-CLOSING mind the empty input").await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::Verifying).await;
+    h.sup.steer(&id, "NOTE-VERIFYING and the long one").await.unwrap();
+    let told = (times_told(&h, &id, 2, "NOTE-CLOSING").await, times_told(&h, &id, 2, "NOTE-VERIFYING").await);
+    let first = prompts_of_run(&h, &id, 2).remove(0);
+    h.sup.abandon(&id).await.unwrap();
+    assert_eq!(answer.unwrap(), "queued_for_next_run");
+    assert_eq!(told, (1, 1), "{first}");
+    assert!(first.contains("did not pass"), "it is the rework's message: {first}");
+}
+
+/// A note written while the goal waits for your review goes with the changes you then ask for, each once, and is not
+/// repeated in the run after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_in_review_goes_with_the_requested_changes_once() {
+    let h = harness("append").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    let reviewed = async |run_no| {
+        wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no == run_no).await;
+    };
+    reviewed(1).await;
+    h.sup.steer(&id, "NOTE-REVIEW name the constant").await.unwrap();
+    h.sup.request_changes(&id, "CHANGE-A split the file", vec![]).await.unwrap();
+    assert_eq!(times_told(&h, &id, 2, "NOTE-REVIEW").await, 1);
+    assert_eq!(times_told(&h, &id, 2, "CHANGE-A").await, 1);
+    reviewed(2).await;
+    h.sup.request_changes(&id, "CHANGE-B rename it", vec![]).await.unwrap();
+    assert_eq!(times_told(&h, &id, 3, "CHANGE-B").await, 1);
+    assert_eq!(times_told(&h, &id, 3, "NOTE-REVIEW").await, 0, "run 2 was told");
+}
+
+/// A note stays the next run's until a run's first message was taken: one the engine refused does not use it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_in_a_refused_first_message_goes_with_the_next() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), false).await;
+    h.sup.steer(&id, "NOTE-KEPT keep it short").await.unwrap();
+    let refuse = h.root.join("home/reject_prompt");
+    std::fs::write(&refuse, "").unwrap();
+    h.sup.ratify(&id).await.unwrap();
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+    assert_eq!(summary(&h, &id).pause_reason, Some(PauseReason::PrepareFailed));
+    std::fs::remove_file(&refuse).unwrap();
+    h.sup.resume(&id).await.unwrap();
+    assert_eq!(times_told(&h, &id, 2, "NOTE-KEPT").await, 1);
+}

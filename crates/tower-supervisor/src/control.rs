@@ -10,13 +10,13 @@ use tower_core::i18n::{Choice, pause_label, state_label};
 use tower_core::lifecycle::Transition;
 use tower_core::view::InboxKind;
 use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason, tr};
-use tower_pi::UiAnswer;
+use tower_pi::{EngineError, UiAnswer};
 use tower_store::NewInboxItem;
 
 use crate::api::ToastLevel;
 use crate::inner::Unclaimed;
-use crate::run::{Starting, Stop, already_starting, human_notes_since_last_run, schedule, start_claimed, stop_engine};
-use crate::{Error, Inner, Result, actions, invalid, prompts, verify};
+use crate::run::{Starting, Stop, already_starting, schedule, start_claimed, stop_engine};
+use crate::{Inner, Result, actions, invalid, prompts, verify};
 
 /// The cards about a live run: its end, however it comes, withdraws them.
 pub(crate) const RUN_CARDS: [InboxKind; 3] = [InboxKind::Question, InboxKind::Approval, InboxKind::Stalled];
@@ -202,14 +202,13 @@ pub(crate) async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         verify::spawn_asked(inner.clone(), goal.into());
         return Ok(());
     }
-    let notes = human_notes_since_last_run(inner, goal);
     // The prompt is for the agent, so the reason is in English. A goal whose
     // agent never ran (its first start failed) starts as a first run: the
     // goal brief goes before this either way (`run::launch`).
     let message = if rec.run_no == 0 {
-        prompts::first_run(&notes)
+        prompts::START.to_string()
     } else {
-        prompts::resume(pause_label(reason, Lang::En), &notes, &edits)
+        prompts::resume(pause_label(reason, Lang::En), &edits)
     };
     // The slot is claimed in the same step as the check, so a start the
     // scheduler makes meanwhile cannot take it too.
@@ -228,8 +227,8 @@ pub(crate) async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
 
 /// Whether the goal's last run ended handing its work in, and since the agent handed it in no verification has
 /// finished, you wrote nothing to the agent and changed none of its files. A note or an edit is for the agent to
-/// hear: the resume then starts it with them, as for any pause, since a verification's automatic rework would carry
-/// neither. A note sent while the hand-in's engine was closing counts too: that engine is gone.
+/// hear: the resume then starts it with them, as for any pause, since a verification that passes would carry neither.
+/// A note sent while the hand-in's engine was closing counts too: that engine is gone.
 fn kept_submission(inner: &Inner, goal: &str) -> Result<bool> {
     let Some(ended) = inner.store(|s| s.last_event(goal, "run_ended"))? else { return Ok(false) };
     if !matches!(&ended.event, EventKind::RunEnded { outcome, .. } if outcome == "submitted") {
@@ -401,26 +400,32 @@ pub(crate) async fn steer_with_queue(
         return Err(invalid(tr!(lang, "转向内容不能为空", "The steer cannot be empty")));
     }
     inner.append(goal, EventKind::Steered { text: text.into(), said: said.map(Into::into) })?;
-    let Some(run) = inner.run_of(goal) else {
-        inner.toast(
-            goal,
-            ToastLevel::Info,
-            tr!(
-                lang,
-                "目标没有在运行：这条批注会在下次运行开始时带给 Agent",
-                "The goal is not running: the agent gets this note when the next run starts"
-            ),
-        );
-        return Ok("queued_for_next_run".into());
-    };
-    if queue {
-        inner.append(goal, EventKind::Injected { channel: "follow_up".into(), text: text.into(), brief: None })?;
-        let resp = run.engine.follow_up(text).await.map_err(Error::from)?;
-        return Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued_for_next_turn").to_string());
+    if let Some(run) = inner.run_of(goal) {
+        let (channel, taken, sent) = if queue {
+            ("follow_up", "queued_for_next_turn", run.engine.follow_up(text).await)
+        } else {
+            ("steer", "queued", run.engine.steer(text).await)
+        };
+        match sent {
+            Ok(resp) => {
+                inner.append(goal, EventKind::Injected { channel: channel.into(), text: text.into(), brief: None })?;
+                return Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or(taken).to_string());
+            }
+            // The run is ending (its engine is shut down first): as below.
+            Err(EngineError::Closed) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    inner.append(goal, EventKind::Injected { channel: "steer".into(), text: text.into(), brief: None })?;
-    let resp = run.engine.steer(text).await.map_err(Error::from)?;
-    Ok(resp.data.get("disposition").and_then(Value::as_str).unwrap_or("queued").to_string())
+    inner.toast(
+        goal,
+        ToastLevel::Info,
+        tr!(
+            lang,
+            "目标没有在运行：这条批注会在下次运行开始时带给 Agent",
+            "The goal is not running: the agent gets this note when the next run starts"
+        ),
+    );
+    Ok("queued_for_next_run".into())
 }
 
 /// Answers an engine dialog previously turned into an inbox item.

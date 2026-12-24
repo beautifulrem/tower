@@ -222,12 +222,6 @@ pub fn initial_with_attachments(title: &str, c: &Contract, attachments: &[Prompt
     format!("{}{}{START}", contract_brief(title, c), attachments_section(attachments))
 }
 
-/// The first message of a goal's first run, after the brief: where to start,
-/// and what the human wrote while it waited.
-pub fn first_run(human_notes: &[String]) -> String {
-    format!("{START}{}", notes_section(human_notes))
-}
-
 /// The contract's attachments, as the brief names them.
 pub fn contract_attachments(c: &Contract) -> Vec<PromptAttachment> {
     c.attachments
@@ -392,7 +386,7 @@ The human chose to tell you only their names:\n"
     s
 }
 
-pub fn resume(reason: &str, human_notes: &[String], human_edits: &[String]) -> String {
+pub fn resume(reason: &str, human_edits: &[String]) -> String {
     let mut s = format!("The goal was paused ({reason}) and the human resumed it. Continue from where you stopped.");
     if !human_edits.is_empty() {
         s.push_str(
@@ -403,19 +397,16 @@ and keep their changes unless they conflict with the contract:\n",
             s.push_str(&format!("- {f}\n"));
         }
     }
-    s.push_str(&notes_section(human_notes));
     s
 }
 
-fn notes_section(human_notes: &[String]) -> String {
-    let mut s = String::new();
-    if !human_notes.is_empty() {
-        s.push_str("\n\nWhile paused, the human wrote:\n");
-        for n in human_notes {
-            s.push_str(&format!("- {n}\n"));
-        }
+/// A run's first message with what the human wrote since the last one, if anything.
+pub fn with_notes(message: String, human_notes: &[String]) -> String {
+    if human_notes.is_empty() {
+        return message;
     }
-    s
+    let notes: String = human_notes.iter().map(|n| format!("- {n}\n")).collect();
+    format!("{message}\n\nThe human also wrote to you:\n{notes}")
 }
 
 /// A review comment the human left on a line of the diff.
@@ -540,10 +531,7 @@ mod tests {
             created_at: 0,
         }];
         let b = brief("修复重复扣款", &c, &BriefFacts::default());
-        assert_eq!(
-            with_brief(&b, &first_run(&[])),
-            initial_with_attachments("修复重复扣款", &c, &contract_attachments(&c))
-        );
+        assert_eq!(with_brief(&b, START), initial_with_attachments("修复重复扣款", &c, &contract_attachments(&c)));
         assert!(b.contains("## Attached images\n- bug.png (image/png"));
         assert!(!b.contains("amended") && !b.contains("Where the goal stands"));
     }

@@ -49,9 +49,41 @@ pub(super) fn attach(inner: &Inner, goal: &GoalRecord, session: &Session, report
     Ok(session.resume.as_deref().is_some_and(|r| reported.is_some_and(|f| Path::new(f) == r)))
 }
 
+/// What the human wrote to the agent since the last first message an engine
+/// took, for the run that has just begun: notes written while no run went on,
+/// and those sent into the last one, which an engine only says it queued. A
+/// run whose first message was refused, or never sent, used up none of them.
+fn notes_for(inner: &Inner, goal: &str) -> Result<Vec<String>> {
+    // How many of the notes the current run opens with, and how many of
+    // them its first message carried.
+    let (mut notes, mut opens_with, mut told) = (Vec::new(), 0, 0);
+    let mut just_ended = false;
+    for e in inner.store(|s| s.events_since(goal, 0))? {
+        match e.event {
+            EventKind::Steered { text, .. } => notes.push(text),
+            EventKind::RunStarted { .. } => {
+                notes.drain(..told);
+                (opens_with, told) = (notes.len(), 0);
+            }
+            EventKind::Injected { channel, .. } if channel == "prompt" => told = opens_with,
+            EventKind::RunEnded { .. } => just_ended = true,
+            EventKind::StateChanged { reason, .. } => {
+                if just_ended && reason == Some(PauseReason::PrepareFailed) {
+                    told = 0;
+                }
+                just_ended = false;
+            }
+            _ => {}
+        }
+    }
+    notes.truncate(opens_with);
+    Ok(notes)
+}
+
 /// A run's first message: `message`, after the goal brief when the session
 /// does not know the current contract (the first run, a new session, one
-/// whose engine never took a brief, a contract amended since its last brief).
+/// whose engine never took a brief, a contract amended since its last brief),
+/// and with what the human wrote meanwhile.
 /// Returns the text, the images to send with it and the contract version it
 /// briefs, if it does.
 pub(super) fn opening(
@@ -59,7 +91,11 @@ pub(super) fn opening(
     goal: &GoalRecord,
     resumed: bool,
     message: String,
-) -> (String, Vec<ImageAttachment>, Option<u32>) {
+) -> Result<(String, Vec<ImageAttachment>, Option<u32>)> {
+    // Changes you ask for are recorded as a note too: the message itself.
+    let mut notes = notes_for(inner, &goal.id)?;
+    notes.retain(|n| *n != message);
+    let message = prompts::with_notes(message, &notes);
     let visible = agent_contract(inner, goal);
     let taken = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
     // This session's: taken after its handle was recorded. A brief another
@@ -67,13 +103,13 @@ pub(super) fn opening(
     let since = inner.store(|s| s.last_event(&goal.id, "session_attached")).ok().flatten().map(|e| e.seq);
     let known = taken.filter(|(seq, _)| since.is_some_and(|s| *seq > s)).map(|(_, v)| v);
     if goal.run_no > 0 && resumed && known == Some(visible.version) {
-        return (message, Vec::new(), None);
+        return Ok((message, Vec::new(), None));
     }
     let facts = facts(inner, goal, &visible, taken.map(|(_, v)| v));
     let text = prompts::with_brief(&prompts::brief(&goal.title, &visible, &facts), &message);
     // A new session gets the contract's images too; a resumed one has them.
     let images = if resumed { Vec::new() } else { contract_images(inner, goal, &visible) };
-    (text, images, Some(visible.version))
+    Ok((text, images, Some(visible.version)))
 }
 
 /// What Tower recorded about the goal, for its brief: results of Tower's

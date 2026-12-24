@@ -94,6 +94,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - The "May be stuck" card goes away when the run it is about is paused, handed in or abandoned, and "CI failed" when the checks no longer fail, or the goal is merged, archived or abandoned. They stayed open until you answered them.
 - Removing a project also deletes its goals' screenshots, and the disk use Tower shows counts folders of every kind that no goal owns. Cleaning up a goal whose package cache holds read-only folders (Go's module cache) no longer fails.
 - "Remove workspace" on a goal's page also deletes its package cache, as cleaning it up in the disk panel does, and that clean-up now stops a verification still running in the folders first.
+- A note you write to the agent while its goal is not running now reaches it however the goal starts again: a first start, an automatic rework, requested changes or a CI fix, not only when you press Resume. A note sent while the agent is handing in waits for the next run instead of failing with "pi is not running".
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

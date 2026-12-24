@@ -254,9 +254,9 @@ async fn schedule_inner(inner: &Arc<Inner>) {
         // The goal brief (and the contract's images) go before this message
         // whenever the run's session does not know the contract (`launch`).
         let (purpose, message) = if g.run_no == 0 {
-            ("initial", prompts::first_run(&[]))
+            ("initial", prompts::START.to_string())
         } else {
-            ("resume", prompts::resume("waiting for a free slot", &human_notes_since_last_run(inner, &g.id), &[]))
+            ("resume", prompts::resume("waiting for a free slot", &[]))
         };
         // Re-read: the goal may have been paused or abandoned since the list
         // was taken, and the scheduler must never start what a human stopped.
@@ -275,21 +275,6 @@ async fn schedule_inner(inner: &Arc<Inner>) {
             hand_on(&inner, &id, &r).await;
         });
     }
-}
-
-/// Human steering recorded while no engine was running, to carry into the
-/// next run's first message.
-pub(crate) fn human_notes_since_last_run(inner: &Inner, goal: &str) -> Vec<String> {
-    let since = inner.store(|s| s.last_event(goal, "run_started")).ok().flatten().map(|e| e.at).unwrap_or(0);
-    inner
-        .store(|s| s.events_since(goal, since))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|e| match e.event {
-            EventKind::Steered { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Prepares the workspace if needed, starts the engine and sends the first message.
@@ -520,7 +505,7 @@ async fn launch(
     if run.flags().stopping.is_some() {
         return Ok(());
     }
-    let (message, images, brief) = session::opening(inner, goal, resumed, message);
+    let (message, images, brief) = session::opening(inner, goal, resumed, message)?;
     inner.append(goal_id, EventKind::Injected { channel: "prompt".into(), text: message.clone(), brief })?;
     // The run thinks from the moment its message goes. Written before it is sent: written after, it landed over a call
     // the engine had already started (iteration 20, one flow run in ten). Under the mode's lock, like every write of

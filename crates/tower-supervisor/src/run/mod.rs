@@ -266,8 +266,8 @@ async fn schedule_inner(inner: &Arc<Inner>) {
 
 /// Why the goal last paused, for one you continued that waited for a slot.
 fn last_pause(inner: &Inner, goal: &str) -> PauseReason {
-    let events = inner.store(|s| s.events_since(goal, 0)).unwrap_or_default();
-    let mut pauses = events.into_iter().rev().filter_map(|e| match e.event {
+    let events = inner.store(|s| s.events_of(goal, &["state_changed"])).unwrap_or_default();
+    let mut pauses = events.into_iter().rev().filter_map(|e| match e {
         EventKind::StateChanged { reason, .. } => reason,
         _ => None,
     });
@@ -602,8 +602,8 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
     // A start that failed before there was a setup command copied the local
     // files already; they come back after setup. Writing first refuses a path
     // that leads out of the workspace.
-    for entry in inner.store(|s| s.events_since(&goal.id, 0))? {
-        let EventKind::LocalFilesCopied { files } = entry.event else { continue };
+    for event in inner.store(|s| s.events_of(&goal.id, &["local_files_copied"]))? {
+        let EventKind::LocalFilesCopied { files } = event else { continue };
         for file in files {
             tower_git::write_inside(ws, &file, b"")?;
             std::fs::remove_file(ws.join(&file))?;

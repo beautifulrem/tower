@@ -59,8 +59,9 @@ fn from_human(inner: &Inner, goal: &str) -> Result<(Vec<String>, Vec<String>)> {
     // them its first message carried.
     let (mut theirs, mut opens_with, mut told) = (Vec::new(), 0, 0);
     let mut just_ended = false;
-    for e in inner.store(|s| s.events_since(goal, 0))? {
-        match e.event {
+    let kinds = ["steered", "human_edited", "run_started", "injected", "run_ended", "state_changed"];
+    for e in inner.store(|s| s.events_of(goal, &kinds))? {
+        match e {
             event @ (EventKind::Steered { .. } | EventKind::HumanEdited { .. }) => theirs.push(event),
             EventKind::RunStarted { .. } => {
                 theirs.drain(..told);

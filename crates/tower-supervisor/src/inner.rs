@@ -251,11 +251,13 @@ impl Inner {
         });
     }
 
-    pub(crate) fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) {
-        if self.store(|s| s.withdraw_inbox(goal, kinds, reason)).unwrap_or(0) > 0 {
+    pub(crate) fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) -> bool {
+        let withdrawn = self.store(|s| s.withdraw_inbox(goal, kinds, reason)).unwrap_or(0) > 0;
+        if withdrawn {
             self.emit_goal_now(goal);
             self.emit_inbox();
         }
+        withdrawn
     }
 
     pub(crate) fn settings(&self) -> Settings {

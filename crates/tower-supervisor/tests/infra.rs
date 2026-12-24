@@ -929,11 +929,15 @@ async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
     let env = [("PI_FAKE_SCENARIO", "pass"), ("PATH", path.as_str())];
     let sup = start(&root, "fake_pi.py", &env, Arc::new(NullSink)).await;
     let h = Harness { _tmp: tmp, root, repo, sup };
-    let github_says = async |state: &str, check: &str| {
-        let checks = format!(r#"[{{"name":"test","status":"COMPLETED","conclusion":"{check}"}}]"#);
-        std::fs::write(&known, format!(r#"{{"state":"{state}","statusCheckRollup":{checks}}}"#)).unwrap();
+    let github_reports = async |state: &str, checks: &[(&str, &str)]| {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(name, end)| serde_json::json!({"name": name, "status": "COMPLETED", "conclusion": end}))
+            .collect();
+        std::fs::write(&known, serde_json::json!({"state": state, "statusCheckRollup": checks}).to_string()).unwrap();
         h.sup.check_integration().await.unwrap();
     };
+    let github_says = async |state: &str, check: &str| github_reports(state, &[("test", check)]).await;
     let open = |id: &str| h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::CiFailed);
 
     for archive in [true, false] {
@@ -947,6 +951,14 @@ async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
         assert!(!open(&id), "the checks pass now");
         github_says("OPEN", "FAILURE").await;
         assert!(open(&id), "they fail again");
+        // Another check fails instead, then both, then one is fixed: the card names what fails now.
+        for failing in [vec!["lint"], vec!["test", "lint"], vec!["lint"]] {
+            let checks: Vec<_> = failing.iter().map(|name| (*name, "FAILURE")).collect();
+            github_reports("OPEN", &checks).await;
+            let cards: Vec<_> = h.sup.inbox().unwrap().into_iter().filter(|i| i.goal_id == id).collect();
+            assert_eq!(cards.len(), 1, "{cards:?}");
+            assert_eq!(cards[0].title, format!("CI failed: {}", failing.join(", ")));
+        }
         if archive {
             h.sup.archive(&id).await.unwrap();
         } else {

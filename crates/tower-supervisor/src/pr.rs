@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tower_core::i18n::Choice;
 use tower_core::lifecycle::Transition;
-use tower_core::view::InboxKind;
+use tower_core::view::{InboxKind, PrStatus};
 use tower_core::{EventKind, LifecycleState, tr};
 use tower_store::NewInboxItem;
 
@@ -218,16 +218,16 @@ async fn check_pr(inner: &Arc<Inner>, gh: &Path, goal: &str) -> Result<()> {
         return Ok(());
     }
     let lang = inner.lang();
-    let newly_failing = status.failed > pr.status.failed;
+    let newly_failing = fails_anew(&pr.status, &status);
     inner.append(goal, EventKind::PrChecked { url: pr.url.clone(), status: status.clone() })?;
     if status.state == "merged" {
         let note = tr!(lang, "PR 已在 GitHub 上合并", "The PR was merged on GitHub");
         return integrated(inner, goal, &note);
     }
-    if newly_failing || status.failed == 0 {
-        inner.withdraw(goal, &[InboxKind::CiFailed], &tr!(lang, "有新的检查结果", "Newer check results"));
-    }
-    if newly_failing {
+    // An open card names what fails now; one you closed comes back only for a new failure.
+    let withdrawn = (newly_failing || status.failed < pr.status.failed)
+        && inner.withdraw(goal, &[InboxKind::CiFailed], &tr!(lang, "有新的检查结果", "Newer check results"));
+    if newly_failing || withdrawn && status.failed > 0 {
         let names = status.failing.join(lang.pick("、", ", "));
         inner.open_inbox(NewInboxItem {
             goal_id: goal.into(),
@@ -250,6 +250,13 @@ async fn check_pr(inner: &Arc<Inner>, gh: &Path, goal: &str) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// Whether a check fails in `now` that did not in `before`. Only the first few names are kept: past those, a name not
+/// seen before may have been failing all along, and only the count says.
+fn fails_anew(before: &PrStatus, now: &PrStatus) -> bool {
+    let all_named = before.failing.len() == before.failed as usize;
+    now.failed > before.failed || all_named && now.failing.iter().any(|name| !before.failing.contains(name))
 }
 
 /// Sends the PR's failing checks (names, links and the tail of their logs)
@@ -321,10 +328,10 @@ async fn gh_output(mut cmd: tokio::process::Command, limit: Duration) -> std::io
 }
 
 /// Summarises `gh pr view --json state,statusCheckRollup`.
-pub(crate) fn parse_pr_status(json: &str) -> Option<tower_core::view::PrStatus> {
+pub(crate) fn parse_pr_status(json: &str) -> Option<PrStatus> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let state = v.get("state")?.as_str()?.to_ascii_lowercase();
-    let mut s = tower_core::view::PrStatus { state, passed: 0, failed: 0, pending: 0, failing: Vec::new() };
+    let mut s = PrStatus { state, passed: 0, failed: 0, pending: 0, failing: Vec::new() };
     for c in v.get("statusCheckRollup").and_then(|r| r.as_array()).into_iter().flatten() {
         let get = |k: &str| c.get(k).and_then(|x| x.as_str()).unwrap_or("").to_ascii_uppercase();
         let name = c.get("name").or_else(|| c.get("context")).and_then(|x| x.as_str()).unwrap_or("check");

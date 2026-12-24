@@ -98,10 +98,19 @@ pub(super) fn engine_config(
     let jail = agent_jail(inner, goal, ws, &tmp, "agent", goal.contract.network)?;
     // Record dynamically allocated port block once per allocation.
     let current_port = inner.read_store(|s| s.summary(&goal.id)).ok().and_then(|s| s.port_base);
-    if let Some(alloc) = crate::ports_pool::get_for_root(&inner.paths.root, &goal.id)
-        && current_port != Some(alloc.base)
-    {
-        let _ = inner.append(&goal.id, EventKind::PortBlockAllocated { base: alloc.base, count: alloc.count });
+    match crate::ports_pool::get_for_root(&inner.paths.root, &goal.id) {
+        Some(alloc) if current_port != Some(alloc.base) => {
+            let _ = inner.append(&goal.id, EventKind::PortBlockAllocated { base: alloc.base, count: alloc.count });
+        }
+        Some(_) => {}
+        None => {
+            let note = tr!(
+                inner.lang(),
+                "没有分到端口块，这次运行没有 TOWER_PORT_* 变量；结束的目标会让出端口块",
+                "Tower could reserve no ports for this goal, so this run has no TOWER_PORT_* variables; goals that end give theirs back"
+            );
+            let _ = inner.append(&goal.id, EventKind::tower_note(note));
+        }
     }
     // The agent's shell and file tools inherit the private caches.
     env.extend(jail.env.into_iter().filter(|(k, _)| k != "TMPDIR"));

@@ -147,7 +147,10 @@ impl PortPool {
             if !overlaps_allocated && !overlaps_proxy && (base..=end).all(|p| (self.probe_free)(p)) {
                 let alloc = PortAllocation { goal_id: goal_id.to_string(), base, count: self.block_size };
                 map.insert(goal_id.to_string(), alloc.clone());
-                self.save_locked(&map)?;
+                if let Err(e) = self.save_locked(&map) {
+                    map.remove(goal_id);
+                    return Err(e);
+                }
                 return Ok(alloc);
             }
             let Some(next) = base.checked_add(self.block_size) else { break };

@@ -868,6 +868,20 @@ async fn starting_tower_releases_the_ports_of_goals_that_ended() {
     h.sup.shutdown().await;
 }
 
+/// A goal that can be given no ports runs without them and says so, instead of naming a block it does not have. The
+/// list of blocks cannot be written here, which ends as a range with none left does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_that_gets_no_ports_says_so() {
+    let h = harness("pass").await;
+    std::fs::create_dir(h.root.join("tower/port-pool.json")).unwrap();
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert_eq!(port_block(&h, &id), None);
+    assert_eq!(count(&h, &id, "port_block_allocated"), 0);
+    let said = |e: &EventKind| matches!(e, EventKind::Note { text, tower: true, .. } if text.contains("TOWER_PORT_"));
+    assert_eq!(events(&h, &id).iter().filter(|e| said(e)).count(), 1, "{:#?}", events(&h, &id));
+}
+
 // ---- A card goes when its cause is gone ---------------------------------------------------------------------------
 
 /// "CI failed" is withdrawn once the checks no longer fail, and when the goal is merged or archived with it open.

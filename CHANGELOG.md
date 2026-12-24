@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- A goal that can be given no ports of its own says so in its trace; before, it ran without them silently, or showed a block it did not have when Tower could not save the list.
 - A rollback you undid is not offered for undoing again when you come back to the goal; before, a second undo put the old files back over what you or a later run had changed.
 - A note you wrote for the next run is not lost when the engine quits before taking it: it goes with the run after.
 - A run whose first message cannot be prepared or recorded stops and pauses the goal with a card; before, it stayed "running" with an engine that had been told nothing.

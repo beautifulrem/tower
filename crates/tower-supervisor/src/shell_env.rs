@@ -5,8 +5,10 @@
 //! explicit, closed list onward. Nothing else is inherited.
 
 use std::collections::BTreeMap;
-use std::process::Command;
-use std::time::Duration;
+use std::io::Read;
+use std::process::{Child, Command};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// Variables passed to the engine. Provider credentials are included so Pi
 /// can authenticate; the tower-goal extension strips them again before the
@@ -131,37 +133,63 @@ impl ShellEnv {
     }
 }
 
-/// Printed before the environment, so whatever the startup files print (a
-/// greeting, a prompt's escape codes) is told apart from it.
+/// Printed before and after the environment, so whatever the startup files print (a greeting, a prompt's escape codes)
+/// is told apart from it, and Tower knows when it has all of it.
 const BEGIN: &str = "__TOWER_ENV_BEGIN__";
+const END: &str = "__TOWER_ENV_END__";
 
+/// The shell stays in Tower's process group: zsh in a group of its own stops itself when Tower was started from a
+/// terminal.
 fn run_with_timeout(shell: &str, flags: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let mut child = Command::new(shell)
         .args(flags)
-        .arg(format!("printf '\\0{BEGIN}\\0'; env -0"))
+        .arg(format!("printf '\\0{BEGIN}\\0'; env -0 && printf '\\0{END}\\0'"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                return None;
-            }
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    // Read while the shell runs: one that prints more than the pipe holds waits for a reader. The thread ends when
+    // the last process holding the pipe does, or at the first output nobody wants any more.
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1 << 16];
+        while let Ok(n) = stdout.read(&mut chunk)
+            && n > 0
+            && tx.send(chunk[..n].to_vec()).is_ok()
+        {}
+    });
+    let deadline = Instant::now() + timeout;
+    let (begin, end) = (format!("\0{BEGIN}\0"), format!("\0{END}\0"));
+    let find = |out: &[u8], marker: &str| out.windows(marker.len()).position(|w| w == marker.as_bytes());
+    let mut out: Vec<u8> = Vec::new();
+    let env = loop {
+        // Looked at before every read: output that keeps coming is there at once, whatever the time.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(chunk) = (!left.is_zero()).then(|| rx.recv_timeout(left).ok()).flatten() else {
+            let _ = child.kill();
+            break None;
+        };
+        // The marker may begin in what was read before.
+        let unread = out.len().saturating_sub(end.len());
+        out.extend(chunk);
+        if let Some(to) = find(&out[unread..], &end).map(|at| unread + at) {
+            break find(&out, &begin).map(|at| out[at + begin.len()..to].to_vec());
         }
+    };
+    std::thread::spawn(move || reap(child, timeout));
+    env
+}
+
+/// Waits for the shell, which has its own time to run the logout files.
+fn reap(mut shell: Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline && matches!(shell.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let out = child.wait_with_output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let marker = format!("\0{BEGIN}\0");
-    let at = out.stdout.windows(marker.len()).position(|w| w == marker.as_bytes())?;
-    Some(out.stdout[at + marker.len()..].to_vec())
+    let _ = shell.kill();
+    let _ = shell.wait();
 }
 
 fn parse_null_separated(bytes: &[u8]) -> Vec<(String, String)> {
@@ -201,6 +229,57 @@ mod tests {
         let vars = parse_null_separated(&out);
         assert!(vars.iter().any(|(k, _)| k == "PATH"), "{vars:?}");
         assert!(!vars.iter().any(|(k, v)| k.contains(BEGIN) || v.contains(BEGIN)));
+    }
+
+    /// A shell that runs `startup` before the command it is given, as startup files do.
+    fn shell_with_startup(dir: &std::path::Path, startup: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let shell = dir.join("shell");
+        std::fs::write(&shell, format!("#!/bin/sh\n{startup}\nexec /bin/sh \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell.display().to_string()
+    }
+
+    /// More output than a pipe holds (64 KB) is read while the shell runs, so the shell does not wait for a reader
+    /// until its time is up.
+    #[test]
+    fn output_larger_than_a_pipe_does_not_stall_the_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = shell_with_startup(tmp.path(), "head -c 300000 /dev/zero | tr '\\0' x\nexport LAST=read");
+        let out = run_with_timeout(&shell, &["-c"], Duration::from_secs(10)).expect("read to its end");
+        let vars = parse_null_separated(&out);
+        assert!(vars.contains(&("LAST".into(), "read".into())), "{vars:?}");
+    }
+
+    /// A program the startup files leave running holds the shell's output open; the environment is complete without it.
+    #[test]
+    fn a_program_left_running_by_the_startup_files_is_not_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = shell_with_startup(tmp.path(), "sleep 20 &");
+        let start = Instant::now();
+        let out = run_with_timeout(&shell, &["-c"], Duration::from_secs(10)).expect("the shell itself finished");
+        assert!(start.elapsed() < Duration::from_secs(10), "waited for the program: {:?}", start.elapsed());
+        assert!(parse_null_separated(&out).iter().any(|(k, _)| k == "PATH"));
+    }
+
+    /// A shell that never gets to the command is given up on, not waited for.
+    #[test]
+    fn a_shell_that_hangs_is_given_up_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = shell_with_startup(tmp.path(), "exec sleep 20");
+        let start = Instant::now();
+        assert!(run_with_timeout(&shell, &["-c"], Duration::from_millis(300)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    }
+
+    /// So is one that prints without end: output that keeps coming does not put the end of its time off.
+    #[test]
+    fn a_shell_that_never_stops_printing_is_given_up_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = shell_with_startup(tmp.path(), "exec perl -e 'alarm 15; print \"y\" x 60000 while 1'");
+        let start = Instant::now();
+        assert!(run_with_timeout(&shell, &["-c"], Duration::from_millis(300)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     #[test]

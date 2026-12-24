@@ -62,9 +62,11 @@ test("on the goal page a look criterion with steps says how many, and lists them
 });
 
 test("a slow first open of the editor shows the contract's skeleton, past 150 ms, never a blank page", async ({ page }) => {
-  // Hold the editor's code back, as a cold start on a busy machine does.
+  // Hold the editor's code back, as a cold start on a busy machine does, until the skeleton has been read.
+  let arrive = () => {};
+  const held = new Promise<void>((r) => (arrive = r));
   await page.route(/views\/ContractEditor/, async (route) => {
-    await new Promise((r) => setTimeout(r, 800));
+    await held;
     await route.continue();
   });
   await openTower(page, "overview");
@@ -77,6 +79,7 @@ test("a slow first open of the editor shows the contract's skeleton, past 150 ms
   await expect(skeleton.locator(".clause-no")).toHaveText(["01", "02", "03"]);
   // It waits before it is seen, and the wait is a delay, not a fade.
   expect(await skeleton.evaluate((el) => [getComputedStyle(el).animationDelay, getComputedStyle(el).animationDuration])).toEqual(["0.15s", "0s"]);
+  arrive();
   await expect(page.locator(".editor .contract-mast-word")).toBeVisible();
   await expect(skeleton).toHaveCount(0);
 });

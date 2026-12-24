@@ -734,6 +734,25 @@ async fn a_re_verification_that_never_began_does_not_read_as_ready() {
     assert_eq!(queue_entry(&h, &id).map(|e| e.status), Some(MergeQueueStatus::Queued));
 }
 
+/// One goal whose merge cannot be recorded does not keep the others waiting (F-061).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_that_cannot_be_recorded_does_not_stop_the_round() {
+    let h = harness("pass").await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = create_with(&h, contract_with("test -f done.txt")).await;
+        wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+        let branch = h.sup.accept(&id).await.unwrap();
+        git(&h.repo, &["merge", "-q", "--no-edit", "-X", "ours", &branch]);
+        ids.push(id);
+    }
+    freeze(&h, &ids[0]);
+    assert!(h.sup.check_integration().await.is_err(), "the failure is still told");
+    let first = summary(&h, &ids[0]).state;
+    let second = summary(&h, &ids[1]).state;
+    assert_eq!((first, second), (LifecycleState::Accepted, LifecycleState::Integrated));
+}
+
 /// Whether another process can take `lock` now.
 fn free_to_another_process(lock: &Path) -> bool {
     let probe = "import fcntl, sys\nf = open(sys.argv[1], 'a')\ntry:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    \

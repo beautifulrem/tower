@@ -152,21 +152,12 @@ fn without_userinfo(url: &str) -> String {
 }
 
 /// Moves accepted goals to integrated once their commit is in the local
-/// base branch, and archives integrated goals after a day.
+/// base branch, and archives integrated goals after a day. A goal that fails
+/// does not keep the others waiting; the first failure is returned (F-061).
 pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
-    let accepted = inner.store(|s| s.goals_in_state(LifecycleState::Accepted))?;
-    let lang = inner.lang();
-    for g in accepted {
-        let Some(entry) = inner.store(|s| s.last_event(&g.id, "branch_written"))? else { continue };
-        let EventKind::BranchWritten { commit, .. } = entry.event else { continue };
-        let git = inner.git.clone();
-        let (root, base) = (PathBuf::from(&g.project_root), g.base_branch.clone());
-        let merged =
-            tokio::task::spawn_blocking(move || git.is_integrated(&root, &base, &commit)).await.unwrap_or(false);
-        if merged {
-            let note = tr!(lang, "在本地基线分支中观测到合入", "Seen merged into the local base branch");
-            integrated(inner, &g.id, &note)?;
-        }
+    let mut outcome = Ok(());
+    for g in inner.store(|s| s.goals_in_state(LifecycleState::Accepted))? {
+        outcome = outcome.and(notice_merge(inner, &g).await);
     }
     if let Some(gh) = inner.env.which("gh") {
         for g in inner.store(|s| s.goals_in_state(LifecycleState::Accepted))? {
@@ -175,14 +166,31 @@ pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
             }
         }
     }
+    for g in inner.store(|s| s.goals_in_state(LifecycleState::Integrated))? {
+        outcome = outcome.and(archive_after_a_day(inner, &g.id).await);
+    }
+    outcome
+}
+
+async fn notice_merge(inner: &Arc<Inner>, g: &tower_store::GoalRecord) -> Result<()> {
+    let Some(entry) = inner.store(|s| s.last_event(&g.id, "branch_written"))? else { return Ok(()) };
+    let EventKind::BranchWritten { commit, .. } = entry.event else { return Ok(()) };
+    let git = inner.git.clone();
+    let (root, base) = (PathBuf::from(&g.project_root), g.base_branch.clone());
+    if tokio::task::spawn_blocking(move || git.is_integrated(&root, &base, &commit)).await.unwrap_or(false) {
+        let note = tr!(inner.lang(), "在本地基线分支中观测到合入", "Seen merged into the local base branch");
+        integrated(inner, &g.id, &note)?;
+    }
+    Ok(())
+}
+
+async fn archive_after_a_day(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let day = 24 * 60 * 60 * 1000;
     let now = tower_store::system_now();
-    for g in inner.store(|s| s.goals_in_state(LifecycleState::Integrated))? {
-        let at = inner.store(|s| s.last_event(&g.id, "state_changed"))?.map(|e| e.at).unwrap_or(now);
-        if now - at > day {
-            let note = tr!(lang, "合入 24 小时后自动归档", "Archived automatically 24 hours after merging");
-            crate::control::archive(inner, &g.id, &note).await?;
-        }
+    let at = inner.store(|s| s.last_event(goal, "state_changed"))?.map(|e| e.at).unwrap_or(now);
+    if now - at > day {
+        let note = tr!(inner.lang(), "合入 24 小时后自动归档", "Archived automatically 24 hours after merging");
+        crate::control::archive(inner, goal, &note).await?;
     }
     Ok(())
 }

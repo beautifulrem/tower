@@ -188,7 +188,14 @@ async fn poll_due_schedules(inner: &Arc<Inner>) -> Result<()> {
         // never triggers duplicate unattended runs (`pi-durable` pattern).
         let slot_min = sch.next_run_at.unwrap_or(now).div_euclid(60_000);
         let checkpoint = format!("cron:{slot_min}");
-        let claimed = inner.store(|s| s.claim_schedule_checkpoint(&sch.id, &checkpoint))?;
+        let claimed = match inner.store(|s| s.claim_schedule_checkpoint(&sch.id, &checkpoint)) {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                // Still due: the next round tries again; the other schedules do not wait for it (F-061).
+                tracing::warn!(schedule = %sch.id, error = %e, "could not claim a scheduled slot");
+                continue;
+            }
+        };
         let next = parsed.next_after(now);
         if !claimed {
             // This slot was claimed before and the schedule never moved on

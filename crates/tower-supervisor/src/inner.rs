@@ -415,8 +415,10 @@ pub(crate) async fn refresh_touched(inner: &Arc<Inner>) -> Result<()> {
             Ok(Ok(f)) => f,
             _ => continue,
         };
-        if inner.store(|s| s.set_touched(&g.id, &files))? {
-            changed_projects.insert(g.project_id.clone());
+        match inner.store(|s| s.set_touched(&g.id, &files)) {
+            Ok(true) => _ = changed_projects.insert(g.project_id.clone()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(goal = %g.id, error = %e, "could not record the files a goal touches"),
         }
     }
     for g in goals.iter().filter(|g| changed_projects.contains(&g.project_id)) {

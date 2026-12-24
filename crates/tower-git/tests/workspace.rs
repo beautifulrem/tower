@@ -195,6 +195,10 @@ fn writes_into_a_foreign_tree_never_follow_links() {
     tower_git::write_inside(&root, ".env", b"TOKEN=1").unwrap();
     assert_eq!(fs::read_to_string(outside.join("secret")).unwrap(), "keep");
     assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), "TOKEN=1");
+    // So is a FIFO, which would hold the write until someone read it.
+    assert!(std::process::Command::new("mkfifo").arg(root.join(".npmrc")).status().unwrap().success());
+    tower_git::write_inside(&root, ".npmrc", b"a=b").unwrap();
+    assert_eq!(fs::read_to_string(root.join(".npmrc")).unwrap(), "a=b");
     // A planted link among the directories is refused.
     std::os::unix::fs::symlink(&outside, root.join("conf")).unwrap();
     assert!(tower_git::write_inside(&root, "conf/x", b"x").is_err());

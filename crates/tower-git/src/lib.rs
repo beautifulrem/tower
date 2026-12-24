@@ -697,8 +697,9 @@ fn rename_target(path: &str) -> String {
 /// Writes `bytes` to `root/rel` without ever following a symlink: `root`
 /// may hold content someone else controls (an agent's checkout), and a
 /// planted link at `rel` or in one of its directories would otherwise send
-/// the write elsewhere. An existing link at `rel` is replaced by the file;
-/// a link among the directories is refused.
+/// the write elsewhere. An existing link at `rel` is replaced by the file, as
+/// is a FIFO, which would hold the write until someone read it; a link among
+/// the directories is refused.
 pub fn write_inside(root: &Path, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     let rel = Path::new(rel);
     if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
@@ -729,17 +730,18 @@ pub fn write_inside(root: &Path, rel: &str, bytes: &[u8]) -> std::io::Result<()>
         }
     }
     let target = root.join(rel);
-    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
         std::fs::remove_file(&target)?;
     }
     // create_new would refuse an existing file; truncate an existing regular
-    // file instead, with O_NOFOLLOW as a last guard against a racing link.
+    // file instead, with O_NOFOLLOW and O_NONBLOCK as a last guard against a
+    // racing link or FIFO.
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
         .open(&target)?;
     std::io::Write::write_all(&mut f, bytes)
 }

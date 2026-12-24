@@ -153,7 +153,7 @@ pub(crate) async fn pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, d
     {
         // Under the verifications' lock: none starts between this cancel and the pause (one waiting on another that
         // ended meanwhile, F-094); one that starts after it finds the goal paused (`verify::claim`).
-        let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut verifications = inner.verifications();
         verify::cancel_held(inner, &mut verifications, goal);
         pause_after_stop(inner, goal, reason, detail)?;
     }
@@ -345,7 +345,7 @@ pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let why = tr!(inner.lang(), "目标已放弃", "The goal was abandoned");
     {
         // As in `pause`: no verification starts between the cancel and the abandon.
-        let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut verifications = inner.verifications();
         verify::cancel_held(inner, &mut verifications, goal);
         settle(inner, goal, &[(&RUN_CARDS, why.clone()), (&cards, why)], Transition::Abandon, "", None)?;
     }

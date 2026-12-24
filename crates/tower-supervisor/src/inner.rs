@@ -69,6 +69,11 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// The verification or preflight each goal runs now. The store may be locked while this is held, never the reverse.
+    pub(crate) fn verifications(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cancel>> {
+        self.verifications.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs `f` with the single-writer store locked. Never hold across an await.
     pub(crate) fn store<T>(&self, f: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T> {
         let mut s = self.store.lock().unwrap_or_else(PoisonError::into_inner);

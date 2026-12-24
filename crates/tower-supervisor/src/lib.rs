@@ -292,7 +292,7 @@ impl Supervisor {
             // Under the lock every start takes, so none is queued meanwhile: what was asked for behind the ones cut off
             // here does not start once they have wound down, and nothing asked for since the quit began starts (F-141:
             // a hand-in recorded just before it). The next start verifies what needs it.
-            let mut verifications = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut verifications = self.inner.verifications();
             self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).clear();
             for (_, c) in verifications.drain() {
                 c.cancel();
@@ -529,13 +529,13 @@ impl Supervisor {
     /// Cancels a goal's verification or preflight and waits (≤10 s) until every
     /// one winding down, cancelled earlier too, has let go of the goal's folders.
     pub(crate) async fn stop_verification(&self, id: &str) {
-        if let Some(c) = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).get(id) {
+        if let Some(c) = self.inner.verifications().get(id) {
             c.cancel();
         }
         // Nothing queued behind it starts once it has wound down (RT-13).
         self.inner.verify_again.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         for _ in 0..200 {
-            let running = self.inner.verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id)
+            let running = self.inner.verifications().contains_key(id)
                 || self.inner.live_verifications.lock().unwrap_or_else(PoisonError::into_inner).contains_key(id);
             if !running {
                 break;

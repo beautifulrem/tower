@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Enough for a backtrace's line numbers; the full debug information only makes building and linking slower.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   # What needs no Mac runs on Linux: GitHub gives an account five macOS jobs at a time, and the jobs below take them all.
   fast:
@@ -40,9 +44,14 @@ jobs:
           tools/line-limit.sh
           node tools/security-tests.mjs
 
-  code:
+  # Two runners take half of the Rust tests each. The first also runs Clippy, the second the few checks beside them.
+  rust:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v7
 
@@ -50,6 +59,13 @@ jobs:
         run: rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Both parts restore one cache: only the first builds everything in it (Clippy's output too).
+          save-if: ${{ matrix.part == 1 }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.152
 
       - uses: pnpm/action-setup@v6
 
@@ -69,6 +85,7 @@ jobs:
           tools/doc-numbers.sh
 
       - name: Clippy
+        if: matrix.part == 1
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       # The real_pi test drives the real Pi (with a scripted model) and is
@@ -88,7 +105,7 @@ jobs:
           git --version
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
-          cargo test --workspace
+          cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/2
           # The TypeScript bindings are generated from the Rust types: they
           # must be committed as generated.
           git diff --exit-code -- apps/desktop/src/gen
@@ -100,10 +117,17 @@ jobs:
           log show --last 30m --style compact --predicate 'eventMessage CONTAINS "deny"' 2>/dev/null \
             | grep -iE "chrome|chromium|crashpad|helper|curl|trust" | sed -E 's/^[^ ]+ [^ ]+ //' | sort | uniq -c | sort -rn | head -80 || true
 
+      - name: Documentation tests (nextest runs none)
+        if: matrix.part == 2
+        run: cargo test --workspace --doc
+
+      # Asked of the whole workspace, as above: `-p` or `--test` picks other features and builds six crates again.
       - name: Verification cost on a larger repository (2 000 files, budget 120 s)
-        run: cargo test -p tower-supervisor --test perf_verify -- --ignored --nocapture
+        if: matrix.part == 2
+        run: cargo nextest run --workspace --run-ignored only -E 'binary(perf_verify)' --no-capture
 
       - name: Extension tests
+        if: matrix.part == 2
         run: node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts
 
   # Beside the other tests, not after them, and shared out: on these runners Playwright drives one browser at a time.
@@ -158,15 +182,15 @@ jobs:
 
   # The one check branch protection asks for. It runs whatever happened above: a skipped check counts as passed.
   check:
-    needs: [fast, code, interface]
+    needs: [fast, rust, interface]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         env:
           FAST: ${{ needs.fast.result }}
-          CODE: ${{ needs.code.result }}
+          RUST: ${{ needs.rust.result }}
           INTERFACE: ${{ needs.interface.result }}
         run: |
-          echo "fast: $FAST, code: $CODE, interface: $INTERFACE"
-          [ "$FAST" = success ] && [ "$CODE" = success ] && [ "$INTERFACE" = success ]
+          echo "fast: $FAST, rust: $RUST, interface: $INTERFACE"
+          [ "$FAST" = success ] && [ "$RUST" = success ] && [ "$INTERFACE" = success ]

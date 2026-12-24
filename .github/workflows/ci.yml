@@ -161,6 +161,11 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
 
+      # A new machine is still being indexed when the timings start, and the tests keep giving it files.
+      - name: Turn Spotlight off, for the timings
+        if: matrix.part == 3
+        run: sudo mdutil -a -i off
+
       # Two workers on the runner's three cores; Playwright's own choice there is one.
       - name: Interface end-to-end tests (WebKit, accessibility)
         run: |

@@ -4,7 +4,7 @@
  * Honesty Ledger, precision Contract Rail, lazy-loaded Multimodal Steering
  * Console, and Flight Recorder escape hatch (W).
  */
-import { ErrorBoundary, For, Show, Suspense, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup } from "solid-js";
+import { ErrorBoundary, For, Show, Suspense, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, type JSX } from "solid-js";
 
 import { DecisionCard, snoozeMenu } from "../components/DecisionCard";
 import { LifecycleGlyph, NoticeMark, Seal, Stamp } from "../components/Glyph";
@@ -170,9 +170,9 @@ export function GoalPage(props: { id: string }) {
                     <Show when={g().state === "in_review" && !g().verified_pin}><span>{t("honesty.notMachineVerified")}</span></Show>
                   </Show>
                   <Show when={state.settings?.muted_goals.includes(g().id)}><span class="t3">{t("quiet.muted")}</span></Show>
-                  <Show when={engineTrustTier(eng()) === "experimental"}><span class="wb-exception wb-exception-danger">{t("trust.experimental")}</span></Show>
-                  <Show when={hasIssue(state.env, "no_sandbox")}><span class="wb-exception wb-exception-warn">{t("goal.noSandbox")}</span></Show>
-                  <Show when={detailOk()?.escalated_model}>{(m) => <span class="wb-exception wb-exception-warn code-val">{t("goal.escalatedTo", { model: m() })}</span>}</Show>
+                  <Show when={engineTrustTier(eng()) === "experimental"}><Exception>{t("trust.experimental")}</Exception></Show>
+                  <Show when={hasIssue(state.env, "no_sandbox")}><Exception>{t("goal.noSandbox")}</Exception></Show>
+                  <Show when={detailOk()?.escalated_model}>{(m) => <Exception>{t("goal.escalatedTo", { model: m() })}</Exception>}</Show>
                   <Show when={g().state === "running" && overWall(g())}><span class="over-wall">{t("goal.overWall")}</span></Show>
                 </div>
               </div>
@@ -251,6 +251,9 @@ export function GoalPage(props: { id: string }) {
     </Show>
   );
 }
+
+/** Something out of the ordinary about how the goal runs: worth noticing, nothing to decide (DESIGN.md, the amber rule). */
+const Exception = (p: { children: JSX.Element }) => <span class="wb-exception"><NoticeMark />{p.children}</span>;
 
 function GoalSkeleton() {
   return (

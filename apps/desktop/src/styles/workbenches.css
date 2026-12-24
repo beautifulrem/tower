@@ -25,8 +25,6 @@
   color: var(--text-1);
   white-space: nowrap;
 }
-.wb-exception-warn { background: var(--attention-bg); }
-.wb-exception-danger { border: 1px dashed var(--st-danger); background: var(--danger-bg); }
 
 .att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .att-chip {

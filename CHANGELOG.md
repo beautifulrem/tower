@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- An experimental engine, a missing sandbox and an escalated model are marked with a plain notice on the goal page, not in the colours of a decision or a failure.
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.
 - A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.

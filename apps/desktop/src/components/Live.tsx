@@ -79,8 +79,7 @@ export function liveDetail(g: GoalSummary, lingering = false, large = false): Li
   if (g.needs_you > 0 && (g.state === "running" || g.state === "accepted")) {
     const item = state.inbox.find((i) => i.goal_id === g.id && i.kind !== "review_ready");
     if (item) {
-      const action = item.kind === "approval" ? t("live.approval") : item.kind === "ci_failed" ? t("inboxKind.ci_failed") : t("inboxKind.question");
-      return { action, target: item.subject };
+      return { action: t(`inboxKind.${item.kind}`), target: item.subject };
     }
   }
   // The run's elapsed time rides with the live detail, so the board's age column means one thing: last update.

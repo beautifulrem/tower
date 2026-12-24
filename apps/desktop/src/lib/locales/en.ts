@@ -229,7 +229,6 @@ export const en: DictNow = {
     barTitle: "Verified = passed by the verifier in a clean environment; observed = seen in the agent's own environment; human = checked by you",
   },
   live: {
-    approval: "Approval",
     runN: "Run {n}",
     getStarted: "Getting started",
     criteria: "Criteria",

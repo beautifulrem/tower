@@ -273,7 +273,7 @@ export function CommandPalette() {
                         <Show when={goal()}>
                           {(g) => (
                             <span class="palette-state">
-                              <Show when={g().needs_you > 0}>
+                              <Show when={state.inbox.some((i) => i.goal_id === g().id && isBlocking(i))}>
                                 <NeedsYouMark />
                               </Show>
                               {statusWord(g())}

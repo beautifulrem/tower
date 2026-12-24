@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 const now = Date.now();
 vi.mock("../../lib/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], pulse: {}, now });
-  return { state, livenessOf: (g: { updated_at: number }) => ({ at: g.updated_at, tool: null }) };
+  const [state, setState] = createStore({ settings: { language: "en" }, goals: {}, inbox: [] as object[], pulse: {}, now });
+  return { state, setState, livenessOf: (g: { updated_at: number }) => ({ at: g.updated_at, tool: null }) };
 });
 
 const { liveDetail, LiveLine } = await import("../Live");
+const { setState } = (await import("../../lib/store")) as unknown as { setState: (key: "inbox", items: object[]) => void };
 
 // Review 19 (R19-P3-03): a call that had ended was still written as what the run was doing.
 describe("the live line's detail", () => {
@@ -62,6 +63,14 @@ describe("the live line's detail", () => {
     const at = (g: never) => render(() => <LiveLine goal={g} large />).container.querySelector(".live-line")!.classList;
     expect(at(goal(false, 20, { run_started_at: null, mode: "thinking" })).contains("live-moving")).toBe(false);
     expect(at(goal(false, 20, { mode: "thinking" })).contains("live-moving")).toBe(true);
+  });
+  it("names what waits for you by its kind: a stall or an assumption is not a question", () => {
+    const waits = goal(true, 20, { needs_you: 1 });
+    for (const [kind, word] of [["question", "Question"], ["approval", "Approval"], ["stalled", "May be stuck"], ["assumption", "Assumption"], ["ci_failed", "CI failed"]]) {
+      setState("inbox", [{ goal_id: "G-2", kind, subject: "S" }]);
+      expect(words(waits)).toEqual([word, "S"]);
+    }
+    setState("inbox", []);
   });
   it("keeps a call's words while it lingers on the board", () => {
     const lingering = liveDetail(goal(false), true);

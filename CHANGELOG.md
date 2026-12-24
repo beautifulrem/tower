@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.
 - A new phone-page token, or the local network turned on or off while the page is on, no longer leaves the page off with "Address already in use" until the next check: the page waits, at most 2 seconds, for the listener it replaced to close.
 - The Verify sheet of a goal that has machine criteria but no verified snapshot (after your edit in review, or a contract change) says it is not machine-verified, instead of saying it has no machine criteria.

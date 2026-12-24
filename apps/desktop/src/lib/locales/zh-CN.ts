@@ -235,7 +235,6 @@ export const zh = {
     barTitle: "已验证 = 验证器在干净环境中通过；观测 = Agent 自己环境里看到的；人工 = 由你勾选",
   },
   live: {
-    approval: "批准",
     runN: "第 {n} 次运行",
     getStarted: "开始工作",
     criteria: "标准",

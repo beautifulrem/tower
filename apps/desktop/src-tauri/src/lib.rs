@@ -90,9 +90,7 @@ impl TauriSink {
     fn refresh_inbox(&self) {
         let Some(app) = &self.app else { return };
         let Some(sup) = app.try_state::<Supervisor>() else { return };
-        if let (Ok(items), Ok(snoozed)) = (sup.inbox(), sup.snoozed_inbox()) {
-            self.emit(UiUpdate::Inbox { items, snoozed });
-        }
+        sup.refresh_inbox();
     }
 }
 

@@ -116,7 +116,7 @@ pub struct GoalSummary {
     pub run_no: u32,
     pub rework_cycles: u32,
     pub max_rework: u32,
-    /// Open Needs-You items for this goal.
+    /// Open Needs-You items for this goal, those put aside until later left out.
     pub needs_you: u32,
     pub verified_pin: Option<String>,
     pub branch: Option<String>,

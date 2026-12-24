@@ -646,9 +646,21 @@ impl Supervisor {
     /// "Remind me later": hides a Needs-You item until `until` (ms since
     /// the epoch); it comes back, and notifies again, then.
     pub fn snooze(&self, inbox_id: &str, until: Option<i64>) -> Result<()> {
-        self.inner.store(|s| s.snooze_inbox(inbox_id, until))?;
+        let goal = self.inner.store(|s| {
+            s.snooze_inbox(inbox_id, until)?;
+            Ok(s.inbox_item(inbox_id)?.goal_id)
+        })?;
+        self.inner.emit_goal_now(&goal);
         self.inner.emit_inbox();
         Ok(())
+    }
+
+    /// Sends the inbox again, and the goals of the items that came back from being put aside: they need you again.
+    pub fn refresh_inbox(&self) {
+        for item in self.inbox().unwrap_or_default().iter().filter(|i| i.snoozed_until.is_some()) {
+            self.inner.emit_goal_now(&item.goal_id);
+        }
+        self.inner.emit_inbox();
     }
 
     pub async fn answer_assumption(&self, inbox_id: &str, approved: bool, note: &str) -> Result<()> {

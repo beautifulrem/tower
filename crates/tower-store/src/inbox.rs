@@ -338,12 +338,14 @@ mod tests {
         let it = s.open_inbox(item(&g.id, InboxKind::Question, 1)).unwrap();
         s.snooze_inbox(&it.id, Some(clock.0.load(std::sync::atomic::Ordering::SeqCst) + 60_000)).unwrap();
         assert!(s.open_inbox_items().unwrap().is_empty());
+        assert_eq!(s.summary(&g.id).unwrap().needs_you, 0, "put aside, it does not ask for you on the board either");
         assert_eq!(
             s.snoozed_inbox_items().unwrap()[0].snoozed_until,
             Some(clock.0.load(std::sync::atomic::Ordering::SeqCst) + 60_000)
         );
         clock.advance(61_000);
         assert_eq!(s.open_inbox_items().unwrap().len(), 1);
+        assert_eq!(s.summary(&g.id).unwrap().needs_you, 1);
         assert!(s.snoozed_inbox_items().unwrap().is_empty());
     }
 

@@ -158,13 +158,13 @@ impl Store {
         self.build_summary(row, &board)
     }
 
-    /// Open Needs-You items per goal (of `goal` only, when given).
+    /// Open Needs-You items per goal (of `goal` only, when given), those put aside until later left out.
     fn needs_you(&self, goal: Option<&str>) -> Result<HashMap<String, u32>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT goal_id, COUNT(*) FROM inbox WHERE resolved_at IS NULL AND (?1 IS NULL OR goal_id = ?1)
-             GROUP BY goal_id",
+             AND (snoozed_until IS NULL OR snoozed_until <= ?2) GROUP BY goal_id",
         )?;
-        let rows = stmt.query_map([goal], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(rusqlite::params![goal, self.now()], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

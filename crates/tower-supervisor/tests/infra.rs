@@ -800,3 +800,51 @@ async fn starting_tower_releases_the_ports_of_goals_that_ended() {
     assert_eq!(port_block(&h, &held), Some(block));
     h.sup.shutdown().await;
 }
+
+// ---- A card goes when its cause is gone ---------------------------------------------------------------------------
+
+/// "CI failed" is withdrawn once the checks no longer fail, and when the goal is merged or archived with it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    git(&root, &["init", "--quiet", "--bare", "origin.git"]);
+    git(&repo, &["remote", "add", "origin", root.join("origin.git").to_str().unwrap()]);
+    // A `gh` that opens one pull request and answers what the test says GitHub knows about it.
+    let (gh, known) = (root.join("bin/gh"), root.join("pr.json"));
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let script = "#!/bin/sh\n[ \"$1 $2\" = \"pr create\" ] && exec echo https://example.com/o/r/pull/1\nexec cat ";
+    std::fs::write(&gh, format!("{script}'{}'\n", known.display())).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+    let env = [("PI_FAKE_SCENARIO", "pass"), ("PATH", path.as_str())];
+    let sup = start(&root, "fake_pi.py", &env, Arc::new(NullSink)).await;
+    let h = Harness { _tmp: tmp, root, repo, sup };
+    let github_says = async |state: &str, check: &str| {
+        let checks = format!(r#"[{{"name":"test","status":"COMPLETED","conclusion":"{check}"}}]"#);
+        std::fs::write(&known, format!(r#"{{"state":"{state}","statusCheckRollup":{checks}}}"#)).unwrap();
+        h.sup.check_integration().await.unwrap();
+    };
+    let open = |id: &str| h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::CiFailed);
+
+    for archive in [true, false] {
+        let id = create(&h).await;
+        wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+        h.sup.accept(&id).await.unwrap();
+        h.sup.push(&id, true).await.unwrap();
+        github_says("OPEN", "FAILURE").await;
+        assert!(open(&id), "the failure is shown");
+        github_says("OPEN", "SUCCESS").await;
+        assert!(!open(&id), "the checks pass now");
+        github_says("OPEN", "FAILURE").await;
+        assert!(open(&id), "they fail again");
+        if archive {
+            h.sup.archive(&id).await.unwrap();
+        } else {
+            github_says("MERGED", "FAILURE").await;
+            assert_eq!(summary(&h, &id).state, LifecycleState::Integrated);
+        }
+        assert!(!open(&id), "archived: {archive}");
+    }
+}

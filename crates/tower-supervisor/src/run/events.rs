@@ -9,6 +9,7 @@ use tower_pi::{EngineOutput, PiEvent};
 
 use super::*;
 use crate::api::UiUpdate;
+use crate::control::{RUN_CARDS, run_stopped};
 use crate::{summarize, verify};
 
 /// Reads the engine's output until it exits. One task per run, so events of
@@ -580,6 +581,7 @@ async fn finish_submitted(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
         inner.emit_goal_now(g);
     }
     forget_run(inner, run);
+    inner.withdraw(g, &RUN_CARDS, &run_stopped(inner.lang()));
     if claimed.is_some() {
         verify::spawn(inner.clone(), g.to_string());
     }

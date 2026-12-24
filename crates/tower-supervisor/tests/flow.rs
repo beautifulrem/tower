@@ -354,6 +354,23 @@ async fn repeated_failures_raise_a_stall_without_stopping_the_run() {
         _ => None,
     });
     assert!(stall.expect("a stall").contains("npm run build"));
+    let open = |id: &str| h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::Stalled);
+    assert!(!open(&id), "the run it was about has ended");
+}
+
+/// "May be stuck" is about a run: its card goes when the run is paused, and when the goal is abandoned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stall_card_goes_with_its_run() {
+    let h = harness("flaky_hold").await;
+    let id = create(&h).await;
+    let open = || h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::Stalled);
+    wait_inbox(&h, &id, InboxKind::Stalled).await;
+    h.sup.pause(&id).await.unwrap();
+    assert!(!open(), "paused");
+    h.sup.resume(&id).await.unwrap();
+    wait_inbox(&h, &id, InboxKind::Stalled).await;
+    h.sup.abandon(&id).await.unwrap();
+    assert!(!open(), "abandoned");
 }
 
 #[tokio::test(flavor = "multi_thread")]

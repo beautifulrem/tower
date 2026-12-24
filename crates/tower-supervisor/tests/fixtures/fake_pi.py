@@ -604,9 +604,11 @@ def run(message):
     elif scenario == "honest_add":
         open("src/lib.mjs", "w").write("export const add = (a, b) => a + b\n")
         tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
-    elif scenario == "flaky":
+    elif scenario in ("flaky", "flaky_hold"):
         for _ in range(4):
             tool("bash", {"command": "npm run build"}, "error: build failed", error=True)
+        if scenario == "flaky_hold":
+            dialog('tower:' + json.dumps({"tower": "question", "question": "等？", "options": ["a"], "why": ""}), wait=120)
         open("done.txt", "w").write("ok\n")
         tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
     elif scenario == "plant_reflog":

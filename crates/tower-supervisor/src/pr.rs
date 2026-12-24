@@ -165,7 +165,7 @@ pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
             tokio::task::spawn_blocking(move || git.is_integrated(&root, &base, &commit)).await.unwrap_or(false);
         if merged {
             let note = tr!(lang, "在本地基线分支中观测到合入", "Seen merged into the local base branch");
-            inner.transition(&g.id, Transition::Integrated, None, &note)?;
+            integrated(inner, &g.id, &note)?;
         }
     }
     if let Some(gh) = inner.env.which("gh") {
@@ -184,6 +184,13 @@ pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
             crate::control::archive(inner, &g.id, &note).await?;
         }
     }
+    Ok(())
+}
+
+/// The goal's work was merged: what its pull request's checks said no longer needs you.
+fn integrated(inner: &Arc<Inner>, goal: &str, note: &str) -> Result<()> {
+    inner.transition(goal, Transition::Integrated, None, note)?;
+    inner.withdraw(goal, &[InboxKind::CiFailed], &tr!(inner.lang(), "已合入", "Merged"));
     Ok(())
 }
 
@@ -207,10 +214,13 @@ async fn check_pr(inner: &Arc<Inner>, gh: &Path, goal: &str) -> Result<()> {
     inner.append(goal, EventKind::PrChecked { url: pr.url.clone(), status: status.clone() })?;
     if status.state == "merged" {
         let note = tr!(lang, "PR 已在 GitHub 上合并", "The PR was merged on GitHub");
-        inner.transition(goal, Transition::Integrated, None, &note)?;
-    } else if newly_failing {
-        let names = status.failing.join(lang.pick("、", ", "));
+        return integrated(inner, goal, &note);
+    }
+    if newly_failing || status.failed == 0 {
         inner.withdraw(goal, &[InboxKind::CiFailed], &tr!(lang, "有新的检查结果", "Newer check results"));
+    }
+    if newly_failing {
+        let names = status.failing.join(lang.pick("、", ", "));
         inner.open_inbox(NewInboxItem {
             goal_id: goal.into(),
             kind: InboxKind::CiFailed,

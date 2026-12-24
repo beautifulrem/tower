@@ -1,7 +1,7 @@
 //! Start-up recovery: goals left mid-flight by the previous exit.
 
 use tower_core::lifecycle::Transition;
-use tower_core::view::{InboxKind, MergeQueueStatus};
+use tower_core::view::MergeQueueStatus;
 use tower_core::{EventKind, LifecycleState, PauseReason, tr};
 
 use crate::{Supervisor, control, run, verify};
@@ -42,11 +42,10 @@ impl Supervisor {
             }
             // Cards, mode and the pause in one write: a refused transition
             // leaves the goal as it was, for the next start to recover.
-            let cards: &[InboxKind] = &[InboxKind::Question, InboxKind::Approval];
             let why = tr!(lang, "Tower 重新启动", "Tower restarted");
             let note = tr!(lang, "上次退出时仍在运行", "Still running when Tower last quit");
             let pause = Transition::Pause { reason: PauseReason::AppQuit };
-            if let Err(e) = control::settle(inner, &g.id, &[(cards, why)], pause, &note, None) {
+            if let Err(e) = control::settle(inner, &g.id, &[(&control::RUN_CARDS, why)], pause, &note, None) {
                 tracing::warn!(goal = %g.id, "could not pause a goal left running: {e}");
             }
         }

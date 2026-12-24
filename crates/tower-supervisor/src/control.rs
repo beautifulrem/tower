@@ -18,6 +18,14 @@ use crate::inner::Unclaimed;
 use crate::run::{Starting, Stop, already_starting, human_notes_since_last_run, schedule, start_claimed, stop_engine};
 use crate::{Error, Inner, Result, actions, invalid, prompts, verify};
 
+/// The cards about a live run: its end, however it comes, withdraws them.
+pub(crate) const RUN_CARDS: [InboxKind; 3] = [InboxKind::Question, InboxKind::Approval, InboxKind::Stalled];
+
+/// What a run's cards are withdrawn with when it stopped.
+pub(crate) fn run_stopped(lang: Lang) -> String {
+    tr!(lang, "运行已停止", "The run stopped")
+}
+
 /// Moves a goal whose engine is not running into `paused`, and raises a
 /// Needs-You item when leaving the pause needs a decision. A goal already
 /// paused stays as it is: a pause you made stands.
@@ -43,7 +51,7 @@ fn record_pause(inner: &Arc<Inner>, goal: &str, reason: PauseReason, detail: &st
         // A card still open is for the earlier reason.
         withdraw.push((&[InboxKind::Paused][..], tr!(lang, "又暂停了一次", "Paused again")));
     }
-    withdraw.push((&[InboxKind::Question, InboxKind::Approval][..], tr!(lang, "运行已停止", "The run stopped")));
+    withdraw.push((&RUN_CARDS, run_stopped(lang)));
     // The trace keeps the words of the moment; the card is worded on read.
     let note = tower_core::i18n::PauseNote::render(detail, lang);
     let item = reason.needs_human().then(|| {
@@ -343,14 +351,13 @@ pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     if let Some(run) = inner.run_of(goal) {
         stop_engine(inner, &run, Stop::Abandon).await;
     }
-    let cards =
-        [InboxKind::Question, InboxKind::Approval, InboxKind::Assumption, InboxKind::Paused, InboxKind::ReviewReady];
+    let cards = [InboxKind::Assumption, InboxKind::Paused, InboxKind::ReviewReady, InboxKind::CiFailed];
     let why = tr!(inner.lang(), "目标已放弃", "The goal was abandoned");
     {
         // As in `pause`: no verification starts between the cancel and the abandon.
         let mut verifications = inner.verifications.lock().unwrap_or_else(PoisonError::into_inner);
         verify::cancel_held(inner, &mut verifications, goal);
-        settle(inner, goal, &[(&cards[..], why)], Transition::Abandon, "", None)?;
+        settle(inner, goal, &[(&RUN_CARDS, why.clone()), (&cards, why)], Transition::Abandon, "", None)?;
     }
     // A start that began its run just before the goal was abandoned.
     if let Some(run) = inner.run_of(goal) {
@@ -366,7 +373,7 @@ pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
 pub(crate) async fn archive(inner: &Arc<Inner>, goal: &str, note: &str) -> Result<()> {
     inner.transition(goal, Transition::Archive, None, note)?;
     let _ = crate::ports_pool::release_for_root(&inner.paths.root, goal);
-    let cards = [InboxKind::ReviewReady, InboxKind::Assumption, InboxKind::Paused];
+    let cards = [InboxKind::ReviewReady, InboxKind::Assumption, InboxKind::Paused, InboxKind::CiFailed];
     inner.withdraw(goal, &cards, &tr!(inner.lang(), "已归档", "Archived"));
     // A goal may have waited for this one.
     schedule(inner).await;

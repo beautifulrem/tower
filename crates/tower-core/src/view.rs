@@ -820,6 +820,9 @@ pub enum EnvIssueKind {
     /// Claude Code is the chosen engine but `claude` (or Node.js, which the
     /// bridge needs) is not installed.
     ClaudeMissing,
+    /// Another ACP engine is the chosen one, but its program (or Node.js,
+    /// which the bridge needs) is not installed.
+    EngineMissing,
     /// git has no name and email: accepting a goal would commit without
     /// your identity, so Tower asks for it first.
     GitIdentityMissing,

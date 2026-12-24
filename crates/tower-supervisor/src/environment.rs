@@ -4,7 +4,7 @@
 use tower_core::tr;
 use tower_core::view::{EnvIssue, EnvIssueKind, EnvironmentStatus};
 
-use crate::{Inner, sandbox};
+use crate::{Inner, acp_adapter, sandbox};
 
 pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let pi = inner.pi_program();
@@ -16,7 +16,8 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let lang = inner.lang();
     let mut issues = Vec::new();
     // Pi problems block only when Pi is the engine.
-    let uses_pi = inner.settings().engine != "claude-code";
+    let engine = inner.settings().engine;
+    let uses_pi = !acp_adapter::is_acp(&engine);
     let mut issue = |kind, blocking, text: String, fix: Option<&str>| {
         issues.push(EnvIssue { kind, blocking, text, fix: fix.map(String::from) })
     };
@@ -101,7 +102,8 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
             Some("git config --global user.name \"Your Name\" && git config --global user.email you@example.com"),
         );
     }
-    if !uses_pi && (inner.env.which("claude").is_none() || inner.env.which("node").is_none()) {
+    let no_node = inner.env.which("node").is_none();
+    if engine == "claude-code" && (inner.env.which("claude").is_none() || no_node) {
         issue(
             EnvIssueKind::ClaudeMissing,
             true,
@@ -111,6 +113,25 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
                 "The engine is Claude Code, but claude or Node.js was not found. Install and log in to Claude Code, or switch the engine back to Pi in Settings."
             ),
             Some("npm i -g @anthropic-ai/claude-code"),
+        );
+    }
+    // By its exact name, as a run requires (F-034).
+    let profile = acp_adapter::profile(&engine).filter(|p| p.id == engine);
+    if !uses_pi
+        && engine != "claude-code"
+        && (no_node || profile.is_none() || acp_adapter::resolve_acp_command(inner, &engine).is_none())
+    {
+        let label = profile.map_or(engine.as_str(), |p| p.label);
+        let program = profile.map_or(engine.clone(), |p| p.binary_candidates.join(", "));
+        issue(
+            EnvIssueKind::EngineMissing,
+            true,
+            tr!(
+                lang,
+                "引擎设为 {label}，但没有找到 {program} 或 Node.js。请安装它们，或在设置中换一个引擎。",
+                "The engine is {label}, but {program} or Node.js was not found. Install them, or choose another engine in Settings."
+            ),
+            None,
         );
     }
     if !sandbox::available() {

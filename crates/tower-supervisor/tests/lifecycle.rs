@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{GoalSummary, InboxKind, Settings};
+use tower_core::view::{EnvIssueKind, GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason};
 use tower_supervisor::{NewGoalInput, NullSink, Paths, Supervisor};
 
@@ -214,6 +214,40 @@ async fn a_known_engine_that_is_not_installed_never_starts_claude_codes_adapter(
     let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
     assert!(!marker.exists(), "Claude Code's adapter ran for engine `codex`: {:#?}", events(&h, &id));
     assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::PrepareFailed)));
+}
+
+/// The environment check is about the engine goals start on by default: with Codex, a Pi that does not run blocks
+/// nothing, and an absent `codex-acp` does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_environment_check_is_about_the_default_engine() {
+    // Tower adds these to every PATH it reads.
+    if ["/opt/homebrew/bin", "/usr/local/bin"].iter().any(|d| Path::new(d).join("codex-acp").exists()) {
+        eprintln!("skipping: codex-acp is installed");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let program = |name: &str| {
+        let path = bin.path().join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program("node");
+    let h = harness_with("pass", &[("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))]).await;
+    let blocking_on = |engine: &str| {
+        let pi_path = h.root.join("no-pi").display().to_string();
+        h.sup.save_settings(Settings { engine: engine.into(), pi_path, ..h.sup.settings() }).unwrap();
+        let blocking = h.sup.environment().issues.into_iter().filter(|i| i.blocking);
+        blocking.map(|i| (i.kind, i.text)).collect::<Vec<_>>()
+    };
+
+    let codex = blocking_on("codex");
+    assert!(matches!(&codex[..], [(EnvIssueKind::EngineMissing, _)]), "{codex:?}");
+    assert!(codex[0].1.contains("Codex CLI") && codex[0].1.contains("codex-acp"), "{codex:?}");
+    program("codex-acp");
+    assert_eq!(blocking_on("codex"), [], "Codex can run");
+    let pi = blocking_on("pi");
+    assert!(matches!(&pi[..], [(EnvIssueKind::PiBroken, _)]), "{pi:?}");
 }
 
 /// Control for F-034: an installed engine still runs, on its own adapter

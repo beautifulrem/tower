@@ -698,6 +698,15 @@ async fn hunks_can_be_undone_and_runs_rolled_back() {
     h.sup.write_file(&id, "done.txt", "edited in review\n").await.unwrap();
     assert_eq!(std::fs::read_to_string(ws.join("done.txt")).unwrap(), "edited in review\n");
     assert!(h.sup.write_file(&id, "../escape.txt", "x").await.is_err());
+    // Files that only start like git's directory are the repository's own.
+    for path in [".gitignore", ".gitattributes", ".github/workflows/ci.yml"] {
+        h.sup.write_file(&id, path, "# mine\n").await.unwrap_or_else(|e| panic!("{path}: {e}"));
+    }
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    for path in [".git/x", ".GIT/x", "sub/.git/x", "sub/.Git", ".git"] {
+        assert!(h.sup.write_file(&id, path, "x").await.is_err(), "{path}");
+    }
+    assert!(!ws.join(".git/x").exists() && !ws.join("sub/.git").exists());
 }
 
 /// Claude Code (or any ACP agent) runs behind the ACP bridge: Tower's own

@@ -107,7 +107,9 @@ async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &
 pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
-    if path.starts_with(".git") {
+    // Git's own directory, at any depth and in any case (macOS ignores it); `.gitignore` and `.github/` are files like
+    // any other.
+    if path.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
         return Err(invalid(tr!(lang, "只能修改工作区里的文件", "Only files inside the workspace can be edited")));
     }
     // The workspace is the agent's: never follow a link it may have planted.

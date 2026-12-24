@@ -87,7 +87,8 @@ test("moving between views with 50 goals stays within 150 ms of the seeded board
   }
   const fiftyRuns: number[] = [];
   const controlRuns: number[] = [];
-  for (let i = 0; i < 2; i++) {
+  // 24 readings of each: the median of eight moved by 100 ms from one run to the next on the same CI machine.
+  for (let i = 0; i < 6; i++) {
     controlRuns.push(...(await switches(pages.control, "|last)")));
     fiftyRuns.push(...(await switches(pages.fifty, "(50)")));
   }

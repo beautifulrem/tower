@@ -4,6 +4,8 @@
 mod common;
 #[path = "common/goals.rs"]
 mod goals;
+#[path = "common/phone.rs"]
+mod phone;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -223,15 +225,7 @@ async fn a_phone_answer_that_outlasts_its_reply_is_carried_out() {
     assert_eq!(summary(&h, &id).pause_reason, Some(PauseReason::PrepareFailed));
     let retry = card.options.first().cloned().unwrap();
     h.sup.update_project(&p.id, &patch("main", "sleep 20")).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    h.sup
-        .save_settings(Settings {
-            remote_enabled: true,
-            remote_port: port,
-            remote_local_network: true,
-            ..h.sup.settings()
-        })
-        .unwrap();
+    let port = phone::page_on(&h.sup);
     let token = h.sup.settings().remote_token;
 
     let body = serde_json::json!({"inbox_id": card.id, "response": retry}).to_string();

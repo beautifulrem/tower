@@ -697,6 +697,18 @@ mod tests {
         assert!(!same(&tok, &wrong));
     }
 
+    /// The port `start` served the page on (it returns why it did not). A port that was free can be taken before the
+    /// page binds it (tests run side by side), so a page that lost its port that way gets another.
+    fn on_a_free_port(start: impl Fn(u16) -> Option<String>) -> u16 {
+        loop {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            match start(port) {
+                None => return port,
+                Some(problem) => assert!(problem.contains("Address already in use"), "{problem}"),
+            }
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn sse_endpoint_requires_bearer_token_and_does_not_block_api_state() {
         let tmp = tempfile::tempdir().unwrap();
@@ -707,10 +719,11 @@ mod tests {
             demo_engine: None,
         };
         let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let token = new_token();
         let remote = Remote::default();
-        remote.start(&sup.inner, &["127.0.0.1".into()], port, token.clone()).unwrap();
+        let port = on_a_free_port(|port| {
+            remote.start(&sup.inner, &["127.0.0.1".into()], port, token.clone()).err().map(|e| e.to_string())
+        });
 
         // 1. Unauthenticated /api/events must return 401.
         let p = port;
@@ -847,16 +860,18 @@ mod tests {
             demo_engine: None,
         };
         let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let token = new_token();
-        let on = tower_core::view::Settings {
-            remote_enabled: true,
-            remote_local_network: false,
-            remote_port: port,
-            remote_token: token.clone(),
-            ..sup.settings()
-        };
-        sup.save_settings(on).unwrap();
+        let port = on_a_free_port(|remote_port| {
+            sup.save_settings(tower_core::view::Settings {
+                remote_enabled: true,
+                remote_local_network: false,
+                remote_port,
+                remote_token: token.clone(),
+                ..sup.settings()
+            })
+            .unwrap();
+            sup.inner.remote.problem()
+        });
         assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
         assert!(api_state_says(port, &token, " 200").contains(" 200"), "the page is on");
         (sup, bin, port, token)

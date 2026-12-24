@@ -3,6 +3,8 @@
 mod common;
 #[path = "common/goals.rs"]
 mod goals;
+#[path = "common/phone.rs"]
+mod phone;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1170,15 +1172,7 @@ fn http(port: u16, method: &str, path: &str, token: Option<&str>, body: &str) ->
 async fn the_phone_page_answers_with_the_pairing_token_only() {
     let h = harness("ask").await;
     assert!(!h.sup.remote_info().enabled);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    h.sup
-        .save_settings(Settings {
-            remote_enabled: true,
-            remote_port: port,
-            remote_local_network: true,
-            ..h.sup.settings()
-        })
-        .unwrap();
+    let port = phone::page_on(&h.sup);
     let info = h.sup.remote_info();
     assert!(info.enabled && info.qr_svg.contains("<svg"));
     let token = h.sup.settings().remote_token;

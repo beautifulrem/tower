@@ -919,8 +919,8 @@ for (const lang of ["en", "zh-CN"] as const)
     // Review 17 (record only): each Chinese caveat keeps its words on one line ("测试运／行器" broke inside a word), and every
     // row's mark stands on its title's line, the tall row with caveats too.
     const held = await rows.nth(3).evaluate((r, cav) => {
-      const text = r.querySelector(".why span")!.firstChild!;
       return cav.map((c) => {
+        const text = [...r.querySelector(".why span")!.childNodes].find((n) => n.textContent!.includes(c))!;
         const range = document.createRange();
         const at = text.textContent!.indexOf(c);
         range.setStart(text, at);

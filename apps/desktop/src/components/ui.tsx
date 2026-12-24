@@ -226,9 +226,15 @@ export function Failed(props: { title?: string; error: unknown; onRetry: () => v
   );
 }
 
+/**
+ * Chinese words under `word-break: keep-all`, with a place to break after each clause's punctuation: WebKit versions
+ * differ on whether they break there by themselves, and one that does not breaks inside a word.
+ */
+export const clauses = (s: string) => s.split(/([，；：、。]+[”）」』]*)/).map((c, i) => (i % 2 ? [c, <wbr />] : c));
+
 export function Empty(props: {
   title: string;
-  children?: JSX.Element;
+  children?: string;
   action?: JSX.Element;
   kind?: "empty" | "loading" | "error";
   /** A small block, inside a section, instead of a page-level one. */
@@ -262,7 +268,7 @@ export function Empty(props: {
         <div class="empty-text">
           <span class="empty-title">{props.title}</span>
           <Show when={props.children}>
-            <span class="empty-body">{props.children}</span>
+            <span class="empty-body">{clauses(props.children!)}</span>
           </Show>
           <Show when={props.action}>
             <span class="empty-action">{props.action}</span>

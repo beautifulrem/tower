@@ -14,7 +14,7 @@ use tower_pi::{Engine, EngineConfig};
 use tower_store::GoalRecord;
 
 use crate::api::{ReviewComment, ToastLevel};
-use crate::{Inner, Result, invalid, prompts, run, verify};
+use crate::{Inner, Result, control, invalid, prompts, run, verify};
 
 /// The ways out of each pause reason, offered on its Needs-You card.
 pub(crate) fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choice> {
@@ -260,7 +260,7 @@ async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, response: &str) -> Resu
         // Continue, retry, or free text (a note for the agent).
         choice => {
             if !matches!(choice, Some(Choice::Continue | Choice::Retry)) && !response.trim().is_empty() {
-                inner.append(goal, EventKind::Steered { text: response.trim().into() })?;
+                inner.append(goal, EventKind::Steered { text: response.trim().into(), said: None })?;
             }
             run::resume(inner, goal).await
         }
@@ -296,18 +296,19 @@ pub(crate) async fn review_claim(
     approved: bool,
     note: &str,
 ) -> Result<()> {
+    let note = note.trim();
     inner.append(goal, EventKind::ClaimReviewed { claim_id: claim_id.into(), approved })?;
     if !approved {
         // A steer for the agent, so it stays in English like every prompt.
-        let text = if note.trim().is_empty() {
+        let text = if note.is_empty() {
             "The human rejected an assumption you logged: do not rely on it; reconsider.".to_string()
         } else {
-            format!("The human rejected an assumption you logged: {}", note.trim())
+            format!("The human rejected an assumption you logged: {note}")
         };
-        run::steer(inner, goal, &text).await?;
-    } else if !note.trim().is_empty() {
-        let text = format!("The human confirmed an assumption you logged and added: {}", note.trim());
-        run::steer(inner, goal, &text).await?;
+        control::steer_with_queue(inner, goal, &text, Some(note), false).await?;
+    } else if !note.is_empty() {
+        let text = format!("The human confirmed an assumption you logged and added: {note}");
+        control::steer_with_queue(inner, goal, &text, Some(note), false).await?;
     }
     inner.emit_goal_now(goal);
     Ok(())
@@ -336,8 +337,9 @@ pub(crate) async fn request_changes(
         .filter(|c| !c.text.trim().is_empty())
         .map(|c| prompts::Comment { path: c.path, line: c.line, old_line: c.old_line, text: c.text })
         .collect();
-    let message = prompts::request_changes(summary, &comments);
-    inner.append(goal, EventKind::Steered { text: message.clone() })?;
+    let said = prompts::review_comments(summary, &comments);
+    let message = prompts::request_changes(&said);
+    inner.append(goal, EventKind::Steered { text: message.clone(), said: Some(said) })?;
     inner.withdraw(goal, &[InboxKind::ReviewReady], &tr!(lang, "要求修改", "Changes requested"));
     inner.transition(goal, Transition::RequestChanges, None, "")?;
     run::start_run(inner, goal, "request_changes", message).await

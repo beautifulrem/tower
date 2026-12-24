@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(detail.criteria.len(), 2);
         let trace = s.trace("G-0001", None, 100).unwrap();
         assert_eq!(trace.len(), 6);
-        assert!(trace.iter().any(|e| matches!(&e.event, EventKind::Steered { text } if text == "use Money")));
+        assert!(trace.iter().any(|e| matches!(&e.event, EventKind::Steered { text, .. } if text == "use Money")));
         let inbox = s.open_inbox_items().unwrap();
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].kind, InboxKind::Paused);

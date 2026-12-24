@@ -617,7 +617,7 @@ impl Supervisor {
     /// Sends a steering directive either immediately (`queue = false`) or queued
     /// for the next turn/run without interrupting the active turn (`queue = true`).
     pub async fn steer_with_queue(&self, id: &str, text: &str, queue: bool) -> Result<String> {
-        control::steer_with_queue(&self.inner, id, text, queue).await
+        control::steer_with_queue(&self.inner, id, text, None, queue).await
     }
 
     pub async fn answer(&self, inbox_id: &str, response: &str) -> Result<()> {

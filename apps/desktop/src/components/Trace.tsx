@@ -440,12 +440,19 @@ function TraceRow(props: { e: TraceEntry; calls?: Map<string, string>; repeat?: 
               {(x) => <span class="trace-error pre">{(x() as { message: string }).message}</span>}
             </Match>
             <Match when={ev().kind === "steered" && ev()}>
-              {(x) => (
-                <HumanRow stamp={t("common.you")} cls="row">
-                  <span class="grow pre">{(x() as { text: string }).text}</span>
-                  <button class="link meta" onClick={() => void remember(props.e.goal_id, (x() as { text: string }).text)}>{t("trace.remember")}</button>
-                </HumanRow>
-              )}
+              {(x) => {
+                const c = x() as Extract<TraceEntry["event"], { kind: "steered" }>;
+                // Your own words, without the sentence Tower put them in for the agent.
+                const said = c.said ?? c.text;
+                return said ? (
+                  <HumanRow stamp={t("common.you")} cls="row">
+                    <span class="grow pre">{said}</span>
+                    <button class="link meta" onClick={() => void remember(props.e.goal_id, said)}>{t("trace.remember")}</button>
+                  </HumanRow>
+                ) : (
+                  <TowerLine text={c.text} />
+                );
+              }}
             </Match>
             <Match when={ev().kind === "sentinel_hit" && ev()}>
               {(x) => {

@@ -74,9 +74,10 @@ pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Res
         .iter()
         .rev()
         .filter_map(|e| match &e.event {
-            EventKind::Steered { text } => Some(text.clone()),
+            EventKind::Steered { text, said } => Some(said.as_ref().unwrap_or(text).clone()),
             _ => None,
         })
+        .filter(|words| !words.is_empty())
         .collect();
     if rec.rework_cycles == 0 && steers.is_empty() {
         return Ok(Vec::new());

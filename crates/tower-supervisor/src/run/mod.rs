@@ -286,7 +286,7 @@ pub(crate) fn human_notes_since_last_run(inner: &Inner, goal: &str) -> Vec<Strin
         .unwrap_or_default()
         .into_iter()
         .filter_map(|e| match e.event {
-            EventKind::Steered { text } => Some(text),
+            EventKind::Steered { text, .. } => Some(text),
             _ => None,
         })
         .collect()

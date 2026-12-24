@@ -363,19 +363,26 @@ pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
 }
 
 pub(crate) async fn steer(inner: &Arc<Inner>, goal: &str, text: &str) -> Result<String> {
-    steer_with_queue(inner, goal, text, false).await
+    steer_with_queue(inner, goal, text, None, false).await
 }
 
 /// Sends a steering directive to a goal. When `queue` is `true`, queues the
 /// directive for the next turn (via `follow_up` when running) without
-/// interrupting an in-flight tool turn.
-pub(crate) async fn steer_with_queue(inner: &Arc<Inner>, goal: &str, text: &str, queue: bool) -> Result<String> {
+/// interrupting an in-flight tool turn. `said` is what the person wrote when
+/// `text` is Tower's wording of it.
+pub(crate) async fn steer_with_queue(
+    inner: &Arc<Inner>,
+    goal: &str,
+    text: &str,
+    said: Option<&str>,
+    queue: bool,
+) -> Result<String> {
     let text = text.trim();
     let lang = inner.lang();
     if text.is_empty() {
         return Err(invalid(tr!(lang, "转向内容不能为空", "The steer cannot be empty")));
     }
-    inner.append(goal, EventKind::Steered { text: text.into() })?;
+    inner.append(goal, EventKind::Steered { text: text.into(), said: said.map(Into::into) })?;
     let Some(run) = inner.run_of(goal) else {
         inner.toast(
             goal,

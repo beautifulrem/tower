@@ -97,6 +97,19 @@ describe("the trace", () => {
     expect(row(sent).querySelector(".trace-content svg"), "the engine's note, worded as Tower's").toBeNull();
   });
 
+  it("shows as yours only what you wrote, not the sentence Tower put around it", async () => {
+    const steer = (seq: number, text: string, said?: string): TraceEntry =>
+      ({ seq, goal_id: "G-0001", at: 1000 + seq, source: said === "" ? "system" : "human", event: { kind: "steered", text, ...(said === undefined ? {} : { said }) } }) as unknown as TraceEntry;
+    trace.next = () =>
+      Promise.resolve([steer(3, "The human rejected an assumption: reconsider.", ""), steer(2, "The human rejected an assumption: use Money", "use Money"), steer(1, "Keep the API")]);
+    const { container } = render(() => <Trace id="G-0001" />);
+    await vi.waitFor(() => expect(container.querySelectorAll(".trace-row")).toHaveLength(3));
+    const yours = [...container.querySelectorAll(".trace-row .human-line .pre")].map((r) => r.textContent);
+    expect(yours.sort()).toEqual(["Keep the API", "use Money"]);
+    expect(screen.getAllByRole("button", { name: "Save to project memory" })).toHaveLength(2);
+    expect(screen.getByText("The human rejected an assumption: reconsider.").querySelector("svg")).not.toBeNull();
+  });
+
   it("says when the trace could not be read, and reads it again on Retry", async () => {
     trace.calls = 0;
     trace.next = () => Promise.reject("the store is locked");

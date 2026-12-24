@@ -121,7 +121,12 @@ error?: string, } | { "kind": "look_captured", criterion: string, side: string, 
  * Tower closed it (the asker stopped waiting, the run ended, a newer item replaced it): no person answered, and
  * the trace never says one did (review 22 follow-up: "Your answer: Replaced by a newer one").
  */
-auto?: boolean, } | { "kind": "steered", text: string, } | { "kind": "human_check", criterion: string, checked: boolean, 
+auto?: boolean, } | { "kind": "steered", text: string, 
+/**
+ * What the person wrote, when Tower put words of its own around it; empty when it only told the agent what the
+ * person did. Without it `text` is theirs. The trace says "You", and learning takes a rule, from their words only.
+ */
+said?: string, } | { "kind": "human_check", criterion: string, checked: boolean, 
 /**
  * The snapshot the human judged: the check counts only while it is the goal's snapshot (ADR-242). An
  * older event has none, and counts on none.

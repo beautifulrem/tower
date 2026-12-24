@@ -183,7 +183,7 @@ fn database_with_events(db: &Path) {
         })
         .unwrap();
     for i in 0..400 {
-        store.append(&g.id, EventKind::Steered { text: format!("{i}: {}", "x".repeat(900)) }).unwrap();
+        store.append(&g.id, EventKind::Steered { text: format!("{i}: {}", "x".repeat(900)), said: None }).unwrap();
     }
     drop(store);
     assert!(!Path::new(&format!("{}-wal", db.display())).exists(), "the log is folded into the file");

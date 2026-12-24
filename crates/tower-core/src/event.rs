@@ -321,6 +321,11 @@ pub enum EventKind {
     },
     Steered {
         text: String,
+        /// What the person wrote, when Tower put words of its own around it; empty when it only told the agent what the
+        /// person did. Without it `text` is theirs. The trace says "You", and learning takes a rule, from their words only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        said: Option<String>,
     },
     HumanCheck {
         criterion: String,
@@ -486,6 +491,7 @@ impl EventKind {
             }
             Self::Observed { .. } => Source::Observation,
             Self::InboxResolved { auto: true, .. } => Source::System,
+            Self::Steered { said: Some(said), .. } if said.is_empty() => Source::System,
             Self::ContractRatified { .. }
             | Self::InboxResolved { .. }
             | Self::Steered { .. }

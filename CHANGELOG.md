@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The trace shows as “You” only what you wrote: the sentence Tower puts around your answer to an assumption or your review is no longer shown as yours, nor proposed as one of your rules when the goal is accepted.
 - Settings and the contract editor no longer say every run is sandboxed on a system without a sandbox.
 - An experimental engine, a missing sandbox and an escalated model are marked with a plain notice on the goal page, not in the colours of a decision or a failure.
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.

@@ -404,20 +404,21 @@ pub struct Comment {
     pub text: String,
 }
 
-pub fn request_changes(summary: &str, comments: &[Comment]) -> String {
-    let mut s = String::from("The human reviewed your change and asked for changes.\n");
-    if !summary.trim().is_empty() {
-        s.push_str(&format!("\n{}\n", summary.trim()));
-    }
-    for c in comments {
-        match (c.line, c.old_line) {
-            (Some(l), _) => s.push_str(&format!("\n- {}:{} — {}", c.path, l, c.text)),
-            (None, Some(l)) => s.push_str(&format!("\n- {}: old line {} (deleted) — {}", c.path, l, c.text)),
-            (None, None) => s.push_str(&format!("\n- {} — {}", c.path, c.text)),
-        }
-    }
-    s.push_str("\n\nAddress every comment, then submit again.");
-    s
+pub fn request_changes(said: &str) -> String {
+    format!(
+        "The human reviewed your change and asked for changes.\n\n{said}\n\nAddress every comment, then submit again."
+    )
+}
+
+/// What the person wrote in a review: the summary, then each comment with its place.
+pub fn review_comments(summary: &str, comments: &[Comment]) -> String {
+    let mut parts = vec![summary.trim().to_string()];
+    parts.extend(comments.iter().map(|c| match (c.line, c.old_line) {
+        (Some(l), _) => format!("- {}:{} — {}", c.path, l, c.text),
+        (None, Some(l)) => format!("- {}: old line {} (deleted) — {}", c.path, l, c.text),
+        (None, None) => format!("- {} — {}", c.path, c.text),
+    }));
+    parts.join("\n").trim().to_string()
 }
 
 /// The PR's CI failed after the human accepted and pushed the change.

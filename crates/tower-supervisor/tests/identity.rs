@@ -484,3 +484,37 @@ async fn an_edit_while_a_submission_waits_for_verification_is_the_humans() {
     assert_eq!(human_edited(&h.sup, &id), ["human.txt"], "trace: {:#?}", trace(&h.sup, &id));
     h.sup.abandon(&id).await.unwrap();
 }
+
+/// What you say to the agent about its assumptions and its change reaches it in Tower's wording, and only your own words
+/// are kept as yours: the trace shows them as "You", and learning never proposes Tower's sentence as your rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn towers_wording_of_your_answer_is_not_taken_for_your_words() {
+    let h = harness("pass").await;
+    let id = create(&h.sup, &h.repo).await;
+    wait_for(&h.sup, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.review_claim(&id, "c1", false, "").await.unwrap();
+    h.sup.review_claim(&id, "c2", false, " Always use Money ").await.unwrap();
+    h.sup.request_changes(&id, "Never round twice", Vec::new()).await.unwrap();
+    wait_for(&h.sup, &id, |g| g.state == LifecycleState::InReview && g.run_no >= 2).await;
+    h.sup.accept(&id).await.unwrap();
+
+    let said: Vec<Option<String>> = trace(&h.sup, &id)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::Steered { said, .. } => Some(said),
+            _ => None,
+        })
+        .collect();
+    let rules: Vec<String> = h
+        .sup
+        .memory_proposals(None)
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.origin == "mined_steering")
+        .map(|p| p.text)
+        .collect();
+    h.sup.shutdown().await;
+    assert_eq!(said, [Some("".into()), Some("Always use Money".into()), Some("Never round twice".into())]);
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    assert!(rules.iter().all(|r| ["Always use Money", "Never round twice"].contains(&r.as_str())), "{rules:?}");
+}

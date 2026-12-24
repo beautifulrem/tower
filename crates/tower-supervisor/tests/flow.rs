@@ -1092,7 +1092,7 @@ async fn failing_held_out_tests_go_to_the_human() {
         })
         .expect("a rework that names the failures");
     assert!(!told.contains("SECRET-EXPECTATION") && !told.contains("holdout/"), "{told}");
-    assert!(!trace.iter().any(|e| matches!(&e.event, EventKind::Steered { text } if text.contains("SECRET"))));
+    assert!(!trace.iter().any(|e| matches!(&e.event, EventKind::Steered { text, .. } if text.contains("SECRET"))));
 }
 
 /// The phone page's response head: its status line and headers.

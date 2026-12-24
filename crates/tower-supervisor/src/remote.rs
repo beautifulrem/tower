@@ -47,6 +47,9 @@ const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// How long after the page stops it still waits, starting again, for an address it released (F-144).
 const REBIND_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the `tailscale` command may take. Long: the page of one that answers late is stopped until the next check.
+const TAILSCALE_WAIT: Duration = Duration::from_secs(10);
+
 /// The running server, kept so it can be stopped, with the address it
 /// listens on, why it is not running when it should be, and an event bus
 /// that wakes connected SSE phone clients immediately on state changes.
@@ -101,13 +104,30 @@ pub(crate) fn new_token() -> String {
 
 /// Tailscale's address on this Mac, only while Tailscale is connected:
 /// the CLI keeps printing the last address after it stops, so the address
-/// must also be one this Mac can bind.
+/// must also be one this Mac can bind. A CLI that does not answer in
+/// `TAILSCALE_WAIT` counts as not connected.
 pub(crate) fn tailscale_ip(env: &crate::shell_env::ShellEnv) -> Option<String> {
     let cli = env.which("tailscale").or_else(|| {
         let app = std::path::PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
         app.is_file().then_some(app)
     })?;
-    let o = std::process::Command::new(cli).args(["ip", "-4"]).stderr(std::process::Stdio::null()).output().ok()?;
+    let mut child = std::process::Command::new(cli)
+        .args(["ip", "-4"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let until = Instant::now() + TAILSCALE_WAIT;
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let o = child.wait_with_output().ok()?;
     let ip = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().trim().to_string();
     let addr: std::net::Ipv4Addr = ip.parse().ok()?;
     std::net::UdpSocket::bind((addr, 0)).ok()?;
@@ -122,7 +142,7 @@ pub(crate) fn listen_hosts(env: &crate::shell_env::ShellEnv, local_network: bool
     // local network allowed, this Mac's address on it (and loopback).
     let mut hosts: Vec<String> = tailscale_ip(env).into_iter().collect();
     if local_network {
-        hosts.extend(addresses(env));
+        hosts.extend(local_address());
         hosts.push("127.0.0.1".into());
     }
     let mut seen = Vec::new();
@@ -134,20 +154,13 @@ pub(crate) fn listen_hosts(env: &crate::shell_env::ShellEnv, local_network: bool
     hosts
 }
 
-/// Addresses the phone can use: the Tailscale address first (while it is
-/// connected), then the local network's.
-pub(crate) fn addresses(env: &crate::shell_env::ShellEnv) -> Vec<String> {
-    let mut out: Vec<String> = tailscale_ip(env).into_iter().collect();
-    // The address the system would use to reach the outside (no packet is sent).
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
-        && sock.connect("192.0.2.1:9").is_ok()
-        && let Ok(addr) = sock.local_addr()
-        && !addr.ip().is_loopback()
-    {
-        out.push(addr.ip().to_string());
-    }
-    out.dedup();
-    out
+/// This Mac's address on the local network: the one the system would use to
+/// reach the outside (no packet is sent).
+fn local_address() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:9").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then(|| ip.to_string())
 }
 
 /// A QR code (SVG) for `text`.
@@ -992,6 +1005,25 @@ mod tests {
 
         let answer = api_state_says(port, &new, " 200");
         assert!(answer.contains(" 200"), "the page follows the save: {answer:?}");
+    }
+
+    /// Issuing a new token stops the page that takes the old one at once, not after Tailscale has answered (F-146).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_token_ends_the_old_page_before_tailscale_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, old) = phone_page_on(tmp.path()).await;
+        std::fs::write(bin.join("hold"), "").unwrap();
+        let release = Release(bin.clone());
+        let (new, saver) = (new_token(), crate::Supervisor { inner: sup.inner.clone() });
+        let settings = tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() };
+        let saving = tokio::task::spawn_blocking(move || saver.save_settings(settings));
+        wait_until("the save never asked where to listen", || bin.join("entered").exists());
+
+        wait_until("the old token is still taken", || !api_state(port, &old).contains(" 200"));
+        drop(release);
+        saving.await.unwrap().unwrap();
+        let answer = api_state_says(port, &new, " 200");
+        assert!(answer.contains(" 200"), "{answer:?}");
     }
 
     /// A port another program holds is not waited for: only an address the page itself just released is (F-144).

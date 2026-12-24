@@ -75,9 +75,17 @@ impl Supervisor {
     /// change in between starts over. Every start and stop so uses settings
     /// read under the lock, and a save applies after it is stored: when a
     /// save returns, the page follows it (an apply already under way may
-    /// first finish with the settings before it) (F-143).
+    /// first finish with the settings before it) (F-143). A page the
+    /// settings no longer describe (another token, no local network) stops
+    /// before Tailscale is asked, not after (F-146).
     pub(crate) fn apply_remote(&self) -> Result<()> {
         loop {
+            {
+                let _one_at_a_time = self.inner.remote_apply.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.remote_settings_changed(&self.inner.settings()) {
+                    self.inner.remote.stop();
+                }
+            }
             let s = self.inner.settings();
             let hosts = if s.remote_enabled {
                 remote::listen_hosts(&self.inner.env, s.remote_local_network)
@@ -122,14 +130,12 @@ impl Supervisor {
             self.inner.remote.set_problem(Some(problem.clone()));
             invalid(problem)
         })?;
-        *self.inner.remote_applied.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((s.remote_port, s.remote_token.clone()));
+        *self.inner.remote_applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(remote_fields(s));
         Ok(())
     }
 
     fn remote_settings_changed(&self, s: &Settings) -> bool {
-        self.inner.remote_applied.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
-            != Some(&(s.remote_port, s.remote_token.clone()))
+        self.inner.remote_applied.lock().unwrap_or_else(PoisonError::into_inner).as_ref() != Some(&remote_fields(s))
     }
 
     /// How to open the phone page on this network.
@@ -145,10 +151,14 @@ impl Supervisor {
                 problem: None,
             };
         }
-        let problem = self.inner.remote.problem();
         let tailscale_ip = remote::tailscale_ip(&self.inner.env);
+        // Read together: a start or stop in between would show links beside the reason there are none (F-145).
+        let (problem, hosts) = {
+            let _one_at_a_time = self.inner.remote_apply.lock().unwrap_or_else(PoisonError::into_inner);
+            (self.inner.remote.problem(), self.inner.remote.hosts())
+        };
         // Only addresses it actually listens on, and that work now.
-        let addrs: Vec<String> = self.inner.remote.hosts().into_iter().filter(|h| h != "127.0.0.1").collect();
+        let addrs: Vec<String> = hosts.into_iter().filter(|h| h != "127.0.0.1").collect();
         let is_ts = |a: &str| tailscale_ip.as_deref() == Some(a);
         let tailscale = addrs.first().is_some_and(|a| is_ts(a));
         let links: Vec<String> =
@@ -215,6 +225,6 @@ impl Supervisor {
 }
 
 /// What the phone page is started with: a change to any of these starts or stops it again.
-fn remote_fields(s: &Settings) -> (bool, bool, u16, &str) {
-    (s.remote_enabled, s.remote_local_network, s.remote_port, &s.remote_token)
+fn remote_fields(s: &Settings) -> (bool, bool, u16, String) {
+    (s.remote_enabled, s.remote_local_network, s.remote_port, s.remote_token.clone())
 }

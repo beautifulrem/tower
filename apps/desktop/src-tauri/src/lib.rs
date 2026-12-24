@@ -245,12 +245,12 @@ async fn write_file(sup: Sup<'_>, id: String, path: String, text: String) -> Res
     sup.write_file(&id, &path, &text).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remote_info(sup: Sup<'_>) -> RemoteInfo {
     sup.remote_info()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reset_remote_token(sup: Sup<'_>) -> Res<()> {
     sup.reset_remote_token()
 }
@@ -317,7 +317,7 @@ fn settings(sup: Sup<'_>) -> Settings {
 
 /// Saves settings; a language change also rebuilds the native menu so the
 /// whole app switches at once.
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<()> {
     let before = sup.lang();
     sup.save_settings(settings)?;

@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  code:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.
     runs-on: macos-latest
     steps:
@@ -80,6 +80,35 @@ jobs:
       - name: Verification cost on a larger repository (2 000 files, budget 120 s)
         run: cargo test -p tower-supervisor --test perf_verify -- --ignored --nocapture
 
+      - name: Extension tests
+        run: node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts
+
+  # Beside the other tests, not after them: each of the two takes about a quarter of an hour.
+  interface:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Name the commits the demo makes
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+
       - name: Interface end-to-end tests (WebKit, accessibility)
         run: |
           pnpm --dir apps/desktop exec playwright install webkit
@@ -93,5 +122,16 @@ jobs:
           path: apps/desktop/test-results
           retention-days: 7
 
-      - name: Extension tests
-        run: node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts
+  # The one check branch protection asks for. It runs whatever happened above: a skipped check counts as passed.
+  check:
+    needs: [code, interface]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Both jobs passed
+        env:
+          CODE: ${{ needs.code.result }}
+          INTERFACE: ${{ needs.interface.result }}
+        run: |
+          echo "code: $CODE, interface: $INTERFACE"
+          [ "$CODE" = success ] && [ "$INTERFACE" = success ]

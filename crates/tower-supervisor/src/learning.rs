@@ -6,11 +6,10 @@
 
 use std::sync::Arc;
 
-use tower_core::honesty::ClaimKind;
 use tower_core::ops::{contains_secret_pattern, is_suspicious_memory_instruction};
-use tower_core::view::{CalibrationRow, MemoryProposal, MemoryScope, ProposalStatus, TaintClass, TaintLevel};
+use tower_core::view::{CalibrationRow, MemoryProposal, MemoryScope, ProposalStatus, TaintLevel};
 use tower_core::{EventKind, PauseReason, tr};
-use tower_store::{CalibrationFactInput, NewMemoryProposal, ProjectPatch};
+use tower_store::{CalibrationFactInput, NewMemoryProposal, ProjectPatch, StoreError};
 
 use crate::{Inner, Result, Supervisor, invalid};
 
@@ -65,8 +64,8 @@ pub(crate) fn record_calibration(inner: &Inner, goal_id: &str) -> Result<()> {
 ///
 /// - Human free-text steering/review directives -> `TaintLevel::None` (whitelist).
 /// - Harness verification failure facts -> `TaintLevel::None` (whitelist).
-/// - Agent `Decision`/`Cause` log claims -> `TaintLevel::Standard` (or `High`
-///   if the goal ran with network enabled).
+///
+/// What the agent logged is not mined: it held for its goal, which is over.
 pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Result<Vec<MemoryProposal>> {
     let rec = inner.store(|s| s.goal(goal_id))?;
     let trace = inner.store(|s| s.trace(goal_id, None, 500))?;
@@ -152,34 +151,6 @@ pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Res
                 })?;
             }
         }
-    }
-
-    // 3. Agent decision/cause claims -> always tainted (`Standard`, or `High` if network was on).
-    let mut agent_taint = vec![TaintClass::RepoContent, TaintClass::ToolOutput];
-    if rec.contract.network {
-        agent_taint.push(TaintClass::Web);
-    }
-    if !rec.contract.attachments.is_empty() {
-        agent_taint.push(TaintClass::PastedContext);
-    }
-    let detail = inner.store(|s| s.detail(goal_id))?;
-    for claim in
-        detail.claims.iter().filter(|c| matches!(c.kind, ClaimKind::Decision) && c.approved != Some(false)).take(2)
-    {
-        let line = claim.text.lines().next().unwrap_or("").trim();
-        if extract_directive_sentences(line).is_empty() {
-            continue;
-        }
-        push_candidate(NewMemoryProposal {
-            scope: MemoryScope::Goal,
-            project_id: Some(rec.project_id.clone()),
-            goal_id: Some(rec.id.clone()),
-            text: truncate(line, 240),
-            detail: format!("Extracted from agent decision log in {}", rec.id),
-            origin: "agent_proposed".into(),
-            evidence: vec![format!("{} agent claim ({}): {}", rec.id, claim.id, truncate(&claim.text, 200))],
-            taint_classes: agent_taint.clone(),
-        })?;
     }
 
     Ok(created)
@@ -279,7 +250,13 @@ impl Supervisor {
                         };
                         s.update_project(&proj.id, &patch)?;
                     }
-                    MemoryScope::Goal => {}
+                    MemoryScope::Goal => {
+                        return Err(StoreError::Conflict(tr!(
+                            lang,
+                            "这条提议只对它的目标成立，没有可以写入的记忆。需要这条规则时，自己写进项目记忆，再拒绝这条提议。",
+                            "This proposal holds only for its goal, so there is no memory to write it to. If you want the rule, add it to the project memory yourself and reject the proposal."
+                        )));
+                    }
                 }
                 s.resolve_memory_proposal(id, ProposalStatus::Approved, edited)
             })
@@ -322,6 +299,9 @@ fn append_memory_line(existing: &mut String, rule: &str) {
 
 #[cfg(test)]
 mod tests {
+    use tower_core::honesty::ClaimKind;
+    use tower_core::view::TaintClass;
+
     use super::*;
 
     #[test]
@@ -422,6 +402,38 @@ mod tests {
         let p = sup.inner.store(|s| s.create_memory_proposal(proposal(MemoryScope::Project, "prj_gone"))).unwrap();
         assert!(sup.approve_proposal(&p.id, None, None).is_err());
         assert_eq!(sup.memory_proposals(Some(ProposalStatus::Pending)).unwrap().len(), 1);
+    }
+
+    /// A goal has no memory of its own: nothing is proposed for one, and a
+    /// proposal an older Tower stored says so instead of vanishing.
+    #[tokio::test]
+    async fn a_rule_for_one_goal_is_not_offered_and_cannot_be_approved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, pid) = test_supervisor(&tmp).await;
+        let goal = draft_goal(&sup, &pid).await;
+        let claim = EventKind::Claim {
+            claim_id: "c1".into(),
+            claim: ClaimKind::Decision,
+            text: "Always parse dates with the shared helper".into(),
+            criterion: None,
+        };
+        sup.inner.append(&goal, claim).unwrap();
+        sup.inner.append(&goal, EventKind::Steered { text: "Never touch the lockfile".into(), said: None }).unwrap();
+        let mined = mine_proposals_on_accept(&sup.inner, &goal).unwrap();
+        assert_eq!(mined.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["Never touch the lockfile"]);
+
+        sup.save_settings(tower_core::view::Settings { language: "en".into(), ..sup.settings() }).unwrap();
+        let old = sup.inner.store(|s| s.create_memory_proposal(proposal(MemoryScope::Goal, &pid))).unwrap();
+        let said = sup.approve_proposal(&old.id, None, None).unwrap_err().to_string();
+        assert!(said.contains("only for its goal"), "{said}");
+        assert_eq!(sup.inner.read_store(|s| s.memory_proposal(&old.id)).unwrap().status, ProposalStatus::Pending);
+    }
+
+    async fn draft_goal(sup: &Supervisor, project: &str) -> String {
+        let contract =
+            tower_core::contract::Contract::quick("Check behavior", Some("npm test".into()), tower_core::Lang::En);
+        let input = crate::NewGoalInput { project_id: project.into(), title: "Goal".into(), contract, ratify: false };
+        sup.create_goal(input).await.unwrap().id
     }
 
     #[tokio::test]

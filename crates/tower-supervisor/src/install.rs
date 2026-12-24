@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use crate::paths::Paths;
+use crate::tree::remove_tree;
 
 /// Removes what an interrupted verification or check left behind (Tower
 /// quit or crashed mid-way). Nothing runs yet at this point. Only in a
@@ -14,13 +15,13 @@ pub(crate) fn sweep(paths: &Paths, had_store: bool) {
         return;
     }
     for dir in ["verify", "verify-cache", "checks"] {
-        let _ = std::fs::remove_dir_all(paths.root.join(dir));
+        let _ = remove_tree(&paths.root.join(dir));
     }
     if let Ok(entries) = std::fs::read_dir(paths.root.join("tmp")) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.ends_with("-verify") || name.ends_with("-base") || name.ends_with("-orig") {
-                let _ = std::fs::remove_dir_all(e.path());
+                let _ = remove_tree(&e.path());
             }
         }
     }
@@ -100,6 +101,13 @@ mod tests {
         for d in dirs {
             assert!(paths.root.join(d).exists(), "{d} is not Tower's to remove");
         }
+
+        // As Go leaves each module in its cache: a directory nothing can be removed from (F-136).
+        use std::os::unix::fs::PermissionsExt;
+        let module = paths.root.join("verify-cache/go/mod/m@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("m.go"), "package m\n").unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         std::fs::write(paths.db(), "").unwrap();
         sweep(&paths, paths.db().is_file());

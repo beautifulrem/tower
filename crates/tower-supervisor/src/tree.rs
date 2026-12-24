@@ -1,10 +1,12 @@
-//! Removing a goal's folders, whatever the tools in them left read-only.
+//! Removing Tower's working folders, whatever the tools in them left read-only.
 
 use std::path::Path;
 
 /// Removes a folder and everything in it; gone already is fine. A folder
 /// left read-only (Go's module cache) is made writable first, and a process
-/// that was still writing may leave a file behind once: it tries again.
+/// that was still writing may leave a file behind once: it tries again. A
+/// link in it is neither followed nor changed; the folder is walked by path,
+/// so stop what a sandbox still runs there first.
 pub(crate) fn remove_tree(dir: &Path) -> std::io::Result<()> {
     let mut result = Ok(());
     for attempt in 0..3 {

@@ -47,7 +47,7 @@ async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<()> {
     inner.emit_projects();
 
     let work = inner.paths.root.join("checks").join(project_id);
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = crate::tree::remove_tree(&work);
     let dir = work.join("repo");
     let tmp = work.join("tmp");
     let cache = work.join("cache");
@@ -92,7 +92,7 @@ async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<()> {
         Ok((r.passed(), r.is_environment_failure(), r.duration_ms, r.output_tail))
     }
     .await;
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = crate::tree::remove_tree(&work);
     let (passed, env_error, duration_ms, output_tail) = outcome?;
     result.passed = Some(passed && !env_error);
     result.env_error = env_error;

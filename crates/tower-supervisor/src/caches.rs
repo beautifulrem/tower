@@ -23,6 +23,8 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
+use crate::tree::remove_tree;
+
 /// (marker file in the repo, source under $HOME, destination under the cache)
 const SEEDS: &[(&str, &str, &str)] = &[
     ("package.json", ".npm", "npm"),
@@ -189,7 +191,7 @@ fn prepare_with(cache: &Path, home: &Path, repo: &Path, clone: CloneTree) -> std
     // What a Tower that stopped mid-seed left beside the cache goes first,
     // seeded or not: once the marker is there nothing else would remove it.
     for left in leftover_staging(cache) {
-        let _ = remove_staging(&left);
+        let _ = remove_tree(&left);
     }
     // The cache directory is Tower's own path and the agent cannot replace it;
     // a link there would still not be followed.
@@ -409,36 +411,8 @@ pub(crate) fn leftover_staging(cache: &Path) -> Vec<PathBuf> {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = remove_staging(&self.0);
+        let _ = remove_tree(&self.0);
     }
-}
-
-/// Removes a staging directory with whatever is left in it. A seed can hold
-/// directories you may not write (Go makes each module in its cache
-/// read-only), which `remove_dir_all` cannot empty: when it fails, every
-/// directory in the tree is made writable to you and it tries again. Only
-/// for staging directories: no sandbox can write there, so nothing in them
-/// is swapped while they are walked by path, and a link is neither followed
-/// nor changed.
-pub(crate) fn remove_staging(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::remove_dir_all(path).is_ok() {
-        return Ok(());
-    }
-    let mut dirs = vec![path.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&dir) else { continue };
-        if !meta.is_dir() {
-            continue;
-        }
-        let mode = meta.permissions().mode();
-        if mode & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode | 0o700));
-        }
-        let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-        dirs.extend(entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
-    }
-    std::fs::remove_dir_all(path)
 }
 
 /// A name no other call in this process uses.

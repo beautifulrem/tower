@@ -166,7 +166,7 @@ impl<'a> Bench<'a> {
             inner.paths.root.join("proof").join(goal),
         ];
         for r in &roots {
-            let _ = std::fs::remove_dir_all(r);
+            let _ = crate::tree::remove_tree(r);
         }
         let [dir, tmp, cache, drop] = roots.map(|r| r.join(short));
         std::fs::create_dir_all(&drop)?;
@@ -278,7 +278,7 @@ impl<'a> Bench<'a> {
         let _ = tokio::task::spawn_blocking(move || {
             crate::procs::stop_verification_leftovers(&root, &[dir.clone(), tmp.clone(), cache.clone(), drop.clone()]);
             for d in [&dir, &tmp, &cache, &drop] {
-                let _ = std::fs::remove_dir_all(d);
+                let _ = crate::tree::remove_tree(d);
             }
         })
         .await;

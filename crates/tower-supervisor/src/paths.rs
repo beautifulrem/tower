@@ -1,15 +1,5 @@
-//! Tower's data directory layout (`docs/06` §6.6.1).
-//!
-//! ```text
-//! ~/.tower/
-//!   tower.db                 event log and projections
-//!   work/<goal>/             the goal's satellite clone (agent workspace)
-//!   tmp/<goal>/              the agent's private TMPDIR
-//!   verify/<goal>/           clean checkout of a pin, only while verifying
-//!   sessions/<goal>/         Pi session files for the goal
-//!   goals/<goal>/            contract.json and sandbox.sb handed to the engine
-//!   extensions/tower-goal/   the bundled Pi extension
-//! ```
+//! Where Tower keeps its data: `$TOWER_HOME`, else `~/.tower`. `docs/06`
+//! §6.6.1 lists every folder, what is in it and whether it can be rebuilt.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

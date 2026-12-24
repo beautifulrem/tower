@@ -5,8 +5,8 @@
 //! checkout. Snapshots (`pin`s) are commits written with a temporary index so
 //! the agent's own index and HEAD are left alone, and they are content
 //! addressed: the same tree on the same base always yields the same pin.
-//! Only accepting a goal writes to the user's repository, and then only a new
-//! local branch (`ADR-133`: Tower never pushes in M1).
+//! Accepting a goal writes to the user's repository, and then only a new local
+//! branch; it is pushed only when the user asks (`push_branch`).
 
 mod checked_out;
 mod confine;

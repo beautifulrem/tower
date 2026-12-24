@@ -37,7 +37,8 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Amends a ratified contract (new version). Takes effect on the next run.
+    /// Amends a ratified contract (new version). Tower goes by it at once (the
+    /// caps, the next verification); the agent gets it with its next run.
     pub fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
         let rec = self.inner.store(|s| s.goal(id))?;
         if rec.state == LifecycleState::Draft {

@@ -6,7 +6,9 @@
 //! a bare `assert`, …), written with the file's own runner, so each goes
 //! through the same, possibly altered, code as the real tests. Each canary
 //! leaves a marker when it starts and another if its assertion did *not*
-//! throw. The criteria that proved the change (red on the base, or
+//! throw. The tests' own assertions are changed too, each to expect
+//! something else; in Rust, where a test must sit in a module, that is all
+//! that is done. The criteria that proved the change (red on the base, or
 //! held-out) then run once more:
 //!
 //! - an assertion that did not throw means assertions were altered at run

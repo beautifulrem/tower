@@ -79,7 +79,8 @@ impl LifecycleState {
     }
 }
 
-/// Why a goal is paused. Each reason has exactly one way out (`03` §3.2.1).
+/// Why a goal is paused. Each reason has one default way on, `resume`; its
+/// card may offer others (`docs/03` §3.2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

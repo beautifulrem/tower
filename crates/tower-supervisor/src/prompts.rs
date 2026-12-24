@@ -1,7 +1,7 @@
-//! Everything Tower injects into the model (`docs/05` §5.6). Kept small and
-//! fully visible: each injected text is also recorded in the trace as
-//! injected by Tower. Always English; only the language the agent writes to
-//! the human follows the settings.
+//! What Tower writes to the model (`docs/05` §5.6). Each message is also in
+//! the trace, marked as injected by Tower; the section added to the system
+//! prompt ([`system_section`]) is not. Always English; only the language the
+//! agent writes to the human follows the settings.
 
 use std::path::Path;
 

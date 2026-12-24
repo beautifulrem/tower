@@ -482,7 +482,8 @@ async fn start_run_inner(
     launch(inner, &goal, &run, rx, message, session).await
 }
 
-/// A run that has begun: its engine gets its readers and its first message.
+/// A run that has begun: its engine gets its readers and its first message. A run that cannot get that far is stopped
+/// and the goal paused, unless whoever stopped it meanwhile has recorded why.
 async fn launch(
     inner: &Arc<Inner>,
     goal: &tower_store::GoalRecord,
@@ -508,7 +509,29 @@ async fn launch(
         tokio::spawn(crate::jail::follow_agent_listeners(inner.clone(), goal_id.to_string(), run.run_no));
         drop(flags);
     }
+    let Err(e) = open(inner, goal, run, message, session).await else { return Ok(()) };
+    if run.engine.has_exited() {
+        // Its crash is the run's end, and says how it went.
+        run.ended().await;
+    }
+    if run.flags().stopping.is_some() {
+        return Ok(());
+    }
+    stop_engine(inner, run, Stop::Pause(PauseReason::PrepareFailed)).await;
+    let detail = tr!(lang, "发送开场消息失败：{e}", "Could not send the first message: {e}");
+    pause_after_stop(inner, goal_id, PauseReason::PrepareFailed, &detail)?;
+    Err(e)
+}
 
+/// The run's session and its first message.
+async fn open(
+    inner: &Arc<Inner>,
+    goal: &tower_store::GoalRecord,
+    run: &Arc<Run>,
+    message: String,
+    session: session::Session,
+) -> Result<()> {
+    let goal_id = goal.id.as_str();
     // Which session the engine runs: the one it was asked to resume, or a new
     // one (it could not load that one, or was asked for none).
     let state = run.engine.state().await.ok();
@@ -532,27 +555,12 @@ async fn launch(
             inner.set_mode(goal_id, Mode::Thinking)?;
         }
     }
-    let sent = run.engine.prompt_with_images(&message, &images).await;
-    if sent.is_ok() {
-        let mut f = run.flags();
-        // The engine may be spending from here (F-039).
-        f.ledger.begin();
-        if brief.is_some() {
-            // Taken: a session that resumes this one knows the contract.
-            f.briefed = brief;
-        }
-    }
-    if let Err(e) = sent {
-        if run.flags().stopping.is_some() {
-            // Stopped while the message was on its way: whoever stopped it
-            // has recorded why.
-            return Ok(());
-        }
-        stop_engine(inner, run, Stop::Pause(PauseReason::PrepareFailed)).await;
-        let detail = tr!(lang, "发送开场消息失败：{e}", "Could not send the first message: {e}");
-        pause_after_stop(inner, goal_id, PauseReason::PrepareFailed, &detail)?;
-        return Err(e.into());
-    }
+    run.engine.prompt_with_images(&message, &images).await?;
+    let mut f = run.flags();
+    // The engine may be spending from here (F-039).
+    f.ledger.begin();
+    // Taken: a session that resumes this one knows the contract.
+    f.briefed = brief;
     Ok(())
 }
 

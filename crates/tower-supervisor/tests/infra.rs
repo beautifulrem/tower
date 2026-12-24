@@ -718,6 +718,26 @@ fn freeze(h: &Harness, id: &str) {
     );
 }
 
+/// A run whose first message cannot be recorded stops there: the goal pauses with a card you can retry from. It stayed
+/// "running" with an engine nobody had spoken to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_first_message_cannot_be_recorded_pauses_the_goal() {
+    let h = harness("pass").await;
+    meddle(
+        &h,
+        "CREATE TRIGGER mute BEFORE INSERT ON events WHEN NEW.kind = 'injected'
+         BEGIN SELECT RAISE(ABORT, 'mute'); END;",
+    );
+    let id = create_with(&h, contract_with("test -f done.txt")).await;
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+    assert_eq!(summary(&h, &id).pause_reason, Some(PauseReason::PrepareFailed));
+    assert_eq!(count(&h, &id, "run_ended"), 1, "its engine was stopped");
+
+    meddle(&h, "DROP TRIGGER mute;");
+    h.sup.resume(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+}
+
 /// "Verify again" that fails before anything is verified does not leave the entry ready, as if it had passed: it waits
 /// for a check again (F-031).
 #[tokio::test(flavor = "multi_thread")]

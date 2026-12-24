@@ -58,14 +58,15 @@ test("in the inbox amber says only 'needs you': the focused card is told by the 
     probe.remove();
     return out;
   });
-  expect(await ground(0)).toBe(tokens.selected);
+  // Polled: the ground fades from one colour to the other.
+  await expect.poll(() => ground(0)).toBe(tokens.selected);
   for (let i = 0; i < (await cards.count()); i++) {
     expect(await ground(i)).not.toBe(tokens.attention);
     await expect(cards.nth(i).locator(".decision-head .mark-attention")).toHaveCount(1);
   }
   await page.keyboard.press("j");
   await expect(cards.nth(1)).toHaveClass(/focused/);
-  expect(await ground(1)).toBe(tokens.selected);
+  await expect.poll(() => ground(1)).toBe(tokens.selected);
   expect(await ground(0)).not.toBe(tokens.selected);
   // The sidebar's Needs-you group says it once, in its title; its rows add no trailing ! mark (a row's lifecycle glyph may be one).
   const rows = page.locator(".sidebar .side-group").filter({ hasText: "Needs you" }).locator(".side-goal");

@@ -882,6 +882,33 @@ async fn a_goal_that_gets_no_ports_says_so() {
     assert_eq!(events(&h, &id).iter().filter(|e| said(e)).count(), 1, "{:#?}", events(&h, &id));
 }
 
+/// Goals an older Tower let wait for each other: one of them pauses with a card that names the circle, and starting
+/// it from there is what lets the others start in turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn goals_that_already_wait_for_each_other_ask_you() {
+    let h = harness("pass").await;
+    h.sup.save_settings(Settings { max_concurrent: 1, ..h.sup.settings() }).unwrap();
+    let after = |id: &str| Contract { depends_on: vec![id.into()], ..contract_with("test -f done.txt") };
+    let holds = create_with(&h, contract_with("sleep 5; test -f done.txt")).await;
+    let first = create_with(&h, after(&holds)).await;
+    let second = create_with(&h, after(&first)).await;
+    meddle(
+        &h,
+        &format!("UPDATE goals SET contract = json_set(contract, '$.depends_on[0]', '{second}') WHERE id = '{first}'"),
+    );
+    // Saving the settings schedules.
+    h.sup.save_settings(h.sup.settings()).unwrap();
+    let card = wait_inbox(&h, &first, InboxKind::Paused).await;
+    assert!(card.body.contains(&format!("{first} → {second} → {first}")), "{card:?}");
+    h.sup.save_settings(h.sup.settings()).unwrap();
+    assert_eq!(summary(&h, &second).state, LifecycleState::Ready, "one card is enough");
+
+    h.sup.answer(&card.id, "Retry").await.unwrap();
+    wait_for(&h, &first, |g| g.state == LifecycleState::InReview).await;
+    h.sup.accept(&first).await.unwrap();
+    wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
+}
+
 // ---- A card goes when its cause is gone ---------------------------------------------------------------------------
 
 /// "CI failed" is withdrawn once the checks no longer fail, and when the goal is merged or archived with it open.

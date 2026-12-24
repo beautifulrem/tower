@@ -212,9 +212,12 @@ fn enforce(inner: &Arc<Inner>, run: &Arc<Run>, rec: &tower_store::GoalRecord, to
 
 /// Ends the run with how long it ran, which adds to the goal's wall clock.
 pub(super) async fn end(inner: &Arc<Inner>, run: &Run, outcome: &str) -> Result<()> {
-    let briefed = run.flags().briefed;
+    let (briefed, unopened) = {
+        let flags = run.flags();
+        (flags.briefed, !flags.opened)
+    };
     let ran_ms = u64::try_from(run.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    end_run(inner, &run.goal_id, run.run_no, outcome, briefed, Some(ran_ms)).await
+    end_run(inner, &run.goal_id, run.run_no, outcome, briefed, unopened, Some(ran_ms)).await
 }
 
 /// How long a run cut short by Tower quitting ran, from its trace: its start to

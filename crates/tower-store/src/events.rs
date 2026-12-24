@@ -684,6 +684,7 @@ mod tests {
             outcome: "paused".into(),
             end_pin: None,
             brief,
+            unopened: false,
             ran_ms: None,
         };
         s.append(&id, injected("# Goal v1", Some(1))).unwrap();
@@ -708,6 +709,7 @@ mod tests {
             outcome: "paused".into(),
             end_pin: None,
             brief: None,
+            unopened: false,
             ran_ms,
         };
         let cost = |total_usd, unmeasured| EventKind::CostUpdated { total_usd, unmeasured };

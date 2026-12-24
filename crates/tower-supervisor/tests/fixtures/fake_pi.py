@@ -27,6 +27,8 @@ the behaviour:
                    3 s to exit (a slow engine shutdown after a hand-in)
   blocked_linger   submit(outcome: "blocked"); then exit as slowly
   dies_at_launch   exit when Tower first asks what the session cost
+  dies_at_prompt   exit when a message comes, before taking it, while
+                   $HOME/dies_at_prompt exists; else as pass
   ask_then_fail  as Pi does, its message ends, then it asks a question and
                  waits; once resumed after a pause, submits without the
                  file; on the rework prompt creates it
@@ -670,6 +672,8 @@ for line in sys.stdin:
                                       "cost": {"input": 1, "output": 2}, "contextWindow": 1000}]})
     elif t == "prompt" and os.path.exists(os.path.join(os.environ.get("HOME", "/nonexistent"), "reject_prompt")):
         out({"id": cid, "type": "response", "command": t, "success": False, "error": "refused"})
+    elif t == "prompt" and os.path.exists(os.path.join(os.environ.get("HOME", "/nonexistent"), "dies_at_prompt")):
+        os._exit(3)
     elif t in ("prompt", "steer", "follow_up"):
         respond(cid, t, {"disposition": "started" if t == "prompt" else "queued"})
         if t == "prompt":

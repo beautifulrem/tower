@@ -156,6 +156,8 @@ pub(crate) struct Flags {
     /// The contract version of the brief the engine took with the run's first
     /// message (it accepted the message), recorded on the run's end.
     briefed: Option<u32>,
+    /// The engine took the run's first message.
+    opened: bool,
     /// Set once the stop that owns the run's end (see `stopping`) has recorded it.
     ended: Ended,
 }
@@ -560,6 +562,7 @@ async fn open(
     // The engine may be spending from here (F-039).
     f.ledger.begin();
     // Taken: a session that resumes this one knows the contract.
+    f.opened = true;
     f.briefed = brief;
     Ok(())
 }

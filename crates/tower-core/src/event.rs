@@ -116,6 +116,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         brief: Option<u32>,
+        /// The run's first message was never taken by its engine (it refused
+        /// it, died on it, or the run ended before): what it carried of
+        /// yours goes with the next run's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        unopened: bool,
         /// How long the run ran, in milliseconds of Tower's monotonic clock
         /// (sleep not counted): the goal's wall-clock budget is the sum over
         /// its runs (F-039). For a run Tower's exit cut short, the time from
@@ -619,20 +625,34 @@ mod tests {
             serde_json::from_value(serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})).unwrap();
         assert_eq!(
             older,
-            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None }
+            EventKind::RunEnded {
+                run_no: 2,
+                outcome: "paused".into(),
+                end_pin: None,
+                brief: None,
+                unopened: false,
+                ran_ms: None
+            }
         );
         let ended = EventKind::RunEnded {
             run_no: 2,
             outcome: "crashed".into(),
             end_pin: Some("abc".into()),
             brief: Some(3),
+            unopened: false,
             ran_ms: Some(1_500),
         };
         assert_eq!(serde_json::to_value(&ended).unwrap()["end_pin"], "abc");
         assert_eq!(serde_json::to_value(&ended).unwrap()["brief"], 3);
         assert_eq!(serde_json::to_value(&ended).unwrap()["ran_ms"], 1_500);
-        let plain =
-            EventKind::RunEnded { run_no: 2, outcome: "paused".into(), end_pin: None, brief: None, ran_ms: None };
+        let plain = EventKind::RunEnded {
+            run_no: 2,
+            outcome: "paused".into(),
+            end_pin: None,
+            brief: None,
+            unopened: false,
+            ran_ms: None,
+        };
         assert_eq!(
             serde_json::to_value(plain).unwrap(),
             serde_json::json!({"kind": "run_ended", "run_no": 2, "outcome": "paused"})

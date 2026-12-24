@@ -833,6 +833,22 @@ async fn a_note_in_a_refused_first_message_goes_with_the_next() {
     assert_eq!(times_told(&h, &id, 2, "NOTE-KEPT").await, 1);
 }
 
+/// The same for a first message the engine died on before taking it: the note was in no engine's hands, and was lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_in_a_first_message_the_engine_died_on_goes_with_the_next() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), false).await;
+    h.sup.steer(&id, "NOTE-KEPT keep it short").await.unwrap();
+    let die = h.root.join("home/dies_at_prompt");
+    std::fs::write(&die, "").unwrap();
+    h.sup.ratify(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.pause_reason == Some(PauseReason::EngineCrash) && g.mode == Mode::Idle).await;
+    assert_eq!(times_told(&h, &id, 1, "NOTE-KEPT").await, 1, "it was on its way");
+    std::fs::remove_file(&die).unwrap();
+    h.sup.resume(&id).await.unwrap();
+    assert_eq!(times_told(&h, &id, 2, "NOTE-KEPT").await, 1);
+}
+
 /// F-140: a goal you continue while every slot is taken starts later, and its agent is told what it would have been
 /// told at once: why the goal had stopped, and which files you changed.
 #[tokio::test(flavor = "multi_thread")]

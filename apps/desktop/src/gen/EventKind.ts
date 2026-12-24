@@ -37,6 +37,12 @@ end_pin?: string,
  */
 brief?: number, 
 /**
+ * The run's first message was never taken by its engine (it refused
+ * it, died on it, or the run ended before): what it carried of
+ * yours goes with the next run's.
+ */
+unopened?: boolean, 
+/**
  * How long the run ran, in milliseconds of Tower's monotonic clock
  * (sleep not counted): the goal's wall-clock budget is the sum over
  * its runs (F-039). For a run Tower's exit cut short, the time from

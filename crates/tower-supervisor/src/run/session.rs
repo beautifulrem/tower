@@ -52,14 +52,13 @@ pub(super) fn attach(inner: &Inner, goal: &GoalRecord, session: &Session, report
 /// What the human did since the last first message an engine took, for the
 /// run that has just begun: the files they edited, and the notes they wrote
 /// while no run went on or sent into the last one, which an engine only says
-/// it queued. A run whose first message was refused, or never sent, used up
-/// none of it.
+/// it queued. A run whose first message its engine did not take used up none
+/// of it.
 fn from_human(inner: &Inner, goal: &str) -> Result<(Vec<String>, Vec<String>)> {
     // How many of these events the current run opens with, and how many of
     // them its first message carried.
     let (mut theirs, mut opens_with, mut told) = (Vec::new(), 0, 0);
-    let mut just_ended = false;
-    let kinds = ["steered", "human_edited", "run_started", "injected", "run_ended", "state_changed"];
+    let kinds = ["steered", "human_edited", "run_started", "injected", "run_ended"];
     for e in inner.store(|s| s.events_of(goal, &kinds))? {
         match e {
             event @ (EventKind::Steered { .. } | EventKind::HumanEdited { .. }) => theirs.push(event),
@@ -68,13 +67,7 @@ fn from_human(inner: &Inner, goal: &str) -> Result<(Vec<String>, Vec<String>)> {
                 (opens_with, told) = (theirs.len(), 0);
             }
             EventKind::Injected { channel, .. } if channel == "prompt" => told = opens_with,
-            EventKind::RunEnded { .. } => just_ended = true,
-            EventKind::StateChanged { reason, .. } => {
-                if just_ended && reason == Some(PauseReason::PrepareFailed) {
-                    told = 0;
-                }
-                just_ended = false;
-            }
+            EventKind::RunEnded { unopened: true, .. } => told = 0,
             _ => {}
         }
     }

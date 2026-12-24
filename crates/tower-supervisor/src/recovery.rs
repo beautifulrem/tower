@@ -29,7 +29,7 @@ impl Supervisor {
             // that resumes it is briefed again (ADR-243). How long it ran
             // counts towards the goal's wall clock (F-039).
             let ran_ms = run::ran_ms_from_trace(inner, &g.id);
-            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None, ran_ms).await {
+            if let Err(e) = control::end_run(inner, &g.id, g.run_no, "interrupted", None, false, ran_ms).await {
                 tracing::warn!(goal = %g.id, "could not close a run left running: {e}");
             }
             // Nothing read what its engine spent after the last count, and the

@@ -37,16 +37,16 @@ pub(crate) fn record_calibration(inner: &Inner, goal_id: &str) -> Result<()> {
         rec.rework_cycles,
     );
     let model = eff_model.unwrap_or_else(|| "default".into());
-    let trace = inner.store(|s| s.trace(goal_id, None, 500))?;
-    let first_verify = trace.iter().rev().find_map(|e| match &e.event {
+    let events = inner.store(|s| s.events_of(goal_id, &["verify_finished", "sentinel_hit", "agent_blocked"]))?;
+    let first_verify = events.iter().find_map(|e| match e {
         EventKind::VerifyFinished { passed, env_error, .. } if !env_error => Some(*passed),
         _ => None,
     });
-    let had_high_sentinel = trace.iter().any(
-        |e| matches!(&e.event, EventKind::SentinelHit { severity, .. } if *severity >= tower_core::sentinel::HIGH),
-    );
+    let had_high_sentinel = events
+        .iter()
+        .any(|e| matches!(e, EventKind::SentinelHit { severity, .. } if *severity >= tower_core::sentinel::HIGH));
     let reported_blocked = rec.pause_reason == Some(PauseReason::AgentReportedBlocked)
-        || trace.iter().any(|e| matches!(&e.event, EventKind::AgentBlocked { .. }));
+        || events.iter().any(|e| matches!(e, EventKind::AgentBlocked { .. }));
 
     let has_machine = rec.contract.machine_criteria().next().is_some();
     let first_pass = if has_machine { first_verify } else { None };
@@ -74,11 +74,10 @@ pub(crate) fn record_calibration(inner: &Inner, goal_id: &str) -> Result<()> {
 /// What the agent logged is not mined: it held for its goal, which is over.
 pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Result<Vec<MemoryProposal>> {
     let rec = inner.store(|s| s.goal(goal_id))?;
-    let trace = inner.store(|s| s.trace(goal_id, None, 500))?;
-    let steers: Vec<String> = trace
+    let events = inner.store(|s| s.events_of(goal_id, &["steered", "criterion_result"]))?;
+    let steers: Vec<String> = events
         .iter()
-        .rev()
-        .filter_map(|e| match &e.event {
+        .filter_map(|e| match e {
             EventKind::Steered { text, said } => Some(said.as_ref().unwrap_or(text).clone()),
             _ => None,
         })
@@ -128,9 +127,9 @@ pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Res
 
     // 2. L3: Rework verification failures -> pure Harness Fact (`taint: None`).
     if rec.rework_cycles > 0 {
-        let mut failed_criteria: Vec<String> = trace
+        let mut failed_criteria: Vec<String> = events
             .iter()
-            .filter_map(|e| match &e.event {
+            .filter_map(|e| match e {
                 EventKind::CriterionResult { criterion, passed: false, .. } => Some(criterion.clone()),
                 _ => None,
             })
@@ -465,6 +464,37 @@ mod tests {
             tower_core::contract::Contract::quick("Check behavior", Some("npm test".into()), tower_core::Lang::En);
         let input = crate::NewGoalInput { project_id: project.into(), title: "Goal".into(), contract, ratify: false };
         sup.create_goal(input).await.unwrap().id
+    }
+
+    /// F-044: only the latest 500 events were read, so a long goal's first
+    /// verification and early steering were missed.
+    #[tokio::test]
+    async fn a_long_goal_is_read_from_its_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, pid) = test_supervisor(&tmp).await;
+        let goal = draft_goal(&sup, &pid).await;
+        let finished = |passed| EventKind::VerifyFinished {
+            pin: "aaa".into(),
+            passed,
+            env_error: false,
+            contract_version: Some(1),
+            tree: None,
+            inputs: None,
+        };
+        sup.inner
+            .store(|s| {
+                s.append(&goal, EventKind::Steered { text: "Never touch the lockfile".into(), said: None })?;
+                s.append(&goal, finished(false))?;
+                for i in 0..500 {
+                    s.append(&goal, EventKind::tower_note(format!("note {i}")))?;
+                }
+                s.append(&goal, finished(true))
+            })
+            .unwrap();
+        record_calibration(&sup.inner, &goal).unwrap();
+        assert_eq!(sup.calibration_rows(None).unwrap()[0].first_pass_rate, 0.0, "the first verification failed");
+        let mined = mine_proposals_on_accept(&sup.inner, &goal).unwrap();
+        assert_eq!(mined.len(), 1, "{mined:?}");
     }
 
     #[tokio::test]

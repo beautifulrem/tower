@@ -564,6 +564,17 @@ impl Store {
         }))
     }
 
+    /// Every event of a goal of these kinds, oldest first, however long its
+    /// trace is.
+    pub fn events_of(&self, goal_id: &str, kinds: &[&str]) -> Result<Vec<EventKind>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM events INDEXED BY events_goal_kind
+             WHERE goal_id = ?1 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![goal_id, serde_json::to_string(kinds)?], row_to_trace)?;
+        rows.map(|r| Ok(r?.event)).collect()
+    }
+
     /// The most recent event of a kind, used e.g. to find the last failure.
     pub fn last_event(&self, goal_id: &str, kind: &str) -> Result<Option<TraceEntry>> {
         use rusqlite::OptionalExtension;

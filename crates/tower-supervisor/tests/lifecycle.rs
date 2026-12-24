@@ -820,3 +820,15 @@ async fn a_resume_that_waits_for_a_slot_still_says_why_it_stopped_and_what_you_e
     assert!(first.contains("- yours.txt\n"), "{first}");
     assert!(first.contains("The goal was paused (You paused it)"), "{first}");
 }
+
+/// The agent stopped without handing in, and its engine takes no reminder: the goal pauses with a card at once. It
+/// stayed "running" with an idle agent before, until its wall clock ran out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reminder_the_engine_refuses_pauses_the_goal() {
+    let h = harness("idle_deaf").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+    let g = summary(&h, &id);
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::IdleWithoutSubmit)));
+    assert_eq!(run_ends(&h, &id).len(), 1, "its engine was stopped");
+}

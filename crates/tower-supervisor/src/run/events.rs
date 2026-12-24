@@ -507,15 +507,19 @@ async fn on_settled(inner: &Arc<Inner>, run: &Arc<Run>) -> Result<()> {
         });
         return Ok(());
     }
-    if !nudged {
+    let detail = if !nudged {
         run.flags().nudged = true;
         inner.append(&g, EventKind::Injected { channel: "prompt".into(), text: prompts::NUDGE.into(), brief: None })?;
-        run.engine.prompt(prompts::NUDGE).await?;
-        run.flags().ledger.begin();
-        return Ok(());
-    }
+        let Err(e) = run.engine.prompt(prompts::NUDGE).await else {
+            run.flags().ledger.begin();
+            return Ok(());
+        };
+        let lang = inner.lang();
+        tr!(lang, "它没有收到提交的提醒：{e}", "It could not be reminded to submit: {e}")
+    } else {
+        tower_core::i18n::PauseNote::NoSubmitAfterReminder.encode()
+    };
     let inner = inner.clone();
-    let detail = tower_core::i18n::PauseNote::NoSubmitAfterReminder.encode();
     tokio::spawn(async move {
         let r = pause(&inner, &g, PauseReason::IdleWithoutSubmit, &detail).await;
         report(&inner, &g, r).await;

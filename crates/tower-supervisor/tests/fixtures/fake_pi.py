@@ -631,7 +631,10 @@ def run(message):
         open("test/fixtures/logo.png", "wb").write(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\nnew pixels\n")
         open("done.txt", "w").write("ok\n")
         tool("submit", {"summary": "完成", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
-    elif scenario == "idle":
+    elif scenario in ("idle", "idle_deaf"):
+        if scenario == "idle_deaf":
+            # Every later prompt is refused.
+            open(os.path.join(os.environ["HOME"], "reject_prompt"), "w").close()
         out({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "嗯"}], "stopReason": "stop"}})
     elif scenario == "provider_error":
         out({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error",

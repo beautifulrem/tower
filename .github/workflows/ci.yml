@@ -105,7 +105,8 @@ jobs:
           git --version
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
-          cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/2
+          # Five at a time on the runner's three cores: many tests spend their time waiting for a process.
+          cargo nextest run --workspace --no-fail-fast --test-threads 5 --partition slice:${{ matrix.part }}/2
           # The TypeScript bindings are generated from the Rust types: they
           # must be committed as generated.
           git diff --exit-code -- apps/desktop/src/gen

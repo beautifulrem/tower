@@ -703,7 +703,7 @@ mod tests {
         s.append(&id, ended(1, Some(1_500))).unwrap();
         s.append(&id, ended(2, None)).unwrap();
         s.append(&id, ended(3, Some(2_000))).unwrap();
-        assert_eq!(s.goal(&id).unwrap().wall_ms, 3_500);
+        assert_eq!((s.goal(&id).unwrap().wall_ms, s.summary(&id).unwrap().wall_ms), (3_500, 3_500));
         s.append(&id, cost(0.5, None)).unwrap();
         assert_eq!(s.summary(&id).unwrap().cost_unmeasured, None, "measured");
         s.append(&id, cost(0.5, Some(true))).unwrap();

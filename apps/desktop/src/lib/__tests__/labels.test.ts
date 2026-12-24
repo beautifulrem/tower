@@ -6,7 +6,7 @@ import type { TraceEntry } from "../../gen/TraceEntry";
 
 vi.mock("../store", () => ({ state: { settings: { language: "en" } } }));
 
-const { envIssueLabel, envGauges, installHint, engineLabel } = await import("../labels");
+const { envIssueLabel, envGauges, installHint, engineLabel, ranMs, spent } = await import("../labels");
 const { matches } = await import("../../components/Trace");
 const { matchGoal } = await import("../../components/Palette");
 
@@ -47,6 +47,20 @@ describe("the environment gauge strip", () => {
     expect(reading(with_("claude_missing"), "claude-code")[0]).toBe("Claude Code danger Not found");
     expect(reading({ ...full, git_version: null } as EnvironmentStatus)).toEqual(["Pi ok 1.4.2", "git danger Not found", "Sandbox ok on"]);
     expect(envGauges(null, "pi")).toEqual([]);
+  });
+});
+
+describe("what a goal has used", () => {
+  const goal = (over: object) => ({ wall_ms: 0, run_started_at: null, cost_usd: 0, ...over }) as never;
+  it("counts every run on the wall clock, as the cap does", () => {
+    expect(ranMs(goal({ wall_ms: 40 * 60_000, run_started_at: 1_000_000 }), 1_000_000 + 10_000)).toBe(40 * 60_000 + 10_000);
+    expect(ranMs(goal({ wall_ms: 40 * 60_000 }), 9e12)).toBe(40 * 60_000);
+  });
+  // F-109: a run whose engine reported no cost read as $0, the same as free.
+  it("says a spend some run did not report is a lower bound", () => {
+    expect(spent(goal({ cost_usd: 1.5 }))).toBe("$1.50");
+    expect(spent(goal({ cost_unmeasured: true }))).toBe("≥ $0");
+    expect(spent(goal({ cost_usd: 0.004, cost_unmeasured: true }))).toBe("≥ $0");
   });
 });
 

@@ -22,6 +22,7 @@ const mockSummary: GoalSummary = {
     max_rework: 3,
     cost_usd: 1.4,
     budget: { soft_usd: 5, hard_usd: 15, wall_minutes: 45 },
+    wall_ms: 0,
     progress: { verified: 1, observed: 1, machine: 2, human: 0, human_done: 0 },
     diffstat: { files: 3, additions: 42, deletions: 10 },
     overlaps: [{ goal_id: "G-0002", title: "Cart refactor", files: ["src/cart.ts"], total: 1 }],

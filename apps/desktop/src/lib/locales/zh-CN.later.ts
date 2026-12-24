@@ -302,7 +302,7 @@ export const zhLater = {
     budgetBlock: "预算与前置依赖",
     softCap: "软上限",
     hardCap: "硬上限",
-    wallClock: "单次运行墙钟",
+    wallClock: "墙钟（所有运行合计）",
     maxRework: "自动返工上限",
     dependsOn: "前置依赖目标",
     noneActive: "暂无活跃目标",

@@ -436,7 +436,7 @@ function gaugesHtml(s) {
     h += tool
       ? `<span class="gauge busy num">${esc(t("toolFor")(tool.live_line.action, dur(Math.max(0, Date.now() - tool.live_line.at))))}</span>`
       : `<span class="gauge stale num">${since > 120_000 ? G.notice : ""}${esc(t("silentFor")(dur(since)))}</span>`;
-  const spent = usd(s.goals.reduce((a, g) => a + (g.cost_usd || 0), 0));
+  const spent = (s.goals.some((g) => g.cost_unmeasured) ? "≥ " : "") + usd(s.goals.reduce((a, g) => a + (g.cost_usd || 0), 0));
   return h + `<span class="gauge num" title="${esc(t("spent")(spent))}"><span class="sr">${esc(t("spent")(""))}</span>${spent}</span>`;
 }
 function showStatus() {

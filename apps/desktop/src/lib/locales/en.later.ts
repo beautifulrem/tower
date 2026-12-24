@@ -308,7 +308,7 @@ export const enLater: DictLater = {
     budgetBlock: "Budget & dependencies",
     softCap: "Soft cap",
     hardCap: "Hard cap",
-    wallClock: "Wall clock per run",
+    wallClock: "Wall clock, all runs",
     maxRework: "Automatic rework limit",
     dependsOn: "Depends on goals",
     noneActive: "None active",

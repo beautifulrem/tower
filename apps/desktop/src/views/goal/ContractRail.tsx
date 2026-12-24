@@ -7,9 +7,9 @@ import { For, Show } from "solid-js";
 
 import { LifecycleGlyph } from "../../components/Glyph";
 import { IconButton, Kbd } from "../../components/ui";
-import { usd, usdLimit } from "../../lib/format";
+import { usdLimit } from "../../lib/format";
 import { t } from "../../lib/i18n";
-import { effectiveEngine, engineLabel, engineTrustTier, hasIssue } from "../../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, ranMs, spent } from "../../lib/labels";
 import { go } from "../../lib/nav";
 import { state, toast } from "../../lib/store";
 import type { GoalDetail } from "../../gen/GoalDetail";
@@ -29,7 +29,7 @@ export function ContractRail(props: { d: GoalDetail }) {
   const mqPos = () => props.d.merge_queue_position ?? null;
   const fill = () => Math.min(100, (g().cost_usd / Math.max(g().budget.hard_usd, 0.01)) * 100);
   const softPct = () => Math.min(100, (g().budget.soft_usd / Math.max(g().budget.hard_usd, 0.01)) * 100);
-  const elapsed = () => Math.max(0, Math.floor((state.now - (g().run_started_at ?? state.now)) / 60_000));
+  const elapsed = () => Math.floor(ranMs(g(), state.now) / 60_000);
   const scopeRows = () => [
     [t("goal.include"), c().scope.include, ""],
     ...(c().scope.exclude.length ? [[t("goal.exclude"), c().scope.exclude, "rail-paths-exclude"]] : []),
@@ -74,7 +74,7 @@ export function ContractRail(props: { d: GoalDetail }) {
             <span class="budget-soft" style={{ left: `${softPct()}%` }} />
           </div>
           <div class="meta num budget-line">
-            <span class="t1">{t("goal.budgetLine", { spent: usd(g().cost_usd), soft: usdLimit(g().budget.soft_usd), pct: pct(g().cost_usd, g().budget.soft_usd) })}</span>
+            <span class="t1">{t("goal.budgetLine", { spent: spent(g()), soft: usdLimit(g().budget.soft_usd), pct: pct(g().cost_usd, g().budget.soft_usd) })}</span>
             <span>{t("goal.hardCap", { v: usdLimit(g().budget.hard_usd) })}</span>
           </div>
           <Show when={g().run_started_at}>

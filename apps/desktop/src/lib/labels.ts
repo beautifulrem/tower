@@ -10,6 +10,7 @@ import type { OptionTone } from "../gen/OptionTone";
 import type { PauseReason } from "../gen/PauseReason";
 import type { EngineTrustTier } from "../gen/EngineTrustTier";
 import { caveats, notEvidence } from "./discounted";
+import { usd } from "./format";
 import { t } from "./i18n";
 import { livenessOf, state } from "./store";
 
@@ -163,6 +164,12 @@ export function silent(g: GoalSummary, now: number): boolean {
   const l = livenessOf(g);
   return heartbeatState(Math.max(0, now - l.at), l.tool !== null) === "silent";
 }
+
+/** How long the goal has run, its ended runs and the current one together, in milliseconds: what its wall-clock cap covers. */
+export const ranMs = (g: GoalSummary, now: number): number => g.wall_ms + (g.run_started_at ? Math.max(0, now - g.run_started_at) : 0);
+
+/** What was spent: "≥" says it is a lower bound, some run's engine having reported no cost (never "≥ <$0.01"). */
+export const spent = (g: Pick<GoalSummary, "cost_usd" | "cost_unmeasured">): string => (g.cost_unmeasured ? "≥ " + usd(g.cost_usd < 0.01 ? 0 : g.cost_usd) : usd(g.cost_usd));
 
 /**
  * Work in motion: a goal being verified, or a running one that is neither waiting on you nor silent. Only then does its

@@ -8,9 +8,9 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 
 import type { GoalSummary } from "../gen/GoalSummary";
-import { ago, count, usd, usdLimit } from "../lib/format";
+import { ago, count, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
-import { effectiveEngine, engineLabel, statusWord } from "../lib/labels";
+import { effectiveEngine, engineLabel, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { refit } from "../lib/refit";
 import { state } from "../lib/store";
@@ -202,7 +202,7 @@ export function GoalRow(props: { goal: GoalSummary; selected?: boolean; onSelect
       </span>
       <span class="g-spend g-spend-cell num meta halt" classList={{ t1: overSoft() }} title={t("goal.budgetTitle")}>
         <span class="g-spend-text">
-          {usd(g().cost_usd)} <span class="t4">/</span> {usdLimit(g().budget.soft_usd)}
+          {spent(g())} <span class="t4">/</span> {usdLimit(g().budget.soft_usd)}
         </span>
         <span class="meter-micro" aria-hidden="true">
           <i class="meter-micro-fill" classList={{ over: overSoft() }} style={{ width: `${spendPct()}%` }} />

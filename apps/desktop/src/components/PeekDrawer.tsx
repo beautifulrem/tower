@@ -6,11 +6,11 @@ import { For, Show, createEffect, createResource, onCleanup, onMount } from "sol
 
 import type { GoalSummary } from "../gen/GoalSummary";
 import { api } from "../lib/api";
-import { ago, duration, short, usd, usdLimit } from "../lib/format";
+import { ago, duration, short, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { caveats, heldOrTampered, notEvidence, wasAccepted } from "../lib/discounted";
-import { effectiveEngine, engineLabel, engineTrustTier, statusWord } from "../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, ranMs, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
 import { act, state } from "../lib/store";
@@ -68,9 +68,9 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
     const s = g(), d = detail();
     if (!s) return [] as [string, string, boolean][];
     const out: [string, string, boolean][] = [
-      [t("overview.colSpend"), `${usd(s.cost_usd)} / ${usdLimit(s.budget.soft_usd)} (${t("goal.hardCap", { v: usdLimit(s.budget.hard_usd) })})`, false],
+      [t("overview.colSpend"), `${spent(s)} / ${usdLimit(s.budget.soft_usd)} (${t("goal.hardCap", { v: usdLimit(s.budget.hard_usd) })})`, false],
     ];
-    if (s.run_started_at) out.push([t("contract.wallClock"), `${duration(Math.max(0, state.now - s.run_started_at), false)} / ${s.budget.wall_minutes}m`, false]);
+    if (s.run_started_at) out.push([t("contract.wallClock"), `${duration(ranMs(s, state.now), false)} / ${s.budget.wall_minutes}m`, false]);
     const br = s.branch ?? d?.branch_preview;
     if (br) out.push([t("live.branch"), br, true]);
     if (d?.pin) out.push([t("goal.snapshot"), `@${short(d.pin)}`, true]);

@@ -113,6 +113,8 @@ pub struct GoalSummary {
     #[ts(optional)]
     pub cost_unmeasured: Option<bool>,
     pub budget: Budget,
+    /// What the goal's ended runs took together: its wall-clock cap covers these and the current run (F-039).
+    pub wall_ms: Millis,
     pub run_no: u32,
     pub rework_cycles: u32,
     pub max_rework: u32,

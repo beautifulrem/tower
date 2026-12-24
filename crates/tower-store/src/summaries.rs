@@ -213,6 +213,7 @@ impl Store {
             cost_usd: rec.cost_usd,
             cost_unmeasured: rec.cost_unmeasured.then_some(true),
             budget: rec.contract.budget,
+            wall_ms: i64::try_from(rec.wall_ms).unwrap_or(i64::MAX),
             run_no: rec.run_no,
             rework_cycles: rec.rework_cycles,
             max_rework: rec.contract.max_rework,

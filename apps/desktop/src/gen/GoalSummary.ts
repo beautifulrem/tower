@@ -20,9 +20,13 @@ cost_usd: number,
  * goal's spend, and is never read as being under the cap. Absent while
  * every run's spend was measured.
  */
-cost_unmeasured?: boolean, budget: Budget, run_no: number, rework_cycles: number, max_rework: number, 
+cost_unmeasured?: boolean, budget: Budget, 
 /**
- * Open Needs-You items for this goal.
+ * What the goal's ended runs took together: its wall-clock cap covers these and the current run (F-039).
+ */
+wall_ms: number, run_no: number, rework_cycles: number, max_rework: number, 
+/**
+ * Open Needs-You items for this goal, those put aside until later left out.
  */
 needs_you: number, verified_pin: string | null, branch: string | null, created_at: number, updated_at: number, 
 /**

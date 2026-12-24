@@ -6,9 +6,9 @@
  */
 import { Show } from "solid-js";
 
-import { clock, usd } from "../lib/format";
+import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
-import { engineLabel, hasIssue, isBlocking, moving } from "../lib/labels";
+import { engineLabel, hasIssue, isBlocking, moving, spent } from "../lib/labels";
 import { openActivity } from "../lib/layers";
 import { go } from "../lib/nav";
 import { goalList, quietNow, quietUntil, state } from "../lib/store";
@@ -19,7 +19,7 @@ export function TelemetryStrip() {
   const running = () => goalList().filter((g) => g.state === "running").length;
   // The gauge's arc turns while some running goal moves; when every one waits on you or has gone quiet it holds still.
   const moves = () => goalList().some((g) => g.state === "running" && moving(g, state.now));
-  const spent = () => goalList().reduce((s, g) => s + g.cost_usd, 0);
+  const total = () => spent({ cost_usd: goalList().reduce((s, g) => s + g.cost_usd, 0), cost_unmeasured: goalList().some((g) => g.cost_unmeasured) });
   const max = () => state.settings?.max_concurrent ?? 3;
   const blocking = () => state.inbox.filter(isBlocking).length;
   const engine = () => state.settings?.engine || "pi";
@@ -77,7 +77,7 @@ export function TelemetryStrip() {
         </span>
       </Show>
       <Heartbeat running={running()} />
-      <span class="gauge" title={t("chrome.spent", { usd: usd(spent()) })}>{usd(spent())}</span>
+      <span class="gauge" title={t("chrome.spent", { usd: total() })}>{total()}</span>
       <button
         class="gauge gauge-sandbox link-plain"
         classList={{ warn: sandboxWarn() }}

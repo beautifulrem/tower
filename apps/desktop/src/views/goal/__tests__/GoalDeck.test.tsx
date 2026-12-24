@@ -279,6 +279,7 @@ describe("GoalBlocks Claim vs Fact Honesty Ledger", () => {
         diffstat: { files: 1, additions: 4, deletions: 2 },
         cost_usd: 1.2,
         budget: { soft_usd: 5, hard_usd: 8, wall_minutes: 90 },
+        wall_ms: 0,
         run_no: 1,
         rework_cycles: 0,
         max_rework: 3,

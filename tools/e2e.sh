@@ -18,7 +18,11 @@ dump() {
   PI_DEMO_DELAY=0.05 TOWER_LANG="$1" TOWER_HOME="$work/$1/home" cargo run -q -p tower-supervisor --example seed_demo -- "$work/$1/shop" >/dev/null
   TOWER_LANG="$1" TOWER_HOME="$work/$1/home" cargo run -q -p tower-supervisor --example dump_views -- "$2"
 }
-dump en "$work/fixtures"
+cargo build -q -p tower-supervisor --example seed_demo --example dump_views
+# Side by side: each has a repository and a home of its own.
+dump en "$work/fixtures" &
+en=$!
 dump zh-CN "$work/fixtures-zh"
+wait "$en"
 cd apps/desktop
 NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost E2E_FIXTURES="$work/fixtures" E2E_FIXTURES_ZH="$work/fixtures-zh" ./node_modules/.bin/playwright test "$@"

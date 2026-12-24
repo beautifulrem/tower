@@ -492,7 +492,7 @@ mod tests {
             })
             .unwrap();
         record_calibration(&sup.inner, &goal).unwrap();
-        assert_eq!(sup.calibration_rows(None).unwrap()[0].first_pass_rate, 0.0, "the first verification failed");
+        assert_eq!(sup.calibration_rows(None).unwrap()[0].first_pass_rate, Some(0.0), "the first verification failed");
         let mined = mine_proposals_on_accept(&sup.inner, &goal).unwrap();
         assert_eq!(mined.len(), 1, "{mined:?}");
     }

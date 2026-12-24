@@ -246,6 +246,15 @@ describe("Learning console counts", () => {
     expect(head.textContent).not.toContain("1 models");
     expect(container.querySelector(".console-sec-head")!.textContent).toContain("2 pending");
   });
+
+  it("show no first-pass rate where nothing was verified, and leave those goals out of the average", async () => {
+    apiMock.calibrationRows.mockResolvedValueOnce([mockCalibration[0], { ...mockCalibration[1], goals_total: 90, first_pass_rate: null }]);
+    const { container } = render(() => <Learning />);
+    await screen.findByText("o4-mini");
+    const cells = [...container.querySelectorAll(".calibration-sec tbody tr")].map((r) => r.children[2].textContent);
+    expect(cells).toEqual(["75%", "—"]);
+    expect(container.querySelector(".calibration-sec .console-sec-head")!.textContent).toContain("75%");
+  });
 });
 
 describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () => {

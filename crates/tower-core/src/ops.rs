@@ -171,7 +171,9 @@ pub struct CalibrationRow {
     pub model: String,
     pub project_id: Option<String>,
     pub goals_total: u32,
-    pub first_pass_rate: f64,
+    /// None when no goal had a first verification to count (goals without
+    /// machine criteria have none): no data, not 0 %.
+    pub first_pass_rate: Option<f64>,
     pub avg_reworks: f64,
     pub high_sentinel_rate: f64,
     pub blocked_rate: f64,

@@ -3,7 +3,12 @@
 /**
  * Historical performance facts aggregated by `(engine, model)` (`docs/09` §9.8).
  */
-export type CalibrationRow = { engine: string, model: string, project_id: string | null, goals_total: number, first_pass_rate: number, avg_reworks: number, high_sentinel_rate: number, blocked_rate: number, avg_cost_usd: number, 
+export type CalibrationRow = { engine: string, model: string, project_id: string | null, goals_total: number, 
+/**
+ * None when no goal had a first verification to count (goals without
+ * machine criteria have none): no data, not 0 %.
+ */
+first_pass_rate: number | null, avg_reworks: number, high_sentinel_rate: number, blocked_rate: number, avg_cost_usd: number, 
 /**
  * True only once at least 5 goals have been recorded for this slice.
  */

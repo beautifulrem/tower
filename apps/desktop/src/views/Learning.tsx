@@ -119,8 +119,8 @@ export function Learning() {
   const cal = () => settled(rows) ?? [];
   const pendingCount = () => (status() === "pending" ? list().length : state.pendingProposals);
   const avgPass = createMemo(() => {
-    const r = cal(), tot = r.reduce((s, x) => s + x.goals_total, 0);
-    return tot ? pct(r.reduce((s, x) => s + x.first_pass_rate * x.goals_total, 0) / tot) : "—";
+    const r = cal().filter((x) => x.first_pass_rate !== null), tot = r.reduce((s, x) => s + x.goals_total, 0);
+    return tot ? pct(r.reduce((s, x) => s + x.first_pass_rate! * x.goals_total, 0) / tot) : "—";
   });
 
   return (
@@ -181,7 +181,7 @@ export function Learning() {
                 </div>
               </td>
               <td class="col-r">{r.goals_total}</td>
-              <td class="col-r"><MeterCell label={pct(r.first_pass_rate)} width={pct(r.first_pass_rate)} /></td>
+              <td class="col-r"><MeterCell label={r.first_pass_rate === null ? "—" : pct(r.first_pass_rate)} width={pct(r.first_pass_rate ?? 0)} /></td>
               <td class="col-r"><MeterCell label={pct(r.high_sentinel_rate)} width={pct(r.high_sentinel_rate)} /></td>
               <td class="col-r">{r.avg_reworks.toFixed(1)}</td>
               <td class="col-r">{pct(r.blocked_rate)}</td>

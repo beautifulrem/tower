@@ -207,8 +207,7 @@ impl Store {
             Some(_) => {
                 "SELECT engine, model,
                         COUNT(*) AS total,
-                        SUM(CASE WHEN first_pass = 1 THEN 1 ELSE 0 END) AS fp_yes,
-                        SUM(CASE WHEN first_pass IS NOT NULL THEN 1 ELSE 0 END) AS fp_den,
+                        AVG(first_pass) AS first_pass_rate,
                         AVG(CAST(rework_cycles AS REAL)) AS avg_reworks,
                         AVG(CAST(had_high_sentinel AS REAL)) AS high_sentinel_rate,
                         AVG(CAST(reported_blocked AS REAL)) AS blocked_rate,
@@ -221,8 +220,7 @@ impl Store {
             None => {
                 "SELECT engine, model,
                         COUNT(*) AS total,
-                        SUM(CASE WHEN first_pass = 1 THEN 1 ELSE 0 END) AS fp_yes,
-                        SUM(CASE WHEN first_pass IS NOT NULL THEN 1 ELSE 0 END) AS fp_den,
+                        AVG(first_pass) AS first_pass_rate,
                         AVG(CAST(rework_cycles AS REAL)) AS avg_reworks,
                         AVG(CAST(had_high_sentinel AS REAL)) AS high_sentinel_rate,
                         AVG(CAST(reported_blocked AS REAL)) AS blocked_rate,
@@ -234,15 +232,12 @@ impl Store {
         };
         let map_row = |r: &Row<'_>| -> rusqlite::Result<CalibrationRow> {
             let total: u32 = r.get("total")?;
-            let fp_yes: u32 = r.get("fp_yes")?;
-            let fp_den: u32 = r.get("fp_den")?;
-            let first_pass_rate = if fp_den > 0 { f64::from(fp_yes) / f64::from(fp_den) } else { 0.0 };
             Ok(CalibrationRow {
                 engine: r.get("engine")?,
                 model: r.get("model")?,
                 project_id: project_id.map(String::from),
                 goals_total: total,
-                first_pass_rate,
+                first_pass_rate: r.get("first_pass_rate")?,
                 avg_reworks: r.get("avg_reworks")?,
                 high_sentinel_rate: r.get("high_sentinel_rate")?,
                 blocked_rate: r.get("blocked_rate")?,
@@ -352,7 +347,30 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].goals_total, 5);
         assert!(rows[0].sample_sufficient);
-        assert!((rows[0].first_pass_rate - 0.8).abs() < 1e-6);
+        assert!((rows[0].first_pass_rate.unwrap() - 0.8).abs() < 1e-6);
         assert!((rows[0].high_sentinel_rate - 0.2).abs() < 1e-6);
+    }
+
+    /// Goals without machine criteria never had a first verification to
+    /// pass: they give no rate, and do not lower another goal's.
+    #[test]
+    fn goals_without_machine_criteria_have_no_first_pass_rate() {
+        let (mut s, _) = store();
+        let mut fact = CalibrationFactInput {
+            goal_id: "G-0001".into(),
+            project_id: "prj_1".into(),
+            engine: "pi".into(),
+            model: "anthropic/sonnet".into(),
+            first_pass: None,
+            rework_cycles: 0,
+            had_high_sentinel: false,
+            reported_blocked: false,
+            cost_usd: 1.0,
+        };
+        s.upsert_calibration_fact(&fact).unwrap();
+        assert_eq!(s.calibration_rows(None).unwrap()[0].first_pass_rate, None);
+        (fact.goal_id, fact.first_pass) = ("G-0002".into(), Some(true));
+        s.upsert_calibration_fact(&fact).unwrap();
+        assert_eq!(s.calibration_rows(Some("prj_1")).unwrap()[0].first_pass_rate, Some(1.0));
     }
 }

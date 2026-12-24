@@ -364,7 +364,8 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
         .map_err(|e| invalid(e.to_string()))??;
     let Findings { mut hits, special, bypass_evidence } =
         find_sentinels(inner, goal, &rec, (&ws, &base, &snap.pin), &files).await?;
-    for h in &hits {
+    for h in &mut hits {
+        h.shorten(inner.lang());
         append_hit(inner, goal, h)?;
     }
 
@@ -649,7 +650,8 @@ fn settle(
     report: Option<&perturb::Report>,
     bypass: &[(String, tower_ast::BypassEvidence)],
 ) -> Result<()> {
-    if let Some(h) = perturb::weigh_with_bypass(literal, report, bypass, inner.lang()) {
+    if let Some(mut h) = perturb::weigh_with_bypass(literal, report, bypass, inner.lang()) {
+        h.shorten(inner.lang());
         append_hit(inner, goal, &h)?;
         hits.push(h);
     }

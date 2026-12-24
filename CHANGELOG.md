@@ -14,6 +14,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.
 - A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.
+- The checks for skipped tests, weakened assertions and special cases read very long lines to the end; before, they saw only the first 2,000 characters. The review still shows the start of such a line, and now says how much it leaves out.
 - When one of your branches keeps an accept from writing its own (a branch named `tower`, or the goal's branch checked out or changed by you), the message names it and says what to do instead of showing git's error. Your branch is left alone.
 - Adding a repository that is on no branch (detached HEAD) and has no `main` asks you to check out a branch, instead of saying it has no commits.
 - An agent that edits CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `ci.yml`) with its edit or write tool asks first, as the Standard preset says; before, only a command that named the file did. Autonomous goals do not ask.

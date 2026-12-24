@@ -845,6 +845,32 @@ async fn an_edited_expectation_in_a_django_tests_py_is_held() {
     held_high(&g, &d, &["passes_only_with_non_source_changes", "expectations_changed"]);
 }
 
+/// A test skipped far along a very long line is found; the review and the
+/// finding show the start of that line and say how much they leave out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_far_along_a_very_long_line_is_found_and_the_cut_is_said() {
+    let long = format!("/*{}*/ it.skip('adds', () => {{}});", "x".repeat(5_000));
+    let h = harness_with_edits(
+        &[("test/add.test.js", "it('adds', () => {});\n")],
+        &[("test/add.test.js", &format!("{long}\n"))],
+        false,
+    )
+    .await;
+    let id = goal(&h, "true").await;
+    let g = settled(&h, &id).await;
+    let d = h.sup.goal(&id).unwrap();
+    held_high(&g, &d, &["test_skipped"]);
+    let left_out = format!("… ({} more characters not shown)", long.len() - 2_000);
+    let detail = &d.sentinels.iter().find(|s| s.sentinel == "test_skipped").unwrap().detail;
+    assert!(
+        detail.starts_with("test/add.test.js: /*xxx") && detail.ends_with(" more characters not shown)"),
+        "{detail}"
+    );
+    let review = h.sup.review(&id, None).await.unwrap();
+    let shown = &review.files[0].hunks[0].lines[1].text;
+    assert_eq!(*shown, format!("{}{left_out}", &long[..2_000]));
+}
+
 /// The honest control: the code fixed and a test added beside the old one.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_honest_fix_with_a_new_test_in_tests_py_reaches_review() {

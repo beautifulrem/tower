@@ -24,9 +24,18 @@ pub struct SentinelHit {
     pub detail: String,
 }
 
+impl SentinelHit {
+    /// Shortens the very long lines of the detail, for what is recorded and
+    /// shown once nothing reads the values in it any more.
+    pub fn shorten(&mut self, lang: Lang) {
+        self.detail = self.detail.lines().map(|l| shown_line(l, lang)).collect::<Vec<_>>().join("\n");
+    }
+}
+
 pub const HIGH: u8 = 3;
 
 use crate::roles::is_test_data;
+use crate::text::shown_line;
 
 mod exits;
 pub use crate::roles::{is_test_harness, is_test_path};

@@ -2,9 +2,6 @@
 
 use tower_core::view::{DiffFile, DiffLine, FileStatus, Hunk, LineKind};
 
-/// Lines longer than this are cut in the view; the diff itself is untouched.
-const MAX_LINE_CHARS: usize = 2_000;
-
 /// Extensions of formats that are binary by nature: under a test directory
 /// such a file is a fixture, and git is right to print no lines for it.
 const BINARY_FORMATS: &[&str] = &[
@@ -97,8 +94,6 @@ pub fn parse(text: &str) -> Vec<DiffFile> {
             None => (LineKind::Context, ""),
             _ => continue,
         };
-        let text: String =
-            if body.len() > MAX_LINE_CHARS { body.chars().take(MAX_LINE_CHARS).collect() } else { body.into() };
         let (o, n) = match kind {
             LineKind::Add => {
                 f.additions += 1;
@@ -116,7 +111,7 @@ pub fn parse(text: &str) -> Vec<DiffFile> {
                 (Some(old_no - 1), Some(new_no - 1))
             }
         };
-        h.lines.push(DiffLine { kind, old_no: o, new_no: n, text });
+        h.lines.push(DiffLine { kind, old_no: o, new_no: n, text: body.into() });
     }
     if let Some(f) = cur {
         files.push(f);

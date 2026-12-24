@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tower_core::review::{attach_unit_claim_summaries, build_units, classify_hunk_noise};
+use tower_core::text::shown_line;
 use tower_core::view::{DiffStat, ReviewView, SnapshotPoint};
 use tower_core::{EventKind, LifecycleState, tr};
 use tower_store::GoalRecord;
@@ -247,7 +248,7 @@ pub(crate) async fn review_range(
     };
     let git = inner.git.clone();
     let (ws2, base2, pin2) = (ws.clone(), base.clone(), target_pin.clone());
-    let (files, from) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (mut files, from) = tokio::task::spawn_blocking(move || -> Result<_> {
         let ws = Path::new(&ws2);
         let from = from_rev.filter(|s| !s.trim().is_empty() && git.ws_resolve(ws, s).is_ok()).unwrap_or(base2);
         Ok((git.diff_revs(ws, &from, &pin2)?, from))
@@ -358,6 +359,9 @@ pub(crate) async fn review_range(
     }
     units.sort_by(|a, b| b.risk.cmp(&a.risk).then(b.lines.cmp(&a.lines)));
     let snapshots = list_snapshots(inner, id).await.unwrap_or_default();
+    for line in files.iter_mut().flat_map(|f| &mut f.hunks).flat_map(|h| &mut h.lines) {
+        line.text = shown_line(&line.text, inner.lang());
+    }
     Ok(ReviewView {
         goal_id: id.into(),
         base_commit: base,

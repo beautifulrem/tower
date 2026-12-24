@@ -1,4 +1,6 @@
-//! Short text derived from what the human wrote.
+//! Short text for showing: titles from what the human wrote, very long lines.
+
+use crate::i18n::Lang;
 
 /// Display width: CJK and other wide characters count as two columns.
 fn width(c: char) -> usize {
@@ -59,6 +61,15 @@ pub fn title_from_intent(intent: &str) -> String {
     format!("{}…", out.trim_end_matches([' ', ',', '，', '、', '-', '—']))
 }
 
+/// A line as it is shown: the start of a very long one, and how much is
+/// left out.
+pub fn shown_line(line: &str, lang: Lang) -> String {
+    const MAX_CHARS: usize = 2_000;
+    let Some((cut, _)) = line.char_indices().nth(MAX_CHARS) else { return line.to_string() };
+    let (start, more) = (&line[..cut], line[cut..].chars().count());
+    crate::tr!(lang, "{start}…（还有 {more} 个字符没有显示）", "{start}… ({more} more characters not shown)")
+}
+
 fn cut_at<'a>(s: &'a str, stops: &[char]) -> Option<&'a str> {
     s.find(|c| stops.contains(&c)).map(|i| s[..i].trim()).filter(|p| !p.is_empty())
 }
@@ -66,6 +77,14 @@ fn cut_at<'a>(s: &'a str, stops: &[char]) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_very_long_line_says_what_it_leaves_out() {
+        let whole = "é".repeat(2_000);
+        assert_eq!(shown_line(&whole, Lang::En), whole);
+        assert_eq!(shown_line(&format!("{whole}字x"), Lang::En), format!("{whole}… (2 more characters not shown)"));
+        assert_eq!(shown_line(&format!("{whole}x"), Lang::Zh), format!("{whole}…（还有 1 个字符没有显示）"));
+    }
 
     #[test]
     fn titles_are_whole_clauses() {

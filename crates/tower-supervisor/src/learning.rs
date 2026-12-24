@@ -255,34 +255,36 @@ impl Supervisor {
                 )));
             }
         }
-        let approved = self.inner.store(|s| s.resolve_memory_proposal(id, ProposalStatus::Approved, edited))?;
-        // Persist approved rule into the active memory store for its scope.
-        match approved.scope {
-            MemoryScope::User => {
-                let mut settings = self.inner.settings();
-                append_memory_line(&mut settings.user_memory, &approved.text);
-                self.inner.store(|s| s.save_settings(&settings))?;
-            }
-            MemoryScope::Project => {
-                if let Some(pid) = approved.project_id.as_deref()
-                    && let Ok(proj) = self.inner.store(|s| s.project(pid))
-                {
-                    let mut memory = proj.memory.clone();
-                    append_memory_line(&mut memory, &approved.text);
-                    let patch = ProjectPatch {
-                        base_branch: proj.base_branch,
-                        test_command: proj.test_command,
-                        local_files: proj.local_files,
-                        memory,
-                        setup_command: proj.setup_command,
-                        holdout_files: proj.holdout_files,
-                    };
-                    let _ = self.inner.store(|s| s.update_project(pid, &patch));
-                    self.inner.emit_projects();
+        // The rule goes into the memory of its scope and the proposal is
+        // marked approved together, or neither.
+        let approved = self.inner.store(|s| {
+            s.atomically(|s| {
+                match current.scope {
+                    MemoryScope::User => {
+                        let mut settings = s.settings()?;
+                        append_memory_line(&mut settings.user_memory, final_text);
+                        s.save_settings(&settings)?;
+                    }
+                    MemoryScope::Project => {
+                        let proj = s.project(current.project_id.as_deref().unwrap_or_default())?;
+                        let mut memory = proj.memory;
+                        append_memory_line(&mut memory, final_text);
+                        let patch = ProjectPatch {
+                            base_branch: proj.base_branch,
+                            test_command: proj.test_command,
+                            local_files: proj.local_files,
+                            memory,
+                            setup_command: proj.setup_command,
+                            holdout_files: proj.holdout_files,
+                        };
+                        s.update_project(&proj.id, &patch)?;
+                    }
+                    MemoryScope::Goal => {}
                 }
-            }
-            MemoryScope::Goal => {}
-        }
+                s.resolve_memory_proposal(id, ProposalStatus::Approved, edited)
+            })
+        })?;
+        self.inner.emit_projects();
         if let Some(gid) = approved.goal_id.as_deref() {
             let _ =
                 self.inner.append(gid, EventKind::MemoryRatified { proposal_id: approved.id.clone(), approved: true });
@@ -397,6 +399,29 @@ mod tests {
         assert_eq!(ok.status, ProposalStatus::Approved);
         let proj = sup.inner.read_store(|s| s.project(&pid)).unwrap();
         assert!(proj.memory.contains("Always enable strictNullChecks in tsconfig"));
+    }
+
+    fn proposal(scope: MemoryScope, project_id: &str) -> NewMemoryProposal {
+        NewMemoryProposal {
+            scope,
+            project_id: Some(project_id.into()),
+            goal_id: None,
+            text: "Always run the linter".into(),
+            detail: String::new(),
+            origin: "mined_steering".into(),
+            evidence: Vec::new(),
+            taint_classes: Vec::new(),
+        }
+    }
+
+    /// A rule that could not be written is not marked approved.
+    #[tokio::test]
+    async fn an_approval_that_cannot_write_the_memory_fails_and_stays_pending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _) = test_supervisor(&tmp).await;
+        let p = sup.inner.store(|s| s.create_memory_proposal(proposal(MemoryScope::Project, "prj_gone"))).unwrap();
+        assert!(sup.approve_proposal(&p.id, None, None).is_err());
+        assert_eq!(sup.memory_proposals(Some(ProposalStatus::Pending)).unwrap().len(), 1);
     }
 
     #[tokio::test]

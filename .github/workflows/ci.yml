@@ -130,20 +130,13 @@ jobs:
         if: matrix.part == 2
         run: node --test extensions/tower-goal/policy.test.ts extensions/tower-goal/sandboxfs.test.ts
 
-  # Beside the other tests, not after them, and shared out: on these runners Playwright drives one browser at a time.
-  # Together the parts are every test, once.
+  # Shared out over three runners: together the parts are every test, once (apps/desktop/e2e/shards.ts).
   interface:
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: "1"
-            tests: --project=webkit --shard=1/2
-          - part: "2"
-            tests: --project=webkit --shard=2/2
-          - part: speed
-            tests: --project=perf --no-deps
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
 
@@ -167,10 +160,15 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
 
+      # Two workers on the runner's three cores; Playwright's own choice there is one.
       - name: Interface end-to-end tests (WebKit, accessibility)
         run: |
           pnpm --dir apps/desktop exec playwright install webkit
-          tools/e2e.sh ${{ matrix.tests }}
+          tools/e2e.sh --project=webkit --workers=2 --shard=${{ matrix.part }}/3
+
+      - name: Interface timings, with no other test beside them
+        if: matrix.part == 3
+        run: E2E_FIXTURES="$TMPDIR/tower-e2e/fixtures" pnpm --dir apps/desktop exec playwright test --project=perf --no-deps
 
       - name: Keep the end-to-end evidence of a failure
         if: failure()

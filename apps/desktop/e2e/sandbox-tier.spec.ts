@@ -26,6 +26,17 @@ for (const [lang, name, reason] of [
     await expect(field.locator("button, input, select")).toHaveCount(0);
   });
 
+test("without an OS sandbox neither Settings nor the contract says every run has one", async ({ page }) => {
+  const without = (F: Record<string, any>) => (F.environment.issues = [...F.environment.issues, { kind: "no_sandbox", blocking: false, text: "", fix: null }]);
+  await openTower(page, "settings", { enrich: without });
+  const field = page.locator(".settings .field", { hasText: "Sandbox tier" });
+  await expect(field).toContainText("the agent's commands run with your permissions");
+  await expect(field).not.toContainText("Every run uses");
+  await openTower(page, "new", { enrich: without });
+  await expect(page.locator(".clause-summary-items")).toContainText("No sandbox");
+  await expect(page.locator(".clause-summary-items")).not.toContainText("OS Sandbox");
+});
+
 test("a goal stored with the MicroVM tier reads as what it ran under: the rail says the OS sandbox", async ({ page }) => {
   await openTower(page, "goal/G-0001", { enrich: stored });
   const rail = page.locator(".rail");

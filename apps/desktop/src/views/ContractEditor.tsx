@@ -21,7 +21,7 @@ import type { Criterion } from "../gen/Criterion";
 import { api } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
-import { effectiveEngine, engineLabel, engineTrustTier, modelsFor } from "../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
 import { act, goalList, state } from "../lib/store";
@@ -83,6 +83,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   let fileInput!: HTMLInputElement;
 
   const engine = () => effectiveEngine(c.engine, state.settings?.engine);
+  const sandbox = () => t(hasIssue(state.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
   const defaultModel = () => ({ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) });
   const mappedModels = () => modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
   const modelOptions = Object.assign(() => [defaultModel(), ...mappedModels()], { base: () => [defaultModel()] });
@@ -374,7 +375,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                     <Show when={c.model}>
                       <span class="mono">{c.model}</span>
                     </Show>
-                    <span>{t("contract.sandboxDefault")}</span>
+                    <span>{sandbox()}</span>
                     <Show when={engine() !== "claude-code" && c.thinking && c.thinking !== (state.settings?.default_thinking ?? "")}>
                       <span>
                         {t("contract.thinking")} {thinkingOptions().find((o) => o.value === c.thinking)?.label ?? c.thinking}
@@ -424,8 +425,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                     reads as what it runs under too. */}
                 <div class="field">
                   <span class="field-label">{t("settings.sandboxBackend")}</span>
-                  <span>{t("contract.sandboxDefault")}</span>
-                  <span class="field-hint">{t("settings.sandboxBackendHint")}</span>
+                  <span>{sandbox()}</span>
+                  <span class="field-hint">{t(hasIssue(state.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
                 </div>
                 <Toggle checked={c.network} onChange={(v) => setC("network", v)} label={t("contract.network")} hint={t("contract.networkHint")} />
                 <Show when={!c.network}>

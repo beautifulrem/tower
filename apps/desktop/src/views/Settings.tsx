@@ -23,7 +23,7 @@ import type { Settings as SettingsT } from "../gen/Settings";
 import { api, errorText } from "../lib/api";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
-import { engineLabel, engineTrustTier, envGauges, envIssueLabel, modelsFor } from "../lib/labels";
+import { engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
 import { act, quietNow, quietUntil, refreshEnvironment, refreshProjects, state, toast } from "../lib/store";
@@ -331,7 +331,7 @@ export function Settings() {
             <div class="field">
               <span class="field-label">{t("settings.sandboxBackend")}</span>
               <span>{state.sandboxPosture?.backend_name ?? t("settings.sandboxAuto")}</span>
-              <span class="field-hint">{t("settings.sandboxBackendHint")}</span>
+              <span class="field-hint">{t(hasIssue(state.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
             </div>
             <Show when={engine() !== "claude-code"}>
               <Field label={t("settings.defaultThinking")}>

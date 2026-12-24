@@ -239,7 +239,7 @@ describe("AcceptPanel", () => {
     } as unknown as GoalDetail;
     const { container } = render(() => <AcceptPanel id="G-0001" viewed={3} total={3} detail={clean} onHumanCheck={() => {}} onClose={() => {}} onDone={() => {}} />);
     const checks = [...container.querySelectorAll(".seal-check")].map((el) => el.textContent);
-    expect(checks).toEqual(["Snapshot fresh", "0 high sentinels", "Human checks clear", "Merge prediction clear"]);
+    expect(checks).toEqual(["Snapshot fresh", "0 high sentinels", "Human checks clear", "No goal changes the same files"]);
   });
 });
 

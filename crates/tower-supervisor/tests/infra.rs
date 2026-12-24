@@ -15,7 +15,7 @@ use tower_core::view::{GoalSummary, InboxKind, MergeQueueStatus, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
-use common::{config, new_repo, start, temp_root};
+use common::{config, git, new_repo, start, temp_root};
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -468,6 +468,19 @@ async fn a_goal_sent_back_leaves_the_queue_at_the_next_check() {
     h.sup.shutdown().await;
     assert!(queue.iter().all(|e| e.goal_id != id), "{queue:?}");
     assert!(queue_entry(&h, &id).is_none());
+}
+
+/// A repository on no branch says so, instead of claiming that it has no commits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_repository_without_main_asks_for_a_branch() {
+    let h = harness("pass").await;
+    git(&h.repo, &["branch", "-m", "main", "trunk"]);
+    git(&h.repo, &["checkout", "--quiet", "--detach"]);
+    let err = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap_err().to_string();
+    assert!(err.contains("on no branch"), "{err}");
+    git(&h.repo, &["checkout", "--quiet", "trunk"]);
+    assert_eq!(h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap().base_branch, "trunk");
+    h.sup.shutdown().await;
 }
 
 // ---- Review round 1 ---------------------------------------------------------------------------------------------

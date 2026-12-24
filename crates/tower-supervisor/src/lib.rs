@@ -446,7 +446,17 @@ impl Supervisor {
             let root = git
                 .repo_root(&p)
                 .map_err(|_| invalid(tr!(lang, "这个文件夹不是 git 仓库", "This folder is not a git repository")))?;
-            let branch = git.current_branch(&root).unwrap_or_else(|_| "main".into());
+            let branch = match git.current_branch(&root) {
+                Ok(branch) => branch,
+                Err(_) if git.resolve(&root, "refs/heads/main").is_ok() => "main".into(),
+                Err(_) => {
+                    return Err(invalid(tr!(
+                        lang,
+                        "仓库现在不在任何分支上（detached HEAD），也没有 main。先检出目标要基于的分支，再添加它。",
+                        "The repository is on no branch (detached HEAD) and has no main. Check out the branch goals should start from, then add it again."
+                    )));
+                }
+            };
             git.resolve(&root, &branch)
                 .map_err(|_| invalid(tr!(lang, "仓库还没有任何提交", "The repository has no commits yet")))?;
             Ok((root, branch))

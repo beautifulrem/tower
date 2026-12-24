@@ -107,7 +107,7 @@ pub struct ProjectDiskUsage {
     pub reclaimable_bytes: u64,
 }
 
-/// Directory remnants under `work/`, `tmp/`, or `verify/` without a matching goal record.
+/// Goal folders of any kind without a matching goal record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrphanDiskEntry {
     pub goal_id: String,
@@ -194,7 +194,7 @@ pub fn inventory_sync(paths: &Paths, metas: &[GoalStorageMeta]) -> io::Result<St
         let verify = paths.verify(&meta.goal_id);
         let goal_dir = paths.goal_dir(&meta.goal_id);
         let sessions = paths.sessions(&meta.goal_id);
-        let evidence = paths.root.join("evidence").join(&meta.goal_id);
+        let evidence = paths.evidence(&meta.goal_id);
 
         let workspace_bytes = dir_size(&ws);
         let cache_bytes = dir_size(&cache);
@@ -271,6 +271,29 @@ pub fn inventory_sync(paths: &Paths, metas: &[GoalStorageMeta]) -> io::Result<St
     })
 }
 
+/// What a goal works in and nothing refers to once it has ended: its
+/// workspace, package cache, temporary folders and verification checkouts.
+fn working_dirs(paths: &Paths, goal: &str) -> Vec<PathBuf> {
+    let cache = paths.goal_dir(goal).join("cache");
+    // A seed that a Tower which stopped mid-seed left beside the cache (a
+    // clone of one of your caches) goes with the cache.
+    let mut dirs = crate::caches::leftover_staging(&cache);
+    let tmp = [paths.tmp(goal), paths.tmp(&format!("{goal}-verify"))];
+    dirs.extend([paths.workspace(goal), cache, paths.verify(goal)].into_iter().chain(tmp));
+    dirs
+}
+
+/// Removes every folder of a goal whose records are gone: what it worked in,
+/// and what its record kept (its folder, session and screenshots).
+pub(crate) fn remove_goal(paths: &Paths, goal: &str) {
+    let kept = [paths.goal_dir(goal), paths.sessions(goal), paths.evidence(goal)];
+    for dir in working_dirs(paths, goal).into_iter().chain(kept) {
+        if let Err(e) = crate::tree::remove_tree(&dir) {
+            tracing::warn!(dir = %dir.display(), "removing a removed project's goal folder: {e}");
+        }
+    }
+}
+
 /// Safely reclaims workspace, cache, tmp, and verify directories for a single
 /// archived or abandoned goal without blocking the async runtime.
 pub async fn reclaim_goal(paths: Paths, meta: GoalStorageMeta) -> Result<ReclaimResult, ReclaimError> {
@@ -281,29 +304,13 @@ pub async fn reclaim_goal(paths: Paths, meta: GoalStorageMeta) -> Result<Reclaim
 
 /// Synchronous safe reclamation for one goal.
 pub fn reclaim_goal_sync(paths: &Paths, meta: &GoalStorageMeta) -> Result<ReclaimResult, ReclaimError> {
-    let ws = paths.workspace(&meta.goal_id);
-    if let Err(reason) = check_reclaim_safety(meta, &ws) {
+    if let Err(reason) = check_reclaim_safety(meta, &paths.workspace(&meta.goal_id)) {
         return Err(ReclaimError::Refused { goal_id: meta.goal_id.clone(), reason });
     }
     let root_real = crate::paths::real(&paths.root);
-    let cache = paths.goal_dir(&meta.goal_id).join("cache");
-    // A seed that a Tower which stopped mid-seed left beside the cache (a
-    // clone of one of your caches) goes with the cache, read-only
-    // directories and all (`caches::remove_staging`).
-    let leftovers = crate::caches::leftover_staging(&cache);
-    let targets = [
-        ws,
-        cache,
-        paths.tmp(&meta.goal_id),
-        paths.tmp(&format!("{}-verify", meta.goal_id)),
-        paths.verify(&meta.goal_id),
-    ]
-    .into_iter()
-    .map(|dir| (dir, false))
-    .chain(leftovers.into_iter().map(|dir| (dir, true)));
     let mut freed_bytes = 0u64;
     let mut removed_paths = Vec::new();
-    for (dir, staged) in targets {
+    for dir in working_dirs(paths, &meta.goal_id) {
         if !dir.exists() {
             continue;
         }
@@ -312,11 +319,7 @@ pub fn reclaim_goal_sync(paths: &Paths, meta: &GoalStorageMeta) -> Result<Reclai
             return Err(ReclaimError::OutsideRoot { path: dir });
         }
         let size = dir_size(&dir);
-        if staged {
-            crate::caches::remove_staging(&dir)?;
-        } else {
-            remove_with_retry(&dir)?;
-        }
+        crate::tree::remove_tree(&dir)?;
         freed_bytes = freed_bytes.saturating_add(size);
         removed_paths.push(dir);
     }
@@ -327,7 +330,7 @@ pub fn reclaim_goal_sync(paths: &Paths, meta: &GoalStorageMeta) -> Result<Reclai
 
 fn find_orphans(paths: &Paths, known: &BTreeSet<&str>) -> Vec<OrphanDiskEntry> {
     let mut by_id: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for bucket in ["work", "tmp", "verify"] {
+    for bucket in ["work", "tmp", "verify", "goals", "sessions", "evidence"] {
         let dir = paths.root.join(bucket);
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -382,18 +385,6 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-fn remove_with_retry(dir: &Path) -> io::Result<()> {
-    let mut last = Ok(());
-    for _ in 0..3 {
-        last = if dir.exists() { std::fs::remove_dir_all(dir) } else { Ok(()) };
-        if last.is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    last
-}
-
 fn free_disk_bytes(path: &Path) -> Option<u64> {
     let check = if path.exists() { path } else { path.parent().unwrap_or(Path::new("/")) };
     let out = std::process::Command::new("/bin/df").args(["-Pk"]).arg(check).output().ok()?;
@@ -442,6 +433,8 @@ mod tests {
         seed_goal_files(&paths, "g-archived");
         std::fs::create_dir_all(paths.workspace("g-orphan")).unwrap();
         std::fs::write(paths.workspace("g-orphan").join("x"), vec![b'z'; 777]).unwrap();
+        std::fs::create_dir_all(paths.evidence("g-orphan")).unwrap();
+        std::fs::write(paths.evidence("g-orphan").join("C1.png"), vec![b'z'; 23]).unwrap();
 
         let metas = vec![meta("g-active", LifecycleState::Running), meta("g-archived", LifecycleState::Archived)];
         let summary = inventory(paths.clone(), metas).await.unwrap();
@@ -449,7 +442,7 @@ mod tests {
         assert_eq!(summary.projects[0].goal_count, 2);
         assert_eq!(summary.orphan_dirs.len(), 1);
         assert_eq!(summary.orphan_dirs[0].goal_id, "g-orphan");
-        assert_eq!(summary.orphan_dirs[0].bytes, 777);
+        assert_eq!(summary.orphan_dirs[0].bytes, 777 + 23);
 
         let active = summary.goals.iter().find(|g| g.goal_id == "g-active").unwrap();
         assert!(!active.reclaimable);

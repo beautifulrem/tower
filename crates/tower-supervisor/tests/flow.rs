@@ -606,7 +606,9 @@ async fn removing_a_project_removes_its_goals_folders() {
     let ws = std::path::PathBuf::from(g.workspace.unwrap());
     let root = ws.parent().and_then(Path::parent).unwrap().to_path_buf();
     std::fs::create_dir_all(root.join("goals").join(&id).join("attachments")).unwrap();
-    std::fs::create_dir_all(root.join("sessions").join(&id)).unwrap();
+    for kept_apart in ["sessions", "evidence"] {
+        std::fs::create_dir_all(root.join(kept_apart).join(&id)).unwrap();
+    }
     // Go's module cache leaves its folders read-only: they go too.
     let go_mod = root.join("goals").join(&id).join("cache/go/pkg/mod/example.com/m@v1");
     std::fs::create_dir_all(&go_mod).unwrap();
@@ -614,7 +616,8 @@ async fn removing_a_project_removes_its_goals_folders() {
     std::fs::set_permissions(&go_mod, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
     assert!(ws.exists());
     h.sup.remove_project(&g.summary.project_id).await.unwrap();
-    for left in [ws, root.join("goals").join(&id), root.join("sessions").join(&id), root.join("tmp").join(&id)] {
+    for folder in ["work", "tmp", "verify", "goals", "sessions", "evidence"] {
+        let left = root.join(folder).join(&id);
         assert!(!left.exists(), "{} is removed", left.display());
     }
 }

@@ -72,6 +72,11 @@ impl Paths {
         self.root.join("sessions").join(goal)
     }
 
+    /// The screenshots of the goal's `look` criteria.
+    pub fn evidence(&self, goal: &str) -> PathBuf {
+        self.root.join("evidence").join(goal)
+    }
+
     pub fn goal_dir(&self, goal: &str) -> PathBuf {
         self.root.join("goals").join(goal)
     }

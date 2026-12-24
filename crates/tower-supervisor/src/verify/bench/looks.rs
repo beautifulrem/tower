@@ -15,8 +15,7 @@ impl Bench<'_> {
         for c in self.rec.contract.criteria.iter().filter(|c| ids.contains(&c.id)) {
             let CriterionKind::Look { start, url, timeout_secs, steps } = &c.kind else { continue };
             let short: String = rev.chars().take(10).collect();
-            let out =
-                self.inner.paths.root.join("evidence").join(self.goal).join(format!("{}-{side}-{short}.png", c.id));
+            let out = self.inner.paths.evidence(self.goal).join(format!("{}-{side}-{short}.png", c.id));
             let opts = crate::look::LookOptions {
                 desktop: Some(crate::look::Viewport::DESKTOP),
                 mobile_out: Some(crate::look::mobile_path_for(&out)),

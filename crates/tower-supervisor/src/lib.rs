@@ -516,24 +516,7 @@ impl Supervisor {
             let _ = crate::ports_pool::release_for_root(&self.inner.paths.root, g);
         }
         let paths = self.inner.paths.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let tmp = paths.root.join("tmp");
-            for g in &goals {
-                for dir in [
-                    paths.workspace(g),
-                    paths.tmp(g),
-                    paths.verify(g),
-                    paths.sessions(g),
-                    paths.goal_dir(g),
-                    tmp.join(format!("{g}-verify")),
-                ] {
-                    if let Err(e) = tree::remove_tree(&dir) {
-                        tracing::warn!(dir = %dir.display(), "removing a removed project's goal folder: {e}");
-                    }
-                }
-            }
-        })
-        .await;
+        let _ = tokio::task::spawn_blocking(move || goals.iter().for_each(|g| storage::remove_goal(&paths, g))).await;
         Ok(())
     }
 

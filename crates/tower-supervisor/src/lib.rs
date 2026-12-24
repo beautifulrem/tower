@@ -52,10 +52,9 @@ use std::time::Duration;
 use serde::Serialize;
 use thiserror::Error;
 use tower_core::contract::{Contract, ContractIssue};
-use tower_core::lifecycle::Transition;
 use tower_core::view::{
-    EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, InboxKind, ModelInfo, ProjectView, ReviewView, Settings,
-    SnapshotPoint, TraceEntry,
+    EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, ModelInfo, ProjectView, ReviewView, Settings, SnapshotPoint,
+    TraceEntry,
 };
 use tower_core::{EventKind, PauseReason, tr};
 use tower_git::{Git, GitError};
@@ -686,13 +685,7 @@ impl Supervisor {
     }
 
     pub async fn archive(&self, id: &str) -> Result<()> {
-        self.inner.transition(id, Transition::Archive, None, "")?;
-        let _ = crate::ports_pool::release_for_root(&self.inner.paths.root, id);
-        let reason = tr!(self.inner.lang(), "已归档", "Archived");
-        self.inner.withdraw(id, &[InboxKind::ReviewReady, InboxKind::Assumption, InboxKind::Paused], &reason);
-        // A goal may have waited for this one.
-        run::schedule(&self.inner).await;
-        Ok(())
+        control::archive(&self.inner, id, "").await
     }
 
     pub async fn check_integration(&self) -> Result<()> {

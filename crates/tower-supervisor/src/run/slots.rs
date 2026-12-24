@@ -50,8 +50,14 @@ pub(super) async fn hand_on(inner: &Arc<Inner>, goal: &str, result: &Result<()>)
     if inner.run_of(goal).is_some() {
         return;
     }
-    let ready = inner.store(|s| s.goal(goal)).is_ok_and(|g| g.state == LifecycleState::Ready);
-    if ready && let Err(e) = result {
+    let state = inner.store(|s| s.goal(goal)).map(|g| g.state).ok();
+    if state.is_some_and(LifecycleState::is_terminal) {
+        // Abandoned meanwhile: this start may have taken a port block after that released the goal's.
+        let _ = crate::ports_pool::release_for_root(&inner.paths.root, goal);
+    }
+    if state == Some(LifecycleState::Ready)
+        && let Err(e) = result
+    {
         let detail = tr!(inner.lang(), "启动失败：{e}", "Could not start: {e}");
         if let Err(again) = super::fail_to_start(inner, goal, &detail) {
             tracing::error!(goal, error = %again, "could not pause after a failed start");

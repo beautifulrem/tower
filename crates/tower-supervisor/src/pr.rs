@@ -181,7 +181,7 @@ pub(crate) async fn check_integrations(inner: &Arc<Inner>) -> Result<()> {
         let at = inner.store(|s| s.last_event(&g.id, "state_changed"))?.map(|e| e.at).unwrap_or(now);
         if now - at > day {
             let note = tr!(lang, "合入 24 小时后自动归档", "Archived automatically 24 hours after merging");
-            inner.transition(&g.id, Transition::Archive, None, &note)?;
+            crate::control::archive(inner, &g.id, &note).await?;
         }
     }
     Ok(())

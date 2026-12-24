@@ -90,6 +90,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Editing the held-out tests in your repository while a verification runs no longer reaches that verification: it reads them once when it starts and runs exactly what it read, so its result always belongs to the held-out tests it records.
 - The MicroVM sandbox tier is no longer offered or shown: no run ever used it, so a goal set to it ran under the macOS Seatbelt sandbox while the contract editor, Settings, the goal page and the peek drawer said MicroVM. The contract and Settings now state the OS sandbox every run uses and that MicroVM is not connected to runs yet; a tier stored earlier is kept and ignored.
 - A goal that depends on another starts as soon as that one is accepted or archived, or an amendment drops the dependency. Before, it stayed ready until something else (another goal stopping, a saved setting, a restart) made Tower look again.
+- A goal's block of ten local ports goes back to the pool when Tower archives it a day after its merge, and when you abandon it while it is starting; blocks earlier versions kept are released at the next start. Before, they were never given back, and goals would in the end have run without ports of their own.
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

@@ -1907,3 +1907,24 @@ async fn starting_in_a_folder_that_is_not_towers_removes_none_of_its_files() {
         drop(sup);
     }
 }
+
+/// Abandoning a goal while its workspace is being set up gives its ports back for good: the start, which goes on
+/// until it sees the goal is gone, does not keep the block it takes meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn abandoning_a_goal_while_it_starts_leaves_it_no_ports() {
+    let h = harness("pass").await;
+    slow_setup(&h, 2).await;
+    let id = create(&h).await;
+    wait_preparing(&h, &[]).await;
+    h.sup.abandon(&id).await.unwrap();
+    wait_start_ended(&h, &id).await;
+    let block = || tower_supervisor::ports_pool::get_for_root(&h._tmp.path().join("tower"), &id);
+    // The start's last step follows its note.
+    for _ in 0..100 {
+        if block().is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{:?} is still held", block());
+}

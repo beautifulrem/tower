@@ -11,6 +11,13 @@ impl Supervisor {
     /// state (`docs/06` §6.1.6).
     pub(crate) async fn recover(&self) {
         let inner = &self.inner;
+        // Port blocks left to goals that have ended or are gone.
+        if let Ok(goals) = inner.store(|s| s.summaries()) {
+            let active: Vec<String> = goals.into_iter().filter(|g| !g.state.is_terminal()).map(|g| g.id).collect();
+            if let Err(e) = crate::ports_pool::shared_for_root(&inner.paths.root).retain_active(&active) {
+                tracing::warn!("could not release the ports of ended goals: {e}");
+            }
+        }
         let running = inner.store(|s| s.goals_in_state(LifecycleState::Running)).unwrap_or_default();
         let lang = inner.lang();
         for g in running {

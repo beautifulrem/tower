@@ -362,6 +362,17 @@ pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ends a goal that needs nothing more, by you or, a day after it was merged, by Tower.
+pub(crate) async fn archive(inner: &Arc<Inner>, goal: &str, note: &str) -> Result<()> {
+    inner.transition(goal, Transition::Archive, None, note)?;
+    let _ = crate::ports_pool::release_for_root(&inner.paths.root, goal);
+    let cards = [InboxKind::ReviewReady, InboxKind::Assumption, InboxKind::Paused];
+    inner.withdraw(goal, &cards, &tr!(inner.lang(), "已归档", "Archived"));
+    // A goal may have waited for this one.
+    schedule(inner).await;
+    Ok(())
+}
+
 pub(crate) async fn steer(inner: &Arc<Inner>, goal: &str, text: &str) -> Result<String> {
     steer_with_queue(inner, goal, text, None, false).await
 }

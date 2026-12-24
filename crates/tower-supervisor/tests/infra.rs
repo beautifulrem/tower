@@ -750,3 +750,53 @@ async fn a_tower_started_while_the_last_one_ends_waits_for_it() {
     }
     assert!(started.is_ok(), "{:?}", started.err());
 }
+
+// ---- F-060: a goal's port block goes back when the goal ends ------------------------------------------------------
+
+fn port_block(h: &Harness, goal: &str) -> Option<tower_supervisor::ports_pool::PortAllocation> {
+    tower_supervisor::ports_pool::get_for_root(&h.root.join("tower"), goal)
+}
+
+/// A merged goal archived by Tower a day later gives back what an archive of yours does: its port block.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_archived_a_day_after_merging_gives_its_ports_back() {
+    let h = harness("pass").await;
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    let branch = h.sup.accept(&id).await.unwrap();
+    git(&h.repo, &["merge", "--quiet", "--ff-only", &branch]);
+    h.sup.check_integration().await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Integrated).await;
+    assert!(port_block(&h, &id).is_some(), "still the goal's while it is not archived");
+    // A day passes.
+    let day_ago = format!("UPDATE events SET at = at - 90000000 WHERE goal_id = '{id}'");
+    let aged = Command::new("sqlite3").arg(h.root.join("tower/tower.db")).arg(day_ago).status().unwrap();
+    assert!(aged.success());
+    h.sup.check_integration().await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Archived).await;
+    assert_eq!(port_block(&h, &id), None);
+}
+
+/// Blocks an older Tower never gave back are released at start; a goal that has not ended keeps its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_tower_releases_the_ports_of_goals_that_ended() {
+    let h = harness("hold").await;
+    let (ended, held) = (create(&h).await, create(&h).await);
+    for id in [&ended, &held] {
+        wait_for(&h, id, |g| g.state == LifecycleState::Running && g.needs_you > 0).await;
+    }
+    h.sup.abandon(&ended).await.unwrap();
+    let block = port_block(&h, &held).expect("a running goal has a block");
+    h.sup.shutdown().await;
+    for leaked in [ended.as_str(), "G-9999"] {
+        tower_supervisor::ports_pool::allocate_for_root(&h.root.join("tower"), leaked).unwrap();
+    }
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+
+    let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "hold")]), Arc::new(NullSink)).await.unwrap();
+    let h = Harness { _tmp, root, repo, sup };
+    assert_eq!((port_block(&h, &ended), port_block(&h, "G-9999")), (None, None));
+    assert_eq!(port_block(&h, &held), Some(block));
+    h.sup.shutdown().await;
+}

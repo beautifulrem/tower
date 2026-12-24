@@ -185,14 +185,11 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             report_mode(inner, run, Mode::Retrying)?;
             inner.append(
                 g,
-                EventKind::Note {
-                    text: tr!(
-                        inner.lang(),
-                        "模型服务出错，第 {attempt}/{max_attempts} 次重试：{error}",
-                        "Model provider error, retry {attempt}/{max_attempts}: {error}"
-                    ),
-                    tower: true,
-                },
+                EventKind::tower_note(tr!(
+                    inner.lang(),
+                    "模型服务出错，第 {attempt}/{max_attempts} 次重试：{error}",
+                    "Model provider error, retry {attempt}/{max_attempts}: {error}"
+                )),
             )?;
         }
         PiEvent::RetryEnd { success } => {

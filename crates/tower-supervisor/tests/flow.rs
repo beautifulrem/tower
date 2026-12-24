@@ -827,8 +827,11 @@ async fn hunks_can_be_undone_and_runs_rolled_back() {
     assert!(ws.join("README.md").exists());
 
     // The rollback itself can be undone, and what was done by hand since is kept as a snapshot.
+    let undoable = || h.sup.goal(&id).unwrap().can_undo_rollback;
     std::fs::write(ws.join("after.txt"), "after the rollback\n").unwrap();
+    assert!(undoable());
     h.sup.undo_rollback(&id).await.unwrap();
+    assert!(!undoable(), "undone already");
     assert!(!ws.join("after.txt").exists());
     let saved = h.sup.list_snapshots(&id).await.unwrap().into_iter().rfind(|p| p.kind == "saved").unwrap();
     assert_eq!(git(&ws, &["show", &format!("{}:after.txt", saved.rev)]), "after the rollback");
@@ -837,6 +840,7 @@ async fn hunks_can_be_undone_and_runs_rolled_back() {
 
     // A small edit made in the review is the human's.
     h.sup.write_file(&id, "done.txt", "edited in review\n").await.unwrap();
+    h.sup.undo_rollback(&id).await.unwrap_err();
     assert_eq!(std::fs::read_to_string(ws.join("done.txt")).unwrap(), "edited in review\n");
     assert!(h.sup.write_file(&id, "../escape.txt", "x").await.is_err());
     // Files that only start like git's directory are the repository's own.
@@ -1822,7 +1826,7 @@ async fn wait_preparing(h: &Harness, except: &[&str]) -> String {
 fn start_ended(h: &Harness, id: &str) -> bool {
     h.sup.trace(id, None, 500).unwrap().iter().any(|e| match &e.event {
         EventKind::RunStarted { .. } => true,
-        EventKind::Note { text, tower: true } => text.contains("did not start"),
+        EventKind::Note { text, tower: true, .. } => text.contains("did not start"),
         _ => false,
     })
 }

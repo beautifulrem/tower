@@ -623,11 +623,7 @@ impl Store {
                 .project(&rec.project_id)
                 .map(|p| p.holdout_files.iter().any(|h| !h.trim().is_empty()))
                 .unwrap_or(false),
-            can_undo_rollback: {
-                let rolled = self.last_event(id, "rolled_back")?.map(|e| e.seq);
-                let ran = self.last_event(id, "run_started")?.map(|e| e.seq);
-                rolled.is_some_and(|r| ran.is_none_or(|s| r > s))
-            },
+            can_undo_rollback: self.undoable_rollback(id)?.is_some(),
             attachments,
             merge_queue_position,
             escalated_model,

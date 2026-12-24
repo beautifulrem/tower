@@ -118,7 +118,7 @@ async fn an_agents_background_listener_does_not_outlive_its_run() {
     let trace = h.sup.trace(&id, None, 200).unwrap();
     assert!(
         trace.iter().any(
-            |e| matches!(&e.event, tower_core::EventKind::Note { text, tower: true } if text.contains("left running"))
+            |e| matches!(&e.event, tower_core::EventKind::Note { text, tower: true, .. } if text.contains("left running"))
         ),
         "the trace says what Tower stopped"
     );

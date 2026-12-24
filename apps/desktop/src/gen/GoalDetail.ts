@@ -26,7 +26,7 @@ local_files: Array<string>,
  */
 branch_preview: string, 
 /**
- * The latest rollback can be undone (nothing ran since).
+ * The latest rollback can be undone (nothing ran since, and it was not undone already).
  */
 can_undo_rollback: boolean, 
 /**

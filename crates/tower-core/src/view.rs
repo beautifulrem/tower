@@ -364,7 +364,7 @@ pub struct GoalDetail {
     pub local_files: Vec<String>,
     /// The branch acceptance writes (or updates) in the user's repository.
     pub branch_preview: String,
-    /// The latest rollback can be undone (nothing ran since).
+    /// The latest rollback can be undone (nothing ran since, and it was not undone already).
     pub can_undo_rollback: bool,
     /// The project has held-out tests. Without them nothing beyond the
     /// visible tests can catch work fitted to those tests.

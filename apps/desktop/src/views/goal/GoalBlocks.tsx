@@ -38,7 +38,7 @@ function dedupe(claims: ClaimView[], keep: number): { shown: ClaimView[]; hidden
   return { shown: unique.slice(0, keep).reverse(), hidden: claims.length - Math.min(unique.length, keep) };
 }
 
-export function GoalBlocks(props: { d: GoalDetail; hasDecision: boolean; undoable: boolean; onUndoRollback: () => void }) {
+export function GoalBlocks(props: { d: GoalDetail; hasDecision: boolean; onUndoRollback: () => void }) {
   const d = () => props.d;
   const g = () => d().summary;
   const editedSinceVerify = () => editable(g().state) && d().criteria.some((c) => c.verified?.stale);
@@ -235,7 +235,7 @@ export function GoalBlocks(props: { d: GoalDetail; hasDecision: boolean; undoabl
           minor
           aside={
             <span class="meta num row" style={{ gap: "var(--sp-3)" }}>
-              <Show when={props.undoable}>
+              <Show when={d().can_undo_rollback}>
                 <span class="row" style={{ gap: "var(--sp-2)" }}>
                   <span class="t2">{t("goal.rolledBackState")}</span>
                   <button class="link-plain text-btn t3" onClick={props.onUndoRollback} title={t("goal.undoRollback")}>
@@ -244,7 +244,7 @@ export function GoalBlocks(props: { d: GoalDetail; hasDecision: boolean; undoabl
                   </button>
                 </span>
               </Show>
-              <Show when={!props.undoable && editable(g().state) && d().runs.some((r) => r.ended_at && r.start_pin)}>
+              <Show when={!d().can_undo_rollback && editable(g().state) && d().runs.some((r) => r.ended_at && r.start_pin)}>
                 <span class="t4">{t("goal.rollbackHint")}</span>
               </Show>
               {t("goal.runCount", { n: d().runs.length })}

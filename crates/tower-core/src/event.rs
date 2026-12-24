@@ -378,6 +378,10 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         tower: bool,
+        /// It records that you undid the last rollback, which cannot be undone again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        undid_rollback: bool,
     },
     /// A sentinel found something in the verified snapshot that a passing
     /// test run would hide (deleted tests, skipped tests, a changed test
@@ -486,7 +490,7 @@ pub enum EventKind {
 impl EventKind {
     /// A note in Tower's own words: what it did or saw, or what you did through it.
     pub fn tower_note(text: impl Into<String>) -> Self {
-        Self::Note { text: text.into(), tower: true }
+        Self::Note { text: text.into(), tower: true, undid_rollback: false }
     }
 
     /// The register an event is shown in.
@@ -609,11 +613,13 @@ mod tests {
             own,
             serde_json::json!({"kind": "note", "text": "Tower cancelled “Deploy?”: The run was stopping", "tower": true})
         );
-        let sent = serde_json::to_value(EventKind::Note { text: "Compacting".into(), tower: false }).unwrap();
+        let sent =
+            serde_json::to_value(EventKind::Note { text: "Compacting".into(), tower: false, undid_rollback: false })
+                .unwrap();
         assert_eq!(sent, serde_json::json!({"kind": "note", "text": "Compacting"}));
         let older: EventKind =
             serde_json::from_value(serde_json::json!({"kind": "note", "text": "Run 2 ended"})).unwrap();
-        assert_eq!(older, EventKind::Note { text: "Run 2 ended".into(), tower: false });
+        assert_eq!(older, EventKind::Note { text: "Run 2 ended".into(), tower: false, undid_rollback: false });
     }
 
     /// ADR-243: a run's end pin and brief are optional both ways: a run end an older Tower wrote reads as before (no

@@ -341,7 +341,7 @@ describe("GoalBlocks Claim vs Fact Honesty Ledger", () => {
       has_held_out_tests: true,
     } as any;
 
-    const { container } = render(() => <GoalBlocks d={d} hasDecision={false} undoable={false} onUndoRollback={() => {}} />);
+    const { container } = render(() => <GoalBlocks d={d} hasDecision={false} onUndoRollback={() => {}} />);
     expect(container.querySelector(".honesty-ledger")).not.toBeNull();
     expect(container.querySelector(".ledger-claim-cell")!.textContent).toContain("All checkout tests pass now");
     expect(container.querySelector(".ledger-fact-cell.fact-contradicted")!.textContent).toContain("C1 failed on @abcdef1");

@@ -587,6 +587,23 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// The snapshot from just before a goal's latest rollback, while that can be undone: nothing ran since, and you
+    /// did not undo it already.
+    pub fn undoable_rollback(&self, goal_id: &str) -> Result<Option<String>> {
+        let Some(TraceEntry { seq, event: EventKind::RolledBack { saved, .. }, .. }) =
+            self.last_event(goal_id, "rolled_back")?
+        else {
+            return Ok(None);
+        };
+        let over: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE goal_id = ?1 AND seq > ?2
+             AND (kind = 'run_started' OR kind = 'note' AND json_extract(payload, '$.undid_rollback')))",
+            params![goal_id, seq],
+            |r| r.get(0),
+        )?;
+        Ok((!over).then_some(saved))
+    }
 }
 
 #[cfg(test)]

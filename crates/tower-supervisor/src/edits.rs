@@ -60,18 +60,17 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
 pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
-    let saved = match inner.store(|s| s.last_event(goal, "rolled_back"))?.map(|e| e.event) {
-        Some(EventKind::RolledBack { saved, .. }) => saved,
-        _ => return Err(invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo"))),
-    };
+    let saved = inner
+        .store(|s| s.undoable_rollback(goal))?
+        .ok_or_else(|| invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo")))?;
     save_workspace(inner, goal, &ws).await?;
     restore(inner, goal, &ws, &saved).await?;
-    let note = tr!(
+    let text = tr!(
         lang,
         "你撤销了上一次回退；撤销前的工作区已存为快照，可在评审里对比",
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
-    inner.append(goal, EventKind::tower_note(note))?;
+    inner.append(goal, EventKind::Note { text, tower: true, undid_rollback: true })?;
     inner.emit_goal_now(goal);
     Ok(())
 }

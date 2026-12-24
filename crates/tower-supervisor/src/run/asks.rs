@@ -83,7 +83,7 @@ pub(super) fn on_ui_request(inner: &Arc<Inner>, run: &Arc<Run>, req: UiRequest) 
         if req.method == "notify"
             && let Some(m) = req.message.filter(|m| !m.is_empty())
         {
-            inner.append(g, EventKind::Note { text: m, tower: false })?;
+            inner.append(g, EventKind::Note { text: m, tower: false, undid_rollback: false })?;
         }
         return Ok(());
     }
@@ -625,7 +625,7 @@ done"#;
         let trace = inner.read_store(|s| s.trace(&g, None, 500)).unwrap();
         let notes: Vec<(String, bool)> = trace
             .into_iter()
-            .filter_map(|e| if let EventKind::Note { text, tower } = e.event { Some((text, tower)) } else { None })
+            .filter_map(|e| if let EventKind::Note { text, tower, .. } = e.event { Some((text, tower)) } else { None })
             .filter(|(text, _)| text == said)
             .collect();
         assert_eq!(notes, [(said.to_string(), false)]);
@@ -694,7 +694,7 @@ done"#;
             let trace = inner.read_store(|s| s.trace(g, None, 500)).unwrap();
             trace
                 .into_iter()
-                .filter_map(|e| if let EventKind::Note { text, tower: true } = e.event { Some(text) } else { None })
+                .filter_map(|e| if let EventKind::Note { text, tower: true, .. } = e.event { Some(text) } else { None })
                 .collect()
         };
         let said = "Tower cancelled “Approval needed: delete recursively”: The run was stopping";

@@ -508,14 +508,11 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
         let list = open.join(lang.pick("；", "; "));
         inner.append(
             goal,
-            EventKind::Note {
-                text: tr!(
-                    lang,
-                    "验收时还有 {n} 条假设没有确认：{list}",
-                    "Accepted with {n} unconfirmed assumption(s): {list}"
-                ),
-                tower: true,
-            },
+            EventKind::tower_note(tr!(
+                lang,
+                "验收时还有 {n} 条假设没有确认：{list}",
+                "Accepted with {n} unconfirmed assumption(s): {list}"
+            )),
         )?;
     }
     inner.transition(goal, Transition::Accept, None, "")?;

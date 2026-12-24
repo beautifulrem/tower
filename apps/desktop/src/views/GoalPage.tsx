@@ -61,14 +61,8 @@ export function GoalPage(props: { id: string }) {
   const inbox = createMemo(() => state.inbox.filter((i) => i.goal_id === props.id && i.kind !== "review_ready"));
   const shownInbox = linger(inbox, (i) => i.id);
 
-  const [undone, setUndone] = createSignal(false);
-  const undoable = () => !undone() && !!detailOk()?.can_undo_rollback;
-  onCleanup(onTrace(props.id, (e) => e.event.kind === "rolled_back" && setUndone(false)));
   const undoRollback = async () => {
-    if ((await act(() => api.undoRollback(props.id), t("goal.rollbackUndone"))) !== undefined) {
-      setUndone(true);
-      void refetch();
-    }
+    if ((await act(() => api.undoRollback(props.id), t("goal.rollbackUndone"))) !== undefined) void refetch();
   };
 
   const togglePause = async () => {
@@ -227,7 +221,7 @@ export function GoalPage(props: { id: string }) {
               </Show>
               <Show when={!watch()} fallback={<WatchPanel id={props.id} detail={detailOk()} g={g()} onExit={() => setWatch(false)} />}>
                 <Show when={detailOk()} fallback={<Failed error={!detail.loading && detail.error} onRetry={() => void refetch()} pending={<GoalSkeleton />} />}>
-                  {(d) => <GoalBlocks d={d()} hasDecision={inbox().length > 0} undoable={undoable()} onUndoRollback={undoRollback} />}
+                  {(d) => <GoalBlocks d={d()} hasDecision={inbox().length > 0} onUndoRollback={undoRollback} />}
                 </Show>
               </Show>
               {/* The steer box ends the main column, so the column (and the rail's row beside it) runs to the page's foot:

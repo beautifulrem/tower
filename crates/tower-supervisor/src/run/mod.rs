@@ -386,11 +386,10 @@ async fn start_run_inner(
         }
     }
     let ws = PathBuf::from(goal.workspace.clone().expect("workspace prepared"));
-    // Until a run has begun and setup has finished (it records its outcome,
-    // pass or fail), the workspace is not ready yet: a start that failed
-    // halfway through preparing it does the rest again. Once the agent has
-    // run, local files are never copied over its workspace again.
-    if goal.run_no == 0 && inner.store(|s| s.last_event(goal_id, "setup_finished"))?.is_none() {
+    // Until a run has begun, the workspace is not ready yet: a start that
+    // failed halfway through preparing it does the rest again. Once the agent
+    // has run, local files are never copied over its workspace again.
+    if goal.run_no == 0 {
         if let Err(e) = finish_workspace(inner, &goal, &ws).await {
             fail_to_start(inner, goal_id, &tr!(lang, "准备工作区失败：{e}", "Could not prepare the workspace: {e}"))?;
             return Err(e);
@@ -551,14 +550,25 @@ async fn launch(
     Ok(())
 }
 
-/// What a new workspace gets before its first run: the project's local
-/// files, then its setup command.
+/// What a new workspace gets before its first run: the project's setup
+/// command, once (it records its outcome, pass or fail), then its local
+/// files. Setup has the network, so what it runs must never see those files.
 async fn finish_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws: &Path) -> Result<()> {
+    if inner.store(|s| s.last_event(&goal.id, "setup_finished"))?.is_none() {
+        setup_workspace(inner, goal, ws).await?;
+    }
+    if !inner.store(|s| s.project(&goal.project_id))?.local_files.is_empty() {
+        // What setup left running would see them too.
+        let (paths, id) = (inner.paths.clone(), goal.id.clone());
+        tokio::task::spawn_blocking(move || crate::procs::stop_agent_leftovers(&paths, &id))
+            .await
+            .map_err(|e| invalid(e.to_string()))?;
+    }
     let copied = copy_local_files(inner, goal, ws).await?;
     if !copied.is_empty() {
         inner.append(&goal.id, EventKind::LocalFilesCopied { files: copied })?;
     }
-    setup_workspace(inner, goal, ws).await
+    Ok(())
 }
 
 /// Copies the project's git-ignored local files (e.g. `.env`) into `dest`.
@@ -589,6 +599,16 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
         return Ok(());
     }
     inner.set_mode(&goal.id, Mode::Starting)?;
+    // A start that failed before there was a setup command copied the local
+    // files already; they come back after setup. Writing first refuses a path
+    // that leads out of the workspace.
+    for entry in inner.store(|s| s.events_since(&goal.id, 0))? {
+        let EventKind::LocalFilesCopied { files } = entry.event else { continue };
+        for file in files {
+            tower_git::write_inside(ws, &file, b"")?;
+            std::fs::remove_file(ws.join(&file))?;
+        }
+    }
     // Setup installs dependencies, so it has the network; it still cannot
     // read the user's files or write outside the workspace and caches.
     let jail = agent_jail(inner, goal, ws, &inner.paths.tmp(&goal.id), "setup", true)?;
@@ -603,10 +623,20 @@ async fn setup_workspace(inner: &Arc<Inner>, goal: &tower_store::GoalRecord, ws:
     )?;
     if !r.passed() {
         let tail = &r.output_tail;
+        let lang = inner.lang();
+        let why = if project.local_files.is_empty() {
+            String::new()
+        } else {
+            tr!(
+                lang,
+                "（准备命令可以联网，所以它运行时项目的本地文件还不在工作区里）",
+                " (setup has the network, so the project's local files are not there while it runs)"
+            )
+        };
         let text = tr!(
-            inner.lang(),
-            "准备命令失败，Agent 会在没有它的情况下开始：\n{tail}",
-            "The setup command failed; the agent starts without it:\n{tail}"
+            lang,
+            "准备命令失败，Agent 会在没有它的情况下开始{why}：\n{tail}",
+            "The setup command failed; the agent starts without it{why}:\n{tail}"
         );
         inner.append(&goal.id, EventKind::tower_note(text))?;
     }

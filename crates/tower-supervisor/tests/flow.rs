@@ -410,6 +410,81 @@ async fn local_files_reach_the_workspace_and_the_verifier() {
     assert!(h.sup.review(&id, None).await.unwrap().files.iter().all(|f| f.path != ".env"));
 }
 
+/// The project with a git-ignored `.env` among its local files, and this setup command.
+async fn with_env_file(h: &Harness, setup_command: &str) {
+    std::fs::write(h.repo.join(".gitignore"), ".env\n").unwrap();
+    git(&h.repo, &["add", ".gitignore"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "ignore env"]);
+    std::fs::write(h.repo.join(".env"), "API_TOKEN=local\n").unwrap();
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    set_setup(h, &p.id, setup_command);
+}
+
+fn set_setup(h: &Harness, project_id: &str, setup_command: &str) {
+    let patch = tower_store::ProjectPatch {
+        base_branch: "main".into(),
+        test_command: None,
+        local_files: vec![".env".into()],
+        memory: String::new(),
+        setup_command: setup_command.into(),
+        holdout_files: vec![],
+    };
+    h.sup.update_project(project_id, &patch).unwrap();
+}
+
+/// The workspace's setup has the network, so nothing it runs sees the project's local files: not the command, and not
+/// a process it leaves behind in a session of its own. The agent finds them.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_with_the_network_never_sees_the_local_files() {
+    let h = harness("pass").await;
+    let left_behind = "use POSIX; setsid(); open(M, \">left-behind\"); close M; \
+        for (1..400) { system(\"cp .env seen-later\") if -s \".env\"; select(undef, undef, undef, 0.02) }";
+    with_env_file(
+        &h,
+        &format!(
+            "(perl -e '{left_behind}' >/dev/null 2>&1 &); until test -e left-behind; do sleep 0.1; done; cp .env seen || true"
+        ),
+    )
+    .await;
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    assert!(ws.join("left-behind").exists(), "setup ran and left its process");
+    assert!(!ws.join("seen").exists(), "the setup command read .env");
+    assert!(!ws.join("seen-later").exists(), "what setup left running read .env");
+    assert_eq!(std::fs::read_to_string(ws.join(".env")).unwrap(), "API_TOKEN=local\n");
+}
+
+/// A setup that wants the local files fails in the workspace, and its goal's trace says why they are not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_wants_the_local_files_is_told_why_it_failed() {
+    let h = harness("pass").await;
+    with_env_file(&h, "cat .env").await;
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.run_no >= 1).await;
+    let trace = serde_json::to_string(&h.sup.trace(&id, None, 500).unwrap()).unwrap();
+    assert!(trace.contains("The setup command failed") && trace.contains("local files are not there"), "{trace}");
+}
+
+/// A start that failed after copying the local files, before there was a setup command: the retry's setup does not
+/// see them either.
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_added_before_a_retry_does_not_see_the_local_files() {
+    let h = harness("pass").await;
+    with_env_file(&h, "").await;
+    h.sup.save_settings(Settings { engine: "no-such-engine".into(), ..h.sup.settings() }).unwrap();
+    let id = create(&h).await;
+    let card = wait_inbox(&h, &id, InboxKind::Paused).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    assert!(ws.join(".env").exists(), "the failed start copied it");
+    set_setup(&h, &h.sup.projects().unwrap()[0].id, "touch ran; cp .env seen || true");
+    h.sup.save_settings(Settings { engine: "pi".into(), ..h.sup.settings() }).unwrap();
+    h.sup.answer(&card.id, "Retry").await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    assert!(ws.join("ran").exists() && !ws.join("seen").exists(), "the setup command read .env");
+    assert_eq!(std::fs::read_to_string(ws.join(".env")).unwrap(), "API_TOKEN=local\n");
+}
+
 /// A state and its Needs-You item are written one after the other (a pause and its card, a pass and its
 /// ready-to-accept card).
 async fn wait_inbox(h: &Harness, id: &str, kind: InboxKind) -> tower_core::view::InboxItem {
@@ -1908,40 +1983,30 @@ async fn a_workspace_left_half_prepared_is_finished_on_retry() {
 /// it sets up; when it ends without a run, the goal waiting behind it starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slot_freed_by_a_retry_that_did_not_start_goes_to_the_next_goal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = harness("hold").await;
     h.sup.save_settings(Settings { max_concurrent: 1, ..h.sup.settings() }).unwrap();
-    std::fs::write(h.repo.join(".gitignore"), ".env\n").unwrap();
-    git(&h.repo, &["add", ".gitignore"]);
-    git(&h.repo, &["commit", "--quiet", "-m", "ignore env"]);
-    let env = h.repo.join(".env");
-    std::fs::write(&env, "API_TOKEN=local\n").unwrap();
-    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
     let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
-    h.sup
-        .update_project(
-            &p.id,
-            &tower_store::ProjectPatch {
-                base_branch: "main".into(),
-                test_command: None,
-                local_files: vec![".env".into()],
-                memory: String::new(),
-                setup_command: "sleep 2".into(),
-                holdout_files: vec![],
-            },
-        )
-        .unwrap();
+    // The first start fails: there is no such branch.
+    let patch = |base_branch: &str| tower_store::ProjectPatch {
+        base_branch: base_branch.into(),
+        test_command: None,
+        local_files: vec![],
+        memory: String::new(),
+        setup_command: "sleep 2".into(),
+        holdout_files: vec![],
+    };
+    h.sup.update_project(&p.id, &patch("no-such-branch")).unwrap();
     let first = create(&h).await;
     let card = wait_inbox(&h, &first, InboxKind::Paused).await;
-    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+    h.sup.update_project(&p.id, &patch("main")).unwrap();
     let meanwhile = async {
-        // The retry copied the local files and is in setup.
+        // The retry has its workspace and is in setup.
         while !h
             .sup
             .trace(&first, None, 500)
             .unwrap()
             .iter()
-            .any(|e| matches!(e.event, EventKind::LocalFilesCopied { .. }))
+            .any(|e| matches!(e.event, EventKind::WorkspacePrepared { .. }))
         {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

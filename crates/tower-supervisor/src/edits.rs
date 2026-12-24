@@ -55,6 +55,7 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
 }
 
 /// Undoes the latest rollback: the workspace is as it was just before it.
+/// What it holds now (you may have edited it since) is saved first.
 pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
@@ -62,8 +63,14 @@ pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> 
         Some(EventKind::RolledBack { saved, .. }) => saved,
         _ => return Err(invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo"))),
     };
+    save_workspace(inner, goal, &ws).await?;
     restore(inner, goal, &ws, &saved).await?;
-    inner.append(goal, EventKind::tower_note(tr!(lang, "你撤销了上一次回退", "You undid the last rollback")))?;
+    let note = tr!(
+        lang,
+        "你撤销了上一次回退；撤销前的工作区已存为快照，可在评审里对比",
+        "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
+    );
+    inner.append(goal, EventKind::tower_note(note))?;
     inner.emit_goal_now(goal);
     Ok(())
 }

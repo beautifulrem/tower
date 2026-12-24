@@ -689,8 +689,12 @@ async fn hunks_can_be_undone_and_runs_rolled_back() {
     assert!(!ws.join("done.txt").exists() && !ws.join("scratch.txt").exists(), "back to where run 1 started");
     assert!(ws.join("README.md").exists());
 
-    // The rollback itself can be undone.
+    // The rollback itself can be undone, and what was done by hand since is kept as a snapshot.
+    std::fs::write(ws.join("after.txt"), "after the rollback\n").unwrap();
     h.sup.undo_rollback(&id).await.unwrap();
+    assert!(!ws.join("after.txt").exists());
+    let saved = h.sup.list_snapshots(&id).await.unwrap().into_iter().rfind(|p| p.kind == "saved").unwrap();
+    assert_eq!(git(&ws, &["show", &format!("{}:after.txt", saved.rev)]), "after the rollback");
     assert_eq!(std::fs::read_to_string(ws.join("done.txt")).unwrap(), "by hand\n");
     assert!(ws.join("scratch.txt").exists());
 

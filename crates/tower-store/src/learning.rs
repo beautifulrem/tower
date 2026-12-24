@@ -76,9 +76,21 @@ impl Store {
                         merged.push(ev.clone());
                     }
                 }
+                // As tainted as its most tainted source.
+                let mut classes = existing.taint_classes;
+                for class in p.taint_classes {
+                    if !classes.contains(&class) {
+                        classes.push(class);
+                    }
+                }
                 self.conn.execute(
-                    "UPDATE memory_proposals SET evidence = ?2 WHERE id = ?1",
-                    params![existing.id, serde_json::to_string(&merged)?],
+                    "UPDATE memory_proposals SET evidence = ?2, taint_level = ?3, taint_classes = ?4 WHERE id = ?1",
+                    params![
+                        existing.id,
+                        serde_json::to_string(&merged)?,
+                        TaintLevel::from_classes(&classes).as_str(),
+                        serde_json::to_string(&classes)?
+                    ],
                 )?;
                 return self.memory_proposal(&existing.id);
             }
@@ -292,6 +304,31 @@ mod tests {
         let approved = s.resolve_memory_proposal(&p1.id, ProposalStatus::Approved, None).unwrap();
         assert_eq!(approved.status, ProposalStatus::Approved);
         assert!(approved.resolved_at.is_some());
+    }
+
+    /// The same rule heard from a person and from a page the agent read is as
+    /// tainted as the page.
+    #[test]
+    fn a_merged_proposal_keeps_the_higher_taint() {
+        let (mut s, _) = store();
+        let mut propose = |goal: &str, taint_classes: Vec<TaintClass>| {
+            s.create_memory_proposal(NewMemoryProposal {
+                scope: MemoryScope::Project,
+                project_id: Some("prj_1".into()),
+                goal_id: Some(goal.into()),
+                text: "Use pnpm, never npm".into(),
+                detail: String::new(),
+                origin: "mined_steering".into(),
+                evidence: vec![format!("{goal}: pnpm")],
+                taint_classes,
+            })
+            .unwrap()
+        };
+        propose("G-0001", vec![TaintClass::RepoContent]);
+        let merged = propose("G-0002", vec![TaintClass::Web]);
+        assert_eq!(merged.taint_level, TaintLevel::High);
+        assert_eq!(merged.taint_classes, [TaintClass::RepoContent, TaintClass::Web]);
+        assert_eq!(propose("G-0003", vec![]).taint_level, TaintLevel::High);
     }
 
     #[test]

@@ -541,9 +541,10 @@ async fn verify(inner: &Arc<Inner>, goal: &str, cancel: &Cancel, asked: bool) ->
                 let note = tr!(lang, "自动返工", "Automatic rework");
                 inner.transition(goal, Transition::VerifyFailed { rework: true }, None, &note)?;
                 let mut msg = prompts::rework(rec.rework_cycles + 1, rec.contract.max_rework, &failures);
-                if !hits.is_empty() {
+                let found = prompts::sentinel_rework(&hits);
+                if !found.is_empty() {
                     msg.push_str("\n\n");
-                    msg.push_str(&prompts::sentinel_rework(&hits));
+                    msg.push_str(&found);
                 }
                 if let Err(e) = run::start_run(inner, goal, "rework", msg).await {
                     tracing::warn!(goal, error = %e, "rework did not start");

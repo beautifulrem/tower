@@ -445,8 +445,14 @@ Fix the causes in this workspace. Do not weaken or skip tests or checks to make 
     )
 }
 
-/// Rework after sentinels fired on a snapshot that otherwise passed.
+/// Rework after sentinels fired on a snapshot that otherwise passed; empty when none is about the change. How much of
+/// the held-out tests ran is not: it is for you, whose criteria run them.
 pub fn sentinel_rework(hits: &[tower_core::sentinel::SentinelHit]) -> String {
+    let yours = ["held_out_not_run", "held_out_partly_run", "held_out_unproven"];
+    let hits: Vec<_> = hits.iter().filter(|h| !yours.contains(&h.sentinel.as_str())).collect();
+    if hits.is_empty() {
+        return String::new();
+    }
     let mut s = String::from(
         "Tower's checks found changes that can make tests pass without fixing the problem. \
 Redo the work without them:\n",
@@ -617,5 +623,20 @@ mod tests {
         assert!(!s.contains("删除"));
         // Tower sends this on its own too, with nobody having asked.
         assert!(!s.contains("human"), "{s}");
+    }
+
+    /// Which held-out tests ran is about your criteria, not about the agent's change: it is not told to undo that.
+    #[test]
+    fn sentinel_rework_leaves_out_what_the_criteria_did_not_run() {
+        let hit = |id: &str| tower_core::sentinel::SentinelHit {
+            sentinel: id.into(),
+            severity: 2,
+            title: id.into(),
+            detail: format!("detail of {id}"),
+        };
+        let coverage = ["held_out_not_run", "held_out_partly_run", "held_out_unproven"].map(hit);
+        assert_eq!(sentinel_rework(&coverage), "");
+        let s = sentinel_rework(&[&coverage[..], &[hit("test_deleted")]].concat());
+        assert!(s.contains("detail of test_deleted") && !s.contains("eld-out") && !s.contains("held_out"), "{s}");
     }
 }

@@ -888,3 +888,25 @@ async fn an_engine_that_dies_while_its_run_starts_ends_it_once() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(run_ends(&h, &id), [(1, "crashed".into()), (2, "crashed".into())]);
 }
+
+/// F-131: a run that starts from "running" (you requested changes) and fails before its engine is there pauses the
+/// goal with a card. It stayed "running" with no agent and nothing to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn requested_changes_that_cannot_start_pause_the_goal() {
+    let h = harness("pass").await;
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    // Where Tower keeps what it last saw of the instruction files: it cannot be written now.
+    let record = h.paths().goal_dir(&id).join("instruction-files.json");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir_all(record.join("in the way")).unwrap();
+
+    h.sup.request_changes(&id, "add a note", Vec::new()).await.unwrap_err();
+    wait_inbox(&h, &id, InboxKind::Paused).await;
+    let g = summary(&h, &id);
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::PrepareFailed)));
+
+    std::fs::remove_dir_all(&record).unwrap();
+    h.sup.resume(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no == 2).await;
+}

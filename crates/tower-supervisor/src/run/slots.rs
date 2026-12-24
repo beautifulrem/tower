@@ -46,6 +46,8 @@ impl Drop for Starting {
 /// hands the slot to the next ready goal. A start that failed before any
 /// step that pauses the goal left it ready: it is paused now, with a card,
 /// or the scheduler would only try it again at once and fail the same way.
+/// One that began from running (a rework, requested changes) left it running
+/// with no agent, and is paused too (F-131), unless another start has it.
 pub(super) async fn hand_on(inner: &Arc<Inner>, goal: &str, result: &Result<()>) {
     if inner.run_of(goal).is_some() {
         return;
@@ -55,7 +57,9 @@ pub(super) async fn hand_on(inner: &Arc<Inner>, goal: &str, result: &Result<()>)
         // Abandoned meanwhile: this start may have taken a port block after that released the goal's.
         let _ = crate::ports_pool::release_for_root(&inner.paths.root, goal);
     }
-    if state == Some(LifecycleState::Ready)
+    let another = inner.starting.lock().unwrap_or_else(PoisonError::into_inner).contains(goal);
+    if matches!(state, Some(LifecycleState::Ready | LifecycleState::Running))
+        && !another
         && let Err(e) = result
     {
         let detail = tr!(inner.lang(), "启动失败：{e}", "Could not start: {e}");

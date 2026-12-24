@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- When the run after your requested changes or a rework cannot start, the goal pauses with a card; before, it stayed "running" with no agent until Tower was restarted.
 - An engine that quits while Tower is starting it (a wrong provider setting, an extension that fails to load) pauses the goal once, and you can retry at once; before, the start waited 30 seconds more and counted its time twice.
 - A new phone-page token, or turning the local network off, stops the old page at once; before, it went on until Tailscale had answered, and the window froze meanwhile.
 - Saving settings, issuing a new phone-page token or running a project's check no longer makes the app quit unexpectedly.

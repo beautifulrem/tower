@@ -386,27 +386,29 @@ The human chose to tell you only their names:\n"
     s
 }
 
-pub fn resume(reason: &str, human_edits: &[String]) -> String {
-    let mut s = format!("The goal was paused ({reason}) and the human resumed it. Continue from where you stopped.");
-    if !human_edits.is_empty() {
-        s.push_str(
-            "\n\nWhile paused, the human edited these files in your workspace. Read them before continuing \
-and keep their changes unless they conflict with the contract:\n",
-        );
-        for f in human_edits.iter().take(50) {
-            s.push_str(&format!("- {f}\n"));
-        }
-    }
-    s
+pub fn resume(reason: &str) -> String {
+    format!("The goal was paused ({reason}) and the human resumed it. Continue from where you stopped.")
 }
 
-/// A run's first message with what the human wrote since the last one, if anything.
-pub fn with_notes(message: String, human_notes: &[String]) -> String {
-    if human_notes.is_empty() {
-        return message;
+/// A run's first message with what the human did since the last one: the
+/// files they edited and what they wrote, if anything.
+pub fn with_human(mut message: String, edits: &[String], notes: &[String]) -> String {
+    if !edits.is_empty() {
+        message.push_str(
+            "\n\nSince your last run, the human edited these files in your workspace. Read them before continuing \
+and keep their changes unless they conflict with the contract:\n",
+        );
+        for f in edits.iter().take(50) {
+            message.push_str(&format!("- {f}\n"));
+        }
     }
-    let notes: String = human_notes.iter().map(|n| format!("- {n}\n")).collect();
-    format!("{message}\n\nThe human also wrote to you:\n{notes}")
+    if !notes.is_empty() {
+        message.push_str("\n\nThe human also wrote to you:\n");
+        for n in notes {
+            message.push_str(&format!("- {n}\n"));
+        }
+    }
+    message
 }
 
 /// A review comment the human left on a line of the diff.

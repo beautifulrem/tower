@@ -49,21 +49,22 @@ pub(super) fn attach(inner: &Inner, goal: &GoalRecord, session: &Session, report
     Ok(session.resume.as_deref().is_some_and(|r| reported.is_some_and(|f| Path::new(f) == r)))
 }
 
-/// What the human wrote to the agent since the last first message an engine
-/// took, for the run that has just begun: notes written while no run went on,
-/// and those sent into the last one, which an engine only says it queued. A
-/// run whose first message was refused, or never sent, used up none of them.
-fn notes_for(inner: &Inner, goal: &str) -> Result<Vec<String>> {
-    // How many of the notes the current run opens with, and how many of
+/// What the human did since the last first message an engine took, for the
+/// run that has just begun: the files they edited, and the notes they wrote
+/// while no run went on or sent into the last one, which an engine only says
+/// it queued. A run whose first message was refused, or never sent, used up
+/// none of it.
+fn from_human(inner: &Inner, goal: &str) -> Result<(Vec<String>, Vec<String>)> {
+    // How many of these events the current run opens with, and how many of
     // them its first message carried.
-    let (mut notes, mut opens_with, mut told) = (Vec::new(), 0, 0);
+    let (mut theirs, mut opens_with, mut told) = (Vec::new(), 0, 0);
     let mut just_ended = false;
     for e in inner.store(|s| s.events_since(goal, 0))? {
         match e.event {
-            EventKind::Steered { text, .. } => notes.push(text),
+            event @ (EventKind::Steered { .. } | EventKind::HumanEdited { .. }) => theirs.push(event),
             EventKind::RunStarted { .. } => {
-                notes.drain(..told);
-                (opens_with, told) = (notes.len(), 0);
+                theirs.drain(..told);
+                (opens_with, told) = (theirs.len(), 0);
             }
             EventKind::Injected { channel, .. } if channel == "prompt" => told = opens_with,
             EventKind::RunEnded { .. } => just_ended = true,
@@ -76,14 +77,23 @@ fn notes_for(inner: &Inner, goal: &str) -> Result<Vec<String>> {
             _ => {}
         }
     }
-    notes.truncate(opens_with);
-    Ok(notes)
+    let (mut edits, mut notes) = (Vec::new(), Vec::new());
+    for event in theirs.into_iter().take(opens_with) {
+        match event {
+            EventKind::HumanEdited { files } => edits.extend(files),
+            EventKind::Steered { text, .. } => notes.push(text),
+            _ => {}
+        }
+    }
+    edits.sort();
+    edits.dedup();
+    Ok((edits, notes))
 }
 
 /// A run's first message: `message`, after the goal brief when the session
 /// does not know the current contract (the first run, a new session, one
 /// whose engine never took a brief, a contract amended since its last brief),
-/// and with what the human wrote meanwhile.
+/// and with what the human wrote and edited meanwhile.
 /// Returns the text, the images to send with it and the contract version it
 /// briefs, if it does.
 pub(super) fn opening(
@@ -93,9 +103,9 @@ pub(super) fn opening(
     message: String,
 ) -> Result<(String, Vec<ImageAttachment>, Option<u32>)> {
     // Changes you ask for are recorded as a note too: the message itself.
-    let mut notes = notes_for(inner, &goal.id)?;
+    let (edits, mut notes) = from_human(inner, &goal.id)?;
     notes.retain(|n| *n != message);
-    let message = prompts::with_notes(message, &notes);
+    let message = prompts::with_human(message, &edits, &notes);
     let visible = agent_contract(inner, goal);
     let taken = inner.store(|s| s.last_brief(&goal.id)).ok().flatten();
     // This session's: taken after its handle was recorded. A brief another

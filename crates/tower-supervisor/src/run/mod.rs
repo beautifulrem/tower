@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tower_core::i18n::Choice;
+use tower_core::i18n::{Choice, pause_label};
 use tower_core::lifecycle::Transition;
 use tower_core::view::{InboxKind, LiveLine};
-use tower_core::{EventKind, LifecycleState, Millis, Mode, PauseReason, tr};
+use tower_core::{EventKind, Lang, LifecycleState, Millis, Mode, PauseReason, tr};
 use tower_pi::{Engine, EngineConfig};
 use tower_store::NewInboxItem;
 
@@ -253,11 +253,7 @@ async fn schedule_inner(inner: &Arc<Inner>) {
         }
         // The goal brief (and the contract's images) go before this message
         // whenever the run's session does not know the contract (`launch`).
-        let (purpose, message) = if g.run_no == 0 {
-            ("initial", prompts::START.to_string())
-        } else {
-            ("resume", prompts::resume("waiting for a free slot", &[]))
-        };
+        let (purpose, message) = continuation(&g, last_pause(inner, &g.id));
         // Re-read: the goal may have been paused or abandoned since the list
         // was taken, and the scheduler must never start what a human stopped.
         let still_ready = inner.store(|s| s.goal(&g.id)).is_ok_and(|now| now.state == LifecycleState::Ready);
@@ -275,6 +271,28 @@ async fn schedule_inner(inner: &Arc<Inner>) {
             hand_on(&inner, &id, &r).await;
         });
     }
+}
+
+/// Why the goal last paused, for one you continued that waited for a slot.
+fn last_pause(inner: &Inner, goal: &str) -> PauseReason {
+    let events = inner.store(|s| s.events_since(goal, 0)).unwrap_or_default();
+    let mut pauses = events.into_iter().rev().filter_map(|e| match e.event {
+        EventKind::StateChanged { reason, .. } => reason,
+        _ => None,
+    });
+    pauses.next().unwrap_or(PauseReason::Human)
+}
+
+/// The purpose and message of a run that goes on where the goal stopped, for
+/// `reason`: a first run when the agent never ran (its first start failed),
+/// and the same run when Tower quit, which is no new attempt. The prompt is
+/// for the agent, so the reason is in English.
+pub(crate) fn continuation(goal: &tower_store::GoalRecord, reason: PauseReason) -> (&'static str, String) {
+    if goal.run_no == 0 {
+        return ("initial", prompts::START.to_string());
+    }
+    let purpose = if reason == PauseReason::AppQuit { "continue" } else { "resume" };
+    (purpose, prompts::resume(pause_label(reason, Lang::En)))
 }
 
 /// Prepares the workspace if needed, starts the engine and sends the first message.

@@ -15,8 +15,8 @@ use tower_store::NewInboxItem;
 
 use crate::api::ToastLevel;
 use crate::inner::Unclaimed;
-use crate::run::{Starting, Stop, already_starting, schedule, start_claimed, stop_engine};
-use crate::{Inner, Result, actions, invalid, prompts, verify};
+use crate::run::{Starting, Stop, already_starting, continuation, schedule, start_claimed, stop_engine};
+use crate::{Inner, Result, actions, invalid, verify};
 
 /// The cards about a live run: its end, however it comes, withdraws them.
 pub(crate) const RUN_CARDS: [InboxKind; 3] = [InboxKind::Question, InboxKind::Approval, InboxKind::Stalled];
@@ -195,21 +195,13 @@ pub(crate) async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         return Ok(());
     }
     // What you changed meanwhile is recorded as yours first.
-    let edits = human_edits(inner, goal).await.unwrap_or_default();
+    let _ = record_human_edits(inner, goal).await;
     // Paused after the agent handed its work in and before a verification judged it (while the hand-in finished, or
     // during its verification): the submission stands and is verified, as it is now (docs/03 §3.2.1, F-094).
     if kept_submission(inner, goal)? {
         verify::spawn_asked(inner.clone(), goal.into());
         return Ok(());
     }
-    // The prompt is for the agent, so the reason is in English. A goal whose
-    // agent never ran (its first start failed) starts as a first run: the
-    // goal brief goes before this either way (`run::launch`).
-    let message = if rec.run_no == 0 {
-        prompts::START.to_string()
-    } else {
-        prompts::resume(pause_label(reason, Lang::En), &edits)
-    };
     // The slot is claimed in the same step as the check, so a start the
     // scheduler makes meanwhile cannot take it too.
     let starting = match Starting::claim(inner, goal, Some(inner.settings().max_concurrent as usize)) {
@@ -220,8 +212,7 @@ pub(crate) async fn resume(inner: &Arc<Inner>, goal: &str) -> Result<()> {
         }
         Err(Unclaimed::Starting) => return Err(already_starting(inner)),
     };
-    // Tower quitting is not a new attempt: the same run continues.
-    let purpose = if reason == PauseReason::AppQuit { "continue" } else { "resume" };
+    let (purpose, message) = continuation(&rec, reason);
     start_claimed(inner, goal, purpose, message, starting).await
 }
 
@@ -326,24 +317,24 @@ fn pin_since_the_run_stopped(inner: &Inner, goal: &str) -> Result<Option<String>
     })
 }
 
-/// Files the human changed in the workspace since the run stopped, recorded
-/// as a fact and handed to the agent on resume ("I'll fix it"). None when
+/// Records the files the human changed in the workspace since the run stopped,
+/// which the next run's first message names ("I'll fix it"). None when
 /// Tower has no pin from after the run stopped (it was cut short and its
 /// workspace could not be pinned): the agent's edits are never the human's.
-async fn human_edits(inner: &Arc<Inner>, goal: &str) -> Result<Vec<String>> {
+async fn record_human_edits(inner: &Arc<Inner>, goal: &str) -> Result<()> {
     let since = pin_since_the_run_stopped(inner, goal)?;
-    let Some((new, _)) = pin_now(inner, goal).await? else { return Ok(Vec::new()) };
-    let Some(old) = since.filter(|old| *old != new) else { return Ok(Vec::new()) };
+    let Some((new, _)) = pin_now(inner, goal).await? else { return Ok(()) };
+    let Some(old) = since.filter(|old| *old != new) else { return Ok(()) };
     let rec = inner.store(|s| s.goal(goal))?;
-    let Some(ws) = rec.workspace else { return Ok(Vec::new()) };
+    let Some(ws) = rec.workspace else { return Ok(()) };
     let git = inner.git.clone();
     let files = tokio::task::spawn_blocking(move || git.changed_between(Path::new(&ws), &old, &new))
         .await
         .map_err(|e| invalid(e.to_string()))??;
     if !files.is_empty() {
-        inner.append(goal, EventKind::HumanEdited { files: files.clone() })?;
+        inner.append(goal, EventKind::HumanEdited { files })?;
     }
-    Ok(files)
+    Ok(())
 }
 
 pub(crate) async fn abandon(inner: &Arc<Inner>, goal: &str) -> Result<()> {

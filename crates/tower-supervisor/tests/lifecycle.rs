@@ -798,3 +798,25 @@ async fn a_note_in_a_refused_first_message_goes_with_the_next() {
     h.sup.resume(&id).await.unwrap();
     assert_eq!(times_told(&h, &id, 2, "NOTE-KEPT").await, 1);
 }
+
+/// F-140: a goal you continue while every slot is taken starts later, and its agent is told what it would have been
+/// told at once: why the goal had stopped, and which files you changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_waits_for_a_slot_still_says_why_it_stopped_and_what_you_edited() {
+    let h = harness("ask").await;
+    h.sup.save_settings(Settings { max_concurrent: 1, ..h.sup.settings() }).unwrap();
+    let id = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &id, InboxKind::Question).await;
+    h.sup.pause(&id).await.unwrap();
+    let other = create(&h, contract_with("test -f done.txt"), true).await;
+    wait_inbox(&h, &other, InboxKind::Question).await;
+    let ws = PathBuf::from(h.sup.goal(&id).unwrap().workspace.unwrap());
+    std::fs::write(ws.join("yours.txt"), "the human's\n").unwrap();
+    h.sup.resume(&id).await.unwrap();
+    assert_eq!(summary(&h, &id).state, LifecycleState::Ready, "the other goal has the slot");
+    h.sup.abandon(&other).await.unwrap();
+    let first = second_runs_first_message(&h, &id).await;
+    h.sup.abandon(&id).await.unwrap();
+    assert!(first.contains("- yours.txt\n"), "{first}");
+    assert!(first.contains("The goal was paused (You paused it)"), "{first}");
+}

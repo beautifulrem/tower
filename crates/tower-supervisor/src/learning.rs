@@ -19,6 +19,12 @@ const DIRECTIVE_CLUES: &[&str] = &[
     "应该", "改用", "统一", "一律",
 ];
 
+/// Common words that hold the character "别" without meaning "do not".
+const WORDS_WITH_BIE: &[&str] = &[
+    "特别", "分别", "区别", "类别", "级别", "个别", "识别", "辨别", "判别", "鉴别", "性别", "差别", "告别", "别人",
+    "别的", "别名", "别处",
+];
+
 /// Records or updates calibration facts for `goal_id` from persisted store state.
 pub(crate) fn record_calibration(inner: &Inner, goal_id: &str) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal_id))?;
@@ -157,16 +163,27 @@ pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Res
 }
 
 fn extract_directive_sentences(text: &str) -> Vec<String> {
-    text.split(['\n', '.', '。', ';', '；'])
-        .map(str::trim)
-        .filter(|s| s.len() >= 8 && s.len() <= 240)
-        .filter(|s| {
-            let lower = s.to_ascii_lowercase();
-            DIRECTIVE_CLUES.iter().any(|clue| lower.contains(clue))
-        })
+    // A "." ends a sentence only before a space or at the end: not in a path.
+    text.split(['\n', '。', ';', '；'])
+        .flat_map(|part| part.split(". "))
+        .map(|s| s.trim().trim_end_matches('.'))
+        .filter(|s| s.len() >= 8 && s.len() <= 240 && gives_a_rule(s))
         .map(String::from)
         .take(3)
         .collect()
+}
+
+/// Whether one of the clues stands in the sentence as a word of its own.
+fn gives_a_rule(sentence: &str) -> bool {
+    // "别处" is "elsewhere", but "别处理" is "do not handle".
+    let mut text = sentence.to_ascii_lowercase().replace("别处理", "别 处理").replace("别处置", "别 处置");
+    for word in WORDS_WITH_BIE {
+        text = text.replace(word, " ");
+    }
+    DIRECTIVE_CLUES.iter().any(|clue| {
+        text.match_indices(clue)
+            .any(|(i, _)| !clue.is_ascii() || !text[..i].ends_with(|c: char| c.is_ascii_alphanumeric()))
+    })
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
@@ -311,6 +328,20 @@ mod tests {
         assert_eq!(rules.len(), 2, "{rules:?}");
         assert!(rules[0].contains("Always use pnpm"));
         assert!(rules[1].contains("不要"));
+    }
+
+    #[test]
+    fn directive_sentences_keep_paths_whole_and_match_whole_words() {
+        let rules = |text| extract_directive_sentences(text);
+        assert_eq!(
+            rules("Never edit src/gen/api.ts by hand. 不要改 config/app.v2.json。Thanks."),
+            ["Never edit src/gen/api.ts by hand", "不要改 config/app.v2.json"]
+        );
+        assert_eq!(rules("提交信息里别加 emoji"), ["提交信息里别加 emoji"]);
+        assert!(rules("这个写法特别清楚，分别处理了两种类别").is_empty());
+        assert!(rules("这段逻辑在别处已经有了，看着重复").is_empty());
+        assert_eq!(rules("别处理空字符串，交给调用方").len(), 1);
+        assert!(rules("It failed because the cache was cold").is_empty(), "\"use \" inside \"because \"");
     }
 
     #[test]

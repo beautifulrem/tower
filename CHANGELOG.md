@@ -14,6 +14,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - A goal's wall clock counts all its runs, as its cap does, so “Over time” shows when the cap is passed; a spend an engine did not fully report is marked “≥”, on the desk and the phone page.
 - A goal's live line says “May be stuck” or “Assumption” when that is what waits for you, not “Question”; the palette marks only goals that need a decision.
 - A decision you put aside with “Remind me later” no longer keeps its goal marked as waiting for you on the board; the mark comes back with the card.
+- Rules learned from your comments keep file paths whole (`src/api.ts` no longer ends the sentence), and words that only contain a cue, such as "because" or "特别", are no longer taken for instructions.
 - The learning queue no longer offers rules that hold only for one goal: approving one wrote it nowhere. One left from an earlier version says so when you approve it.
 - Approving a learned rule writes it to the memory and marks it approved in one step. If the memory cannot be written, you see the error and the proposal stays in the queue; before, it was marked approved and the rule was lost.
 - When your memory or a project's memory is longer than the 800 characters an agent is given, the newest rules are kept and the oldest left out; before, the rule you had just approved was the one dropped.

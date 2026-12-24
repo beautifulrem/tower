@@ -159,16 +159,28 @@ impl<'a> Bench<'a> {
         let short = &run_id[..12];
         // New paths every time: a process that outlived an earlier
         // verification can only reach that one's (deleted) directories.
+        // Stopped first, so none changes them while they are deleted.
         let roots = [
             inner.paths.verify(goal),
             inner.paths.tmp(&format!("{goal}-verify")),
             inner.paths.root.join("verify-cache").join(goal),
             inner.paths.root.join("proof").join(goal),
         ];
-        for r in &roots {
-            let _ = crate::tree::remove_tree(r);
-        }
-        let [dir, tmp, cache, drop] = roots.map(|r| r.join(short));
+        let [dir, tmp, cache, drop] = roots.clone().map(|r| r.join(short));
+        let tower = inner.paths.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let earlier = roots.iter().filter_map(|r| std::fs::read_dir(r).ok());
+            let earlier: Vec<_> = earlier.flat_map(|it| it.flatten().map(|e| e.path())).collect();
+            if !earlier.is_empty() {
+                crate::procs::stop_verification_leftovers(&tower, &earlier);
+            }
+            // Not the folders they are in: the verification that replaced this one may be making its own there.
+            for d in &earlier {
+                let _ = crate::tree::remove_tree(d);
+            }
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))?;
         std::fs::create_dir_all(&drop)?;
         // As the sandbox profile names it, so the proof lines write there.
         let drop = crate::paths::real(&drop);

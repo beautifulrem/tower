@@ -50,7 +50,7 @@ export function GoalPage(props: { id: string }) {
   const off = onTrace(props.id, (e) => {
     if (!DETAIL_IRRELEVANT.has(e.event.kind)) soon();
   });
-  createEffect(on(() => summary()?.state, soon, { defer: true }));
+  createEffect(on(() => [summary()?.state, state.lost], soon, { defer: true }));
   onCleanup(() => {
     off();
     clearTimeout(timer);

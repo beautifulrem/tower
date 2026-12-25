@@ -94,6 +94,8 @@ export function Review(props: { id: string }) {
     if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
   });
   onCleanup(off);
+  // Updates were lost, any of the above among them.
+  createEffect(on(() => state.lost, () => (resetTexts(true), void refetchDetail(), void refetchView()), { defer: true }));
 
   const wideQuery = matchMedia("(min-width: 1280px)");
   const [wide, setWide] = createSignal(wideQuery.matches);

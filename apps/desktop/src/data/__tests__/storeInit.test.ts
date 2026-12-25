@@ -32,10 +32,8 @@ describe("the first load", () => {
     const envGate = new Promise<void>((r) => (releaseEnv = r));
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       switch (cmd) {
-        case "goals":
-        case "inbox":
-        case "projects":
-        case "snoozed_inbox":
+        case "snapshot":
+          return { rev: 0, goals: [], inbox: [], snoozed: [], projects: [] };
         case "engines":
           return [];
         case "environment":
@@ -52,7 +50,7 @@ describe("the first load", () => {
     // The snapshot has been read (no cards); while the rest of the start-up is still waiting, a card arrives.
     await vi.waitFor(() => expect(handlers["tower://update"]).toBeDefined());
     await new Promise((r) => setTimeout(r, 0));
-    handlers["tower://update"]({ payload: { type: "inbox", items: [card], snoozed: [] } });
+    handlers["tower://update"]({ payload: { rev: 1, update: { type: "inbox", items: [card], snoozed: [] } } });
     releaseEnv();
     await loading;
     expect(state.loaded).toBe(true);

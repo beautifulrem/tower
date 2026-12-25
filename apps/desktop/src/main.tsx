@@ -2,10 +2,9 @@ import "@fontsource-variable/inter/opsz.css";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles/app.css";
 
-import { render } from "solid-js/web";
-
 import { App } from "./App";
 import { ensureLocale, syncDocumentLang, systemLocale } from "./lib/i18n";
+import { render } from "./data/solid";
 import { init } from "./data/store";
 import { watchTheme } from "./lib/theme";
 

@@ -8,14 +8,14 @@ import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { DangerMark, Icon, NoticeMark } from "../components/Glyph";
 import { ALL, DataTable, MeterCell, ProjectFilter, ProvBox, SecHead, SmBtn, inPlace } from "../components/Console";
 import { Empty, Failed, Prose, settled } from "../components/ui";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import type { MemoryProposal } from "../gen/MemoryProposal";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import { ago, usd } from "../lib/format";
 import { t } from "../lib/i18n";
 import { engineLabel } from "../lib/labels";
 import { go } from "../lib/nav";
-import { act, refreshConsoleMeta, state } from "../lib/store";
+import { act, refreshConsoleMeta, state } from "../data/store";
 
 // Co-locate lazy desktop views so Vite shares one gzip dictionary across on-demand surfaces (GoalPage stays its own chunk).
 export { Operations } from "./Operations";

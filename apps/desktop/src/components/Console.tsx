@@ -6,7 +6,7 @@ import { For, type JSX, Show, type Signal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 
 import { t } from "../lib/i18n";
-import { state } from "../lib/store";
+import { state } from "../data/store";
 import { ProvenanceFrame } from "./ProvenanceFrame";
 import { Empty, Failed, Select } from "./ui";
 

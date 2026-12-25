@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { TraceEntry } from "../../gen/TraceEntry";
 
 const trace = vi.hoisted(() => ({ calls: 0, next: null as null | (() => Promise<unknown>), live: (_e: unknown) => {} }));
-vi.mock("../../lib/api", () => ({
+vi.mock("../../data/api", () => ({
   api: {
     trace: () => {
       trace.calls++;
@@ -13,7 +13,7 @@ vi.mock("../../lib/api", () => ({
   },
   errorText: (e: unknown) => String(e),
 }));
-vi.mock("../../lib/store", () => ({
+vi.mock("../../data/store", () => ({
   act: async <T,>(fn: () => Promise<T>) => fn(),
   onTrace: (_id: string, fn: (e: unknown) => void) => ((trace.live = fn), () => {}),
   refreshProjects: async () => {},

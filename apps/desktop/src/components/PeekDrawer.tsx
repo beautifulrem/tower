@@ -5,7 +5,7 @@
 import { For, Show, createEffect, createResource, onCleanup, onMount } from "solid-js";
 
 import type { GoalSummary } from "../gen/GoalSummary";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { ago, duration, short, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
@@ -13,7 +13,7 @@ import { caveats, heldOrTampered, notEvidence, wasAccepted } from "../lib/discou
 import { effectiveEngine, engineLabel, engineTrustTier, ranMs, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
-import { act, state } from "../lib/store";
+import { act, state } from "../data/store";
 import { ProvBox } from "./Console";
 import { DangerMark, Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
 import { ConsistencyBadge } from "./Honesty";

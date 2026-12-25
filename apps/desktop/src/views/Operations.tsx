@@ -11,7 +11,7 @@ import type { Contract } from "../gen/Contract";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { StorageInventory } from "../gen/StorageInventory";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
 import { cronWords } from "../lib/cron";
@@ -19,7 +19,7 @@ import { t } from "../lib/i18n";
 import { stateLabel, statusWord } from "../lib/labels";
 import { ask, toldFirst } from "../lib/native";
 import { go } from "../lib/nav";
-import { act, goalList, refreshConsoleMeta, state } from "../lib/store";
+import { act, goalList, refreshConsoleMeta, state } from "../data/store";
 import { blankContract } from "./ContractEditor";
 
 const ZERO_P = { verified: 0, observed: 0, machine: 0, human: 0, human_done: 0 };

@@ -11,7 +11,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 
 import type { TraceEntry } from "../gen/TraceEntry";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { clock, duration, sameMinute, short } from "../lib/format";
 import { t } from "../lib/i18n";
 import { pauseLabel, runOutcomeLabel, runPurposeLabel, stateLabel } from "../lib/labels";
@@ -19,7 +19,7 @@ import { DangerMark, Icon, LifecycleGlyph, NoticeMark, ResultMark } from "./Glyp
 import { Claim } from "./HonestyCore";
 import { PrLine } from "./Pr";
 import { Empty, Failed } from "./ui";
-import { act, onTrace, refreshProjects, state } from "../lib/store";
+import { act, onTrace, refreshProjects, state } from "../data/store";
 
 type Filter = "all" | "anomalies" | "injections" | "decisions" | "tools" | "facts";
 

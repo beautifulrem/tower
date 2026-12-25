@@ -8,7 +8,7 @@ import { createSignal } from "solid-js";
 
 import { isBlocking } from "./labels";
 import { go } from "./nav";
-import { state } from "./store";
+import { state } from "../data/store";
 
 const KEY = "tower.reviewQueue";
 

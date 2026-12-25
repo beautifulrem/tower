@@ -15,9 +15,9 @@ import type { Settings } from "../gen/Settings";
 import type { ToastLevel } from "../gen/ToastLevel";
 import type { TraceEntry } from "../gen/TraceEntry";
 import { api, errorText, onOpen, onUpdate } from "./api";
-import { ensureLocale, localeOf } from "./i18n";
-import { go, route } from "./nav";
-import { setThemeChoice } from "./theme";
+import { ensureLocale, localeOf } from "../lib/i18n";
+import { go, route } from "../lib/nav";
+import { setThemeChoice } from "../lib/theme";
 
 export interface ToastAction {
   label: string;

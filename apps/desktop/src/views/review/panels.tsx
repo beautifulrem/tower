@@ -18,7 +18,7 @@ import { LookStrip } from "../../components/Look";
 import { Button, Empty, IconButton, Loading, Overlay, Prose } from "../../components/ui";
 import type { CriterionView } from "../../gen/CriterionView";
 import type { GoalDetail } from "../../gen/GoalDetail";
-import { api } from "../../lib/api";
+import { api } from "../../data/api";
 import { ago, duration, short } from "../../lib/format";
 import { caveatList, caveats, heldOrTampered, notEvidence, wasAccepted } from "../../lib/discounted";
 import { locale, t } from "../../lib/i18n";
@@ -27,7 +27,7 @@ import { atWork, hasIssue } from "../../lib/labels";
 import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
-import { act, state, toast } from "../../lib/store";
+import { act, state, toast } from "../../data/store";
 import { qualifiers } from "../goal/ext";
 import { toComment } from "./types";
 

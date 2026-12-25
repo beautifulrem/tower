@@ -10,10 +10,10 @@
 import { Show, createSignal } from "solid-js";
 
 import type { ProjectView } from "../gen/ProjectView";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { duration } from "../lib/format";
 import { t } from "../lib/i18n";
-import { act, refreshProjects, state } from "../lib/store";
+import { act, refreshProjects, state } from "../data/store";
 import { Icon, NoticeMark, ResultMark } from "./Glyph";
 import { Button } from "./ui";
 

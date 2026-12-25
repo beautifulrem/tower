@@ -4,13 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoalDetail } from "../../../gen/GoalDetail";
 import { invoked } from "../../../test/setup";
 
-vi.mock("../../../lib/store", async () => {
+vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({ settings: { language: "en" }, goals: {} as Record<string, unknown>, inbox: [], env: { issues: [] }, now: Date.now() });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), __goal: (over: object) => setState("goals", { "G-1": { id: "G-1", state: "in_review", project_id: "p", project_name: "shop", branch: null, pr: null, ...over } }) };
 });
 const { AcceptPanel } = await import("../panels");
-const { __goal } = (await import("../../../lib/store")) as unknown as { __goal: (over: object) => void };
+const { __goal } = (await import("../../../data/store")) as unknown as { __goal: (over: object) => void };
 
 const machine = { verified: 0, observed: 0, machine: 2, human: 0, human_done: 0 };
 const exec = (id: string, verified: unknown = null) => ({ criterion: { id, title: id, kind: { type: "exec", command: "true", timeout_secs: 1 } }, verified, passed_on_base: null, observed: null, human_checked: false });

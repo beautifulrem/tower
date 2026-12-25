@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/store", () => ({ state: { settings: { language: "en" } }, toast, act: async <T,>(fn: () => Promise<T>) => fn() }));
+vi.mock("../../../data/store", () => ({ state: { settings: { language: "en" } }, toast, act: async <T,>(fn: () => Promise<T>) => fn() }));
 const { SteerBox } = await import("../SteerBox");
 
 const MB = 1048576;

@@ -16,7 +16,7 @@ import { t } from "../lib/i18n";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { isEngineTool, modeLabel, modeNeedsYou, moving, pauseLabel, silent, stateLabel, statusWord, toolLabel } from "../lib/labels";
 import { refit } from "../lib/refit";
-import { livenessOf, state } from "../lib/store";
+import { livenessOf, state } from "../data/store";
 import { NeedsYouMark, NoticeMark, Seal } from "./Glyph";
 
 /** `mode`: the mode a board row holds while a call's words linger (`LiveLine`), so the row changes as one. */

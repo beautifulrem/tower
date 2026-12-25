@@ -18,7 +18,7 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
 
 import type { InboxItem } from "../gen/InboxItem";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { autogrow } from "../lib/autogrow";
 import { refit } from "../lib/refit";
 import { ago, clock, count } from "../lib/format";
@@ -28,7 +28,7 @@ import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { approves, optionTone, statusWord } from "../lib/labels";
 import { popupActions } from "../lib/native";
 import { go, goProjectSetting } from "../lib/nav";
-import { act, drafts, state, toast } from "../lib/store";
+import { act, drafts, state, toast } from "../data/store";
 import { Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
 import { Claim, CriteriaBar } from "./HonestyCore";
 import { PrLine } from "./Pr";

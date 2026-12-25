@@ -41,7 +41,6 @@ vi.mock("../../data/store", async () => {
       },
     } as Record<string, unknown>,
     inbox: [] as InboxItem[],
-    now: Date.now(),
   });
   return {
     state,

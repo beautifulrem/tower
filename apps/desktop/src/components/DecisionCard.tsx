@@ -28,6 +28,7 @@ import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { approves, optionTone, statusWord } from "../lib/labels";
 import { popupActions } from "../lib/native";
 import { go, goProjectSetting } from "../lib/nav";
+import { now } from "../data/clock";
 import { act, drafts, state, toast } from "../data/store";
 import { Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
 import { Claim, CriteriaBar } from "./HonestyCore";
@@ -258,7 +259,7 @@ export function DecisionLine(props: { item: InboxItem; onOpen: () => void; onPee
         </span>
       </span>
       {/* The board's one age format and its one identity grammar, as on every goal row under it. */}
-      <span class="g-age num meta">{ago(it().created_at, state.now)}</span>
+      <span class="g-age num meta">{ago(it().created_at, now())}</span>
       <Show when={named()}>
         <span class="g-id meta">
           <span class="t3 ellipsis g-project">{goal()!.project_name}</span>
@@ -358,7 +359,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
         {/* The PR reading belongs with the goal's name; the right edge is the time's alone. On the goal's own page the identity line already carries it. */}
         <Show when={it().kind === "ci_failed" && props.showGoal !== false && goal()?.pr}>{(pr) => <PrLine pr={pr()} compact />}</Show>
         <span class="grow" />
-        <span class="meta num">{ago(it().created_at, state.now)}</span>
+        <span class="meta num">{ago(it().created_at, now())}</span>
         <IconButton icon="bell" size={22} label={t("decision.snooze")} title={`${t("decision.snooze")} H`} aria-haspopup="menu" class="decision-snooze" onClick={() => void snoozeMenu(it())} />
       </header>
       <div class="decision-main">

@@ -6,7 +6,7 @@ import type { DiffFile } from "../../../gen/DiffFile";
 
 vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: { "G-1": { state: "in_review", progress: {} } }, projects: [], inbox: [], now: Date.now() });
+  const [state] = createStore({ settings: { language: "en" }, goals: { "G-1": { state: "in_review", progress: {} } }, projects: [], inbox: [] });
   return { state, toast: vi.fn(), goalList: () => [], onTrace: () => () => {}, act: async <T,>(fn: () => Promise<T>) => (await fn()) ?? null };
 });
 vi.mock("../../../lib/highlight", () => ({ highlight: async () => null, languageOf: () => null }));

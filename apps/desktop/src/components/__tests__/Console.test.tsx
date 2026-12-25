@@ -160,7 +160,6 @@ vi.mock("../../data/store", async () => {
     remoteProblem: null,
     sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] },
     engines: [{ id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" }],
-    now: Date.now(),
   });
   return {
     state,

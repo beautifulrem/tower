@@ -12,7 +12,6 @@ vi.mock("../../data/store", async () => {
     projects: [{ id: "p1", name: "shop", test_command: "pnpm test" }],
     inbox: [] as InboxItem[],
     snoozed: [] as InboxItem[],
-    now: Date.now(),
   });
   return {
     state,

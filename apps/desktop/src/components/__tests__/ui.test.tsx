@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], pulse: {}, now: Date.now() });
+  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], pulse: {} });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), livenessOf: () => ({ at: 0, tool: null }) };
 });
 

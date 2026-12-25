@@ -13,7 +13,8 @@ import { heldOrTampered } from "../../lib/discounted";
 import { ago, duration, short } from "../../lib/format";
 import { t, withLater } from "../../lib/i18n";
 import { atWork } from "../../lib/labels";
-import { act, state } from "../../data/store";
+import { now } from "../../data/clock";
+import { act } from "../../data/store";
 import { qualifiers } from "./ext";
 
 const LookStrip = lazy(withLater(() => import("../Learning").then((m) => ({ default: m.LookStrip }))));
@@ -77,7 +78,7 @@ export function CriterionRow(props: { goalId: string; c: CriterionView; state: s
           </button>
           <button class="col-click col-dur" onClick={() => setOpen((o) => !o)} title={t("goal.viewOutput")} tabindex="-1" aria-hidden="true">{duration(v()!.duration_ms)}</button>
           <button class="col-click col-pin" onClick={() => setOpen((o) => !o)} title={t("honesty.measured")} tabindex="-1" aria-hidden="true"><Icon name="harness" size={10} />@{short(v()!.pin)}</button>
-          <span class="col-age">{ago(v()!.at, state.now)}</span>
+          <span class="col-age">{ago(v()!.at, now())}</span>
         </Show>
       </div>
 
@@ -114,7 +115,7 @@ export function CriterionRow(props: { goalId: string; c: CriterionView; state: s
           <span class="col-span">
             <ObsChip title={t("goal.observedTitle")} />
             <span>{c().observed!.passed ? t("common.passed") : t("common.failed")}</span>
-            <span class="col-age">{ago(c().observed!.at, state.now)}</span>
+            <span class="col-age">{ago(c().observed!.at, now())}</span>
           </span>
         </div>
       </Show>

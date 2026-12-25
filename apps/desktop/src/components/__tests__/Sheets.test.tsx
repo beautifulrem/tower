@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], now: Date.now(), activity: [{ at: Date.now(), level: "error", text: "ntfy could not be reached", goalId: "G-0001" }] });
+  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], activity: [{ at: Date.now(), level: "error", text: "ntfy could not be reached", goalId: "G-0001" }] });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), ACTIVITY_MAX: 200, clearActivity: vi.fn() };
 });
 

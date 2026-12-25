@@ -12,7 +12,6 @@ vi.mock("../../../data/store", async () => {
     } as Record<string, unknown>,
     inbox: [],
     env: { issues: [] as Array<{ kind: string }> },
-    now: Date.now(),
   });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
 });

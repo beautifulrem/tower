@@ -13,6 +13,7 @@ import { t } from "../lib/i18n";
 import { effectiveEngine, engineLabel, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { refit } from "../lib/refit";
+import { now } from "../data/clock";
 import { state } from "../data/store";
 import { Icon, LifecycleGlyph, NoticeMark } from "./Glyph";
 import { CriteriaBar } from "./HonestyCore";
@@ -24,7 +25,7 @@ export function GoalRow(props: { goal: GoalSummary; selected?: boolean; onSelect
   const g = () => props.goal;
   const open = () => go({ name: "goal", id: g().id });
   // One column, one quantity: when the goal last changed, in the heartbeat's own units. The run's elapsed time lives in the live line.
-  const age = () => ago(g().updated_at, state.now);
+  const age = () => ago(g().updated_at, now());
   const overSoft = () => g().cost_usd >= g().budget.soft_usd;
   const spendPct = () => (g().budget.hard_usd > 0 ? Math.min(100, (g().cost_usd / g().budget.hard_usd) * 100) : 0);
   const softPct = () => (g().budget.hard_usd > 0 ? Math.min(100, (g().budget.soft_usd / g().budget.hard_usd) * 100) : 60);

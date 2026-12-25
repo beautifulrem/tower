@@ -8,7 +8,6 @@ vi.mock("../../../data/store", async () => {
     goals: {},
     inbox: [],
     env: { issues: [] },
-    now: Date.now(),
   });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn() };
 });

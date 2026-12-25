@@ -188,7 +188,6 @@ vi.mock("../../data/store", async () => {
     activeSchedules: 1,
     mergeConflicts: 1,
     sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] },
-    now: Date.now(),
   });
   return {
     state,

@@ -15,6 +15,7 @@ import { ago, usd } from "../lib/format";
 import { t } from "../lib/i18n";
 import { engineLabel } from "../lib/labels";
 import { go } from "../lib/nav";
+import { now } from "../data/clock";
 import { act, refreshConsoleMeta, state } from "../data/store";
 
 // Co-locate lazy desktop views so Vite shares one gzip dictionary across on-demand surfaces (GoalPage stays its own chunk).
@@ -62,7 +63,7 @@ function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
             <span hidden={!props.p.goal_id}>
               <button type="button" class="link-quiet code-val" onClick={() => props.p.goal_id && go({ name: "goal", id: props.p.goal_id })}>{props.p.goal_id}</button>
             </span>
-            <span class="num t3">{ago(props.p.created_at, state.now)}</span>
+            <span class="num t3">{ago(props.p.created_at, now())}</span>
             <span class="proposal-taint" classList={{ t1: high() }} hidden={props.p.taint_level === "none"}>
               {high() ? <DangerMark /> : <NoticeMark />}
               <span>{t(`learning.taint_${props.p.taint_level}` as Parameters<typeof t>[0])}</span>

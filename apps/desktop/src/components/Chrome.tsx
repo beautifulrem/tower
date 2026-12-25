@@ -1,11 +1,12 @@
 /** Title bar (breadcrumb and gauges) and toasts. The command palette is `Palette.tsx`, loaded on first open. */
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show } from "solid-js";
 
 import { duration } from "../lib/format";
 import { t } from "../lib/i18n";
 import { openPalette } from "../lib/layers";
 import { back, canGoBack, go, route } from "../lib/nav";
 import { popupActions } from "../lib/native";
+import { now } from "../data/clock";
 import { dismissToast, goalList, livenessOf, patchSettings, quietNow, state } from "../data/store";
 import { heartbeatState } from "../lib/labels";
 import { Icon, NoticeMark } from "./Glyph";
@@ -31,16 +32,12 @@ export async function pickQuiet() {
 
 /**
  * Engine heartbeat: how long since any running goal's event stream moved
- * (trace entries, streamed text, the summary). The title bar ticks once a
- * second only while something runs. A tool call still in flight is "a tool
- * running for 3m", never silence; silence past two minutes wears the
- * uncoloured hint mark in the reading's ink — worth a look, not a failure — so
- * it is not a second red × beside the error count.
+ * (trace entries, streamed text, the summary). A tool call still in flight
+ * is "a tool running for 3m", never silence; silence past two minutes wears
+ * the uncoloured hint mark in the reading's ink — worth a look, not a
+ * failure — so it is not a second red × beside the error count.
  */
 export function Heartbeat(props: { running: number }) {
-  const [now, setNow] = createSignal(Date.now());
-  const timer = window.setInterval(() => props.running > 0 && setNow(Date.now()), 1000);
-  onCleanup(() => clearInterval(timer));
   const live = () => goalList().filter((g) => g.state === "running").map(livenessOf);
   const last = () => Math.max(0, ...live().map((l) => l.at));
   const tool = () => live().map((l) => l.tool).filter((x) => x !== null).sort((a, b) => a!.since - b!.since)[0] ?? null;

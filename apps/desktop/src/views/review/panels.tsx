@@ -27,6 +27,7 @@ import { atWork, hasIssue } from "../../lib/labels";
 import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
+import { now } from "../../data/clock";
 import { act, state, toast } from "../../data/store";
 import { qualifiers } from "../goal/ext";
 import { toComment } from "./types";
@@ -122,7 +123,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
                           <span class="col-pin">
                             <Icon name="harness" size={10} />@{short(v().pin)}
                           </span>
-                          <span class="col-age">{ago(v().at, state.now)}</span>
+                          <span class="col-age">{ago(v().at, now())}</span>
                         </>
                       )}
                     </Show>
@@ -145,7 +146,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
                       <span class="col-span">
                         <ObsChip title={t("goal.observedTitle")} />
                         <span>{c.observed!.passed ? t("common.passed") : t("common.failed")}</span>
-                        <span class="col-age">{ago(c.observed!.at, state.now)}</span>
+                        <span class="col-age">{ago(c.observed!.at, now())}</span>
                       </span>
                     </div>
                   </Show>

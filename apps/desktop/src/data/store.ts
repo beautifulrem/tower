@@ -23,6 +23,7 @@ import { ensureLocale, localeOf } from "../lib/i18n";
 import { go, route } from "../lib/nav";
 import { setThemeChoice } from "../lib/theme";
 import { api, errorText, onGoalGone, onOpen, onUpdate } from "./api";
+import { now } from "./clock";
 
 export interface ToastAction {
   label: string;
@@ -106,8 +107,6 @@ interface State {
   mergeConflicts: number;
   /** How many times updates were lost and the replica read again: a view then reads again what it follows by itself. */
   lost: number;
-  /** Ticks so relative times stay fresh without per-component timers. */
-  now: number;
 }
 
 const [state, setState] = createStore<State>({
@@ -131,7 +130,6 @@ const [state, setState] = createStore<State>({
   activeSchedules: 0,
   mergeConflicts: 0,
   lost: 0,
-  now: Date.now(),
 });
 
 export { state };
@@ -255,15 +253,15 @@ export function inQuietHours(q: QuietHours | null | undefined, minute: number): 
  * is silenced: the later of a "quiet until" and today's quiet hours, so the
  * bell reads one time whichever rule is the reason.
  */
-export function quietUntil(now = state.now): number | null {
+export function quietUntil(at = now()): number | null {
   const s = state.settings;
   if (!s) return null;
-  const until = s.quiet_until && s.quiet_until > now ? s.quiet_until : null;
+  const until = s.quiet_until && s.quiet_until > at ? s.quiet_until : null;
   let hours: number | null = null;
-  if (inQuietHours(s.quiet_hours, minuteOfDay(now))) {
-    const minute = minuteOfDay(now);
+  if (inQuietHours(s.quiet_hours, minuteOfDay(at))) {
+    const minute = minuteOfDay(at);
     const left = (s.quiet_hours!.end - minute + DAY_MINUTES) % DAY_MINUTES || DAY_MINUTES;
-    hours = now - (now % MINUTE) + left * MINUTE;
+    hours = at - (at % MINUTE) + left * MINUTE;
   }
   return until === null ? hours : hours === null ? until : Math.max(until, hours);
 }
@@ -407,7 +405,6 @@ function subscribe() {
   onGoalGone((id) => id in state.goals && void resync());
   // Tower brought to the front by a notification: open what it was about.
   void onOpen((r) => openStartupRoute(r));
-  setInterval(() => setState("now", Date.now()), 15_000);
   return (subscribed = onUpdate(take));
 }
 

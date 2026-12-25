@@ -6,7 +6,7 @@ import { invoked } from "../../../test/setup";
 
 vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state, setState] = createStore({ settings: { language: "en" }, goals: {} as Record<string, unknown>, inbox: [], env: { issues: [] }, now: Date.now() });
+  const [state, setState] = createStore({ settings: { language: "en" }, goals: {} as Record<string, unknown>, inbox: [], env: { issues: [] } });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), __goal: (over: object) => setState("goals", { "G-1": { id: "G-1", state: "in_review", project_id: "p", project_name: "shop", branch: null, pr: null, ...over } }) };
 });
 const { AcceptPanel } = await import("../panels");

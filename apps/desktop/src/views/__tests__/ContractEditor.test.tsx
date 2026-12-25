@@ -38,7 +38,6 @@ vi.mock("../../data/store", async () => {
     },
     inbox: [],
     engines: [],
-    now: Date.now(),
   });
   return {
     state,

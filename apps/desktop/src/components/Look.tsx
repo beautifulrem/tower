@@ -11,7 +11,7 @@
 import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 
 import type { LookView } from "../gen/LookView";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { DangerMark, Icon } from "./Glyph";
 import { ProvenanceFrame } from "./ProvenanceFrame";

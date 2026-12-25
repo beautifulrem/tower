@@ -6,7 +6,7 @@ import { render } from "solid-js/web";
 
 import { App } from "./App";
 import { ensureLocale, syncDocumentLang, systemLocale } from "./lib/i18n";
-import { init } from "./lib/store";
+import { init } from "./data/store";
 import { watchTheme } from "./lib/theme";
 
 watchTheme();

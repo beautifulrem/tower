@@ -13,7 +13,7 @@ import { t } from "../lib/i18n";
 import { effectiveEngine, engineLabel, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { refit } from "../lib/refit";
-import { state } from "../lib/store";
+import { state } from "../data/store";
 import { Icon, LifecycleGlyph, NoticeMark } from "./Glyph";
 import { CriteriaBar } from "./HonestyCore";
 import { LiveLine } from "./Live";

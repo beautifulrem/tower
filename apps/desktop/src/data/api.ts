@@ -31,7 +31,7 @@ import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { SnapshotPoint } from "../gen/SnapshotPoint";
 import type { StorageInventory } from "../gen/StorageInventory";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
-import { noteDetail } from "./discounted";
+import { noteDetail } from "../lib/discounted";
 import type { ReviewComment } from "../gen/ReviewComment";
 import type { ReviewView } from "../gen/ReviewView";
 import type { Settings } from "../gen/Settings";

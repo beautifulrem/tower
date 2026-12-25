@@ -650,7 +650,7 @@ mod tests {
     /// (a missing one fails only at run time, as "command not found").
     #[test]
     fn every_command_the_interface_calls_is_registered() {
-        let api = include_str!("../../src/lib/api.ts");
+        let api = include_str!("../../src/data/api.ts");
         let shell = include_str!("lib.rs");
         let start = shell.find("generate_handler![").expect("handler list");
         let list = &shell[start..start + shell[start..].find("])").expect("end of list")];

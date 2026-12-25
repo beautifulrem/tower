@@ -13,9 +13,9 @@
 import { Show, createSignal } from "solid-js";
 
 import type { ProjectView } from "../gen/ProjectView";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
-import { act, refreshEnvironment, toast } from "../lib/store";
+import { act, refreshEnvironment, toast } from "../data/store";
 import { Button, Select } from "./ui";
 
 export function GitIdentityForm(props: {

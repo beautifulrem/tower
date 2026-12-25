@@ -8,8 +8,8 @@
  */
 import { createEffect } from "solid-js";
 
-import { api } from "./api";
-import { goalList } from "./store";
+import { api } from "../data/api";
+import { goalList } from "../data/store";
 
 const done = new Set<string>();
 const MAX_GOALS = 3;

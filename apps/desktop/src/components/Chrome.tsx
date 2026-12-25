@@ -6,7 +6,7 @@ import { t } from "../lib/i18n";
 import { openPalette } from "../lib/layers";
 import { back, canGoBack, go, route } from "../lib/nav";
 import { popupActions } from "../lib/native";
-import { dismissToast, goalList, livenessOf, patchSettings, quietNow, state } from "../lib/store";
+import { dismissToast, goalList, livenessOf, patchSettings, quietNow, state } from "../data/store";
 import { heartbeatState } from "../lib/labels";
 import { Icon, NoticeMark } from "./Glyph";
 import { TelemetryStrip } from "./TelemetryStrip";

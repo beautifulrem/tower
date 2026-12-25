@@ -18,13 +18,13 @@ import { Button, ClauseHead, Failed, Field, IconButton, LinesBox, Select, Toggle
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
-import { act, goalList, state } from "../lib/store";
+import { act, goalList, state } from "../data/store";
 import { engineOptions, thinkingOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";
 import { AttachChips, collectImages, extractImages } from "./goal/SteerBox";

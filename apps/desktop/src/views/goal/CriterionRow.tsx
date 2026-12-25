@@ -8,12 +8,12 @@ import { Icon, NotEvidenceMark, ResultMark } from "../../components/Glyph";
 import { BaselineLine, CanaryLine, HeldOutLine, LoopbackLine, ObsChip } from "../../components/Honesty";
 import type { CriterionView } from "../../gen/CriterionView";
 import type { SentinelHit } from "../../gen/SentinelHit";
-import { api } from "../../lib/api";
+import { api } from "../../data/api";
 import { heldOrTampered } from "../../lib/discounted";
 import { ago, duration, short } from "../../lib/format";
 import { t, withLater } from "../../lib/i18n";
 import { atWork } from "../../lib/labels";
-import { act, state } from "../../lib/store";
+import { act, state } from "../../data/store";
 import { qualifiers } from "./ext";
 
 const LookStrip = lazy(withLater(() => import("../Learning").then((m) => ({ default: m.LookStrip }))));

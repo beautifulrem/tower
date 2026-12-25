@@ -6,7 +6,7 @@
  */
 import { createSignal } from "solid-js";
 
-import { markActivitySeen } from "./store";
+import { markActivitySeen } from "../data/store";
 
 const [paletteOpen, setPaletteOpen] = createSignal<false | "keyboard" | "mouse">(false);
 /** Open the palette; from the keyboard it appears at once, from the mouse it lifts. */

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GoalDetail } from "../../../gen/GoalDetail";
 
-vi.mock("../../../lib/store", async () => {
+vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -18,7 +18,7 @@ vi.mock("../../../lib/store", async () => {
 });
 
 const { AcceptPanel, VerifyPanel } = await import("../panels");
-const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../lib/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
+const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../data/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
 
 const detail = {
   criteria: [

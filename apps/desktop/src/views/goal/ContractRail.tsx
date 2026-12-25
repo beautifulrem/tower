@@ -11,7 +11,7 @@ import { usdLimit } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, ranMs, spent } from "../../lib/labels";
 import { go } from "../../lib/nav";
-import { state, toast } from "../../lib/store";
+import { state, toast } from "../../data/store";
 import type { GoalDetail } from "../../gen/GoalDetail";
 import { sandboxTag, trustLabel } from "./ext";
 

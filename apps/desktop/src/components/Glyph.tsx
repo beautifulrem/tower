@@ -23,7 +23,7 @@ import type { LifecycleState } from "../gen/LifecycleState";
 import { t } from "../lib/i18n";
 import { caveatList, caveats, notEvidence } from "../lib/discounted";
 import { machineVerified, moving } from "../lib/labels";
-import { state } from "../lib/store";
+import { state } from "../data/store";
 
 type Tone = "neutral" | "active" | "verified" | "faint";
 

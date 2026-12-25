@@ -1,7 +1,7 @@
 /** Small building blocks shared by every view. */
 import { type JSX, type Resource, Show, batch, createSignal, createUniqueId, onCleanup, onMount, splitProps } from "solid-js";
 
-import { errorText } from "../lib/api";
+import { errorText } from "../data/api";
 import { t } from "../lib/i18n";
 import { type Binding, KeyLayer, keyHint, useKeys } from "../lib/keys";
 import { DangerMark, Icon, type IconName, Spinner } from "./Glyph";

@@ -5,7 +5,7 @@ import type { DiffFile } from "../../../gen/DiffFile";
 import { DEFAULT_HEIGHTS } from "../../../lib/virtualDiff";
 import type { Composing } from "../types";
 
-vi.mock("../../../lib/store", async () => {
+vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], now: Date.now() });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn() };

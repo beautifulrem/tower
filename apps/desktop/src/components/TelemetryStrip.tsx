@@ -11,7 +11,7 @@ import { t } from "../lib/i18n";
 import { engineLabel, hasIssue, isBlocking, moving, spent } from "../lib/labels";
 import { openActivity } from "../lib/layers";
 import { go } from "../lib/nav";
-import { goalList, quietNow, quietUntil, state } from "../lib/store";
+import { goalList, quietNow, quietUntil, state } from "../data/store";
 import { Heartbeat, pickQuiet } from "./Chrome";
 import { DangerMark, Icon, NeedsYouMark, NoticeMark, Spinner } from "./Glyph";
 

@@ -4,7 +4,7 @@ import type { EnvIssue } from "../../gen/EnvIssue";
 import type { EnvironmentStatus } from "../../gen/EnvironmentStatus";
 import type { TraceEntry } from "../../gen/TraceEntry";
 
-vi.mock("../store", () => ({ state: { settings: { language: "en" } } }));
+vi.mock("../../data/store", () => ({ state: { settings: { language: "en" } } }));
 
 const { envIssueLabel, envGauges, installHint, engineLabel, ranMs, spent } = await import("../labels");
 const { matches } = await import("../../components/Trace");

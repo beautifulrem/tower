@@ -71,6 +71,18 @@ export async function chooseOption(item: InboxItem, index: number, text = ""): P
   return ok;
 }
 
+/** A number key is a press on that option's button: the card's own send, with what is written on it. */
+export function pressOption(item: InboxItem, index: number) {
+  // A card with no options has another button there ("Review"), which a number does not press.
+  if (item.options[index] === undefined) return;
+  const button = document.querySelectorAll<HTMLButtonElement>(`[data-decision="${item.id}"] .decision-actions .btn`)[index];
+  const pane = button?.closest(".view")?.getBoundingClientRect();
+  const box = button?.getBoundingClientRect();
+  // Scrolled out of sight, it is not pressed: its card comes back into view.
+  if (pane && box && (box.bottom < pane.top || box.top > pane.bottom)) button.closest(".decision")!.scrollIntoView({ block: "nearest" });
+  else button?.click();
+}
+
 /** Tomorrow at 9:00 local time, the second snooze choice. */
 export function tomorrowAt9(now = new Date()): number {
   const d = new Date(now);
@@ -288,6 +300,8 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
 
   /** Busy while `run` is out; a reply that landed lets the card leave and says so. */
   const sending = async (run: () => Promise<boolean>) => {
+    // Answered once: a second press before the inbox comes back goes nowhere.
+    if (leaving()) return;
     setBusy(true);
     const ok = await run();
     setBusy(false);

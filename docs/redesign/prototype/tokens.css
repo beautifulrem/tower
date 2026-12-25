@@ -1,0 +1,95 @@
+/* 新界面的设计令牌。组件只用语义名。 */
+:root {
+  --font-ui: "Inter Variable", -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, -apple-system, "PingFang SC", monospace;
+
+  /* 字：角色 = 字号 / 行高。层级先靠字重和墨色，再靠字号。 */
+  --t-headline: 24px; --lh-headline: 32px;
+  --t-answer: 20px;   --lh-answer: 28px;
+  --t-question: 16px; --lh-question: 24px;
+  --t-reading: 14px;  --lh-reading: 22px;
+  --t-body: 13px;     --lh-body: 20px;
+  --t-meta: 12px;     --lh-meta: 16px;
+  --t-code: 12.5px;   --lh-code: 20px;
+  --t-key: 11px;      --lh-key: 18px;   /* 只给键帽 */
+
+  /* 桌与纸 */
+  --fleet-w: 288px;
+  --gap: 6px;
+  --bar-h: 52px;
+  --head-h: 40px;
+  --row-2: 48px;
+  --row-1: 32px;
+  --group-h: 28px;
+  --foot-h: 44px;
+  --ref-w: 324px;
+
+  /* 圆角：外角 = 内角 + 间距 */
+  --r-tick: 2px; --r-key: 4px; --r-ctl: 7px; --r-card: 10px; --r-sheet: 12px;
+
+  --ease: cubic-bezier(.23, 1, .32, 1);
+  --wrap: pretty;   /* 中文用 wrap：新的 WebKit 里，pretty 会把中文从词中间断开 */
+  --d-fast: 100ms; --d-sheet: 180ms; --d-spin: 1100ms;
+}
+
+:lang(zh) { --wrap: wrap; }
+
+[data-theme=dark] {
+  color-scheme: dark;
+  --desk: oklch(.150 .004 70);
+  --sheet: oklch(.200 .005 70);
+  --ref: oklch(.180 .004 70);
+  --card: oklch(.228 .005 70);
+  --well: oklch(.162 .004 70);
+  --hover: oklch(1 0 0 / .045);
+  --sel: oklch(1 0 0 / .080);
+  --line: oklch(1 0 0 / .070);
+  --edge: oklch(1 0 0 / .120);
+  --edge-2: oklch(1 0 0 / .200);
+  --ink: oklch(.950 .003 70);
+  --ink-2: oklch(.800 .005 70);
+  --ink-3: oklch(.675 .006 70);
+  --amber: oklch(.800 .150 75);
+  --red: oklch(.720 .165 25);
+  --green: oklch(.770 .140 155);
+  --blue: oklch(.770 .120 235);
+  --amber-bg: oklch(.262 .042 75);
+  --red-bg: oklch(.252 .045 25);
+  --btn: oklch(.935 .003 70);
+  --btn-ink: oklch(.190 .004 70);
+  --lift: 0 0 0 .5px oklch(1 0 0 / .120), 0 1px 2px oklch(0 0 0 / .30), 0 14px 36px oklch(0 0 0 / .30);
+  --add: oklch(.770 .130 155 / .10); --add-w: oklch(.770 .130 155 / .22);
+  --del: oklch(.720 .165 25 / .11); --del-w: oklch(.720 .165 25 / .26);
+  --scrim: oklch(0 0 0 / .28);
+  --k-key: oklch(.780 .085 300); --k-str: oklch(.800 .065 190); --k-fn: oklch(.830 .060 250); --k-num: oklch(.820 .070 45);
+}
+
+[data-theme=light] {
+  color-scheme: light;
+  --desk: oklch(.952 .005 80);
+  --sheet: oklch(.997 .001 80);
+  --ref: oklch(.982 .003 80);
+  --card: oklch(1 0 0);
+  --well: oklch(.970 .004 80);
+  --hover: oklch(.2 .01 70 / .045);
+  --sel: oklch(.2 .01 70 / .070);
+  --line: oklch(.2 .01 70 / .080);
+  --edge: oklch(.2 .01 70 / .140);
+  --edge-2: oklch(.2 .01 70 / .240);
+  --ink: oklch(.230 .006 70);
+  --ink-2: oklch(.400 .006 70);
+  --ink-3: oklch(.500 .006 70);
+  --amber: oklch(.605 .148 62);
+  --red: oklch(.545 .195 25);
+  --green: oklch(.550 .135 155);
+  --blue: oklch(.520 .140 242);
+  --amber-bg: oklch(.958 .042 85);
+  --red-bg: oklch(.957 .028 25);
+  --btn: oklch(.250 .006 70);
+  --btn-ink: oklch(.985 .002 80);
+  --lift: 0 0 0 .5px oklch(.2 .01 70 / .140), 0 1px 2px oklch(.2 .01 70 / .05), 0 12px 30px oklch(.2 .01 70 / .07);
+  --add: oklch(.550 .130 155 / .12); --add-w: oklch(.550 .130 155 / .19);
+  --del: oklch(.545 .195 25 / .09); --del-w: oklch(.545 .195 25 / .16);
+  --scrim: oklch(0 0 0 / .28);
+  --k-key: oklch(.470 .130 300); --k-str: oklch(.455 .080 190); --k-fn: oklch(.460 .100 250); --k-num: oklch(.480 .100 45);
+}

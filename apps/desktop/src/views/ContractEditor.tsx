@@ -8,7 +8,6 @@
  *   05 Budget & dependencies (caps, wall clock, rework limit, depends_on picker)
  */
 import { For, Show, Suspense, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
-import { createStore, produce, unwrap } from "solid-js/store";
 
 import { Icon, LifecycleGlyph } from "../components/Glyph";
 import { LookStepsEdit as LookSteps } from "../components/LookSteps";
@@ -24,6 +23,7 @@ import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
+import { createStore, produce, unwrap } from "../data/solid";
 import { act, goalList, state } from "../data/store";
 import { engineOptions, thinkingOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";

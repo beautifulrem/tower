@@ -4,7 +4,6 @@
  * authoritative, and nothing but this file writes it.
  */
 import { batch } from "solid-js";
-import { createStore, produce, reconcile } from "solid-js/store";
 
 import type { EngineDescriptor } from "../gen/EngineDescriptor";
 import type { Envelope } from "../gen/Envelope";
@@ -24,6 +23,7 @@ import { go, route } from "../lib/nav";
 import { setThemeChoice } from "../lib/theme";
 import { api, errorText, onGoalGone, onOpen, onUpdate } from "./api";
 import { now } from "./clock";
+import { createStore, produce, reconcile } from "./solid";
 
 export interface ToastAction {
   label: string;

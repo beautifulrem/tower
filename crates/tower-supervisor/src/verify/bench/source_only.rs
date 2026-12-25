@@ -7,7 +7,7 @@ use std::time::Duration;
 use tower_core::view::FileStatus;
 use tower_core::{EventKind, tr};
 
-use super::checks::{paths_gone, sentinel_hit};
+use super::checks::{names_one_of, sentinel_hit};
 use super::{Bench, Exec, Found, Ran};
 use crate::verify::{append_hit, names_held_out};
 use crate::{Result, invalid};
@@ -49,7 +49,8 @@ impl Bench<'_> {
         green_on_base: bool,
     ) -> Result<std::result::Result<(Ran, bool), Ran>> {
         let r = self.exec(command, self.criteria.as_deref(), timeout).await;
-        if r.environment_failure || r.passed || !flaky_rerun_enabled(self.inner) || self.cancel.is_cancelled() {
+        let settled = r.environment_failure || r.passed || r.none_selected;
+        if settled || !flaky_rerun_enabled(self.inner) || self.cancel.is_cancelled() {
             return Ok(if r.environment_failure { Err(r) } else { Ok((r, false)) });
         }
 
@@ -94,6 +95,7 @@ impl Bench<'_> {
         Ok(Ok((
             Ran {
                 passed: green_on_base,
+                none_selected: false,
                 environment_failure: false,
                 denied: false,
                 exit_code: if green_on_base { r2.exit_code } else { r.exit_code },
@@ -158,6 +160,7 @@ impl Bench<'_> {
         if !held_files.is_empty() {
             *held_files = self.copy_held_out().await?;
         }
+        let mut removed: Vec<&str> = Vec::new();
         for path in &paths {
             let git = inner.git.clone();
             let (root, base, p) = (self.rec.project_root.clone(), self.base.clone(), path.to_string());
@@ -168,6 +171,7 @@ impl Bench<'_> {
                 Some(text) => tower_git::write_inside(&self.dir, path, text.as_bytes())?,
                 None => {
                     let _ = std::fs::remove_file(self.dir.join(path));
+                    removed.push(path);
                 }
             }
         }
@@ -178,10 +182,14 @@ impl Bench<'_> {
         let profile = if held_files.is_empty() { self.criteria.as_deref() } else { self.held_out_profile.as_deref() };
         let mut depends = Vec::new();
         for (c, command, timeout) in criteria {
-            if paths_gone(&self.dir, command) || (held_files.is_empty() && names_held_out(&self.holdout, command)) {
+            let missing = names_one_of(&removed, &self.dir, command);
+            if missing || (held_files.is_empty() && names_held_out(&self.holdout, command)) {
                 continue;
             }
             let r = self.exec(command, profile, Duration::from_secs((*timeout).max(1) as u64)).await;
+            if r.none_selected {
+                continue;
+            }
             let passed = r.passed && !r.environment_failure;
             inner.append(goal, EventKind::OriginalTestsResult { criterion: c.id.clone(), pin: pin.into(), passed })?;
             if !passed {

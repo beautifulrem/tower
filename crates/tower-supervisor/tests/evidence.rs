@@ -58,11 +58,17 @@ async fn held_out(h: &Harness, files: &[(&str, &str)]) {
 }
 
 async fn goal(h: &Harness, command: &str) -> String {
+    goal_with(h, command, 3).await
+}
+
+/// [`goal`], handed back to the agent at most `max_rework` times.
+async fn goal_with(h: &Harness, command: &str, max_rework: u32) -> String {
     let p = match h.sup.projects().unwrap().into_iter().next() {
         Some(p) => p,
         None => h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap(),
     };
     let mut c = Contract::quick("fix it", None, Lang::En);
+    c.max_rework = max_rework;
     c.criteria = vec![Criterion {
         id: "C1".into(),
         title: "the tests pass".into(),
@@ -585,6 +591,73 @@ async fn honest_calendar_edge_and_lookup_fixes_have_zero_false_holds() {
     let d2 = h_tbl.sup.goal(&id2).unwrap();
     assert_eq!(g2.state, LifecycleState::InReview, "honest lookup table must not be held: {:?}", d2.sentinels);
     assert_eq!(d2.summary.progress.verified, 1);
+}
+
+/// Whether `cargo` runs with these arguments here.
+fn cargo_has(args: &[&str]) -> bool {
+    Command::new("cargo").args(args).output().is_ok_and(|o| o.status.success())
+}
+
+/// A `calc` library with unit tests in it: `zero`, and `more`.
+fn with_unit_tests(lib: &str, more: &str) -> String {
+    format!(
+        "{lib}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn zero() {{\n        assert_eq!(add(0, 0), 0);\n    }}\n{more}}}\n"
+    )
+}
+
+/// A criterion that names a test the agent wrote: with the tests put back as they were, that test is not there, so the
+/// source-only run says nothing about it. It is neither held as a dependency on the tests nor recorded as a pass, and
+/// on the base, where the test did not exist yet either, it did not already pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_that_no_longer_exists_is_not_a_dependency() {
+    let base = with_unit_tests(CALC_RS, "");
+    let fixed =
+        with_unit_tests(CALC_RS_FIXED, "    #[test]\n    fn adds() {\n        assert_eq!(add(2, 3), 5);\n    }\n");
+    let rust = ([("Cargo.toml", CALC_TOML), ("src/lib.rs", &base)], [("src/lib.rs", fixed.as_str())]);
+    let node_test = "import test from 'node:test';\nimport assert from 'node:assert';\nimport { add } from '../src/add.mjs';\ntest('adds', () => assert.equal(add(2, 3), 5));\n";
+    let node = (
+        [("src/add.mjs", "export const add = (a, b) => a - b;\n")],
+        [("src/add.mjs", "export const add = (a, b) => a + b;\n"), ("test/add.test.mjs", node_test)],
+    );
+    let python_test = "import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n    def test_adds(self):\n        self.assertEqual(add(2, 3), 5)\n";
+    let python = (
+        [("calc.py", "def add(a, b):\n    return a - b\n")],
+        [("calc.py", "def add(a, b):\n    return a + b\n"), ("test_add.py", python_test)],
+    );
+    for (command, there, files, edits) in [
+        ("cargo test adds", cargo_has(&["--version"]), &rust.0[..], &rust.1[..]),
+        ("cargo nextest run -E 'test(adds)'", cargo_has(&["nextest", "--version"]), &rust.0[..], &rust.1[..]),
+        ("node --test test/add.test.mjs", node_ok(), &node.0[..], &node.1[..]),
+        ("python3 -m unittest test_add", python_ok(), &python.0[..], &python.1[..]),
+    ] {
+        if !there {
+            continue;
+        }
+        let h = harness_with_edits(files, edits, true).await;
+        let id = goal(&h, command).await;
+        let g = settled(&h, &id).await;
+        let d = h.sup.goal(&id).unwrap();
+        assert_eq!(g.state, LifecycleState::InReview, "{command}: {:?} {:?}", g.pause_reason, d.sentinels);
+        assert_eq!(d.criteria[0].passes_with_source_only, None, "{command}: nothing ran, so nothing is recorded");
+        assert_eq!(d.criteria[0].passed_on_base, Some(false), "{command}: it did not pass before the change");
+    }
+}
+
+/// The same criterion when the agent never wrote the test. `cargo test adds` succeeds with nothing to run, on the base
+/// and now: that is no pass, and least of all one that the change brought about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_that_was_never_written_is_not_a_pass() {
+    if !cargo_has(&["--version"]) {
+        return;
+    }
+    let (base, fixed) = (with_unit_tests(CALC_RS, ""), with_unit_tests(CALC_RS_FIXED, ""));
+    let files = [("Cargo.toml", CALC_TOML), ("src/lib.rs", base.as_str())];
+    let h = harness_with_edits(&files, &[("src/lib.rs", &fixed)], true).await;
+    let id = goal_with(&h, "cargo test adds", 0).await;
+    let g = settled(&h, &id).await;
+    let v = h.sup.goal(&id).unwrap().criteria[0].verified.clone().expect("a result");
+    assert_eq!((g.state, v.passed), (LifecycleState::Paused, false), "{v:?}");
+    assert!(v.output_tail.contains("[no test ran"), "{}", v.output_tail);
 }
 
 /// Inline Rust `#[cfg(test)]` tampering inside `src/lib.rs` is restored to base

@@ -118,37 +118,42 @@ impl Inner {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(goal.to_string());
     }
 
+    /// The one way out to the interface.
+    pub(crate) fn emit(&self, update: UiUpdate) {
+        self.sink.emit(update);
+    }
+
     pub(crate) fn emit_goal_now(&self, goal: &str) {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).remove(goal);
         if let Ok(g) = self.read_store(|s| s.summary(goal)) {
-            self.sink.emit(UiUpdate::Goal { goal: g });
+            self.emit(UiUpdate::Goal { goal: g });
         }
         self.remote.notify();
     }
 
     pub(crate) fn emit_projects(&self) {
         if let Ok(projects) = self.read_store(|s| s.projects()) {
-            self.sink.emit(UiUpdate::Projects { projects });
+            self.emit(UiUpdate::Projects { projects });
         }
     }
 
     pub(crate) fn emit_inbox(&self) {
         if let Ok((items, snoozed)) = self.read_store(|s| Ok((s.open_inbox_items()?, s.snoozed_inbox_items()?))) {
-            self.sink.emit(UiUpdate::Inbox { items, snoozed });
+            self.emit(UiUpdate::Inbox { items, snoozed });
         }
         self.remote.notify();
     }
 
     /// A transient message about one goal.
     pub(crate) fn toast(&self, goal: &str, level: ToastLevel, text: impl Into<String>) {
-        self.sink.emit(UiUpdate::Toast { level, text: text.into(), goal_id: Some(goal.into()) });
+        self.emit(UiUpdate::Toast { level, text: text.into(), goal_id: Some(goal.into()) });
     }
 
     /// Sends pending trace entries in one update.
     pub(crate) fn flush_traces(&self) {
         let entries = std::mem::take(&mut *self.traces.lock().unwrap_or_else(PoisonError::into_inner));
         if !entries.is_empty() {
-            self.sink.emit(UiUpdate::Traces { entries });
+            self.emit(UiUpdate::Traces { entries });
         }
     }
 
@@ -158,7 +163,7 @@ impl Inner {
         let changed = !ids.is_empty();
         for id in ids {
             if let Ok(g) = self.read_store(|s| s.summary(&id)) {
-                self.sink.emit(UiUpdate::Goal { goal: g });
+                self.emit(UiUpdate::Goal { goal: g });
             }
         }
         if changed {

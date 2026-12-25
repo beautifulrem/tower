@@ -57,7 +57,7 @@ impl Supervisor {
             self.inner.emit_inbox();
             if let Ok(goals) = self.inner.store(|s| s.summaries()) {
                 for goal in goals {
-                    self.inner.sink.emit(UiUpdate::Goal { goal });
+                    self.inner.emit(UiUpdate::Goal { goal });
                 }
             }
         }

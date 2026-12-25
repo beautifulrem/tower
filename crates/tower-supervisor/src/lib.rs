@@ -216,7 +216,7 @@ impl Supervisor {
         sweep(&sup.inner.paths, had_store);
         if let Err(e) = sup.apply_remote() {
             tracing::warn!(error = %e, "phone page not started");
-            sup.inner.sink.emit(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None });
+            sup.inner.emit(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None });
         }
         sup.recover().await;
         Ok(sup)
@@ -492,7 +492,7 @@ impl Supervisor {
         let project = self.inner.store(|s| {
             s.add_project(NewProject { name, root: root.display().to_string(), base_branch: branch, test_command })
         })?;
-        self.emit_projects();
+        self.inner.emit_projects();
         // The base check runs your setup with the network, so it waits for
         // you to ask for it (check_project); the demo asks for itself.
         Ok(project)
@@ -516,7 +516,7 @@ impl Supervisor {
             })?;
         }
         let p = self.inner.store(|s| s.update_project(id, patch))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         Ok(p)
     }
 
@@ -524,7 +524,7 @@ impl Supervisor {
     /// opens it itself when your own tests needed it on the base.
     pub fn set_project_loopback(&self, id: &str, open: bool) -> Result<ProjectView> {
         let p = self.inner.store(|s| s.set_project_loopback_open(id, open).and_then(|_| s.project(id)))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         Ok(p)
     }
 
@@ -547,7 +547,7 @@ impl Supervisor {
             )));
         }
         let goals = self.inner.store(|s| s.remove_project(id))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         // Their records are gone, so nothing could reach or reclaim these later.
         for g in &goals {
             self.stop_verification(g).await;
@@ -573,12 +573,6 @@ impl Supervisor {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    fn emit_projects(&self) {
-        if let Ok(projects) = self.projects() {
-            self.inner.sink.emit(UiUpdate::Projects { projects });
         }
     }
 

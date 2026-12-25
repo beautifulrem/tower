@@ -14,7 +14,7 @@ vi.mock("../../data/api", () => ({
   errorText: (e: unknown) => String(e),
 }));
 vi.mock("../../data/store", async () => {
-  const [state, setState] = (await import("solid-js/store")).createStore({ goals: {}, projects: [], now: Date.now(), lost: 0 });
+  const [state, setState] = (await import("solid-js/store")).createStore({ goals: {}, projects: [], lost: 0 });
   trace.lose = () => setState("lost", (n) => n + 1);
   return {
     act: async <T,>(fn: () => Promise<T>) => fn(),

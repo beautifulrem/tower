@@ -27,7 +27,6 @@ vi.mock("../../data/store", async () => {
         snoozed_until: new Date(2026, 9, 27, 4, 2).getTime(),
       },
     ],
-    now: Date.now(),
   });
   return {
     state,

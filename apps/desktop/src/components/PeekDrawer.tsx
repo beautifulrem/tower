@@ -13,6 +13,7 @@ import { caveats, heldOrTampered, notEvidence, wasAccepted } from "../lib/discou
 import { effectiveEngine, engineLabel, engineTrustTier, ranMs, spent, statusWord } from "../lib/labels";
 import { go } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
+import { now } from "../data/clock";
 import { act, state } from "../data/store";
 import { ProvBox } from "./Console";
 import { DangerMark, Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
@@ -70,7 +71,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
     const out: [string, string, boolean][] = [
       [t("overview.colSpend"), `${spent(s)} / ${usdLimit(s.budget.soft_usd)} (${t("goal.hardCap", { v: usdLimit(s.budget.hard_usd) })})`, false],
     ];
-    if (s.run_started_at) out.push([t("contract.wallClock"), `${duration(ranMs(s, state.now), false)} / ${s.budget.wall_minutes}m`, false]);
+    if (s.run_started_at) out.push([t("contract.wallClock"), `${duration(ranMs(s, now()), false)} / ${s.budget.wall_minutes}m`, false]);
     const br = s.branch ?? d?.branch_preview;
     if (br) out.push([t("live.branch"), br, true]);
     if (d?.pin) out.push([t("goal.snapshot"), `@${short(d.pin)}`, true]);
@@ -108,7 +109,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                     <span class="code-val t2" hidden={!s().port_base}>:{s().port_base}</span>
                   </span>
                   <span class="grow" />
-                  <span class="num t3">{ago(s().updated_at, state.now)}</span>
+                  <span class="num t3">{ago(s().updated_at, now())}</span>
                 </div>
               </header>
 

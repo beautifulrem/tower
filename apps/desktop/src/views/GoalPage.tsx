@@ -21,6 +21,7 @@ import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, pauseLabel, ra
 import { linger } from "../lib/linger";
 import { useMenu } from "../lib/menu";
 import { go } from "../lib/nav";
+import { now } from "../data/clock";
 import { act, onTrace, state, toast } from "../data/store";
 import { ContractRail } from "./goal/ContractRail";
 import { GoalActions } from "./goal/GoalActions";
@@ -97,7 +98,7 @@ export function GoalPage(props: { id: string }) {
   );
 
   const showStateWord = (g: GoalSummary) => !["running", "verifying", "claimed"].includes(g.state) && !(g.state === "in_review" && g.verified_pin);
-  const overWall = (g: GoalSummary) => ranMs(g, state.now) > g.budget.wall_minutes * 60_000;
+  const overWall = (g: GoalSummary) => ranMs(g, now()) > g.budget.wall_minutes * 60_000;
 
   const knownFiles = createMemo(() => {
     const out = new Set<string>();

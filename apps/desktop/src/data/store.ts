@@ -1,10 +1,13 @@
 /**
- * The renderer's read-only replica (ADR-005): loaded once, then kept current
- * by supervisor updates. Nothing here is authoritative.
+ * The renderer's read-only replica (ADR-005): one snapshot of the supervisor,
+ * then its updates in the order of their numbers. Nothing here is
+ * authoritative, and nothing but this file writes it.
  */
+import { batch } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 
 import type { EngineDescriptor } from "../gen/EngineDescriptor";
+import type { Envelope } from "../gen/Envelope";
 import type { EnvironmentStatus } from "../gen/EnvironmentStatus";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
@@ -12,12 +15,14 @@ import type { ProjectView } from "../gen/ProjectView";
 import type { QuietHours } from "../gen/QuietHours";
 import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { Settings } from "../gen/Settings";
+import type { Snapshot } from "../gen/Snapshot";
 import type { ToastLevel } from "../gen/ToastLevel";
 import type { TraceEntry } from "../gen/TraceEntry";
-import { api, errorText, onOpen, onUpdate } from "./api";
+import type { UiUpdate } from "../gen/UiUpdate";
 import { ensureLocale, localeOf } from "../lib/i18n";
 import { go, route } from "../lib/nav";
 import { setThemeChoice } from "../lib/theme";
+import { api, errorText, onGoalGone, onOpen, onUpdate } from "./api";
 
 export interface ToastAction {
   label: string;
@@ -99,6 +104,8 @@ interface State {
   /** Enabled scheduled goals & merge queue conflicts for the sidebar rail. */
   activeSchedules: number;
   mergeConflicts: number;
+  /** How many times updates were lost and the replica read again: a view then reads again what it follows by itself. */
+  lost: number;
   /** Ticks so relative times stay fresh without per-component timers. */
   now: number;
 }
@@ -123,6 +130,7 @@ const [state, setState] = createStore<State>({
   pendingProposals: 0,
   activeSchedules: 0,
   mergeConflicts: 0,
+  lost: 0,
   now: Date.now(),
 });
 
@@ -276,18 +284,12 @@ export async function refreshProjects() {
   setState("projects", reconcile(await api.projects()));
 }
 
-let subscribed: Promise<unknown> | null = null;
-
-/** What live updates set while the first snapshot was still loading: newer than the snapshot, so it must not overwrite them. */
-const fresh = { goals: new Set<string>(), inbox: false, projects: false };
-
 /**
  * What you typed in a card and have not sent, by item (`DecisionCard`): it outlives the card (another view) while the app
  * is open, and goes once an answer to the item is sent. An item that leaves takes it along (answered on the phone,
  * withdrawn), unless a new item of its goal, kind and words comes in its place in the same update (D259 replaces one so):
  * that one finds it. Two such items open at once (two dialogs asking the same) each have their own (review 24, record
- * only 4). Put aside, an item is still open, and so is what you typed in it. Only live updates carry drafts: a card is
- * first shown after the first snapshot, and a snapshot is loaded again only after it failed (Retry), with none shown.
+ * only 4). Put aside, an item is still open, and so is what you typed in it.
  */
 export const drafts: Record<string, string> = {};
 function carryDrafts(now: InboxItem[]) {
@@ -302,49 +304,111 @@ function carryDrafts(now: InboxItem[]) {
     }
 }
 
-function subscribe() {
-  if (subscribed) return subscribed;
-  subscribed = onUpdate((u) => {
-    switch (u.type) {
-      case "goal":
-        fresh.goals.add(u.goal.id);
-        setState("goals", u.goal.id, reconcile(u.goal));
-        break;
-      case "inbox":
-        fresh.inbox = true;
-        // Before the cards: a new one reads its draft as it is made.
-        carryDrafts([...u.items, ...(u.snoozed ?? [])]);
-        setState("inbox", reconcile(u.items, { key: "id" }));
-        setState("snoozed", reconcile(u.snoozed ?? [], { key: "id" }));
-        break;
-      case "projects":
-        fresh.projects = true;
-        setState("projects", reconcile(u.projects, { key: "id" }));
-        break;
-      case "stream":
-        setState("streams", u.goal_id, u.text);
-        beat(u.goal_id, null);
-        break;
-      case "traces":
-        for (const entry of u.entries) {
-          traceListeners.get(entry.goal_id)?.forEach((fn) => fn(entry));
-          if (entry.event.kind === "assistant_message") setState("streams", entry.goal_id, "");
-          beat(entry.goal_id, entry.event);
-        }
-        break;
-      case "toast": {
-        // The goal's own page already shows what the toast says: log it, stay quiet.
-        const r = route();
-        if (u.goal_id && (r.name === "goal" || r.name === "review") && r.id === u.goal_id) {
-          logActivity(u.level, u.text, u.goal_id);
-          break;
-        }
-        toast(u.level, u.text, { goalId: u.goal_id });
+/** The numbers of the last update that came and of the last snapshot. Updates come in order; a snapshot may overtake some. */
+let last = 0;
+let base = 0;
+const have = () => Math.max(last, base);
+/** A snapshot is in and no other is on its way. Until then updates wait. */
+let ready = false;
+let waiting: Envelope[] = [];
+/** The snapshot could not be read last time: what was lost before that is no longer to be seen from the numbers. */
+let failed = false;
+/** What a snapshot holds. A toast, a trace entry or text being written is in none: it counts even below the snapshot's number. */
+const held = new Set<UiUpdate["type"]>(["goal", "inbox", "projects"]);
+const RETRY_MS = 2_000;
+
+/** The one way in for the supervisor's updates. Numbers follow each other: one missing means an update was lost. */
+function take(e: Envelope) {
+  if (!ready || e.rev > have() + 1) {
+    waiting.push(e);
+    return void resync();
+  }
+  accept(e);
+}
+
+function accept(e: Envelope) {
+  if (e.rev <= last) return;
+  last = e.rev;
+  if (e.rev > base || !held.has(e.update.type)) apply(e.update);
+}
+
+/** Puts a snapshot in, then what waited for it. */
+function put(s: Snapshot) {
+  const came = waiting;
+  waiting = [];
+  const lost = failed || s.rev - have() > came.filter((e) => e.rev > have() && e.rev <= s.rev).length;
+  failed = false;
+  base = s.rev;
+  ready = true;
+  batch(() => {
+    apply({ type: "inbox", items: s.inbox, snoozed: s.snoozed });
+    apply({ type: "projects", projects: s.projects });
+    setState("goals", reconcile(Object.fromEntries(s.goals.map((g) => [g.id, g]))));
+    if (lost) setState({ streams: {}, pulse: {}, lost: state.lost + 1 });
+    came.forEach(take);
+  });
+}
+
+/** Reads the whole replica again. The old picture stays until the new one is there. */
+async function resync() {
+  if (!ready) return;
+  ready = false;
+  const s = await api.snapshot().catch(() => null);
+  if (s) return put(s);
+  // Not this time. What came meanwhile is shown all the same, each a whole object and right by itself.
+  failed = ready = true;
+  waiting.splice(0).forEach(accept);
+  setTimeout(resync, RETRY_MS);
+}
+
+function apply(u: UiUpdate) {
+  switch (u.type) {
+    case "goal":
+      setState("goals", u.goal.id, reconcile(u.goal));
+      break;
+    case "inbox":
+      // Before the cards: a new one reads its draft as it is made.
+      carryDrafts([...u.items, ...(u.snoozed ?? [])]);
+      setState("inbox", reconcile(u.items, { key: "id" }));
+      setState("snoozed", reconcile(u.snoozed ?? [], { key: "id" }));
+      break;
+    case "projects":
+      setState("projects", reconcile(u.projects, { key: "id" }));
+      break;
+    case "stream":
+      setState("streams", u.goal_id, u.text);
+      beat(u.goal_id, null);
+      break;
+    case "traces":
+      for (const entry of u.entries) {
+        traceListeners.get(entry.goal_id)?.forEach((fn) => fn(entry));
+        if (entry.event.kind === "assistant_message") setState("streams", entry.goal_id, "");
+        beat(entry.goal_id, entry.event);
+      }
+      break;
+    case "toast": {
+      // The goal's own page already shows what the toast says: log it, stay quiet.
+      const r = route();
+      if (u.goal_id && (r.name === "goal" || r.name === "review") && r.id === u.goal_id) {
+        logActivity(u.level, u.text, u.goal_id);
         break;
       }
+      toast(u.level, u.text, { goalId: u.goal_id });
+      break;
     }
-  });
-  return subscribed;
+  }
+}
+
+let subscribed: Promise<unknown> | null = null;
+function subscribe() {
+  if (subscribed) return subscribed;
+  // Out of sight for some minutes, the page is frozen by the system.
+  document.addEventListener("visibilitychange", () => document.hidden || void resync());
+  onGoalGone((id) => id in state.goals && void resync());
+  // Tower brought to the front by a notification: open what it was about.
+  void onOpen((r) => openStartupRoute(r));
+  setInterval(() => setState("now", Date.now()), 15_000);
+  return (subscribed = onUpdate(take));
 }
 
 /** Records that a goal's event stream moved; tool starts and ends keep the in-flight tool. */
@@ -383,42 +447,20 @@ export function livenessOf(g: GoalSummary): { at: number; tool: Pulse["tool"] } 
 export async function init() {
   // A retry starts from the boot screen, not from a shell with nothing in it (which would read as a first run).
   setState({ loadError: null, loaded: false });
-  fresh.goals.clear();
-  fresh.inbox = fresh.projects = false;
+  ready = false;
   try {
-    const sub = subscribe();
-    const [goals, inbox, projects, snoozed, startup] = await Promise.all([
-      api.goals(),
-      api.inbox(),
-      api.projects(),
-      api.snoozedInbox().catch(() => [] as InboxItem[]),
-      api.startupRoute().catch(() => null),
-    ]);
+    // The stream before the snapshot: what changes between the two waits, and nothing falls through.
+    await subscribe();
+    const [snapshot, startup] = await Promise.all([api.snapshot(), api.startupRoute().catch(() => null)]);
     await refreshEnvironment();
     // The setting's language may not be the system's: its words come before the replica is shown, so no frame reads in the wrong one.
     await ensureLocale(localeOf(state.settings?.language));
     // Opened by a notification: the first frame is the view it was about, not the board crossfading into it.
     openStartupRoute(startup, false);
-    setState(
-      produce((s) => {
-        const live = s.goals;
-        s.goals = Object.fromEntries(goals.map((g) => [g.id, fresh.goals.has(g.id) ? live[g.id] : g]));
-        for (const id of fresh.goals) if (!s.goals[id] && live[id]) s.goals[id] = live[id];
-        if (!fresh.inbox) {
-          s.inbox = inbox;
-          s.snoozed = snoozed;
-        }
-        if (!fresh.projects) s.projects = projects;
-        s.loaded = true;
-      }),
-    );
-    if (!ticking) {
-      ticking = true;
-      setInterval(() => setState("now", Date.now()), 15_000);
-      // Tower brought to the front by a notification: open what it was about.
-      void onOpen((r) => openStartupRoute(r));
-    }
-    await sub;
+    batch(() => {
+      put(snapshot);
+      setState("loaded", true);
+    });
     void refreshConsoleMeta();
   } catch (e) {
     // The data directory is still worth knowing when the rest failed.
@@ -426,7 +468,6 @@ export async function init() {
     setState({ loadError: errorText(e), loaded: true });
   }
 }
-let ticking = false;
 
 /**
  * `goal/G-0001`, `review/G-0001`, `inbox`, `settings`, `new`. A trailing

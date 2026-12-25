@@ -60,6 +60,8 @@ export function GoalPage(props: { id: string }) {
 
   const inbox = createMemo(() => state.inbox.filter((i) => i.goal_id === props.id && i.kind !== "review_ready"));
   const shownInbox = linger(inbox, (i) => i.id);
+  // The card at the top as it stands on the screen: a more urgent one that arrives joins below.
+  const topCard = () => shownInbox.list().find((i) => !shownInbox.leaving(i.id));
 
   const undoRollback = async () => {
     if ((await act(() => api.undoRollback(props.id), t("goal.rollbackUndone"))) !== undefined) void refetch();
@@ -89,7 +91,7 @@ export function GoalPage(props: { id: string }) {
       { key: "r", run: () => go({ name: "review", id: props.id }), desc: () => t("keys.review"), when: () => !!summary()?.diffstat?.files },
       { key: "p", run: () => togglePause(), desc: () => t("keys.pauseResume") },
       { key: "shift+e", run: () => go({ name: "new", amendId: props.id }), desc: () => t("goal.amend") },
-      { key: "h", run: () => inbox()[0] && void snoozeMenu(inbox()[0]), desc: () => t("keys.snooze"), when: () => inbox().length > 0 },
+      { key: "h", run: () => void snoozeMenu(topCard()!), desc: () => t("keys.snooze"), when: () => !!topCard() },
     ],
     () => t("keys.goalScope"),
   );

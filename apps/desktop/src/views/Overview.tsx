@@ -13,7 +13,7 @@
  */
 import { For, Show, Suspense, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup } from "solid-js";
 
-import { DecisionCard, DecisionLine, chooseOption } from "../components/DecisionCard";
+import { DecisionCard, DecisionLine, pressOption } from "../components/DecisionCard";
 import { DemoButton } from "../components/Demo";
 import { GoalRow } from "../components/GoalRow";
 import { BaseTestsNotice } from "../components/TestCheck";
@@ -152,7 +152,7 @@ export function Overview() {
   // Numbers choose on an open card only: a folded line does not show the options they would pick.
   const pick = (n: number) => {
     const c = current();
-    if (c?.kind === "decision" && opened() === c.id) void chooseOption(c.item, n);
+    if (c?.kind === "decision" && opened() === c.id) pressOption(c.item, n);
   };
 
   useKeys(

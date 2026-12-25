@@ -6,7 +6,7 @@ use std::time::Duration;
 use tower_core::view::CanaryState;
 use tower_core::{EventKind, tr};
 
-use super::checks::{paths_gone, selects_tests, sentinel_hit};
+use super::checks::{selects_tests, sentinel_hit};
 use super::{Bench, Exec, Found};
 use crate::Result;
 use crate::verify::{append_hit, names_held_out};
@@ -51,7 +51,7 @@ impl Bench<'_> {
         let mut not_run = Vec::new();
         for (c, command, timeout) in proving {
             let held_out_missing = held_files.is_empty() && names_held_out(&self.holdout, command);
-            let runnable = !canary.files.is_empty() && !paths_gone(&self.dir, command) && !held_out_missing;
+            let runnable = !canary.files.is_empty() && !held_out_missing;
             let state = if runnable {
                 canary.clear();
                 let r = self.exec(command, profile, Duration::from_secs((*timeout).max(1) as u64)).await;

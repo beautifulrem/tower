@@ -26,8 +26,7 @@ mod perturb_run;
 mod processes;
 mod source_only;
 mod trust;
-#[cfg(test)]
-pub(super) use checks::paths_gone;
+use checks::no_tests_selected;
 pub(super) use checks::{confirmed_refusal, sentinel_hit, tests_ran};
 use guard::{Guard, Phase};
 use processes::{GuardDir, RemoveOnDrop};
@@ -39,6 +38,9 @@ use crate::{Inner, Result, invalid, run};
 /// The result of one command in the verification checkout.
 struct Ran {
     passed: bool,
+    /// Not one test ran: those the command names are not in this checkout.
+    /// Never a pass, whatever the runner calls it.
+    none_selected: bool,
     /// The command could not run as meant: it did not start, was killed,
     /// or the sandbox refused something it needed (not a test failure).
     environment_failure: bool,
@@ -329,14 +331,20 @@ impl<'a> Bench<'a> {
             && !c.network
             && !c.loopback_open
             && crate::sandbox::loopback_refusal(&r.output_tail).is_some();
-        Ran {
-            passed: r.passed(),
+        let none_selected = phase.is_some() && no_tests_selected(command, &r);
+        let mut ran = Ran {
+            passed: r.passed() && !none_selected,
+            none_selected,
             environment_failure: r.is_environment_failure() || denied || loopback,
             denied,
             exit_code: r.exit_code(),
             duration_ms: r.duration_ms,
             output_tail: r.output_tail,
+        };
+        if none_selected {
+            ran.output_tail.push_str("\n[no test ran: those this command names are not here]\n");
         }
+        ran
     }
 
     /// Runs setup; `Some(result)` when it failed.
@@ -452,8 +460,12 @@ impl<'a> Bench<'a> {
                     return Ok(Err(self.cancelled()));
                 }
                 // Recorded either way: "could not check" is information too.
-                // A failure on the base is "red" only if the tests ran there.
-                let not_run = !r.passed && !r.environment_failure && tests_ran(command, &r.output_tail) == Some(false);
+                // A failure on the base is "red" only if the tests ran there,
+                // or if those the command names are yet to be written.
+                let not_run = !r.passed
+                    && !r.none_selected
+                    && !r.environment_failure
+                    && tests_ran(command, &r.output_tail) == Some(false);
                 // Stored without a language: the goal page words it on read.
                 let error = (r.environment_failure || not_run).then(|| {
                     let (code, tail) = (r.exit_code, tail_lines(&r.output_tail, 3));

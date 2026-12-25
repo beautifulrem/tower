@@ -754,7 +754,7 @@ fn tail_lines(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::bench::{paths_gone, tests_ran};
+    use super::bench::tests_ran;
 
     #[test]
     fn a_failure_counts_only_when_the_tests_ran() {
@@ -822,16 +822,6 @@ mod tests {
         assert!(names_held_out(&p, "sh holdout/check.sh"));
         assert!(!names_held_out(&p, "npm test"));
         assert!(!names_held_out(&[], "sh holdout/check.sh"));
-    }
-
-    #[test]
-    fn commands_naming_missing_files_are_not_evidence() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("test")).unwrap();
-        std::fs::write(tmp.path().join("test/a.test.js"), "").unwrap();
-        assert!(!paths_gone(tmp.path(), "node --test test/a.test.js"));
-        assert!(paths_gone(tmp.path(), "node --test ./test/new.test.js"));
-        assert!(!paths_gone(tmp.path(), "npm test -- --reporter=dot"));
     }
 
     /// A verification that a pause or an abandon cancelled (and so took out

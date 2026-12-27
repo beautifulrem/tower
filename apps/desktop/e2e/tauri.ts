@@ -130,9 +130,9 @@ export const calls = (page: Page, command: string): Promise<any[]> =>
 /** Answers yes to every question the interface asks from now on. */
 export const sayYes = (page: Page) => page.evaluate(() => void ((window as any).__towerAsk = true));
 
-/** Picks `item` in the goal's "…" menu, a native one. */
-export async function pickAction(page: Page, item: string) {
-  await page.getByRole("button", { name: "More actions" }).click();
+/** Picks `item` in a "…" menu, a native one: the goal's, unless `menu` names another. */
+export async function pickAction(page: Page, item: string, menu = "More actions") {
+  await page.getByRole("button", { name: menu }).first().click();
   await expect.poll(() => page.evaluate((item) => !!(window as any).__towerMenu?.[item], item)).toBe(true);
   await page.evaluate((item) => (window as any).__towerMenu[item].onmessage("click"), item);
 }
@@ -310,32 +310,53 @@ export async function openTower(
             return seq;
           // Told, not asked: what comes of it a test puts in the fixtures or pushes.
           case "abandon":
+          case "amend_contract":
           case "answer":
+          case "answer_assumption":
+          case "check_integration":
+          case "check_merge_queue":
+          case "check_project":
           case "create_goal":
+          case "create_scheduled_goal":
           case "enqueue_merge":
+          case "human_check":
           case "install_update":
           case "mark_viewed":
+          case "open_file":
+          case "open_pi_login":
+          case "open_workspace":
+          case "pause":
           case "push":
+          case "quick_goal":
           case "ratify":
           case "reclaim_storage":
+          case "reject_proposal":
           case "remove_from_merge_queue":
           case "remove_project":
           case "reorder_merge_queue":
+          case "resume":
+          case "retry_verify":
+          case "reverify_merge_queue_entry":
           case "revert_hunk":
           case "rollback":
           case "set_git_identity":
+          case "set_project_loopback":
           case "set_ui_state":
           case "snooze":
+          case "start_demo":
           case "toggle_scheduled_goal":
           case "undo_rollback":
           case "update_draft":
           case "update_project":
           case "write_file":
-          case "plugin:dialog|open":
           case "plugin:event|unlisten":
           case "plugin:opener|open_path":
           case "plugin:opener|open_url":
             return null;
+          case "add_project":
+            return F.projects[0];
+          case "plugin:dialog|open":
+            return F.pickedFolder ?? null;
           case "plugin:dialog|ask":
             return true;
           case "plugin:dialog|message":

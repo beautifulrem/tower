@@ -252,6 +252,7 @@ export async function openTower(
             case "list_snapshots":
               return F[`snapshots-${a.id}`] ?? [];
             case "compare_snapshots":
+              if (F.compareError) throw F.compareError;
               return F[`review-${a.id}`] ?? null;
             case "workspace_files":
               return F[`workspaceFiles-${a.id}`] ?? [];

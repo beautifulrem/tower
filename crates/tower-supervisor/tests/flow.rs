@@ -589,6 +589,25 @@ async fn a_goal_goes_from_intent_to_a_branch() {
     assert!(h.sink.0.lock().unwrap().iter().any(|u| matches!(u, UiUpdate::Stream { .. })));
 }
 
+/// A range whose end is gone is said to be, by the name you would look for, and never replaced by another range.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_that_cannot_be_compared_is_an_error() {
+    let h = harness("pass").await;
+    let id = create(&h).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    let whole = h.sup.review(&id, None).await.unwrap();
+    assert_eq!(whole.from, whole.base_commit);
+    let gone = "c20e61b".repeat(6)[..40].to_string();
+    for (what, answer) in [
+        ("since your last review", h.sup.review(&id, Some(gone.clone())).await),
+        ("compared from", h.sup.compare_snapshots(&id, &gone, &whole.pin).await),
+        ("compared to", h.sup.compare_snapshots(&id, &whole.pin, &gone).await),
+    ] {
+        let said = answer.err().unwrap_or_else(|| panic!("{what}: another range was shown")).to_string();
+        assert!(said.contains("c20e61b") && !said.contains(&gone), "{what}: {said}");
+    }
+}
+
 /// Accept pressed again while an accept is still sealing (a double click,
 /// the phone and the desktop together) writes one branch: the later press
 /// is refused, never sealed as a `-v2` branch into your repository, and

@@ -216,10 +216,18 @@ export const settled = <T,>(r: Resource<T>): T | undefined =>
 /** Code that did not load (each engine words it its own way, in English): said in your language, not the engine's. */
 const codeMissing = (e: unknown) => e instanceof Error && /imported module|module script|Unable to preload/i.test(e.message);
 
-export function Failed(props: { title?: string; error: unknown; onRetry: () => void; inline?: boolean; pending?: JSX.Element }) {
+export function Failed(props: {
+  title?: string;
+  error: unknown;
+  onRetry: () => void;
+  inline?: boolean;
+  pending?: JSX.Element;
+  /** Another way on than Retry, before it. */
+  other?: JSX.Element;
+}) {
   return (
     <Show when={props.error} fallback={props.pending}>
-      <Empty title={props.title ?? t("common.loadFailed")} kind="error" inline={props.inline} action={<Button size="s" onClick={props.onRetry}>{t("common.retry")}</Button>}>
+      <Empty title={props.title ?? t("common.loadFailed")} kind="error" inline={props.inline} action={<>{props.other}<Button size="s" onClick={props.onRetry}>{t("common.retry")}</Button></>}>
         {codeMissing(props.error) ? t("common.codeMissing") : errorText(props.error)}
       </Empty>
     </Show>

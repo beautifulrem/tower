@@ -303,12 +303,21 @@ pub(crate) async fn review_range(
             }
         },
     };
-    let git = inner.git.clone();
-    let (ws2, base2, pin2) = (ws.clone(), base.clone(), target_pin.clone());
-    let (mut files, from) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let from = from_rev.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| base.clone());
+    let (git, lang) = (inner.git.clone(), inner.lang());
+    let (ws2, from2, pin2) = (ws.clone(), from.clone(), target_pin.clone());
+    let mut files = tokio::task::spawn_blocking(move || -> Result<_> {
         let ws = Path::new(&ws2);
-        let from = from_rev.filter(|s| !s.trim().is_empty() && git.ws_resolve(ws, s).is_ok()).unwrap_or(base2);
-        Ok((git.diff_revs(ws, &from, &pin2)?, from))
+        // Another range in its place would be read as the one you asked for.
+        if let Some(gone) = [&from2, &pin2].into_iter().find(|rev| git.ws_resolve(ws, rev).is_err()) {
+            let gone: String = gone.chars().take(7).collect();
+            return Err(invalid(tr!(
+                lang,
+                "{gone} 已经不在了，没法比较",
+                "{gone} is gone, so nothing can be compared with it"
+            )));
+        }
+        Ok(git.diff_revs(ws, &from2, &pin2)?)
     })
     .await
     .map_err(|e| invalid(e.to_string()))??;

@@ -63,8 +63,7 @@ export function Review(props: { id: string }) {
     },
     async (k): Promise<ReviewView> => {
       if (!k) throw new Error("loading");
-      const r = k.sc === "compare" && k.since && k.to ? await api.compareSnapshots(k.id, k.since, k.to).catch(() => null) : null;
-      return r ?? (await api.review(k.id, k.since));
+      return k.since && k.to ? api.compareSnapshots(k.id, k.since, k.to) : api.review(k.id, k.since);
     },
   );
 
@@ -301,6 +300,7 @@ export function Review(props: { id: string }) {
 
   const hunks = createMemo<HunkRef[]>(() => files().flatMap((f) => f.hunks.map((_, index) => ({ path: f.path, index }))));
   const [pick, setPick] = createSignal<HunkRef | null>(null);
+  const toScope = (sc: ReviewScope) => (setScope(sc), setPick(null), resetTexts());
   const markedRead = (h: HunkRef) => !!fileByPath(h.path) && isAccepted(fileByPath(h.path)!, h.index);
   const current = createMemo<HunkRef | null>(() => {
     const p = pick();
@@ -513,7 +513,7 @@ export function Review(props: { id: string }) {
                   <span class="code-val">{`@${short(view()!.pin)}`}</span>
                 </span>
               </span>
-              <TimelineSwitcher scope={scope()} onScope={(sc) => (setScope(sc), setPick(null), resetTexts())} previous={previous()} pin={view()?.pin} snapshots={snapshots()} fromRev={cmp()[0]} toRev={cmp()[1]} onCompare={(f, to) => (setCmp([f, to]), resetTexts())} picks={cmpPicks()} onPicks={setCmpPicks} />
+              <TimelineSwitcher scope={scope()} onScope={toScope} previous={previous()} pin={view()?.pin} snapshots={snapshots()} fromRev={cmp()[0]} toRev={cmp()[1]} onCompare={(f, to) => (setCmp([f, to]), resetTexts())} picks={cmpPicks()} onPicks={setCmpPicks} />
               <Show when={g()}>
                 <button class="review-stat-group review-verify link-plain" onClick={() => setPanel("verify")} title={t("review.verifyOpen")} aria-haspopup="dialog">
                   <Seal pin={g()!.verified_pin} large tampered={notEvidence(g())} qualified={caveats(g())} accepted={wasAccepted(g())} />
@@ -555,7 +555,7 @@ export function Review(props: { id: string }) {
           fallback={
             <div class="page-loading">
               {/* A goal that is gone: Retry can never bring it back, the overview is the way on (as on its goal page). */}
-              <Show when={!g() && detailRes.error} fallback={<Failed title={t("review.loadFailed")} error={viewRes.error} onRetry={() => void refetchView()} />}>
+              <Show when={!g() && detailRes.error} fallback={<Failed title={t("review.loadFailed")} error={viewRes.error} onRetry={() => void refetchView()} other={scope() !== "all" && <Button size="s" onClick={() => toScope("all")}>{t("review.allChanges")}</Button>} />}>
                 <Empty title={t("goal.notFound", { id: props.id })} kind="error" action={<Button size="s" variant="ghost" onClick={() => go({ name: "overview" })}>{t("chrome.openOverview")}</Button>}>
                   {errorText(detailRes.error)}
                 </Empty>

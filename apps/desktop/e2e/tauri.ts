@@ -183,8 +183,10 @@ export async function openTower(
               // As the store answers for an id it has no row for.
               if (!F[`goal-${a.id}`]) throw `not found: goal ${a.id}`;
               return F[`goal-${a.id}`];
+            // Newest first, a page at a time. An earlier page takes a few frames, as over real IPC.
             case "trace":
-              return F[`trace-${a.id}`] ?? [];
+              if (a.before !== null) await new Promise((r) => setTimeout(r, 100));
+              return (F[`trace-${a.id}`] ?? []).filter((e: { seq: number }) => a.before === null || e.seq < a.before).slice(0, a.limit);
             case "review":
               if (!F[`review-${a.id}`]) throw "no review";
               // A fresh copy each read, as over real IPC: rows keyed by object are rebuilt on a refetch.

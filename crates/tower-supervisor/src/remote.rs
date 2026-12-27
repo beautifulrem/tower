@@ -652,8 +652,8 @@ fn answerable_away(item: &InboxItem, response: &str) -> bool {
         None => false,
         Some(Approve) => item.kind == InboxKind::Assumption,
         Some(
-            Reject | Deny | Yes | No | Retry | Continue | Reverify | SentinelRework | SendCiFailures | TellFailingNames
-            | Dismiss | KeepWaiting | Pause | Abandon,
+            Reject | Deny | Yes | No | Retry | Continue | Reverify | SentinelRework | AnotherWay | SendCiFailures
+            | TellFailingNames | Dismiss | KeepWaiting | Pause | Abandon,
         ) => true,
         Some(
             Allow | OverrideSentinel | InstallWithNetwork | ShowHeldOutFailure | RealTestFailure | RaiseSoftCap
@@ -709,6 +709,7 @@ mod tests {
             Continue,
             Reverify,
             SentinelRework,
+            AnotherWay,
             Abandon,
             KeepWaiting,
             Pause,

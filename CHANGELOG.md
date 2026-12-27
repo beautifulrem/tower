@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- When the agent changed dependencies that need the network, its card also offers “Have the agent do it another way”, with room for a note; you could only allow the network or give the goal up. The card of a verification environment error no longer has two buttons that do the same.
 - The boxes with one entry per line (a contract’s scope, stop conditions and constraints, the extra Pi extensions) take spaces and new lines as you type them.
 - A file that was only renamed, or whose permissions alone changed, no longer turns the whole review into an error page; the second says “Only the permissions changed”.
 - Pushing again while the pull request is open only pushes, and says “Pushed to PR #12”. Tower tried to open a second one and called the push a failure. A push whose pull request could not be opened is now in the trace too.

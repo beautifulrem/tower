@@ -118,9 +118,13 @@ pub(crate) fn paused_item(
         title: tr!(lang, "已暂停：{why}", "Paused: {why}"),
         subject: why.into(),
         body: detail.into(),
-        options: Choice::labels(&actions::pause_options(reason, rec), lang),
+        options: Choice::labels(&actions::pause_options(reason), lang),
         // A held-out failure or blocked report is answered with a hint in your own words.
-        allow_text: allow_text || matches!(reason, PauseReason::HeldOutFailed | PauseReason::AgentReportedBlocked),
+        allow_text: allow_text
+            || matches!(
+                reason,
+                PauseReason::HeldOutFailed | PauseReason::AgentReportedBlocked | PauseReason::DependenciesChanged
+            ),
         urgency: 2,
         engine_ref: None,
     }

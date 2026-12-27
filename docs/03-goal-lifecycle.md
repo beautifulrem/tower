@@ -76,7 +76,7 @@
 | `verify_failed_limit` | 再返工一次 | 写成新的合同版本；失败输出交给 Agent |
 | `verify_env_error` | 重新验证 | 同一份工作，不经过 Agent |
 | `sentinel_high` | 让 Agent 重做；或确认改动并进入评审 | 后一项不重跑验证。它是你的覆盖，写进轨迹，封存提交带 `Tower-Override` |
-| `dependencies_changed` | 联网安装并验证 | 批准只对**当前快照**有效。Agent 再改任何东西，都要重新问 |
+| `dependencies_changed` | 联网安装并验证；或让 Agent 换个做法，可附一句话 | 批准只对**当前快照**有效。Agent 再改任何东西，都要重新问。后一项不批准联网，告诉 Agent 它改了哪些依赖文件 |
 | `held_out_failed` | 只告诉 Agent 失败的测试名；把输出给它看；或自己写一句提示 | 在你选择之前，Agent 什么也不知道。看过输出的保留测试，对这个 Goal 就失去了保留的意义 |
 | `criteria_cannot_run` | 重试；或确认这是真的测试失败 | 后一项把基线记为“改动前失败” |
 | `agent_reported_blocked`、`idle_without_submit` | 继续，可附一句话 | 那句话作为转向带给 Agent |

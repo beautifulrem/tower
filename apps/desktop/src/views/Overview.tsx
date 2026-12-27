@@ -49,6 +49,8 @@ export function Overview() {
   const [opened, setOpened] = createSignal<string | null>(null);
   const [peeking, setPeeking] = createSignal<string | null>(null);
   const [project, setProject] = createSignal(localStorage.getItem(FILTER_KEY) ?? ALL);
+  // Named: written in the property, Solid makes a memo of the condition on each read, also from an event handler.
+  const quickProject = () => (project() === ALL ? undefined : project());
   const pickProject = (id: string) => {
     setProject(id);
     localStorage.setItem(FILTER_KEY, id);
@@ -179,7 +181,7 @@ export function Overview() {
       <div class="overview" ref={board}>
         <Briefing />
         <div class="overview-top">
-          <QuickPath project={project() === ALL ? undefined : project()} />
+          <QuickPath project={quickProject()} />
           <Show when={state.projects.length > 1}>
             <Select
               class="overview-filter"

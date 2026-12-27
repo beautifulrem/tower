@@ -707,9 +707,9 @@ async fn settling_right_after_a_provider_error_pauses_for_it() {
 /// nothing is left in Tower's data folder that no view can reach or reclaim.
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_project_removes_its_goals_folders() {
-    let h = harness("ask").await;
+    let h = harness("idle").await;
     let id = create(&h).await;
-    wait_for(&h, &id, |g| g.needs_you > 0).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::Paused).await;
     h.sup.abandon(&id).await.unwrap();
     wait_for(&h, &id, |g| g.state == LifecycleState::Abandoned).await;
     let g = h.sup.goal(&id).unwrap();
@@ -760,7 +760,8 @@ async fn pausing_stops_the_engine_and_resume_continues() {
     std::fs::write(go_mod.join("go.mod"), "module m\n").unwrap();
     std::fs::set_permissions(&go_mod, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
     std::fs::create_dir_all(&shots).unwrap();
-    h.sup.remove_workspace(&id, false).await.unwrap();
+    // Said: the stopped engine may still have written its file.
+    h.sup.remove_workspace(&id, true).await.unwrap();
     assert!(!Path::new(&ws).exists());
     assert!(!cache.exists(), "the package cache goes with it");
     assert!(shots.exists(), "the screenshots stay with the record");
@@ -1933,6 +1934,8 @@ async fn a_goal_whose_dependency_was_deleted_asks_you() {
     let input = NewGoalInput { project_id, title: "waits".into(), contract: waits, ratify: false };
     let second = h.sup.create_goal(input).await.unwrap().id;
     h.sup.abandon(&first).await.unwrap();
+    // Its engine may have written a file before it stopped, which would keep the project.
+    h.sup.remove_workspace(&first, true).await.unwrap();
     h.sup.remove_project(&h.sup.goal(&first).unwrap().summary.project_id).await.unwrap();
     h.sup.ratify(&second).await.unwrap();
     let card = wait_inbox(&h, &second, InboxKind::Paused).await;

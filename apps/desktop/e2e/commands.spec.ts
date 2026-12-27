@@ -26,9 +26,12 @@ async function asksFirst(page: Page, act: () => Promise<void>, sent: () => Promi
 test("commands: Approve and start saves the draft, then ratifies it", async ({ page }) => {
   await openTower(page, "goal/G-0002", { enrich: (F) => setGoal(F, "G-0002", { state: "draft" }) });
   await button(page, "Edit contract").click();
+  await page.getByRole("textbox", { name: "Done when" }).fill("Half-cents round up");
   await button(page, /^Approve and start/).click();
   await expect.poll(() => calls(page, "ratify")).toEqual([{ id: "G-0002" }]);
-  expect((await calls(page, "update_draft")).map((c) => c.id)).toEqual(["G-0002"]);
+  expect((await calls(page, "update_draft")).map((c) => [c.id, c.contract.done_when])).toEqual([["G-0002", "Half-cents round up"]]);
+  const order = await page.evaluate(() => (window as any).__towerCalls.map(([c]: [string]) => c).filter((c: string) => ["update_draft", "ratify"].includes(c)));
+  expect(order).toEqual(["update_draft", "ratify"]);
 });
 
 test("commands: Abandon asks, then gives the goal up", async ({ page }) => {

@@ -38,8 +38,9 @@ test("pushes: a project that is added or renamed shows in Settings", async ({ pa
   const { fixtures } = await openTower(page, "settings");
   const [shop] = fixtures.projects;
   await expect(page.getByText(shop.root, { exact: true })).toBeVisible();
-  await update(page, { type: "projects", projects: [shop, { ...shop, id: "p2", name: "till", root: "/Users/you/till" }] });
+  await update(page, { type: "projects", projects: [{ ...shop, name: "corner shop" }, { ...shop, id: "p2", name: "till", root: "/Users/you/till" }] });
   await expect(page.getByText("/Users/you/till", { exact: true })).toBeVisible();
+  await expect(page.getByText("corner shop", { exact: true })).toBeVisible();
 });
 
 test("pushes: a message about a goal says so, and is not repeated on that goal's page", async ({ page }) => {

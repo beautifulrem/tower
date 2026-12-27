@@ -74,6 +74,8 @@ export function FileDiff(props: FileDiffProps) {
   const editingText = () => (props.composer?.editing !== undefined ? props.comments[props.composer.editing]?.text : "");
   const total = () => (props.lines === undefined || props.lines === null ? null : props.lines.length);
   const expandable = () => gapsOf(props.file, null).length > 0;
+  /** What to say of a file without a hunk, where its head does not. Git gives a changed mode no status of its own. */
+  const noHunks = () => (props.file.binary ? t("review.binary") : props.file.status === "modified" ? t("review.modeOnly") : null);
 
   // AST semantic noise state: moved and formatting-only hunks collapse by default, expandable per hunk.
   const [noiseExpanded, setNoiseExpanded] = createSignal<Record<number, boolean>>({});
@@ -359,7 +361,7 @@ export function FileDiff(props: FileDiffProps) {
       <Show when={props.editing && props.text !== undefined}>
         <FileEditor text={props.text!} draft={props.editDraft} onDraft={props.onEditDraft} onSave={(text) => props.onSaveFile?.(text)} onCancel={() => props.onCancelEdit?.()} />
       </Show>
-      <Show when={!props.file.binary && !props.editing} fallback={<Show when={!props.editing}><div class="meta file-binary">{t("review.binary")}</div></Show>}>
+      <Show when={props.file.hunks.length > 0 && !props.editing} fallback={<Show when={!props.editing && noHunks()}><div class="meta file-binary">{noHunks()}</div></Show>}>
         <span id={helpId} class="sr-only">
           {t("review.diffHelp")}
         </span>

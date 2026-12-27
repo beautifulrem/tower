@@ -442,6 +442,7 @@ export const enLater: DictLater = {
     undoHunkVerb: "Revert",
     hunkUndone: "Reverted; the snapshot is updated",
     binary: "Binary file, contents not shown",
+    modeOnly: "Only the permissions changed",
     lineTitle: "Click to comment, ⌘-click to open in editor",
     oldLine: "old L{n} (deleted)",
     composerPlaceholder: "What should change here? (sent to the agent as a steer)",

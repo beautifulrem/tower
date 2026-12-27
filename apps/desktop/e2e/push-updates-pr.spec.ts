@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { openTower } from "./tauri";
+import { calls, openTower, sayYes } from "./tauri";
 
 // A pull request that is open already takes the push: opening a second one from the same branch fails.
 for (const [state, button, says, openPr] of [
@@ -14,9 +14,8 @@ for (const [state, button, says, openPr] of [
         for (const g of [F["goal-G-0002"].summary, F.goals.find((g: any) => g.id === "G-0002")]) Object.assign(g, { state: "accepted", branch: "tower/g-0004", pr });
       },
     });
-    await page.evaluate(() => ((window as any).__towerAsk = true));
+    await sayYes(page);
     await page.getByRole("button", { name: button, exact: true }).click();
-    const calls = (command: string) => page.evaluate((c) => (window as any).__towerCalls.filter(([n]: [string]) => n === c).map(([, a]: [string, unknown]) => a), command);
-    await expect.poll(() => calls("push")).toEqual([{ id: "G-0002", openPr }]);
-    expect((await calls("plugin:dialog|message")).map((d: any) => d.message)).toEqual([says]);
+    await expect.poll(() => calls(page, "push")).toEqual([{ id: "G-0002", openPr }]);
+    expect((await calls(page, "plugin:dialog|message")).map((d: any) => d.message)).toEqual([says]);
   });

@@ -8,17 +8,23 @@ import { Icon } from "../../components/Glyph";
 import { Button, IconButton } from "../../components/ui";
 import { api, errorText } from "../../lib/api";
 import { matchText } from "../../lib/fuzzy";
-import { t } from "../../lib/i18n";
+import { locale, t } from "../../lib/i18n";
 import { ime } from "../../lib/keys";
 import { act, toast } from "../../lib/store";
 import type { PreviewedAttachment } from "./ext";
 
-const IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
+/** What the supervisor takes (`save_attachment`): it judges each picture and words why it refuses one. */
+const TAKEN = /^image\/(png|jpeg|webp)$/;
+const MAX_BYTES = 10 * 1048576;
 
+/** The pictures of a paste or a drop. None when text came with them and none is of a kind that is taken: a cell copied
+ *  from a spreadsheet brings a picture of itself, and is pasted as text. */
 export function extractImages(dt: DataTransfer | null | undefined): File[] {
   if (!dt) return [];
-  const raw = dt.items ? Array.from(dt.items, (i) => (i.kind === "file" ? i.getAsFile() : null)).filter((f): f is File => !!f) : [];
-  return (raw.length ? raw : Array.from(dt.files ?? [])).filter((f) => IMG_RE.test(f.type) && f.size <= 8 * 1048576);
+  const items = Array.from(dt.items ?? []);
+  const raw = items.map((i) => (i.kind === "file" ? i.getAsFile() : null)).filter((f): f is File => !!f);
+  const images = (raw.length ? raw : Array.from(dt.files ?? [])).filter((f) => f.type.startsWith("image/"));
+  return items.some((i) => i.type === "text/plain") && !images.some((f) => TAKEN.test(f.type)) ? [] : images;
 }
 
 async function attachImageFile(file: File, goalId?: string): Promise<PreviewedAttachment> {
@@ -26,7 +32,8 @@ async function attachImageFile(file: File, goalId?: string): Promise<PreviewedAt
     const r = new FileReader();
     r.onload = () => res(String(r.result ?? ""));
     r.onerror = () => rej(r.error);
-    r.readAsDataURL(file);
+    // One byte past the limit is enough to be refused for its size.
+    r.readAsDataURL(file.slice(0, MAX_BYTES + 1, file.type));
   });
   const name = file.name || `shot-${Date.now()}.${file.type.split("/")[1] || "png"}`;
   // A contract being written has no goal yet: its images wait in the draft slot, and creating the goal moves them in.
@@ -39,7 +46,7 @@ export async function collectImages(files: File[], goalId: string | undefined, a
     try {
       add(await attachImageFile(f, goalId));
     } catch (e) {
-      toast("error", errorText(e));
+      toast("error", `${f.name}${locale() === "zh-CN" ? "：" : ": "}${errorText(e)}`);
     }
   }
 }

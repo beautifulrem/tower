@@ -443,7 +443,7 @@ Tower 验证时把命令关在 macOS 的沙箱里，而沙箱里不能再开一�
 
 完成时：一条命令在真的 WKWebView 里量出 §5.12 里标着 `webview` 的每一项，超了就失败。读 §5.2 的“外壳”、§5.12。
 
-- **C1**〔外〕`tools/webview/run.sh`：依次跑 `list`、`diff`、`trace`、`idle`、`text` 五个场面，每项写出量到的和 §5.12 的上限。`text` 找的是写着 `white-space: nowrap`、内容却比自己宽的元素，写明用省略号的除外。
+- **C1**〔外〕`tools/webview/run.sh`：依次跑 `list`、`diff`、`trace`、`idle`、`text` 五个场面，每项写出量到的和 §5.12 的上限。`text` 找的是写着 `white-space: nowrap`、内容却比自己宽的元素，写明用省略号的和渐隐的标题除外。
 - **C2**〔外〕`LIMIT=0 tools/webview/run.sh list; test $? -eq 3`：上限都当成 0 的时候，它必须说超了。退出码 0 是都在上限内，3 是有一项超了，别的都是没跑成。
 - **C3**（人）在能找到的最老的机器和系统上跑一次，数字写进 PR。过不了又修不好，就停在这里，整个计划重新商量。
 - **C4** `grep -q '状态：Accepted' docs/adr/258.md`

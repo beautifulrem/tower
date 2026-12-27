@@ -2,7 +2,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { render } from "solid-js/web";
-import { frames, painted, stat, tell, wait } from "./measure";
+import { frames, native, painted, stat, tell, wait } from "./measure";
 
 interface Entry { id: number; at: string; verb: string; code: string; out?: string }
 const two = (n: number) => String(n % 60).padStart(2, "0");
@@ -23,17 +23,16 @@ export async function trace(root: HTMLElement) {
   const cost: number[] = [];
   const timed = (fn: () => void) => { const t = performance.now(); fn(); if (follow) sc.scrollTop = sc.scrollHeight; void sc.offsetHeight; cost.push(performance.now() - t); };
   const batch = () => setList(produce((l) => { for (let k = 0; k < 3; k++) l.push(entry(next++)); if (follow && l.length > 200) l.splice(0, l.length - 200); }));
-  const run = async (ms: number) => {
-    const t0 = performance.now(), stop = frames();
+  const run = async (during: Promise<void>) => {
+    const stop = frames();
     const a = setInterval(() => timed(batch), 100), b = setInterval(() => timed(() => setSaying("我先看一下归档的次序，".repeat((words++ % 12) + 1))), 150);
-    await wait(ms); clearInterval(a); clearInterval(b);
-    const busy = cost.reduce((x, y) => x + y, 0) / (performance.now() - t0);
-    return { frames: stop(), cost: stat(cost.splice(0)), mainThreadPercent: Math.round(busy * 1000) / 10, mounted: list.length };
+    await during; clearInterval(a); clearInterval(b);
+    return { frames: stop(), cost: stat(cost.splice(0)), mounted: list.length };
   };
   sc.scrollTop = sc.scrollHeight; await painted();
-  const following = { ...(await run(8000)), atBottom: sc.scrollHeight - sc.scrollTop - sc.clientHeight < 2 };
+  const following = { ...(await run(native("cpu"))), atBottom: sc.scrollHeight - sc.scrollTop - sc.clientHeight < 2 };
   follow = false; sc.scrollTop = 1500; await painted();
   const seen = [...sc.querySelectorAll("li")].find((e) => e.getBoundingClientRect().top > 200)!, y = seen.getBoundingClientRect().top;
-  const reading = { ...(await run(4000)), movedPx: Math.round((seen.getBoundingClientRect().top - y) * 100) / 100 };
+  const reading = { ...(await run(wait(4000))), movedPx: Math.round((seen.getBoundingClientRect().top - y) * 100) / 100 };
   tell("trace", { following, reading });
 }

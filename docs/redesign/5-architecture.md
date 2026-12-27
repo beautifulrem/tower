@@ -83,7 +83,7 @@
 | 轨迹，每秒 30 条 | 主线程占用 1.3%；572 帧里没有一帧超过 50 ms；往上翻以后，眼前的行没有移动；内存 56 MB | 主线程 20% |
 | 闲着，每秒走一次时钟 | 页面进程 0.45% CPU，画图进程 0.28%；内存 64 MB | 见 §5.12 |
 
-“空白”按每一帧视口里有没有还没挂上的行算。一条命令能重跑：`tools/webview/run.sh`，约一分钟。这台机器很快，所以第 1 阶段要在能找到的最老的机器和系统上再跑一遍。那里达不到上限又修不好，就停下来重新讨论外壳，不往下做。
+“空白”按每一帧视口里有没有还没挂上的行算。一条命令能重跑：`tools/webview/run.sh`，约一分钟（2 万行那一行是当时另外量的，它不量）。这台机器很快，所以第 1 阶段要在能找到的最老的机器和系统上再跑一遍。那里达不到上限又修不好，就停下来重新讨论外壳，不往下做。
 
 ### 最低系统
 
@@ -688,7 +688,7 @@ pub struct Point { pub text: String, pub more: Option<String>, pub go: Option<Go
 | 按下任何东西到画面有变化 | 100 ms；超过 200 ms 算缺陷 | `webview list`，4.7 起 |
 | 6,000 行的改动 | 首屏 150 ms；挂着的行 ≤ 1,500；从头滚到尾没有一帧空白，超过 50 ms 的帧不到 1% | `webview diff`：`firstPaint`、`mountedMax`、`blankFrames`、`frames.over50 / frames.n` |
 | 量过高度后的补偿 | 眼前的行位移 < 1 px | `webview diff`、`webview trace`：`movedPx` |
-| 每秒 30 条轨迹 | 主线程占用 < 20% | `webview trace`：`mainThreadPercent` |
+| 每秒 30 条轨迹 | 主线程占用 < 20% | `webview trace`：`pageCpuPercent`，整个页面进程的，主线程只会更少 |
 | 没有事发生、窗口在前台 | 每秒不超过一次重画，且只有写着“多久”的格。从外面量不到重画，用 CPU 代替：页面进程和画图进程各不超过 1% | `webview idle`：`pageCpuPercent`、`gpuCpuPercent` |
 | 窗口在后台 | 0 | `clock.ts` 的单元测试：藏起来以后时钟不走（3.1） |
 | 单行的中文 | 没有一个被截断，写明用省略号的和渐隐的标题除外；400、500、600 三种字重同宽 | `webview text`；同宽那一项 2.3 加 |

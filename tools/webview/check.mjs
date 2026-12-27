@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 const LIMITS = {
   list: { firstPaint: ["≤", 150], "openSheet.max": ["≤", 150], "closeSheet.max": ["≤", 150], "update.otherRows": ["≤", 0] },
   diff: { firstPaint: ["≤", 150], mountedMax: ["≤", 1500], blankFrames: ["≤", 0], "frames.over50 / frames.n": ["<", 0.01], movedPx: ["<", 1] },
-  trace: { "following.mainThreadPercent": ["<", 20], "reading.mainThreadPercent": ["<", 20], "reading.movedPx": ["<", 1] },
+  trace: { pageCpuPercent: ["<", 20], "reading.movedPx": ["<", 1] },
   idle: { pageCpuPercent: ["≤", 1], gpuCpuPercent: ["≤", 1] },
   text: { cut: ["≤", 0] },
 };
@@ -24,5 +24,6 @@ for (const [name, [sign, usual]] of Object.entries(LIMITS[scene])) {
   if (over) code = 3;
   console.log(`${over ? "OVER" : "ok  "}  ${scene}  ${name}  ${Math.round(value * 10_000) / 10_000}  (${sign} ${limit})`);
 }
+console.log(`      ${scene}  pageMb  ${got.pageMb}  (no limit)`);
 for (const line of got.which ?? []) console.log(`      ${line}`);
 process.exit(code);

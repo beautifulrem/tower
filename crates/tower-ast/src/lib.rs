@@ -138,21 +138,20 @@ fn write_normalized(node: Node<'_>, src: &str, out: &mut String) {
     let mut cursor = node.walk();
     let children: Vec<Node<'_>> = node.children(&mut cursor).filter(|c| !is_comment_kind(c.kind())).collect();
     for (idx, child) in children.iter().enumerate() {
-        let ck = child.kind();
-        // Drop optional semicolons and trailing commas before closing delimiters.
-        if ck == ";" {
-            continue;
+        if !is_separator(&children, idx) {
+            write_normalized(*child, src, out);
         }
-        if ck == "," {
-            let next_closes =
-                children.get(idx + 1).is_some_and(|n| matches!(n.kind(), ")" | "]" | "}" | "expression_statement"));
-            if next_closes || idx + 1 == children.len() {
-                continue;
-            }
-        }
-        write_normalized(*child, src, out);
     }
     out.push(')');
+}
+
+/// An optional semicolon, or a trailing comma before a closing delimiter.
+fn is_separator(children: &[Node<'_>], idx: usize) -> bool {
+    match children[idx].kind() {
+        ";" => true,
+        "," => children.get(idx + 1).is_none_or(|n| matches!(n.kind(), ")" | "]" | "}" | "expression_statement")),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

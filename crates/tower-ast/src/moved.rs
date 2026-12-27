@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
-use crate::{Language, Span, is_comment_kind, node_text, normalize_node, parse, span_of};
+use crate::{Language, Span, is_comment_kind, is_separator, node_text, parse, span_of};
 
 /// An AST-equivalent code block that moved to a different relative position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,8 +22,8 @@ pub struct MovedBlock {
     pub exact_text: bool,
 }
 
-/// A code region whose text changed only in formatting/comments while preserving
-/// an identical normalized AST.
+/// A code region whose text changed only in formatting while preserving
+/// an identical content.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormattingHunk {
     pub old_span: Span,
@@ -33,33 +33,26 @@ pub struct FormattingHunk {
 /// AST-level diff noise summary between `old_src` and `new_src`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticDiffSummary {
-    /// Blocks moved to a different relative position with an identical normalized AST.
+    /// Blocks moved to a different relative position with an identical content.
     pub moved_blocks: Vec<MovedBlock>,
-    /// Regions whose text changed only in formatting/comments (identical normalized AST).
+    /// Regions whose text changed only in formatting (identical content).
     pub formatting_hunks: Vec<FormattingHunk>,
-    /// True when the entire file has an identical normalized AST (pure formatting/comments).
+    /// True when the entire file has an identical content (pure formatting).
     pub file_formatting_only: bool,
 }
 
 impl SemanticDiffSummary {
-    /// Classifies a diff hunk's 1-based inclusive `(start_line, end_line)` ranges
-    /// as `(moved_unchanged, formatting_only)`.
+    /// Classifies a diff hunk as `(moved_unchanged, formatting_only)`, by the
+    /// 1-based inclusive `(start_line, end_line)` ranges of the lines it
+    /// takes out and of those it puts in (`None` for none).
     pub fn classify_hunk(&self, old_lines: Option<(usize, usize)>, new_lines: Option<(usize, usize)>) -> (bool, bool) {
-        let moved = self.moved_blocks.iter().any(|b| {
-            old_lines.is_some_and(|r| range_inside(r, b.old_span))
-                || new_lines.is_some_and(|r| range_inside(r, b.new_span))
-        });
-        if moved {
+        let within = |old: Span, new: Span| {
+            old_lines.is_none_or(|r| range_inside(r, old)) && new_lines.is_none_or(|r| range_inside(r, new))
+        };
+        if self.moved_blocks.iter().any(|b| within(b.old_span, b.new_span)) {
             return (true, false);
         }
-        if self.file_formatting_only {
-            return (false, true);
-        }
-        let formatting = self.formatting_hunks.iter().any(|h| {
-            old_lines.is_some_and(|r| range_inside(r, h.old_span))
-                && new_lines.is_some_and(|r| range_inside(r, h.new_span))
-        });
-        (false, formatting)
+        (false, self.file_formatting_only || self.formatting_hunks.iter().any(|h| within(h.old_span, h.new_span)))
     }
 }
 
@@ -75,6 +68,46 @@ struct BlockItem {
     sig: String,
     dedented: String,
     raw: String,
+}
+
+/// What a piece of code says, however it is laid out: its tree without optional semicolons and trailing commas, and,
+/// unlike [`crate::normalize_node`], with its comments (one can turn a check off) and with every space inside a string.
+fn content_of(node: Node<'_>, src: &str) -> String {
+    let mut out = String::new();
+    write_content(node, src, &mut out);
+    out
+}
+
+fn write_content(node: Node<'_>, src: &str, out: &mut String) {
+    let (kind, text) = (node.kind(), node_text(node, src));
+    if is_comment_kind(kind) {
+        // One at the end of a line and one on its own are about different lines.
+        let own_line = src[..node.start_byte()].rsplit('\n').next().is_some_and(|before| before.trim().is_empty());
+        out.push_str(if own_line { "\n" } else { " " });
+        out.push_str(text.trim_end());
+        out.push('\n');
+    } else if ["string", "template", "heredoc", "char", "regex", "jsx_text"].iter().any(|k| kind.contains(k)) {
+        out.push_str(text);
+        out.push(' ');
+    } else if node.child_count() == 0 {
+        let text = text.trim();
+        if !text.is_empty() && text != ";" {
+            out.push_str(text);
+            out.push(' ');
+        }
+    } else {
+        out.push('(');
+        out.push_str(kind);
+        out.push(' ');
+        let mut cursor = node.walk();
+        let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+        for (idx, child) in children.iter().enumerate() {
+            if !is_separator(&children, idx) {
+                write_content(*child, src, out);
+            }
+        }
+        out.push(')');
+    }
 }
 
 /// Compares `old_src` and `new_src` via AST normalization to detect moved blocks
@@ -93,11 +126,11 @@ pub fn semantic_moved_hunks(old_src: &str, new_src: &str, lang: Language) -> Sem
         return SemanticDiffSummary::default();
     }
 
-    let file_formatting_only = normalize_node(old_root, old_src) == normalize_node(new_root, new_src);
+    let file_formatting_only = content_of(old_root, old_src) == content_of(new_root, new_src);
     let old_blocks = extract_blocks(old_root, old_src, lang);
     let new_blocks = extract_blocks(new_root, new_src, lang);
 
-    // Match blocks 1-to-1 by identical normalized AST signature.
+    // Match blocks 1-to-1 by identical content signature.
     let mut new_by_sig: HashMap<&str, Vec<usize>> = HashMap::new();
     for (idx, b) in new_blocks.iter().enumerate() {
         new_by_sig.entry(b.sig.as_str()).or_default().push(idx);
@@ -184,7 +217,7 @@ fn collect_blocks(node: Node<'_>, src: &str, lang: Language, depth: usize, out: 
 
 fn push_block(outer: Node<'_>, named: Node<'_>, src: &str, out: &mut Vec<BlockItem>) {
     let raw = node_text(outer, src);
-    let sig = normalize_node(outer, src);
+    let sig = content_of(outer, src);
     if sig.is_empty() {
         return;
     }
@@ -310,7 +343,7 @@ mod tests {
     #[test]
     fn identifies_pure_formatting_hunks_and_whole_file_reformat() {
         let old = "export function total(a, b) {\n  return a + b;\n}\n";
-        let reformatted = "export function total(\n  a,\n  b,\n) {\n  // sum two numbers\n  return a + b\n}\n";
+        let reformatted = "export function total(\n  a,\n  b,\n) {\n  return a + b\n}\n";
         let s = semantic_moved_hunks(old, reformatted, Language::JavaScript);
         assert!(s.file_formatting_only, "{s:?}");
         assert!(!s.formatting_hunks.is_empty());
@@ -322,5 +355,49 @@ mod tests {
         assert!(!s3.file_formatting_only);
         assert!(s3.formatting_hunks.is_empty());
         assert!(s3.moved_blocks.is_empty());
+    }
+
+    #[test]
+    fn comments_count_as_content() {
+        let formatting = |old: &str, new: &str, lang| {
+            let s = semantic_moved_hunks(old, new, lang);
+            (s.file_formatting_only, s.formatting_hunks.len(), s.moved_blocks.len())
+        };
+        let js = "function total(a) {\n  return a.split(\" \");\n}\n";
+        let py = "def total(a):\n    return a.sum()\n";
+        let elsewhere = "function other() {\n  return 1;\n}\n";
+        for (old, new, lang) in [
+            (js, js.replace("  return", "  // eslint-disable-next-line\n  return"), Language::JavaScript),
+            (py, py.replace("()\n", "()  # type: ignore\n"), Language::Python),
+            (js, js.replace("\" \"", "\"\""), Language::JavaScript),
+            // The same comment on a line of its own is about another line.
+            ("a = f()  # type: ignore\nb = 1\n", "a = f()\n# type: ignore\nb = 1\n".into(), Language::Python),
+        ] {
+            assert_eq!(formatting(old, &new, lang), (false, 0, 0), "{new}");
+            // The same with a real change elsewhere in the file.
+            if lang == Language::JavaScript {
+                let (old, new) = (format!("{elsewhere}{old}"), format!("{}{new}", elsewhere.replace('1', "2")));
+                assert_eq!(formatting(&old, &new, lang), (false, 0, 0), "{new}");
+            }
+        }
+
+        // Moved, with its comment changed on the way: not as it was.
+        let noted = js.replace("  return", "  // by word\n  return");
+        let far = "function last() {\n  return 3;\n}\n";
+        let moved = |then: &str| {
+            formatting(&format!("{noted}{elsewhere}{far}"), &format!("{elsewhere}{far}{then}"), Language::JavaScript).2
+        };
+        assert_eq!((moved(&noted), moved(&noted.replace("by word", "by letter"))), (1, 0));
+
+        assert!(formatting(js, "function total(a) {\n      return a.split(\" \");\n}\n", Language::JavaScript).0);
+    }
+
+    /// A hunk is moved when all it takes out and all it puts in is.
+    #[test]
+    fn a_hunk_that_also_adds_something_is_not_moved() {
+        let (a, b, c) = ("fn a() -> u8 {\n    1\n}\n", "fn b() -> u8 {\n    2\n}\n", "fn c() -> u8 {\n    3\n}\n");
+        let s = semantic_moved_hunks(&format!("{a}{b}{c}"), &format!("static X: u8 = 1;\n{b}{c}{a}"), Language::Rust);
+        assert_eq!(s.classify_hunk(Some((1, 3)), None), (true, false));
+        assert_eq!(s.classify_hunk(Some((1, 3)), Some((1, 1))), (false, false));
     }
 }

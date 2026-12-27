@@ -105,7 +105,7 @@
 
 - 证据和 diff 在同一屏：每条标准的结果、哨兵和 Agent 的提交说明都在旁边，需要你处理的排在前面，通过的排在后面。
 - 可以只看一段范围：全部、自上次评审以来、上一轮，或比较两次运行（`views/review/Timeline.tsx`）。返工之后重读整份 diff 是评审疲劳的主要来源。编辑、撤销改动块等修改工作区的动作只在“全部”范围里可用，因为其他范围里的行不一定对应工作区现在的内容。
-- 只是移动或只改空白的改动块折叠起来，并注明为什么折叠（`classify_hunk_noise`，`crates/tower-core/src/review.rs`）。折叠而不隐藏：判断是启发式的，可能错。
+- 只是移动或只改格式的改动块折叠起来，并注明为什么折叠。拿不准就算内容：“只改了格式”在 Rust、JavaScript、TypeScript、Python、Bash 里只听语法树（`crates/tower-ast/src/moved.rs`），别的语言只折叠行尾空格和空行（`classify_hunk_noise`，`crates/tower-core/src/review.rs`）；注释和字符串里的空格都算内容，缩进变了的挪动也算，除非语法树认得出是同一个函数。折叠而不隐藏。
 
 ### 4.6.2 评审单元
 

@@ -17,6 +17,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    # Solid 2 is an upgrade of its own, once the new interface has replaced the old one: docs/adr/258.md says why, and
+    # when to look at it again.
+    ignore:
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

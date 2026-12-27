@@ -23,7 +23,7 @@ import { ago, duration, short } from "../../lib/format";
 import { caveatList, caveats, heldOrTampered, notEvidence, wasAccepted } from "../../lib/discounted";
 import { locale, t } from "../../lib/i18n";
 import { ime } from "../../lib/keys";
-import { hasIssue } from "../../lib/labels";
+import { atWork, hasIssue } from "../../lib/labels";
 import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
@@ -197,6 +197,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const [busy, setBusy] = createSignal(false);
   const g = () => state.goals[props.id];
   const humans = () => props.detail?.criteria.filter((c) => c.criterion.kind.type !== "exec") ?? [];
+  const working = () => atWork(g()?.state);
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
   const identityMissing = () => hasIssue(state.env, "git_identity_missing");
   // The pin is there only when this very snapshot was verified. A goal without machine criteria has none to wait for.
@@ -319,11 +320,11 @@ export function AcceptPanel(props: AcceptPanelProps) {
             {(h) => (
               <>
                 <label class="fact-row">
-                  <input type="checkbox" checked={h.human_checked} onChange={(e) => props.onHumanCheck(h.criterion.id, e.currentTarget.checked)} />
+                  <input type="checkbox" checked={h.human_checked} disabled={working()} onChange={(e) => props.onHumanCheck(h.criterion.id, e.currentTarget.checked)} />
                   <span class="num t3">{h.criterion.id}</span>
                   <span class="grow">{h.criterion.title}</span>
-                  <Show when={!h.human_checked}>
-                    <span class="meta t3 panel-awaiting">{t("goal.awaitingCheck")}</span>
+                  <Show when={working() || !h.human_checked}>
+                    <span class="meta t3 panel-awaiting">{t(working() ? "goal.checkWhenStopped" : "goal.awaitingCheck")}</span>
                   </Show>
                 </label>
                 <Show when={h.look}>{(l) => <LookStrip look={l()} title={`${h.criterion.id} ${h.criterion.title}`} />}</Show>

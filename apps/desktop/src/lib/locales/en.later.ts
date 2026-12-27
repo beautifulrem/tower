@@ -642,6 +642,7 @@ export const enLater: DictLater = {
     viewOutput: "View output",
     youChecked: "Checked by you",
     awaitingCheck: "Waiting for your check",
+    checkWhenStopped: "The agent is running; pause it to check this",
     awaitingConfirm: "Waiting for you",
     budget: "Budget",
     budgetLine: "{spent} · {pct} of the {soft} soft cap",

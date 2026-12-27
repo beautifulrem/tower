@@ -435,6 +435,7 @@ export const zhLater = {
     undoHunkVerb: "还原",
     hunkUndone: "已还原；快照已更新",
     binary: "二进制文件，不显示内容",
+    modeOnly: "只改了权限",
     lineTitle: "点击写批注，⌘ 点击在编辑器中打开",
     oldLine: "旧 L{n}（已删除）",
     composerPlaceholder: "这一处要怎么改？（会作为转向指令发给 Agent）",

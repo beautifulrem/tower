@@ -44,7 +44,8 @@ export interface Gap {
 }
 
 export function gapsOf(file: DiffFile, totalNewLines: number | null): Gap[] {
-  if (file.binary || file.status === "added" || file.status === "deleted") return [];
+  // No hunk, nothing changed in the text: a rename, another mode, an empty file.
+  if (!file.hunks.length || file.status === "added" || file.status === "deleted") return [];
   const spans = file.hunks.map(hunkSpan);
   if (spans.some((s) => !s)) return [];
   const out: Gap[] = [];

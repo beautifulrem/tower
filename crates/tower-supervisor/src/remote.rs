@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::{Semaphore, broadcast, watch};
-use tower_core::view::{GoalSummary, InboxItem};
+use tower_core::i18n::Choice;
+use tower_core::view::{GoalSummary, InboxItem, InboxKind};
 
 use crate::Inner;
 
@@ -636,21 +637,28 @@ async fn handle_sse(
     .await;
 }
 
-/// Decisions that widen what the agent may do stay at the desk, where the
-/// diff and the sentinels' findings are on screen: allowing a gated action,
-/// overriding a sentinel, installing changed dependencies with the network.
-/// Refusing, answering questions and continuing are fine from a phone.
+/// What a phone may answer, as a list: a choice not named here stays at the desk. Refusing, answering questions and
+/// carrying on are fine from a phone. What widens what the agent may do, weakens the verification or writes a new
+/// version of the contract (more budget, more time, one more rework) needs the diff and the findings on screen.
 fn answerable_away(item: &InboxItem, response: &str) -> bool {
-    use tower_core::i18n::Choice;
-    let choice = Choice::parse(response);
+    use tower_core::i18n::Choice::*;
     match item.kind {
-        tower_core::view::InboxKind::Approval => !matches!(choice, Some(Choice::Allow) | Some(Choice::Approve)),
-        // Showing the agent held-out failures gives the tests away: also a
-        // decision for the desk, where the output can be read in full.
-        _ => !matches!(
-            choice,
-            Some(Choice::OverrideSentinel) | Some(Choice::InstallWithNetwork) | Some(Choice::ShowHeldOutFailure)
-        ),
+        // The options are the agent's or an extension's own words, and words alone are what they ask for.
+        InboxKind::Question | InboxKind::Stalled => return true,
+        InboxKind::ReviewReady => return false,
+        InboxKind::Approval | InboxKind::Assumption | InboxKind::Paused | InboxKind::CiFailed => {}
+    }
+    match crate::actions::pick_option(&item.options, response).and_then(Choice::parse) {
+        None => false,
+        Some(Approve) => item.kind == InboxKind::Assumption,
+        Some(
+            Reject | Deny | Yes | No | Retry | Continue | Reverify | SentinelRework | SendCiFailures | TellFailingNames
+            | Dismiss | KeepWaiting | Pause | Abandon,
+        ) => true,
+        Some(
+            Allow | OverrideSentinel | InstallWithNetwork | ShowHeldOutFailure | RealTestFailure | RaiseSoftCap
+            | DoubleBudget | MoreTime | OneMoreRework,
+        ) => false,
     }
 }
 
@@ -665,6 +673,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use tower_core::i18n::{Choice, Lang};
     use tower_core::view::{InboxItem, InboxKind};
 
     use super::{REBIND_WAIT, Remote, answerable_away, new_token, same};
@@ -688,15 +697,78 @@ mod tests {
         }
     }
 
+    /// docs/redesign/4-pages.md §4.12: what a phone may answer is a list, and every choice is on one side of it.
     #[test]
-    fn decisions_that_widen_what_the_agent_may_do_stay_at_the_desk() {
-        assert!(!answerable_away(&item(InboxKind::Approval), "Allow"));
-        assert!(!answerable_away(&item(InboxKind::Approval), "允许"));
-        assert!(answerable_away(&item(InboxKind::Approval), "Deny"));
-        assert!(!answerable_away(&item(InboxKind::Paused), "I've checked, go to review"));
-        assert!(!answerable_away(&item(InboxKind::Paused), "I've checked, install with the network"));
-        assert!(answerable_away(&item(InboxKind::Paused), "Continue"));
-        assert!(answerable_away(&item(InboxKind::Question), "use the order id"));
+    fn the_phone_answers_only_what_is_listed() {
+        use Choice::*;
+        let offering =
+            |kind, choice: Choice, lang| InboxItem { options: vec![choice.label(lang).into()], ..item(kind) };
+        let away = [
+            Reject,
+            Retry,
+            Continue,
+            Reverify,
+            SentinelRework,
+            Abandon,
+            KeepWaiting,
+            Pause,
+            Yes,
+            No,
+            Deny,
+            SendCiFailures,
+            Dismiss,
+            TellFailingNames,
+        ];
+        let desk = [
+            OneMoreRework,
+            RaiseSoftCap,
+            DoubleBudget,
+            MoreTime,
+            OverrideSentinel,
+            Allow,
+            InstallWithNetwork,
+            ShowHeldOutFailure,
+            RealTestFailure,
+        ];
+        assert_eq!(
+            away.len() + desk.len() + 1,
+            Choice::ALL.len(),
+            "every choice but Approve, which depends on the card"
+        );
+        for lang in Lang::ALL {
+            for choice in away {
+                assert!(answerable_away(&offering(InboxKind::Paused, choice, lang), choice.label(lang)), "{choice:?}");
+            }
+            for choice in desk {
+                for kind in [InboxKind::Paused, InboxKind::Approval, InboxKind::Assumption, InboxKind::CiFailed] {
+                    assert!(
+                        !answerable_away(&offering(kind, choice, lang), choice.label(lang)),
+                        "{choice:?} on {kind:?}"
+                    );
+                }
+            }
+            assert!(answerable_away(&offering(InboxKind::Assumption, Approve, lang), Approve.label(lang)));
+            assert!(!answerable_away(&offering(InboxKind::Approval, Approve, lang), Approve.label(lang)));
+            // A question's options are the agent's or an extension's own words, whatever they read like.
+            assert!(answerable_away(&offering(InboxKind::Question, DoubleBudget, lang), DoubleBudget.label(lang)));
+        }
+        // The other language's words for an option of the card are that option.
+        assert!(answerable_away(&offering(InboxKind::Paused, Continue, Lang::Zh), "Continue"));
+        assert!(!answerable_away(
+            &offering(InboxKind::Paused, DoubleBudget, Lang::Zh),
+            "Double the budget and continue"
+        ));
+
+        // Words alone are an answer only where words are asked for: a question, an extension's input box, a stall.
+        let words = "use the order id";
+        assert!(answerable_away(&item(InboxKind::Question), words));
+        assert!(answerable_away(&offering(InboxKind::Stalled, KeepWaiting, Lang::En), words));
+        for kind in [InboxKind::Paused, InboxKind::CiFailed, InboxKind::Assumption, InboxKind::Approval] {
+            assert!(!answerable_away(&offering(kind, Continue, Lang::En), words), "{kind:?}");
+            // Nor is a choice the card does not offer.
+            assert!(!answerable_away(&offering(kind, Continue, Lang::En), "Retry"), "{kind:?}");
+        }
+        assert!(!answerable_away(&item(InboxKind::ReviewReady), "Continue"));
     }
 
     #[test]

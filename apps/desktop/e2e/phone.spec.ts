@@ -589,7 +589,7 @@ const HELD_OUT_STATE = {
   lang: "en",
 };
 
-test("a held-out failure on the phone is the desk's card: the output for you only, the hint first and primary, names before the failure, showing it kept at the desk", async ({ page }) => {
+test("a held-out failure on the phone is the desk's card: the output for you only, names before the failure, showing it and the hint kept at the desk", async ({ page }) => {
   await openPhone(page, { state: HELD_OUT_STATE });
   const card = page.locator(".card").first();
   await expect(card.locator(".body")).toContainText("Every visible criterion passed");
@@ -604,15 +604,12 @@ test("a held-out failure on the phone is the desk's card: the output for you onl
   // Chips, as on the desk: a hairline around each name.
   expect(await held.locator(".names code").first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
   await expect(held.locator(".tail")).toContainText("AssertionError");
-  // The hint is the primary path, with a placeholder, above the agent-facing choices.
-  const area = card.locator("textarea");
-  await expect(area).toHaveAttribute("placeholder", /A hint for the agent/);
-  const send = card.getByRole("button", { name: "Send the hint and resume" });
-  await expect(send).toHaveClass(/primary/);
-  const ys = await Promise.all([held, area, card.locator(".opts")].map(async (l) => (await l.boundingBox())!.y));
+  // The output stands above the agent-facing choices. Words alone restart no paused goal from a phone: the hint is
+  // written at the desk, and the card says so.
+  const ys = await Promise.all([held, card.locator(".opts")].map(async (l) => (await l.boundingBox())!.y));
   expect(ys[0]).toBeLessThan(ys[1]);
-  expect(ys[1]).toBeLessThan(ys[2]);
-  await expect(card.locator(".btn.primary")).toHaveCount(1);
+  await expect(card.locator("textarea")).toHaveCount(0);
+  await expect(card.locator(".desk")).toContainText("Send the hint and resume");
   // Telling only the names is offered; showing the failure stays at the desk; abandoning asks twice.
   await expect(card.getByRole("button", { name: "Tell the agent only which tests failed" })).toBeVisible();
   await expect(card.getByRole("button", { name: /Show the agent the failure/ })).toHaveCount(0);
@@ -620,11 +617,9 @@ test("a held-out failure on the phone is the desk's card: the output for you onl
   await card.getByRole("button", { name: "Abandon this goal" }).click();
   await expect(card.getByRole("button", { name: "Press again" })).toBeVisible();
   await expect(card.locator(".note")).toContainText("keeps the tests hidden");
-  // The hint goes as free text.
   const sent = page.waitForRequest((r) => r.url().endsWith("/api/answer") && r.method() === "POST");
-  await area.fill("Half-cents round up");
-  await send.click();
-  expect((await sent).postDataJSON()).toEqual({ inbox_id: "h", response: "Half-cents round up" });
+  await card.getByRole("button", { name: "Tell the agent only which tests failed" }).click();
+  expect((await sent).postDataJSON()).toEqual({ inbox_id: "h", response: "Tell the agent only which tests failed" });
 });
 
 // Review 17 (found by the reviewer): a running goal's Pause on the phone took no press from 256df69 to 3d27690 — the
@@ -643,19 +638,71 @@ test("a running goal pauses from the phone: Pause, then Press again, sends it", 
   expect((await sent).postDataJSON()).toEqual({ goal });
 });
 
-test("every reply box on the phone says what it asks for", async ({ page }) => {
+// A press that asks for a second one asks again after 6 s: a phone put down with "Press again" on it acts on no later touch.
+test("phone-arm: a second press after 6 s only asks again, for an answer and for a pause", async ({ page }) => {
+  await page.clock.install();
+  const sent: string[] = [];
+  const goal = { id: "G-0001", title: "Fix the cart total", state: "running", mode: "acting", run_started_at: Date.now(), live_line: null, verified_pin: null };
+  await openPhone(page, {
+    state: {
+      goals: [goal],
+      inbox: [{ id: "p", goal_id: "G-0004", goal_title: "Find out why checkout is slow", kind: "paused", title: "", subject: "The agent stopped", body: "", options: ["Continue", "Abandon this goal"], tones: ["primary", "destructive"], allow_text: false, created_at: Date.now() }],
+      lang: "en",
+    },
+  });
+  page.on("request", (r) => r.method() === "POST" && sent.push(new URL(r.url()).pathname));
+  const buttons = [page.locator('.opts [data-d="true"]'), page.locator("[data-pause]")];
+  for (const [button, words, path] of [[buttons[0], "Abandon this goal", "/api/answer"], [buttons[1], "Pause", "/api/pause"]] as const) {
+    sent.length = 0;
+    await button.click();
+    await expect(button).toHaveText("Press again");
+    await page.clock.runFor(6_000);
+    await expect(button, "it goes back by itself").toHaveText(words);
+    await button.click();
+    await expect(button, "a late second press only asks again").toHaveText("Press again");
+    expect(sent).toEqual([]);
+    await page.clock.runFor(5_000);
+    await button.click();
+    await expect.poll(() => sent, { message: "within the 6 s it goes" }).toEqual([path]);
+  }
+});
+
+// Asking for more budget, more time or one more rework writes a new version of the contract: named, and left for the desk.
+for (const [lang, atDesk, options] of [
+  ["en", "At your Mac", ["Raise the soft cap to the hard cap and continue", "Double the budget and continue", "Give it 30 more minutes", "Let the agent rework once more", "It is a real test failure (count it as failing before the change)"]],
+  ["zh-CN", "在电脑上", ["把软上限提高到硬上限并继续", "预算翻倍并继续", "再给 30 分钟", "让 Agent 再返工一次", "这是真的测试失败（记为改动前失败）"]],
+] as const)
+  test(`what changes the contract is not a button on the phone (${lang})`, async ({ page }) => {
+    await openPhone(page, {
+      state: {
+        goals: [],
+        inbox: options.map((o, n) => ({ id: `p${n}`, goal_id: `G-000${n}`, goal_title: "Fix the cart total", kind: "paused", title: "", subject: "Paused", body: "", options: [o], tones: ["primary"], allow_text: false, created_at: Date.now() - n })),
+        lang,
+      },
+    });
+    const cards = page.locator(".card");
+    await expect(cards).toHaveCount(options.length);
+    await expect(page.locator(".opts")).toHaveCount(0);
+    for (const [n, o] of options.entries()) await expect(cards.nth(n).locator(".desk")).toHaveText(new RegExp(`^${atDesk}.*${o.slice(0, 6)}`));
+  });
+
+test("a reply box stands only where words alone are an answer, and says what it asks for", async ({ page }) => {
   await openPhone(page, {
     state: {
       goals: [],
       inbox: [
         { id: "q", goal_id: "G-0002", goal_title: "Align discount rules", kind: "question", title: "", subject: "Which discount applies first?", body: "", options: ["Percentage", "Fixed"], tones: ["primary", "neutral"], allow_text: true, created_at: Date.now() },
+        { id: "s", goal_id: "G-0003", goal_title: "Stop the double charge", kind: "stalled", title: "", subject: "pnpm test failed 4 times in a row", body: "", options: ["Keep waiting", "Pause"], tones: ["neutral", "neutral"], allow_text: true, created_at: Date.now() },
         { id: "p", goal_id: "G-0004", goal_title: "Find out why checkout is slow", kind: "paused", title: "", subject: "The agent stopped", body: "", options: ["Continue"], tones: ["primary"], allow_text: true, created_at: Date.now() },
+        { id: "c", goal_id: "G-0005", goal_title: "Round the totals", kind: "ci_failed", title: "", subject: "lint", body: "", options: ["Send the failures to the agent", "Leave it"], tones: ["primary", "neutral"], allow_text: true, created_at: Date.now() },
       ],
       lang: "en",
     },
   });
   await expect(page.locator("#t-q")).toHaveAttribute("placeholder", "Write your answer…");
-  await expect(page.locator("#t-p")).toHaveAttribute("placeholder", "A note for the agent (optional)…");
+  await expect(page.locator("#t-s")).toHaveAttribute("placeholder", "A note for the agent (optional)…");
+  // Where the supervisor takes no words alone, there is no box to write them in.
+  await expect(page.locator(".card textarea")).toHaveCount(2);
 });
 
 // Review 16 (R16-P3-03): grey bars under an empty list drew rows that were not there, the shape the desk keeps for a
@@ -715,7 +762,7 @@ test("one black button a screen: only the first card fills its primary, another 
     state: {
       goals: [{ id: "G-0004", title: "Find out why checkout is slow", state: "paused", mode: "idle", run_started_at: null, live_line: null, pause_reason: "held_out_failed", verified_pin: null }],
       inbox: [
-        HELD_OUT_STATE.inbox[0],
+        { ...HELD_OUT_STATE.inbox[0], tones: ["primary", ...HELD_OUT_TONES.slice(1)] },
         { id: "q", goal_id: "G-0002", goal_title: "Align discount rules", kind: "question", title: "", subject: "Which discount applies first?", body: "", options: ["Percentage", "Fixed"], tones: ["primary", "neutral"], allow_text: true, created_at: Date.now() },
       ],
       lang: "en",

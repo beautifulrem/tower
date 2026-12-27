@@ -153,9 +153,6 @@
   textarea:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--text-3); }
   .reply { display: flex; gap: 8px; align-items: flex-end; }
   .reply textarea { flex: 1; }
-  .reply.hint { flex-wrap: wrap; }
-  .reply.hint textarea { flex: 1 1 100%; }
-  .reply.hint .btn { flex: 1 1 auto; }
 
   /* ATC Flight-Strip Goal Row: solid verified pips vs dashed observed pips + live telemetry. */
   .row {
@@ -221,7 +218,7 @@ const T = {
         ago: (m) => m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`,
         runningFor: (d) => `elapsed ${d}`,
         answerPlaceholder: "Write your answer…", notePlaceholder: "A note for the agent (optional)…",
-        forYou: "For you only", failing: "failing", hintPlaceholder: "A hint for the agent, in your words…", sendHint: "Send the hint and resume",
+        forYou: "For you only", failing: "failing", sendHint: "Send the hint and resume",
         heldOutNote: "A hint, or only the names of what failed, keeps the tests hidden; showing the failure does not.",
         acceptOnDesk: "Review and accept on your Mac", notEvidence: "Passed, doesn't count", notMachine: "Not machine-verified", qualified: "Verified, with caveats", withCaveats: (why) => `With caveats, look first: ${why}`,
         cav: { test_machinery: "code reaches into the test runner", assertions_unchecked: "assertions not checked", flaky: "flaky: passed on rerun" }, claim: "Agent claim", security: "A security decision: once approved, the verification setup reaches the network once, inside the sandbox.",
@@ -239,7 +236,7 @@ const T = {
         ago: (m) => m < 1 ? "刚刚" : m < 60 ? `${m} 分钟前` : `${Math.round(m / 60)} 小时前`,
         runningFor: (d) => `已进行 ${d}`,
         answerPlaceholder: "写下你的回答…", notePlaceholder: "写给 Agent 的话（可选）…",
-        forYou: "只给你看", failing: "失败", hintPlaceholder: "用你的话给 Agent 一句提示…", sendHint: "发送提示并继续",
+        forYou: "只给你看", failing: "失败", sendHint: "发送提示并继续",
         heldOutNote: "给提示，或只告诉它哪些测试失败，这些测试仍对它隐藏；把失败给它看则不再隐藏。",
         acceptOnDesk: "回到电脑上评审并验收", notEvidence: "通过但不作数", notMachine: "未经机器验证", qualified: "已验证（有保留）", withCaveats: (why) => `有保留，验收前先看：${why}`,
         cav: { test_machinery: "代码触及测试运行器", assertions_unchecked: "断言未检查", flaky: "不稳定：重跑后通过" }, claim: "Agent 声明", security: "这是一个安全决定：批准后，验证的准备命令会在沙箱里联网一次。",
@@ -363,18 +360,36 @@ function carryDrafts(was, now) {
     delete drafts[id];
   }
 }
-const replyHtml = (i, held) => {
-  const ph = held ? t("hintPlaceholder") : i.kind === "question" ? t("answerPlaceholder") : t("notePlaceholder");
-  return `<div class="reply ${held ? "hint" : ""}"><textarea id="t-${esc(i.id)}" data-k="${esc(i.id)}" rows="${held ? 2 : 1}" placeholder="${esc(ph)}" aria-label="${esc(ph)}"></textarea><button class="btn ${held ? "primary" : ""}" data-send="${esc(i.id)}">${held ? t("sendHint") : t("send")}</button></div>`;
+const replyHtml = (i) => {
+  const ph = i.kind === "question" ? t("answerPlaceholder") : t("notePlaceholder");
+  return `<div class="reply"><textarea id="t-${esc(i.id)}" data-k="${esc(i.id)}" rows="1" placeholder="${esc(ph)}" aria-label="${esc(ph)}"></textarea><button class="btn" data-send="${esc(i.id)}">${t("send")}</button></div>`;
 };
-// Mirrors the supervisor's `answerable_away`: privilege-widening choices stay at the desk.
+// Mirrors the supervisor's `answerable_away`, which refuses these whatever the page shows: they are named, not buttons.
 const DESK_ONLY = {
   approval: ["Allow", "Approve", "允许", "批准"],
   any: ["I've checked, go to review", "我已确认，进入评审", "I've checked, install with the network", "我看过改动，这次联网安装",
-    "Show the agent the failure (it will see the held-out tests)", "把失败输出给 Agent 看（它会看到保留测试）"],
+    "Show the agent the failure (it will see the held-out tests)", "把失败输出给 Agent 看（它会看到保留测试）",
+    "Raise the soft cap to the hard cap and continue", "把软上限提高到硬上限并继续", "Double the budget and continue", "预算翻倍并继续",
+    "Give it 30 more minutes", "再给 30 分钟", "Let the agent rework once more", "让 Agent 再返工一次",
+    "It is a real test failure (count it as failing before the change)", "这是真的测试失败（记为改动前失败）"],
 };
-const atDeskOnly = (i, o) => (i.kind === "approval" ? DESK_ONLY.approval : DESK_ONLY.any).includes(o);
+// Words alone answer these two kinds only, so no other card has a box for them.
+const takesWords = (i) => i.allow_text && (i.kind === "question" || i.kind === "stalled");
+const atDeskOnly = (i, o) => i.kind !== "question" && (i.kind === "approval" ? DESK_ONLY.approval : DESK_ONLY.any).includes(o);
 let armed = null;
+let armedAt = 0;
+let disarm;
+/** Whether this press is the second one, within 6 s. The first arms the button, and after 6 s it goes back by itself;
+ *  the time is asked too, since a phone put to sleep runs no timer. */
+function pressedTwice(what) {
+  clearTimeout(disarm);
+  if (armed === what && Date.now() - armedAt < 6000) { armed = null; return true; }
+  armed = what;
+  armedAt = Date.now();
+  disarm = setTimeout(() => { armed = null; render(last); }, 6000);
+  render(last);
+  return false;
+}
 let later = null;
 async function snooze(id, until) {
   later = null;
@@ -383,14 +398,12 @@ async function snooze(id, until) {
 }
 const tomorrowAt9 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.getTime(); };
 async function answer(id, response, danger) {
-  if (danger && armed !== id + response) { armed = id + response; render(last); return; }
-  armed = null;
+  if (danger && !pressedTwice(id + response)) return;
   try { await api("/api/answer", { inbox_id: id, response }); delete drafts[id]; } catch (e) { alert(e.message); }
   load();
 }
 async function pause(goal) {
-  if (armed !== "pause" + goal) { armed = "pause" + goal; render(last); return; }
-  armed = null;
+  if (!pressedTwice("pause" + goal)) return;
   try { await api("/api/pause", { goal }); } catch (e) { alert(e.message); }
   load();
 }
@@ -550,7 +563,7 @@ function render(s) {
     const held = i.kind === "paused" && g && g.pause_reason === "held_out_failed" ? heldOut(i.body) : null;
     const isBlockedClaim = i.kind === "paused" && g && (g.pause_reason === "agent_reported_blocked" || (i.body || "").includes("reported blocked (claim)") || (i.body || "").includes("主动上报阻塞"));
     const p = held ? { prose: held.prose, tail: "" } : parts(i);
-    const desk = [];
+    const desk = held && i.allow_text ? [t("sendHint")] : [];
     const shown = i.options.map((o, n) => ({ o, tone: i.tones[n] || (n === 0 ? "primary" : "neutral") })).filter(({ o }) => !(atDeskOnly(i, o) && desk.push(o)));
     shown.sort((a, b) => (b.tone === "primary") - (a.tone === "primary"));
     const others = shown.filter((x) => x.tone !== "primary").length;
@@ -569,12 +582,11 @@ function render(s) {
         ${p.prose ? (isBlockedClaim ? `<div class="claim-box"><span class="tag">${esc(t("claim"))}</span><p class="body">${esc(p.prose)}</p></div>` : `<p class="body">${esc(p.prose)}</p>`) : ""}
         ${p.tail ? tailHtml(p.tail, i.kind === "approval") : ""}
         ${held && held.failures.length ? heldHtml(held) : ""}
-        ${held && i.allow_text ? replyHtml(i, true) : ""}
         ${security ? `<p class="caution">${G.notice}<span>${t("security")}</span></p>` : ""}
         ${opts ? `<div class="opts" style="--n:${Math.max(1, others)}">${opts}</div>` : ""}
         ${desk.length ? `<p class="desk">${G.notice}<span>${t("atDesk")}${desk.map((o) => `<b>${esc(o)}</b>`).join(t("listSep"))}</span></p>` : ""}
         ${held ? `<p class="caution note">${G.notice}<span>${t("heldOutNote")}</span></p>` : ""}
-        ${!held && i.allow_text && i.kind !== "assumption" ? replyHtml(i, false) : ""}
+        ${takesWords(i) ? replyHtml(i) : ""}
       </div></article>`);
   }
   if (ready.length) {

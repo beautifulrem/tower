@@ -22,7 +22,7 @@ const nothingToWarm = (F: Record<string, any>) => {
   for (const g of F.goals) if (g.state === "in_review") g.diffstat = null;
 };
 test("settled names what is still pending at its cap; a worker that failed to load owes nothing", async ({ page }) => {
-  await openTower(page, "overview", { enrich: nothingToWarm });
+  await openTower(page, "overview", { enrich: nothingToWarm, expected: /^SyntaxError: Unexpected identifier 'is'/ });
   expect(await settled(page, "overview")).toBeNull();
   await page.evaluate(() => new Worker(URL.createObjectURL(new Blob(["onmessage = () => {};"], { type: "text/javascript" }))).postMessage(1));
   expect(await settled(page, undefined, 400)).toBe("1 worker answer(s)");

@@ -24,10 +24,13 @@ export function GoalActions(props: { goal: GoalDetail["summary"]; watching: bool
   const id = () => props.goal.id;
   const muted = () => !!state.settings?.muted_goals.includes(id());
   const unlessLost = async (run: (unaccepted: boolean) => Promise<void>, ok: string, done: string) => (await act(() => toldFirst(run, { ok, cancel: t("common.cancel") }))) && toast("success", done);
-  const confirmPush = async (pr: boolean) => {
-    const ok = await ask(t("goal.confirmPush", { branch: props.goal.branch ?? "", pr }), {
-      title: pr ? (props.goal.pr ? t("goal.pushUpdatePr") : t("goal.pushPr")) : t("goal.pushOnly"),
-      ok: pr ? (props.goal.pr ? t("goal.pushVerb") : t("goal.pushPr")) : t("goal.pushVerb"),
+  /** The number of the pull request that is open: a push updates it, and a second one cannot be opened. */
+  const openPr = () => (props.goal.pr?.status.state === "open" ? props.goal.pr.url.split("/").pop() : undefined);
+  const confirmPush = async (wanted: boolean) => {
+    const open = openPr(), pr = wanted && !open;
+    const ok = await ask(t("goal.confirmPush", { branch: props.goal.branch ?? "", pr, open }), {
+      title: open ? t("goal.pushUpdatePr") : pr ? t("goal.pushPr") : t("goal.pushOnly"),
+      ok: pr ? t("goal.pushPr") : t("goal.pushVerb"),
       cancel: t("common.cancel"),
       kind: "warning",
     });
@@ -106,7 +109,7 @@ export function GoalActions(props: { goal: GoalDetail["summary"]; watching: bool
         </Match>
         <Match when={["accepted", "integrated"].includes(s()) && props.goal.branch}>
           <Button size="s" variant="primary" onClick={() => void confirmPush(true)}>
-            {props.goal.pr ? t("goal.pushUpdatePr") : t("goal.pushPr")}
+            {openPr() ? t("goal.pushUpdatePr") : t("goal.pushPr")}
           </Button>
         </Match>
       </Switch>

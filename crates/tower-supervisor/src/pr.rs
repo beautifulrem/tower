@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tower_core::i18n::Choice;
+use tower_core::i18n::{Choice, Lang};
 use tower_core::lifecycle::Transition;
-use tower_core::view::{InboxKind, PrStatus};
+use tower_core::view::{InboxKind, PrStatus, PrView};
 use tower_core::{EventKind, LifecycleState, tr};
 use tower_store::NewInboxItem;
 
@@ -25,6 +25,7 @@ pub(crate) async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Resul
     }
     let branch =
         rec.branch.clone().ok_or_else(|| invalid(tr!(lang, "还没有写入分支", "No branch has been written yet")))?;
+    let pr = inner.store(|s| s.summary(goal))?.pr;
     let root = PathBuf::from(&rec.project_root);
     let git = inner.git.clone();
     let (root2, branch2) = (root.clone(), branch.clone());
@@ -38,87 +39,98 @@ pub(crate) async fn push(inner: &Arc<Inner>, goal: &str, open_pr: bool) -> Resul
     .await
     .map_err(|e| invalid(e.to_string()))??;
 
-    let mut pr_url = None;
-    if open_pr {
-        let gh = inner.env.which("gh").ok_or_else(|| {
-            invalid(tr!(
-                lang,
-                "已推送；没有找到 GitHub CLI（gh），无法创建 PR",
-                "Pushed. The GitHub CLI (gh) was not found, so no PR was opened"
-            ))
-        })?;
-        let detail = inner.store(|s| s.detail(goal))?;
-        let mut body = format!("{}\n\n", rec.contract.intent.trim());
-        // A pass held by a high finding or a must-fail canary that passed is not evidence, even once you let the
-        // goal through: the pull request does not call it verified (XWP).
-        let evidence = detail.summary.progress.not_evidence != Some(true);
-        for c in &detail.criteria {
-            let mark = match &c.verified {
-                Some(v) if v.passed && !v.stale && evidence => {
-                    lang.pick("✅ 已由 Tower 在干净环境中验证", "✅ verified by Tower in a clean checkout")
-                }
-                _ if matches!(
-                    c.criterion.kind,
-                    tower_core::CriterionKind::Human | tower_core::CriterionKind::Look { .. }
-                ) && c.human_checked =>
-                {
-                    lang.pick("☑️ 人工确认", "☑️ checked by a human")
-                }
-                _ => "—",
-            };
-            body.push_str(&format!("- **{}** {} — {mark}\n", c.criterion.id, c.criterion.title));
+    let (opens, pushed) = pushes_to(pr.as_ref(), open_pr, &branch, lang);
+    let opened = if opens { open_pull_request(inner, &rec, &branch, &root).await } else { Ok(None) };
+    // The branch is there whatever became of the pull request. A push to an open one names no address: with it, its
+    // checks would start from nothing.
+    let pr_url = opened.as_ref().ok().cloned().flatten();
+    inner.append(goal, EventKind::BranchPushed { remote, branch, pr_url: pr_url.clone() })?;
+    opened?;
+    let said = match &pr_url {
+        Some(u) => tr!(lang, "已推送并创建 PR：{u}", "Pushed and opened a PR: {u}"),
+        None => pushed,
+    };
+    inner.toast(goal, ToastLevel::Success, said);
+    Ok(pr_url)
+}
+
+/// Whether a push is to open a pull request (`open_pr`: you asked for one), and what to say of the push itself. An
+/// open one takes the push as it is: GitHub refuses a second from the same branch.
+fn pushes_to(pr: Option<&PrView>, open_pr: bool, branch: &str, lang: Lang) -> (bool, String) {
+    match pr.filter(|pr| pr.status.state == "open") {
+        Some(pr) => {
+            let n = pr.url.rsplit('/').next().unwrap_or_default();
+            (false, tr!(lang, "已推送到 PR #{n}", "Pushed to PR #{n}"))
         }
-        if let Some(s) = rec.submit_summary.as_deref() {
-            let s = quote_claim(s, true);
-            body.push_str(&tr!(
-                lang,
-                "\n> Agent 的说明（声明，未经验证）：{s}\n",
-                "\n> The agent's summary (a claim, not verified): {s}\n"
-            ));
-        }
-        // Nor does the footer, which names the snapshot as verified.
-        body.push_str(&match rec.verified_pin.as_deref() {
-            Some(pin) if evidence => format!("\n<sub>Tower goal {}, verified snapshot {pin}</sub>\n", rec.id),
-            _ => format!("\n<sub>Tower goal {}</sub>\n", rec.id),
-        });
-        let mut cmd = tokio::process::Command::new(gh);
-        cmd.args([
-            "pr",
-            "create",
-            "--head",
-            &branch,
-            "--base",
-            &rec.base_branch,
-            "--title",
-            &rec.title,
-            "--body",
-            &body,
-        ])
-        .current_dir(&root)
+        None => (open_pr, tr!(lang, "已推送 {branch}", "Pushed {branch}")),
+    }
+}
+
+/// Opens a pull request for the pushed `branch`; its address.
+async fn open_pull_request(
+    inner: &Arc<Inner>,
+    rec: &tower_store::GoalRecord,
+    branch: &str,
+    root: &Path,
+) -> Result<Option<String>> {
+    let lang = inner.lang();
+    let gh = inner.env.which("gh").ok_or_else(|| {
+        invalid(tr!(
+            lang,
+            "已推送；没有找到 GitHub CLI（gh），无法创建 PR",
+            "Pushed. The GitHub CLI (gh) was not found, so no PR was opened"
+        ))
+    })?;
+    let detail = inner.store(|s| s.detail(&rec.id))?;
+    let mut body = format!("{}\n\n", rec.contract.intent.trim());
+    // A pass held by a high finding or a must-fail canary that passed is not evidence, even once you let the
+    // goal through: the pull request does not call it verified (XWP).
+    let evidence = detail.summary.progress.not_evidence != Some(true);
+    for c in &detail.criteria {
+        let mark = match &c.verified {
+            Some(v) if v.passed && !v.stale && evidence => {
+                lang.pick("✅ 已由 Tower 在干净环境中验证", "✅ verified by Tower in a clean checkout")
+            }
+            _ if matches!(
+                c.criterion.kind,
+                tower_core::CriterionKind::Human | tower_core::CriterionKind::Look { .. }
+            ) && c.human_checked =>
+            {
+                lang.pick("☑️ 人工确认", "☑️ checked by a human")
+            }
+            _ => "—",
+        };
+        body.push_str(&format!("- **{}** {} — {mark}\n", c.criterion.id, c.criterion.title));
+    }
+    if let Some(s) = rec.submit_summary.as_deref() {
+        let s = quote_claim(s, true);
+        body.push_str(&tr!(
+            lang,
+            "\n> Agent 的说明（声明，未经验证）：{s}\n",
+            "\n> The agent's summary (a claim, not verified): {s}\n"
+        ));
+    }
+    // Nor does the footer, which names the snapshot as verified.
+    body.push_str(&match rec.verified_pin.as_deref() {
+        Some(pin) if evidence => format!("\n<sub>Tower goal {}, verified snapshot {pin}</sub>\n", rec.id),
+        _ => format!("\n<sub>Tower goal {}</sub>\n", rec.id),
+    });
+    let mut cmd = tokio::process::Command::new(gh);
+    cmd.args(["pr", "create", "--head", branch, "--base", &rec.base_branch, "--title", &rec.title, "--body", &body])
+        .current_dir(root)
         .env_clear()
         .envs(inner.env.pairs());
-        let out = gh_output(cmd, GH_TIMEOUT).await?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let stderr = stderr.trim();
-            return Err(invalid(tr!(
-                lang,
-                "已推送 {branch}；创建 PR 失败：{stderr}",
-                "Pushed {branch}, but opening the PR failed: {stderr}"
-            )));
-        }
-        pr_url = String::from_utf8_lossy(&out.stdout).lines().rev().find(|l| l.starts_with("http")).map(String::from);
+    let out = gh_output(cmd, GH_TIMEOUT).await?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr.trim();
+        return Err(invalid(tr!(
+            lang,
+            "已推送 {branch}；创建 PR 失败：{stderr}",
+            "Pushed {branch}, but opening the PR failed: {stderr}"
+        )));
     }
-    inner.append(goal, EventKind::BranchPushed { remote, branch: branch.clone(), pr_url: pr_url.clone() })?;
-    inner.toast(
-        goal,
-        ToastLevel::Success,
-        match &pr_url {
-            Some(u) => tr!(lang, "已推送并创建 PR：{u}", "Pushed and opened a PR: {u}"),
-            None => tr!(lang, "已推送 {branch}", "Pushed {branch}"),
-        },
-    );
-    Ok(pr_url)
+    Ok(String::from_utf8_lossy(&out.stdout).lines().rev().find(|l| l.starts_with("http")).map(String::from))
 }
 
 /// The agent's words, put after a label that marks them as a claim: every line after the first starts with `> `
@@ -372,6 +384,22 @@ mod tests {
         assert_eq!((s.state.as_str(), s.passed, s.failed, s.pending), ("open", 2, 1, 1));
         assert_eq!(s.failing, ["test"]);
         assert_eq!(parse_pr_status(r#"{"state":"MERGED","statusCheckRollup":[]}"#).unwrap().state, "merged");
+    }
+
+    /// GitHub refuses a second pull request for the same branch: a push to an open one was called a failure.
+    #[test]
+    fn an_open_pull_request_is_only_pushed_to() {
+        let pr = |state: &str| PrView {
+            url: "https://github.com/acme/shop/pull/12".into(),
+            status: PrStatus { state: state.into(), passed: 0, failed: 1, pending: 0, failing: vec!["test".into()] },
+        };
+        let to = |pr: Option<PrView>, open_pr| pushes_to(pr.as_ref(), open_pr, "tower/g-1", Lang::Zh);
+        let branch = || "已推送 tower/g-1".to_string();
+        assert_eq!(to(None, true), (true, branch()));
+        assert_eq!(to(Some(pr("open")), true), (false, "已推送到 PR #12".to_string()));
+        assert_eq!(to(Some(pr("closed")), true), (true, branch()));
+        assert_eq!(to(Some(pr("merged")), true), (true, branch()));
+        assert_eq!(to(None, false), (false, branch()));
     }
 
     /// A `gh` that never answers is stopped at its limit, with whatever it

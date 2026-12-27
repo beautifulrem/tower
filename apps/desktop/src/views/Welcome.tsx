@@ -9,7 +9,7 @@
  * command, or open Pi to log in; then check again); with everything in
  * order, adding a repository is. The demo is always one quiet click away.
  */
-import { For, type JSX, Show, createResource, createSignal } from "solid-js";
+import { For, type JSX, Show, createSignal } from "solid-js";
 
 import { DemoButton, demoMissing, openPiLogin, pickProject } from "../components/Demo";
 import { GitIdentityForm } from "../components/GitIdentity";
@@ -19,6 +19,7 @@ import { Button, Wordmark } from "../components/ui";
 import type { EnvIssue } from "../gen/EnvIssue";
 import type { LifecycleState } from "../gen/LifecycleState";
 import { api } from "../data/api";
+import { modelsCell } from "../data/cell";
 import { t } from "../lib/i18n";
 import { effectiveEngine, engineHealth, engineLabel, envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
 import { act, state, toast } from "../data/store";
@@ -108,7 +109,7 @@ function SampleCard() {
 }
 
 export function Welcome() {
-  const [models, { refetch }] = createResource(() => api.models().catch(() => null));
+  const models = modelsCell();
   const env = () => state.desk.env;
   const engine = () => effectiveEngine("", state.settings?.engine);
   const issues = () => env()?.issues ?? [];
@@ -117,7 +118,7 @@ export function Welcome() {
   const piOk = () => (env() ? !piIssue() && !!env()!.pi_version : null);
   const claudeIssue = () => issues().find((i) => i.kind === "claude_missing");
   const noModels = () => engineHealth("pi") === "no_models";
-  const modelCount = () => (models.loading ? null : (models() ?? []).filter((m) => m.provider !== "claude-code").length);
+  const modelCount = () => (models.data() || models.error() ? (models.data() ?? []).filter((m) => m.provider !== "claude-code").length : null);
   const sandbox = () => (env() ? !hasIssue(env(), "no_sandbox") : null);
   const other = () => issues().filter((i) => !["pi_missing", "pi_broken", "pi_too_old", "pi_untested", "git_missing", "no_sandbox", "claude_missing"].includes(i.kind));
   const fixFor = (i: EnvIssue | undefined) => i?.fix ?? undefined;
@@ -138,7 +139,6 @@ export function Welcome() {
   const recheck = async () => {
     setCopied(false);
     await act(api.environment);
-    await refetch();
   };
   const copyFix = (cmd: string) => {
     void navigator.clipboard.writeText(cmd);

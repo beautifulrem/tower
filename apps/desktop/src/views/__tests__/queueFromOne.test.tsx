@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import type { MergeQueueEntry } from "../../gen/MergeQueueEntry";
 
 vi.mock("../../data/store", () => ({
-  state: { settings: { language: "en" }, projects: [], goals: {}, inbox: [], now: 0, desk: { env: null, sandbox: null, engines: [] } },
+  state: { settings: { language: "en" }, projects: [], goals: {}, inbox: [], now: 0, desk: { env: null, sandbox: null, engines: [] }, counts: { rev: 0 } },
   toast: () => {},
   act: async <T,>(fn: () => Promise<T>) => fn(),
   goalList: () => [],

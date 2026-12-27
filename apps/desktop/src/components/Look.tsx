@@ -8,10 +8,11 @@
  * is one quiet line saying why. The verdict stays yours: the checkbox is
  * the criterion.
  */
-import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
+import { For, Show, createSignal, onCleanup } from "solid-js";
 
 import type { LookView } from "../gen/LookView";
 import { api } from "../data/api";
+import { cell } from "../data/cell";
 import { t } from "../lib/i18n";
 import { DangerMark, Icon } from "./Glyph";
 import { ProvenanceFrame } from "./ProvenanceFrame";
@@ -32,21 +33,22 @@ const Why = (p: { text: string; wide?: boolean }) => (
   </div>
 );
 
+/** A capture's picture: the file never changes, so it is read once. */
+const picture = (file: () => string | null) => cell(() => file() ?? undefined, () => null, api.lookImage);
+
 /**
  * A side's capture is one browser session for both viewports: when it fails, its reason is the phone's as much as the
  * desktop's (review 22, record only: the phone's frame said "Not captured" and nothing more).
  */
 function Shot(props: { file: string | null; error: string | null; label: string; onOpen?: (from: HTMLElement) => void; wide?: boolean }) {
-  const [src] = createResource(
-    () => props.file,
-    (f) => (f ? api.lookImage(f).catch(() => null) : Promise.resolve(null)),
-  );
+  const shot = picture(() => props.file);
+  const src = shot.data;
   // An image the webview cannot decode is gone too: said in words in the frame, never a 2px sliver of border.
   const [broken, setBroken] = createSignal<string | null>(null);
   return (
     <figure class="look-shot">
       <Show when={props.file && !props.error} fallback={<Why text={props.error ?? t("look.notCaptured")} wide={props.wide} />}>
-        <Show when={src() && broken() !== src()} fallback={<Why text={src.loading ? t("common.loading") : t("look.gone")} wide={props.wide} />}>
+        <Show when={src() && broken() !== src()} fallback={<Why text={src() === undefined && !shot.error() ? t("common.loading") : t("look.gone")} wide={props.wide} />}>
           <button class="look-img-btn" onClick={(e) => props.onOpen?.(e.currentTarget)} title={t("look.enlarge")} aria-label={`${props.label}, ${t("look.enlarge")}`}>
             {/* Until it has decoded, it holds the frame of Tower's capture, desktop or phone (`.look-img`), never a 2px line (review 16). */}
             <img class="look-img" src={src()!} alt={props.label} onError={() => setBroken(src() ?? null)} />
@@ -146,8 +148,8 @@ function LookCompare(props: { look: LookView; title: string; initialViewport?: V
   const hasMobile = () => !!(props.look.mobile_base || props.look.mobile_pin);
   const baseFile = () => (vp() === "mobile" && hasMobile() ? props.look.mobile_base ?? null : props.look.base);
   const pinFile = () => (vp() === "mobile" && hasMobile() ? props.look.mobile_pin ?? null : props.look.pin);
-  const [base] = createResource(baseFile, (f) => (f ? api.lookImage(f).catch(() => null) : Promise.resolve(null)));
-  const [pin] = createResource(pinFile, (f) => (f ? api.lookImage(f).catch(() => null) : Promise.resolve(null)));
+  const base = picture(baseFile).data;
+  const pin = picture(pinFile).data;
   const both = () => !!base() && !!pin();
   const pick = (m: Mode) => (m === "side" || both()) && setMode(m);
   const nudge = (d: number) => mode() === "onion" && setMix((v) => Math.max(0, Math.min(100, v + d)));

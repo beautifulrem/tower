@@ -5,7 +5,7 @@
  */
 import { expect, type Page, test } from "@playwright/test";
 
-import { openTower } from "./tauri";
+import { detailMoved, openTower } from "./tauri";
 
 const KEY = "G-0003:src/cart.js:new";
 
@@ -13,9 +13,6 @@ async function editCart(page: Page) {
   await page.getByRole("button", { name: "More file actions" }).first().click();
   await page.evaluate(() => (window as any).__towerMenu["Edit this file"].onmessage("click"));
 }
-
-const engineEvent = (page: Page, event: Record<string, unknown>) =>
-  page.evaluate((event) => (window as any).__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event }] }), event);
 
 test("a file read the next snapshot outran is dropped, so Edit opens the new text", async ({ page }) => {
   await openTower(page, "review/G-0003", { enrich: (F) => (F.files["G-0003:src/cart.js:new"] = "old text\n") });
@@ -28,7 +25,7 @@ test("a file read the next snapshot outran is dropped, so Edit opens the new tex
 
   // The engine pins a new snapshot while the read is still out.
   await page.evaluate((key) => ((window as any).__towerFixtures.files[key] = "new text\n"), KEY);
-  await engineEvent(page, { kind: "pinned", pin: "x", files: 1, additions: 1, deletions: 1 });
+  await detailMoved(page, "G-0003", "x");
   await page.evaluate(() => {
     (window as any).__towerHold = undefined;
     (window as any).__towerRelease();
@@ -46,8 +43,7 @@ test("an edit the engine records elsewhere keeps the file you are editing open, 
   await expect(editor).toBeVisible();
   await editor.fill("my unsaved change");
 
-  await engineEvent(page, { kind: "human_edited", files: ["src/other.js"] });
-  await engineEvent(page, { kind: "pinned", pin: "y", files: 1, additions: 1, deletions: 0 });
+  await detailMoved(page, "G-0003", "y");
   await expect(editor).toHaveValue("my unsaved change");
 });
 
@@ -60,7 +56,7 @@ async function editThenPin(page: Page, newText: string | null) {
   const editor = page.getByRole("textbox", { name: "Edit this file" });
   await editor.fill("my change\n");
   if (newText !== null) await page.evaluate(([key, text]) => ((window as any).__towerFixtures.files[key] = text), [KEY, newText]);
-  await engineEvent(page, { kind: "pinned", pin: "z", files: 1, additions: 1, deletions: 1 });
+  await detailMoved(page, "G-0003", "z");
   await expect(editor).toHaveValue("my change\n");
   return editor;
 }

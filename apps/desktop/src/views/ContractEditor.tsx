@@ -7,7 +7,7 @@
  *   04 Engine, escalation & sandbox (trust tier, escalation_model, sandbox_tier, autonomy)
  *   05 Budget & dependencies (caps, wall clock, rework limit, depends_on picker)
  */
-import { For, Show, Suspense, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { For, Show, Suspense, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 
 import { Icon, LifecycleGlyph } from "../components/Glyph";
 import { LookStepsEdit as LookSteps } from "../components/LookSteps";
@@ -18,6 +18,7 @@ import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
 import { api } from "../data/api";
+import { modelsCell } from "../data/cell";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
@@ -77,13 +78,13 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const [touched, setTouched] = createSignal(!!editingId);
   const [dragOver, setDragOver] = createSignal(false);
   const [holdoutOpen, setHoldoutOpen] = createSignal(false);
-  const [models] = createResource(() => api.models().catch(() => []));
+  const models = modelsCell();
   let fileInput!: HTMLInputElement;
 
   const engine = () => effectiveEngine(c.engine, state.settings?.engine);
   const sandbox = () => !state.desk.env ? t("settings.testCheckRunning") : t(hasIssue(state.desk.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
   const defaultModel = () => ({ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) });
-  const mappedModels = () => modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
+  const mappedModels = () => modelsFor(models.data() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
   const modelOptions = Object.assign(() => [defaultModel(), ...mappedModels()], { base: () => [defaultModel()] });
   const escOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...mappedModels()];
   const projectGoals = createMemo(() => goalList().filter((g) => g.project_id === projectId() && g.id !== editingId && !["archived", "abandoned"].includes(g.state)));

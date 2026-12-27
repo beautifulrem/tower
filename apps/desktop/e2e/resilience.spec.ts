@@ -91,7 +91,7 @@ test("lost-update: made up for when the next one comes; the lists and the goal p
   const before = await title.textContent();
   await page.evaluate(() => {
     const F = (window as any).__towerFixtures;
-    F.goals = F.goals.map((g: { id: string }) => (g.id === "G-0001" ? { ...g, title: "Renamed, and nobody said so" } : g));
+    F.goals = F.goals.map((g: { id: string; detail_rev: string }) => (g.id === "G-0001" ? { ...g, title: "Renamed, and nobody said so", detail_rev: `${g.detail_rev}+` } : g));
     const detail = F["goal-G-0001"];
     F["goal-G-0001"] = { ...detail, contract: { ...detail.contract, version: 7 } };
     (window as any).__towerLose();
@@ -112,9 +112,9 @@ test("lost-update: an open review reads the goal and its diff again: the work ma
     const review = structuredClone(w.__towerFixtures["review-G-0003"]);
     review.files[0].hunks[0].lines[0].text = "// in the new pin";
     w.__towerFixtures["review-G-0003"] = review;
+    w.__towerFixtures.goals.find((g: { id: string }) => g.id === "G-0003").detail_rev += "+";
     w.__towerLose();
     w.__towerCalls.length = 0;
-    // What tells of the gap is itself a reason to read the goal again: the diff is read all the same.
     w.__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event: { kind: "sentinel_hit" } }] });
   });
   const reads = (cmd: string) => page.evaluate((cmd) => (window as any).__towerCalls.filter(([c]: [string]) => c === cmd).length, cmd);

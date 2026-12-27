@@ -5,11 +5,12 @@
 //! builds one goal's with the same code.
 
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rusqlite::{OptionalExtension, Row};
-use tower_core::LifecycleState;
 use tower_core::honesty::Progress;
 use tower_core::view::{DiffStat, GoalSummary, LiveLine, Overlap};
+use tower_core::{EventKind, LifecycleState};
 
 use crate::goals::{GoalRecord, RECORD_SQL, opt_json_col, row_to_record};
 use crate::{Result, Store, StoreError};
@@ -26,11 +27,24 @@ struct SummaryRow {
     touched: String,
     pr: Option<String>,
     port_base: Option<i64>,
+    /// What the details show of the goal and its project that is written without an event, as a hash.
+    unrecorded: u64,
 }
 
+/// Events there can be thousands of since the last one that counts: skipped without reading what they say.
+/// `EventKind::changes_detail` decides about the rest.
+const NOT_IN_DETAIL: &str = "'tool_started','tool_ended','mode_changed','assistant_message','cost_updated','injected'";
+
 fn summary_row(r: &Row<'_>) -> rusqlite::Result<SummaryRow> {
+    let rec = row_to_record(r)?;
+    let mut unrecorded = DefaultHasher::new();
+    (rec.state == LifecycleState::Draft).then_some(r.get::<_, i64>("updated_at")?).hash(&mut unrecorded);
+    for col in ["project_setup", "project_holdout", "project_held_out"] {
+        r.get::<_, Option<String>>(col)?.hash(&mut unrecorded);
+    }
     Ok(SummaryRow {
-        rec: row_to_record(r)?,
+        rec,
+        unrecorded: unrecorded.finish(),
         project_name: r.get("project_name")?,
         live_line: opt_json_col(r, "live_line")?,
         diffstat: opt_json_col(r, "diffstat")?,
@@ -185,6 +199,7 @@ impl Store {
     fn build_summary(&self, row: SummaryRow, board: &Board) -> Result<GoalSummary> {
         let SummaryRow { rec, project_name, live_line, diffstat, created_at, updated_at, last_viewed_at, .. } = row;
         let progress = self.progress(&rec)?;
+        let detail_rev = self.detail_rev(&rec.id, row.unrecorded)?;
         // Verified for this contract and these verification inputs only (ADR-242, F-092): one an older Tower
         // verified, with no version, is not, unless it accepted it.
         let verified_pin = rec.verified_now().map(str::to_string);
@@ -220,12 +235,39 @@ impl Store {
             // ... and for the snapshot that is the goal's now: once a run's end pin or your own edit moved it, the
             // pin verified before is no longer what you would accept (XWP).
             verified_pin: verified_pin.filter(|p| rec.pin.as_deref() == Some(p.as_str())),
+            detail_rev,
             branch: rec.branch,
             created_at,
             updated_at,
             run_started_at: rec.run_started_at,
             last_viewed_at,
         })
+    }
+
+    /// The last event that changes the goal's details, and a hash of what changes them without one.
+    fn detail_rev(&self, id: &str, unrecorded: u64) -> Result<String> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT seq, payload FROM events WHERE goal_id = ?1 AND kind NOT IN ({NOT_IN_DETAIL}) ORDER BY seq DESC"
+        ))?;
+        let mut seq = 0;
+        for row in stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (at, payload) = row?;
+            // One this version cannot read may have changed anything.
+            if serde_json::from_str::<EventKind>(&payload).map_or(true, |e| e.changes_detail()) {
+                seq = at;
+                break;
+            }
+        }
+        let queued: (Option<u32>, u32) = self
+            .conn
+            .prepare_cached(
+                "SELECT (SELECT position FROM merge_queue WHERE goal_id = ?1),
+                    (SELECT COUNT(*) FROM goal_attachments WHERE goal_id = ?1)",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut hash = DefaultHasher::new();
+        (unrecorded, queued).hash(&mut hash);
+        Ok(format!("{seq}-{:x}", hash.finish()))
     }
 
     fn progress(&self, rec: &GoalRecord) -> Result<Progress> {
@@ -307,6 +349,86 @@ mod tests {
     use super::*;
     use crate::test_support::store;
     use crate::{NewGoal, NewInboxItem, NewProject};
+
+    /// What the details show without an event being written changes the number too: a draft saved, the setup command,
+    /// the held-out tests, a place in the merge queue, a picture removed. Reading and writing files, and money spent,
+    /// do not: the goal page would fetch all of it again for nothing.
+    #[test]
+    fn the_detail_number_follows_what_writes_no_event() {
+        let (mut s, clock) = store();
+        let new = NewProject { name: "p".into(), root: "/r".into(), base_branch: "main".into(), test_command: None };
+        let project = s.add_project(new).unwrap().id;
+        let contract = Contract::quick("a", None, Lang::En);
+        let goal = |s: &mut Store| {
+            let new = NewGoal { project_id: project.clone(), title: "a".into(), contract: contract.clone() };
+            s.create_goal(new).unwrap().id
+        };
+        let (id, other) = (goal(&mut s), goal(&mut s));
+        let mut last = s.summary(&id).unwrap().detail_rev;
+        assert_eq!(
+            s.summaries().unwrap().iter().find(|g| g.id == id).unwrap().detail_rev,
+            last,
+            "both ways to read it"
+        );
+        let mut moved = |s: &Store, what: &str, expected: bool| {
+            let now = s.summary(&id).unwrap().detail_rev;
+            assert_eq!(now != last, expected, "{what}");
+            last = now;
+        };
+
+        clock.advance(1);
+        s.update_draft(&id, "a", &contract).unwrap();
+        moved(&s, "a draft saved", true);
+        let mut patch = crate::ProjectPatch {
+            base_branch: "main".into(),
+            test_command: None,
+            local_files: vec![],
+            holdout_files: vec![],
+            memory: String::new(),
+            setup_command: "make".into(),
+        };
+        s.update_project(&project, &patch).unwrap();
+        moved(&s, "the setup command", true);
+        patch.memory = "Prefer small changes".into();
+        s.update_project(&project, &patch).unwrap();
+        moved(&s, "the project's memory, which the details do not show", false);
+        patch.holdout_files = vec!["holdout/*".into()];
+        s.update_project(&project, &patch).unwrap();
+        moved(&s, "the held-out patterns", true);
+        assert!(s.set_held_out_digest(&project, Some("d1")).unwrap());
+        moved(&s, "the held-out tests' content", true);
+        assert!(!s.set_held_out_digest(&project, Some("d1")).unwrap());
+        moved(&s, "the same content read again", false);
+
+        s.enqueue_merge(&other, &project).unwrap();
+        moved(&s, "another goal queued", false);
+        s.enqueue_merge(&id, &project).unwrap();
+        moved(&s, "queued", true);
+        s.reorder_merge_queue(&project, &[id.clone(), other.clone()]).unwrap();
+        moved(&s, "moved up in the queue", true);
+
+        let attachment = tower_core::contract::AttachmentRef {
+            id: "p1".into(),
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            path: "a.png".into(),
+            size_bytes: 1,
+            created_at: 0,
+        };
+        s.append(&id, EventKind::AttachmentAdded { attachment }).unwrap();
+        moved(&s, "a picture added", true);
+        s.delete_goal_attachment(&id, "p1").unwrap();
+        moved(&s, "a picture removed", true);
+
+        let tool =
+            |name: &str| EventKind::ToolStarted { call_id: "1".into(), tool: name.into(), summary: String::new() };
+        s.append(&id, tool("read")).unwrap();
+        s.append(&id, tool("write")).unwrap();
+        s.append(&id, EventKind::CostUpdated { total_usd: 1.0, unmeasured: None }).unwrap();
+        moved(&s, "files read and written, and money spent", false);
+        s.append(&id, EventKind::Pinned { pin: "a".into(), files: 1, additions: 1, deletions: 0 }).unwrap();
+        moved(&s, "a snapshot", true);
+    }
 
     /// How one goal's overlaps were found before the board was built once
     /// per call: kept as the reference the faster code must match.

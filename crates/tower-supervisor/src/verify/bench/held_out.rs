@@ -129,7 +129,9 @@ pub(crate) async fn read_held_out(
     let digest = tower_store::inputs::held_out_digest(
         files.iter().map(|(path, bytes)| (path.clone(), tower_store::inputs::file_digest(bytes))),
     );
-    inner.store(|s| s.set_held_out_digest(project, Some(&digest)))?;
+    if inner.store(|s| s.set_held_out_digest(project, Some(&digest)))? {
+        inner.mark_project_dirty(project);
+    }
     Ok((Some(digest), files))
 }
 

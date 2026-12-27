@@ -543,6 +543,7 @@ impl Supervisor {
         }
         let p = self.inner.store(|s| s.update_project(id, patch))?;
         self.inner.emit_projects();
+        self.inner.mark_project_dirty(id);
         Ok(p)
     }
 

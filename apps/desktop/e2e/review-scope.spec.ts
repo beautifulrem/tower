@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 
 import { enrichReview } from "./rich";
-import { openTower, settled } from "./tauri";
+import { detailMoved, openTower, settled } from "./tauri";
 
 test("undo is offered on all changes only: a narrower scope's hunk index would undo different code", async ({ page }) => {
   await openTower(page, "review/G-0003", {
@@ -128,8 +128,8 @@ test("the run pickers keep the points you picked across a refresh and another sc
       for (const s of snaps)
         if (change === "verified again" && s.kind === "verified") s.at = (s.at ?? 0) + 60_000;
         else if (change === "new pin" && (s.kind === "verified" || s.kind === "pin")) s.rev = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-      (window as any).__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event: { kind: "pinned", pin: "x", files: 1, additions: 1, deletions: 1 } }] });
     }, change);
+    await detailMoved(page, "G-0003");
     await expect.poll(reads).toBeGreaterThan(before);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
@@ -217,8 +217,8 @@ for (const lang of ["en", "zh-CN"] as const)
     await page.evaluate(() => {
       const snaps = (window as any).__towerFixtures["review-G-0003"].snapshots as { kind: string; rev: string }[];
       for (const s of snaps) if (s.kind === "verified" || s.kind === "pin") s.rev = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-      (window as any).__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event: { kind: "pinned", pin: "x", files: 1, additions: 1, deletions: 1 } }] });
     });
+    await detailMoved(page, "G-0003");
     await expect(picks.nth(0)).toHaveClass(/timeline-pick-gone/);
     await expect(picks.nth(1)).toHaveClass(/timeline-pick-gone/);
     const pins = await picks.evaluateAll((ps) => ps.map((p) => p.getAttribute("title")!.slice(-8)));

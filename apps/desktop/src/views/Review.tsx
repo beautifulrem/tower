@@ -5,15 +5,16 @@
  * collapse, dashed "Agent claims why" unit narrative, Split-Geometry
  * virtualized diff, Steering Dispatch tray, and physical Acceptance Seal.
  */
-import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createComputed, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 
 import { Icon, Seal } from "../components/Glyph";
 import { CriteriaBar, discountedOf } from "../components/Honesty";
-import { Button, Empty, Failed, IconButton, Kbd, Loading, settled } from "../components/ui";
+import { Button, Empty, Failed, IconButton, Kbd, Loading } from "../components/ui";
 import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
 import type { ReviewView } from "../gen/ReviewView";
 import { api, errorText } from "../data/api";
+import { cell, detailRev, goalCell, keyOf } from "../data/cell";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
 import { count, short } from "../lib/format";
@@ -23,8 +24,8 @@ import { keyHint, useKeys } from "../lib/keys";
 import { ask } from "../lib/native";
 import { back, go, goProjectSetting } from "../lib/nav";
 import { advanceQueue, queuePosition } from "../lib/reviewQueue";
-import { type Draft, type Layout, type ReviewState, fileHash, loadReviewState, persist } from "../lib/reviewState";
-import { act, onTrace, state, toast } from "../data/store";
+import { type Draft, type Layout, fileHash, loadReviewState, persist } from "../lib/reviewState";
+import { act, state, toast } from "../data/store";
 import { applySuggestion } from "../lib/suggest";
 import { FileDiff } from "./review/FileDiff";
 import { fitStats } from "./review/fitStats";
@@ -34,17 +35,23 @@ import { AcceptPanel, ChangesPanel, VerifyPanel } from "./review/panels";
 import { PathPalette, TreeRow, UnitItem } from "./review/sidebar";
 import { type Anchor, type Composing, type Panel, type Reveals } from "./review/types";
 
-const RELOAD_VIEW = new Set(["pinned", "human_edited", "rolled_back"]);
-const RELOAD_DETAIL = new Set(["pinned", "human_edited", "rolled_back", "sentinel_hit", "verify_finished", "criterion_result", "claim_reviewed", "human_check", "original_tests_result"]);
 const TREE_FROM = 2;
 type HunkRef = { path: string; index: number };
 /** A file as one snapshot has it, and its lines to show. */
 type FileText = { raw: string; lines: string[] };
 
+/** The last changes shown. */
+const held = new Map<string, ReviewView>();
+/** The new changes, each file that reads as before being the same object, so it is not drawn again. */
+const shareFiles = (had: ReviewView, came: ReviewView): ReviewView => {
+  const before = new Map(had.files.map((f) => [f.path, f]));
+  return { ...came, files: came.files.map((f) => (JSON.stringify(before.get(f.path)) === JSON.stringify(f) ? before.get(f.path)! : f)) };
+};
+
 export function Review(props: { id: string }) {
-  const [persisted] = createResource<ReviewState>(() => loadReviewState(props.id));
-  const [detailRes, { refetch: refetchDetail }] = createResource(() => props.id, api.goal);
-  const detail = () => settled(detailRes);
+  const persisted = cell(() => props.id, () => null, loadReviewState).data;
+  const details = goalCell(() => props.id);
+  const detail = details.data;
 
   const previous = () => persisted()?.reviewed ?? null;
   const [scope, setScope] = createSignal<ReviewScope>("all");
@@ -52,24 +59,25 @@ export function Review(props: { id: string }) {
   const [cmpPicks, setCmpPicks] = createSignal<[string | null, string | null]>([null, null]);
   let lastSnaps: ReturnType<typeof buildSnapshots> = [];
 
-  const [viewRes, { refetch: refetchView }] = createResource(
-    () => {
-      if (persisted.loading) return null;
-      const sc = scope(), [f, to] = cmp();
-      if (sc === "since_last") return { id: props.id, sc, since: previous(), to: null as string | null };
-      if (sc === "last_turn") return { id: props.id, sc, since: lastTurnRev(lastSnaps, lastSnaps.at(-1)?.rev), to: null as string | null };
-      if (sc === "compare" && f && to) return { id: props.id, sc, since: f, to };
-      return { id: props.id, sc: "all" as ReviewScope, since: null as string | null, to: null as string | null };
+  // Where the changes start and end; no end is the latest snapshot, which the answer names (`pin`).
+  const ends = (): [string | null, string?] => {
+    const sc = scope(), [f, to] = cmp();
+    if (sc === "since_last") return [previous()];
+    if (sc === "last_turn") return [lastTurnRev(lastSnaps, lastSnaps.at(-1)?.rev)];
+    return sc === "compare" && f && to ? [f, to] : [null];
+  };
+  // What you read does not change under you while the goal runs: the changes are read again when it stops.
+  const rev = createMemo<string>((was) => (was && state.goals[props.id]?.state === "running" ? was : detailRev(props.id)));
+  const changes = cell(
+    () => (persisted() ? keyOf(props.id, ...ends()) : undefined),
+    rev,
+    (key) => {
+      const [id, from, to] = key.split("\n");
+      return to ? api.compareSnapshots(id, from, to) : api.review(id, from || null);
     },
-    async (k): Promise<ReviewView> => {
-      if (!k) throw new Error("loading");
-      return k.since && k.to ? api.compareSnapshots(k.id, k.since, k.to) : api.review(k.id, k.since);
-    },
+    { share: shareFiles, kept: held },
   );
-
-  const view = () => settled(viewRes);
-  // Only the first load replaces the page; a refetch after an undo or a save keeps your place in the diff.
-  const firstLoad = () => viewRes.state === "pending" || viewRes.state === "unresolved";
+  const view = changes.data;
 
   const snapshots = createMemo(() => {
     const s = buildSnapshots(view(), detail(), previous());
@@ -89,13 +97,6 @@ export function Review(props: { id: string }) {
       setLayout(p.layout);
     }),
   );
-  const off = onTrace(props.id, (e) => {
-    if (RELOAD_DETAIL.has(e.event.kind)) void refetchDetail();
-    if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
-  });
-  onCleanup(off);
-  // Updates were lost, any of the above among them.
-  createEffect(on(() => state.lost, () => (resetTexts(true), void refetchDetail(), void refetchView()), { defer: true }));
 
   const wideQuery = matchMedia("(min-width: 1280px)");
   const [wide, setWide] = createSignal(wideQuery.matches);
@@ -140,7 +141,7 @@ export function Review(props: { id: string }) {
   const proven = () => !!g()?.verified_pin && (g()?.progress.machine ?? 0) > 0 && discountedOf(detail()?.criteria) === 0 && !(detail()?.sentinels ?? []).some((h) => h.severity >= 3);
   // Undo, edit and apply work on the whole change (base → pin): a hunk index or a file's text from a narrower
   // scope, or from a view still loading, would point at different code.
-  const editable = () => (g()?.state === "paused" || g()?.state === "in_review") && scope() === "all" && !viewRes.loading;
+  const editable = () => (g()?.state === "paused" || g()?.state === "in_review") && scope() === "all" && !changes.stale();
 
   const [texts, setTexts] = createSignal<Record<string, FileText | null>>({});
   const [reveals, setReveals] = createSignal<Record<string, Reveals>>({});
@@ -165,6 +166,7 @@ export function Review(props: { id: string }) {
     setStaleEdit(keep);
     if (!keep) (setEditingPath(null), setEditDraft(null));
   };
+  createComputed(on(() => view()?.pin, (_, was) => was && resetTexts(true), { defer: true }));
   const dropText = (path: string) =>
     setTexts((m) => {
       const n = { ...m };
@@ -183,14 +185,14 @@ export function Review(props: { id: string }) {
     if (staleEdit() === f.path) return null;
     if (have !== undefined && !edit) return have;
     // While the view reloads its pin is the one before: a read now would be of the old snapshot.
-    if (loading.has(f.path) || viewRes.loading) return null;
+    if (loading.has(f.path) || changes.stale()) return null;
     const mine = {};
     loading.set(f.path, mine);
     const current = () => loading.get(f.path) === mine;
     const pin = view()?.pin ?? null;
     try {
       const raw = await api.fileText(props.id, f.path, f.status === "deleted", pin, edit);
-      if (!current() || (view()?.pin ?? null) !== pin) return null;
+      if (!current() || (edit && changes.stale()) || (view()?.pin ?? null) !== pin) return null;
       const text = raw === null ? null : { raw, lines: splitLines(raw) };
       setTexts((m) => ({ ...m, [f.path]: text }));
       return text;
@@ -214,11 +216,12 @@ export function Review(props: { id: string }) {
     if (!whole()[f.path] && !(await ensureText(f))) return;
     setWhole((m) => ({ ...m, [f.path]: !m[f.path] }));
   };
-  const changed = async (f: DiffFile) => {
+  const changed = (f: DiffFile) => {
     loading.delete(f.path);
     dropText(f.path);
     setReveals((m) => ({ ...m, [f.path]: {} }));
-    await Promise.all([refetchView(), refetchDetail()]);
+    changes.reload();
+    details.reload();
   };
   const undoHunk = async (f: DiffFile, hunk: number) => {
     // The file open in the editor is changed through the editor: undo under it would unmount it with its text.
@@ -231,14 +234,14 @@ export function Review(props: { id: string }) {
     });
     if (!ok) return;
     const done = await act(() => api.revertHunk(props.id, f.path, hunk), t("review.hunkUndone"));
-    if (done !== undefined) await changed(f);
+    if (done !== undefined) changed(f);
   };
   const editFile = async (f: DiffFile) => {
     if (await ensureText(f, true)) (setEditDraft(null), setEditingPath(f.path));
   };
   const saveFile = async (f: DiffFile, text: string) => {
-    if (staleEdit() === f.path) {
-      // The editor was opened on an older snapshot: a save must not quietly undo what came since.
+    if (staleEdit() === f.path || changes.stale()) {
+      // The editor was opened on an older snapshot, or may have been: a save must not quietly undo what came since.
       // No pin: the supervisor's latest. The view's may still be the one before while it reloads.
       const now = await api.fileText(props.id, f.path, false, null, false).catch(() => undefined);
       const moved = now === undefined || now !== texts()[f.path]?.raw;
@@ -249,7 +252,7 @@ export function Review(props: { id: string }) {
     setEditingPath(null);
     setEditDraft(null);
     setStaleEdit(null);
-    await changed(f);
+    changed(f);
   };
   const applyTo = async (f: DiffFile, line: number, suggestion: string) => {
     if (editingPath() === f.path) return;
@@ -258,7 +261,7 @@ export function Review(props: { id: string }) {
     const text = applySuggestion(have.raw, line, suggestion);
     const done = await act(() => api.writeFile(props.id, f.path, text), t("review.suggestionApplied"));
     if (done === undefined) return;
-    await changed(f);
+    changed(f);
   };
 
   const units = (): ReviewUnit[] => view()?.units ?? [];
@@ -485,6 +488,8 @@ export function Review(props: { id: string }) {
   const showTree = () => allPaths().length >= TREE_FROM;
   const viewedUnits = () => units().filter(unitViewed).length;
   const queue = () => queuePosition(props.id);
+  const reading = () => !detail() && !details.error();
+  const toAll = () => scope() !== "all" && <Button size="s" onClick={() => toScope("all")}>{t("review.allChanges")}</Button>;
 
   return (
     <div class="review">
@@ -551,15 +556,16 @@ export function Review(props: { id: string }) {
         </Show>
       </header>
 
-      <Show when={!firstLoad() && !persisted.loading} fallback={<div class="page-loading"><Loading text={t("review.loading")} /></div>}>
+      <Show when={view() || changes.error()} fallback={<div class="page-loading"><Show when={changes.late()}><Loading text={t("review.loading")} /></Show></div>}>
+        <Show when={view()}><Failed inline title={t("review.loadFailed")} error={changes.error()} onRetry={changes.reload} other={toAll()} /></Show>
         <Show
-          when={!viewRes.error}
+          when={view()}
           fallback={
             <div class="page-loading">
               {/* A goal that is gone: Retry can never bring it back, the overview is the way on (as on its goal page). */}
-              <Show when={!g() && detailRes.error} fallback={<Failed title={t("review.loadFailed")} error={viewRes.error} onRetry={() => void refetchView()} other={scope() !== "all" && <Button size="s" onClick={() => toScope("all")}>{t("review.allChanges")}</Button>} />}>
+              <Show when={!g() && details.error()} fallback={<Failed title={t("review.loadFailed")} error={changes.error()} onRetry={changes.reload} other={toAll()} />}>
                 <Empty title={t("goal.notFound", { id: props.id })} kind="error" action={<Button size="s" variant="ghost" onClick={() => go({ name: "overview" })}>{t("chrome.openOverview")}</Button>}>
-                  {errorText(detailRes.error)}
+                  {errorText(details.error())}
                 </Empty>
               </Show>
             </div>
@@ -735,12 +741,9 @@ export function Review(props: { id: string }) {
           viewed={viewedUnits()}
           total={units().length}
           detail={detail()}
-          loading={detailRes.loading}
-          onRetry={() => void refetchDetail()}
-          onHumanCheck={async (cid, v) => {
-            await act(() => api.humanCheck(props.id, cid, v));
-            await refetchDetail();
-          }}
+          loading={reading()}
+          onRetry={details.reload}
+          onHumanCheck={(cid, v) => void act(() => api.humanCheck(props.id, cid, v))}
           onClose={() => setPanel(null)}
           onDone={markReviewed}
           onFinish={finish}
@@ -750,7 +753,7 @@ export function Review(props: { id: string }) {
         <ChangesPanel id={props.id} comments={comments()} onSent={markReviewed} onClose={() => setPanel(null)} onRemove={removeComment} onFinish={finish} />
       </Show>
       <Show when={panel() === "verify"}>
-        <VerifyPanel id={props.id} detail={detail()} loading={detailRes.loading} onClose={() => setPanel(null)} />
+        <VerifyPanel id={props.id} detail={detail()} loading={reading()} onClose={() => setPanel(null)} />
       </Show>
       <Show when={pathJump()}>
         <PathPalette paths={allPaths()} fileOf={fileByPath} onClose={() => setPathJump(false)} onPick={(p) => (setPathJump(false), jumpToFile(p))} />

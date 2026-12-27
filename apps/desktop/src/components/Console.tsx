@@ -1,26 +1,36 @@
 /**
  * The consoles' shared parts (Learning, Operations, the peek drawer): section heads, compact buttons, meter cells, the
- * project filter, provenance rows, the instrument table, and list storage that updates rows in place.
+ * project filter, provenance rows, and the instrument table.
  */
-import { For, type JSX, Show, type Signal } from "solid-js";
+import { For, type JSX, Show } from "solid-js";
 
 import { t } from "../lib/i18n";
-import { createStore, reconcile } from "../data/solid";
+import type { Cell } from "../data/cell";
 import { state } from "../data/store";
 import { ProvenanceFrame } from "./ProvenanceFrame";
-import { Empty, Failed, Select } from "./ui";
+import { Empty, Failed, Loading, Select } from "./ui";
 
 /** The project filter's "all projects". */
 export const ALL = "__all__";
 
-/**
- * A console list's resource storage: each load is merged into the last one by `key`, so a refetch after an action
- * updates the rows in place instead of drawing them anew, and the control you used keeps its focus.
- */
-export const inPlace = (key = "id") => <T,>(init: T | undefined): Signal<T | undefined> => {
-  const [s, set] = createStore({ v: init });
-  return [() => s.v, (v: unknown) => (set("v", reconcile(typeof v === "function" ? v(s.v) : v, { key })), s.v)] as Signal<T | undefined>;
-};
+/** A list that is read for this page: what could not be read is said above the rows there were, and "none" only once it was read. */
+export function Listed(props: { of: Cell<unknown>; any: boolean; empty: string; children: JSX.Element }) {
+  return (
+    <>
+      <Failed inline error={props.of.error()} onRetry={props.of.reload} />
+      <Show when={props.any} fallback={<Unread of={props.of}><Empty title={props.empty} inline /></Unread>}>
+        {props.children}
+      </Show>
+    </>
+  );
+}
+
+/** In place of what a cell has not read yet: nothing, then that it is being read. Once it was read, `children`. */
+const Unread = (props: { of: Cell<unknown>; children: JSX.Element }) => (
+  <Show when={props.of.data() === undefined} fallback={props.children}>
+    <Show when={props.of.late()}><Loading /></Show>
+  </Show>
+);
 
 /** Shared section header with calm inline tabular metadata and right-aligned controls. */
 export function SecHead(props: { title: string; meta?: JSX.Element; children?: JSX.Element }) {
@@ -70,9 +80,9 @@ export function ProvBox(props: { kind: "fact" | "claim" | "human"; badge?: strin
 }
 
 /** Shared single-border numeric instrument table with empty state. */
-export function DataTable<T>(props: { headers: [string, boolean?][]; empty: string; items: T[]; row: (item: T) => JSX.Element; error?: unknown; onRetry?: () => void }) {
+export function DataTable<T>(props: { headers: [string, boolean?][]; empty: string; of: Cell<unknown>; items: T[]; row: (item: T) => JSX.Element }) {
   return (
-    <Show when={props.items.length > 0} fallback={<Failed inline error={props.error} onRetry={() => props.onRetry?.()} pending={<Empty title={props.empty} inline />} />}>
+    <Listed of={props.of} any={props.items.length > 0} empty={props.empty}>
       <div class="data-table-wrap">
         <table class="data-table num">
           <thead>
@@ -85,6 +95,6 @@ export function DataTable<T>(props: { headers: [string, boolean?][]; empty: stri
           </tbody>
         </table>
       </div>
-    </Show>
+    </Listed>
   );
 }

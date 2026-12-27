@@ -28,7 +28,12 @@ wall_ms: number, run_no: number, rework_cycles: number, max_rework: number,
 /**
  * Open Needs-You items for this goal, those put aside until later left out.
  */
-needs_you: number, verified_pin: string | null, branch: string | null, created_at: number, updated_at: number, 
+needs_you: number, verified_pin: string | null, 
+/**
+ * Another one when the goal's details or its diff may read differently: when to fetch them again. Only ever
+ * compared with the one before.
+ */
+detail_rev: string, branch: string | null, created_at: number, updated_at: number, 
 /**
  * When the current run started, for the elapsed clock.
  */

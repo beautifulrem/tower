@@ -35,7 +35,7 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "该目标还没有写入分支", "This goal does not have a branch yet")));
         }
         self.inner.store(|s| s.enqueue_merge(goal_id, &rec.project_id))?;
-        self.inner.recount();
+        changed(&self.inner, &rec.project_id);
         let _ = self.check_merge_queue(&rec.project_id).await;
         self.inner.emit_goal_now(goal_id);
         self.inner.store(|s| s.merge_queue_entry(goal_id))
@@ -44,14 +44,17 @@ impl Supervisor {
     /// Reorders queued entries for `project_id` and recomputes sequential conflicts.
     pub async fn reorder_merge_queue(&self, project_id: &str, goal_ids: Vec<String>) -> Result<Vec<MergeQueueEntry>> {
         self.inner.store(|s| s.reorder_merge_queue(project_id, &goal_ids))?;
-        self.inner.recount();
+        changed(&self.inner, project_id);
         self.check_merge_queue(project_id).await
     }
 
     /// Removes a goal from its project's merge queue.
     pub fn remove_from_merge_queue(&self, goal_id: &str) -> Result<()> {
-        self.inner.store(|s| s.remove_from_merge_queue(goal_id))?;
-        self.inner.recount();
+        let project = self.inner.store(|s| {
+            let entry = s.merge_queue_entry(goal_id)?;
+            s.remove_from_merge_queue(goal_id).map(|()| entry.project_id)
+        })?;
+        changed(&self.inner, &project);
         self.inner.emit_goal_now(goal_id);
         Ok(())
     }
@@ -98,9 +101,17 @@ pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Me
     if inner.read_store(|s| s.merge_queue(Some(project_id))).is_ok_and(|now| said(&now) != was)
         || inner.counted.load(std::sync::atomic::Ordering::SeqCst) != before
     {
-        inner.recount();
+        changed(inner, project_id);
     }
     checked
+}
+
+/// After every write to a project's queue: the goals in it say where they stand.
+fn changed(inner: &Inner, project_id: &str) {
+    inner.recount();
+    for entry in inner.read_store(|s| s.merge_queue(Some(project_id))).unwrap_or_default() {
+        inner.mark_dirty(&entry.goal_id);
+    }
 }
 
 /// What a queue says, apart from when it was last looked at.
@@ -186,7 +197,7 @@ pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str, check_aga
         }
         _ => {
             let _ = inner.store(|s| s.remove_from_merge_queue(goal));
-            inner.recount();
+            changed(inner, &entry.project_id);
             inner.emit_goal_now(goal);
             return;
         }

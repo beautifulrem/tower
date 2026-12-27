@@ -540,6 +540,65 @@ impl EventKind {
         }
     }
 
+    /// Whether a goal's details (`GoalDetail`, its diff) may read differently after it. No wildcard: a new kind of event
+    /// has to say.
+    pub fn changes_detail(&self) -> bool {
+        match self {
+            Self::Note { undid_rollback, .. } => *undid_rollback,
+            Self::ModeChanged { .. }
+            | Self::Injected { .. }
+            | Self::ToolStarted { .. }
+            | Self::ToolEnded { .. }
+            | Self::AssistantMessage { .. }
+            | Self::InboxResolved { .. }
+            | Self::Steered { .. }
+            | Self::CostUpdated { .. }
+            | Self::PrChecked { .. } => false,
+            Self::GoalCreated { .. }
+            | Self::ContractRatified { .. }
+            | Self::StateChanged { .. }
+            | Self::WorkspacePrepared { .. }
+            | Self::SessionAttached { .. }
+            | Self::WorkspaceRemoved
+            | Self::RunStarted { .. }
+            | Self::RunEnded { .. }
+            | Self::Claim { .. }
+            | Self::Submitted { .. }
+            | Self::Pinned { .. }
+            | Self::VerifyStarted { .. }
+            | Self::SetupFinished { .. }
+            | Self::CriterionResult { .. }
+            | Self::BaselineResult { .. }
+            | Self::OriginalTestsResult { .. }
+            | Self::CanaryChecked { .. }
+            | Self::LoopbackOpened { .. }
+            | Self::LookCaptured { .. }
+            | Self::VerifyFinished { .. }
+            | Self::Observed { .. }
+            | Self::InboxOpened { .. }
+            | Self::HumanCheck { .. }
+            | Self::ClaimReviewed { .. }
+            | Self::BranchWritten { .. }
+            | Self::EngineError { .. }
+            | Self::SentinelHit { .. }
+            | Self::Stalled { .. }
+            | Self::HumanEdited { .. }
+            | Self::LocalFilesCopied { .. }
+            | Self::BranchPushed { .. }
+            | Self::SetupNetworkApproved { .. }
+            | Self::RolledBack { .. }
+            | Self::ModelEscalated { .. }
+            | Self::AgentBlocked { .. }
+            | Self::CriterionFlaky { .. }
+            | Self::LookEvidence { .. }
+            | Self::AttachmentAdded { .. }
+            | Self::MemoryProposed { .. }
+            | Self::MemoryRatified { .. }
+            | Self::PortBlockAllocated { .. }
+            | Self::HoldoutDraftRatified { .. } => true,
+        }
+    }
+
     /// Stable short name, used as an index column.
     pub fn name(&self) -> &'static str {
         match self {
@@ -701,6 +760,84 @@ mod tests {
         assert_eq!(serde_json::to_value(&briefed).unwrap()["brief"], 3);
         let attached = EventKind::SessionAttached { session_file: "a.json".into(), engine: Some("claude-code".into()) };
         assert_eq!(serde_json::to_value(&attached).unwrap()["engine"], "claude-code");
+    }
+
+    /// The list of docs/06 §6.4: what the details do not show. Everything else counts.
+    #[test]
+    fn every_event_says_whether_the_detail_changed() {
+        let of = |json: serde_json::Value| serde_json::from_value::<EventKind>(json).unwrap();
+        for quiet in [
+            serde_json::json!({"kind": "tool_started", "call_id": "1", "tool": "bash", "summary": ""}),
+            serde_json::json!({"kind": "tool_ended", "call_id": "1", "tool": "bash", "is_error": false, "summary": "", "duration_ms": 1}),
+            serde_json::json!({"kind": "mode_changed", "mode": "thinking"}),
+            serde_json::json!({"kind": "assistant_message", "text": ""}),
+            serde_json::json!({"kind": "cost_updated", "total_usd": 1.0}),
+            serde_json::json!({"kind": "inbox_resolved", "item_id": "I", "response": ""}),
+            serde_json::json!({"kind": "steered", "text": ""}),
+            serde_json::json!({"kind": "injected", "channel": "prompt", "text": ""}),
+            serde_json::json!({"kind": "pr_checked", "url": "", "status": {"state": "open", "passed": 1, "failed": 0, "pending": 0, "failing": []}}),
+            serde_json::json!({"kind": "note", "text": "Compacting"}),
+        ] {
+            let event = of(quiet);
+            assert!(!event.changes_detail(), "{event:?}");
+        }
+        for told in [
+            serde_json::json!({"kind": "note", "text": "", "undid_rollback": true}),
+            serde_json::json!({"kind": "goal_created", "title": ""}),
+            serde_json::json!({"kind": "state_changed", "from": "running", "to": "paused"}),
+            serde_json::json!({"kind": "workspace_prepared", "workspace": "", "base_commit": ""}),
+            serde_json::json!({"kind": "session_attached", "session_file": ""}),
+            serde_json::json!({"kind": "workspace_removed"}),
+            serde_json::json!({"kind": "run_started", "run_no": 1, "purpose": ""}),
+            serde_json::json!({"kind": "run_ended", "run_no": 1, "outcome": ""}),
+            serde_json::json!({"kind": "claim", "claim_id": "", "claim": "next", "text": ""}),
+            serde_json::json!({"kind": "submitted", "summary": ""}),
+            serde_json::json!({"kind": "pinned", "pin": "", "files": 1, "additions": 1, "deletions": 1}),
+            serde_json::json!({"kind": "verify_started", "pin": ""}),
+            serde_json::json!({"kind": "setup_finished", "command": "", "ok": true, "exit_code": 0, "duration_ms": 1}),
+            serde_json::json!({"kind": "criterion_result", "criterion": "C1", "pin": "", "passed": true, "exit_code": 0, "duration_ms": 1, "output_tail": ""}),
+            serde_json::json!({"kind": "verify_finished", "pin": "", "passed": true, "env_error": false}),
+            serde_json::json!({"kind": "baseline_result", "criterion": "C1", "command": "", "base": "", "passed": true}),
+            serde_json::json!({"kind": "look_captured", "criterion": "C1", "side": "pin", "pin": "", "file": null, "error": null}),
+            serde_json::json!({"kind": "original_tests_result", "criterion": "C1", "pin": "", "passed": true}),
+            serde_json::json!({"kind": "canary_checked", "criterion": "C1", "pin": "", "state": "tampered"}),
+            serde_json::json!({"kind": "loopback_opened", "criterion": "C1", "command": "", "why": "base"}),
+            serde_json::json!({"kind": "observed", "criterion": "C1", "passed": true}),
+            serde_json::json!({"kind": "inbox_opened", "item_id": "I", "title": ""}),
+            serde_json::json!({"kind": "human_check", "criterion": "C1", "checked": true}),
+            serde_json::json!({"kind": "claim_reviewed", "claim_id": "", "approved": true}),
+            serde_json::json!({"kind": "branch_written", "branch": "", "commit": ""}),
+            serde_json::json!({"kind": "engine_error", "message": ""}),
+            serde_json::json!({"kind": "sentinel_hit", "sentinel": "", "severity": 1, "title": "", "detail": ""}),
+            serde_json::json!({"kind": "stalled", "detector": "", "detail": ""}),
+            serde_json::json!({"kind": "human_edited", "files": []}),
+            serde_json::json!({"kind": "local_files_copied", "files": []}),
+            serde_json::json!({"kind": "rolled_back", "run_no": 1, "saved": ""}),
+            serde_json::json!({"kind": "setup_network_approved", "fingerprint": ""}),
+            serde_json::json!({"kind": "branch_pushed", "remote": "", "branch": ""}),
+            serde_json::json!({"kind": "model_escalated", "from_model": "", "to_model": "", "rework_cycle": 1}),
+            serde_json::json!({"kind": "agent_blocked", "reason": ""}),
+            serde_json::json!({"kind": "criterion_flaky", "criterion": "C1", "pin": "", "first_output_tail": ""}),
+            serde_json::json!({"kind": "look_evidence", "criterion": "C1", "side": "pin", "pin": ""}),
+            serde_json::json!({"kind": "memory_proposed", "proposal_id": "", "text": "", "taint_level": "standard"}),
+            serde_json::json!({"kind": "memory_ratified", "proposal_id": "", "approved": true}),
+            serde_json::json!({"kind": "port_block_allocated", "base": 1, "count": 10}),
+            serde_json::json!({"kind": "holdout_draft_ratified", "file": ""}),
+        ] {
+            let event = of(told);
+            assert!(event.changes_detail(), "{event:?}");
+        }
+        let contract = crate::contract::Contract::quick("", None, crate::Lang::En);
+        assert!(EventKind::ContractRatified { contract }.changes_detail());
+        let attachment = AttachmentRef {
+            id: "1".into(),
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            path: "a.png".into(),
+            size_bytes: 1,
+            created_at: 0,
+        };
+        assert!(EventKind::AttachmentAdded { attachment }.changes_detail());
     }
 
     #[test]

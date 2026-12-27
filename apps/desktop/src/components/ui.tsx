@@ -1,5 +1,5 @@
 /** Small building blocks shared by every view. */
-import { type JSX, type Resource, Show, batch, createSignal, createUniqueId, onCleanup, onMount, splitProps } from "solid-js";
+import { type JSX, Show, batch, createSignal, createUniqueId, onCleanup, onMount, splitProps } from "solid-js";
 
 import { errorText } from "../data/api";
 import { t } from "../lib/i18n";
@@ -225,14 +225,6 @@ export function Toggle(props: {
  * picks the mark: a hollow ring (nothing here), the turning arc (waiting),
  * the red disc with its × (an error).
  */
-/**
- * A resource's value, or undefined once its load has failed: reading the resource itself would throw the error. While
- * it reloads, the value it had: reading the resource then would hand the nearest Suspense its spinner, blanking the
- * page (and its scroll and focus) on every refetch.
- */
-export const settled = <T,>(r: Resource<T>): T | undefined =>
-  r.error !== undefined && !r.loading ? undefined : r.state === "refreshing" ? r.latest : r();
-
 /** What a failed load says, with a way to try again; `pending` shows while there is no error. */
 /** Code that did not load (each engine words it its own way, in English): said in your language, not the engine's. */
 const codeMissing = (e: unknown) => e instanceof Error && /imported module|module script|Unable to preload/i.test(e.message);

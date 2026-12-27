@@ -1,7 +1,8 @@
 // An answer goes to the card you are looking at, once (docs/04 §4.8).
 import { expect, type Page, test } from "@playwright/test";
 
-import { openTower } from "./tauri";
+import { answer } from "./keys";
+import { calls, emit, openTower } from "./tauri";
 
 /** A blocking card on a demo goal; `urgency` sorts it as the store does (the lower, the sooner). */
 const card = (id: string, goal: string, urgency: number) => ({
@@ -24,13 +25,8 @@ const B = card("card-b", "G-0003", 1);
 const C = card("card-c", "G-0003", 3);
 
 /** The supervisor's next inbox update. */
-const push = (page: Page, items: object[]) =>
-  page.evaluate((items) => (window as any).__towerEmit("tower://update", { type: "inbox", items, snoozed: [] }), items);
-const sent = (page: Page, command: string) =>
-  page.evaluate((command) => (window as any).__towerCalls.filter(([c]: [string]) => c === command).map(([, a]: [string, unknown]) => a), command);
-const answered = (page: Page) => sent(page, "answer");
-/** Answers the card in front of you with its first option: the only place that knows which keys do that. */
-const answer = (page: Page) => page.keyboard.press("1");
+const push = (page: Page, items: object[]) => emit(page, "tower://update", { type: "inbox", items, snoozed: [] });
+const answered = (page: Page) => calls(page, "answer");
 const article = (page: Page, id: string) => page.getByRole("article", { name: new RegExp(`Question ${id}`) });
 
 test("decision-2: a more urgent card that arrives is not the one 1 and Enter answer", async ({ page }) => {
@@ -91,7 +87,7 @@ test("decision-2: H on a goal's page puts off the card at its top, not a more ur
   await page.keyboard.press("h");
   await page.waitForFunction(() => (window as any).__towerMenu?.["Remind me in 1 hour"]);
   await page.evaluate(() => (window as any).__towerMenu["Remind me in 1 hour"].onmessage("click"));
-  await expect.poll(() => sent(page, "snooze")).toEqual([{ inboxId: A.id, until: expect.any(Number) }]);
+  await expect.poll(() => calls(page, "snooze")).toEqual([{ inboxId: A.id, until: expect.any(Number) }]);
 });
 
 test("decision-3: Enter twice answers once, and the next card is not answered", async ({ page }) => {

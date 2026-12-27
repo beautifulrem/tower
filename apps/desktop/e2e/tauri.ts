@@ -127,6 +127,10 @@ export function titleIn(lang: "en" | "zh-CN" | undefined, title: string): string
 export const calls = (page: Page, command: string): Promise<any[]> =>
   page.evaluate((command) => (window as any).__towerCalls.filter(([c]: [string]) => c === command).map(([, a]: [string, unknown]) => a), command);
 
+/** An event from the app's Rust side: an update (`tower://update`), a menu item, a notification that was opened. */
+export const emit = (page: Page, event: string, payload: unknown) =>
+  page.evaluate(([event, payload]) => (window as any).__towerEmit(event, payload), [event, payload] as const);
+
 /** Answers yes to every question the interface asks from now on. */
 export const sayYes = (page: Page) => page.evaluate(() => void ((window as any).__towerAsk = true));
 
@@ -334,6 +338,7 @@ export async function openTower(
           case "remove_from_merge_queue":
           case "remove_project":
           case "reorder_merge_queue":
+          case "request_changes":
           case "resume":
           case "retry_verify":
           case "reverify_merge_queue_entry":
@@ -344,6 +349,7 @@ export async function openTower(
           case "set_ui_state":
           case "snooze":
           case "start_demo":
+          case "steer":
           case "toggle_scheduled_goal":
           case "undo_rollback":
           case "update_draft":

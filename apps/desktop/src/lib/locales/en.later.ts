@@ -574,7 +574,7 @@ export const enLater: DictLater = {
     reworkParen: " (rework {n} / {max})",
     contractV: "Contract v{v}",
     since: "Since you last looked at {time}",
-    confirmPush: (p) => `Push ${p.branch} to origin${p.pr ? " and open a PR" : ""}? A push cannot be undone.`,
+    confirmPush: (p) => `Push ${p.branch} to ${p.open ? `PR #${p.open}` : `origin${p.pr ? " and open a PR" : ""}`}? A push cannot be undone.`,
     pushVerb: "Push",
     backToStatus: "Back to status view",
     watch: "Watch (live trace)",

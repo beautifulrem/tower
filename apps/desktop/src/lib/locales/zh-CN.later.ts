@@ -566,8 +566,9 @@ export const zhLater = {
     reworkParen: "（返工 {n} / {max}）",
     contractV: "合同 v{v}",
     since: "自你 {time} 上次查看",
-    confirmPush: (p: { branch: string; pr: boolean }) =>
-      `把 ${p.branch} ${p.pr ? "推送到 origin 并创建 PR" : "推送到 origin"}？推送无法撤回。`,
+    /** `open`: the number of the pull request that is open and takes the push. */
+    confirmPush: (p: { branch: string; pr: boolean; open?: string }) =>
+      `把 ${p.branch} 推送到 ${p.open ? `PR #${p.open}` : `origin${p.pr ? " 并创建 PR" : ""}`}？推送无法撤回。`,
     pushVerb: "推送",
     backToStatus: "回到状态视图",
     watch: "观察（实时轨迹）",

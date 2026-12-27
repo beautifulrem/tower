@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The phone page can no longer double a budget, raise its soft cap, add time or allow one more rework: those write a new version of the contract and are made on the Mac. Words sent without a choice restart no paused goal from a phone, so the hint on a held-out failure is written on the Mac too. A “Press again” on the phone goes back after 6 seconds.
 - With a Chinese or Japanese input method, the Return, Esc or ⌘Return that belongs to choosing a candidate no longer starts a goal, sends or closes what you are writing, or runs a command.
 - An agent sent back to redo its work is no longer told to undo that the held-out tests were not all run, which is about your criteria.
 - A “CI failed” card names the checks that fail now, and a new failure is announced also when an earlier one was fixed at the same time.

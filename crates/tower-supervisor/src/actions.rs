@@ -41,7 +41,7 @@ pub(crate) fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choi
 /// The option `response` picks, as the item stores it: the same text, or
 /// the same choice written in the other language. Items keep the language
 /// they were created in; the interface may have switched since.
-fn pick_option<'a>(options: &'a [String], response: &str) -> Option<&'a str> {
+pub(crate) fn pick_option<'a>(options: &'a [String], response: &str) -> Option<&'a str> {
     let choice = Choice::parse(response);
     options
         .iter()

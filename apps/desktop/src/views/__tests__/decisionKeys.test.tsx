@@ -69,7 +69,7 @@ describe("keys answer only the card in front of you", () => {
     __inbox([item("B", { urgency: 1 }), item("A")]);
     press("1");
     await landed();
-    expect(answers().map((i) => i.args)).toEqual([{ inboxId: "A", response: "Resume" }]);
+    expect(answers().map((i) => i.args)).toEqual([{ inboxId: "A", response: "Resume", note: "" }]);
     press("Enter");
     expect(nav.route()).toEqual({ name: "goal", id: "G-A" });
   });
@@ -87,7 +87,7 @@ describe("keys answer only the card in front of you", () => {
     await vi.advanceTimersByTimeAsync(1);
     press("1");
     await landed();
-    expect(answers().map((i) => i.args)).toEqual([{ inboxId: "B", response: "Resume" }]);
+    expect(answers().map((i) => i.args)).toEqual([{ inboxId: "B", response: "Resume", note: "" }]);
   });
 
   it("answers once when a key is pressed twice before the inbox comes back", async () => {

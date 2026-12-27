@@ -911,32 +911,39 @@ async fn goals_that_already_wait_for_each_other_ask_you() {
 
 // ---- A card goes when its cause is gone ---------------------------------------------------------------------------
 
-/// "CI failed" is withdrawn once the checks no longer fail, and when the goal is merged or archived with it open.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
+/// A harness whose repository has a remote, and whose `gh` opens one pull request and answers what `github_reports` says.
+async fn harness_with_github() -> Harness {
     use std::os::unix::fs::PermissionsExt;
     let (tmp, root) = temp_root();
     let repo = new_repo(&root, &[]);
     git(&root, &["init", "--quiet", "--bare", "origin.git"]);
     git(&repo, &["remote", "add", "origin", root.join("origin.git").to_str().unwrap()]);
-    // A `gh` that opens one pull request and answers what the test says GitHub knows about it.
-    let (gh, known) = (root.join("bin/gh"), root.join("pr.json"));
+    let gh = root.join("bin/gh");
     std::fs::create_dir_all(root.join("bin")).unwrap();
     let script = "#!/bin/sh\n[ \"$1 $2\" = \"pr create\" ] && exec echo https://example.com/o/r/pull/1\nexec cat ";
-    std::fs::write(&gh, format!("{script}'{}'\n", known.display())).unwrap();
+    std::fs::write(&gh, format!("{script}'{}'\n", root.join("pr.json").display())).unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
     let env = [("PI_FAKE_SCENARIO", "pass"), ("PATH", path.as_str())];
     let sup = start(&root, "fake_pi.py", &env, Arc::new(NullSink)).await;
-    let h = Harness { _tmp: tmp, root, repo, sup };
-    let github_reports = async |state: &str, checks: &[(&str, &str)]| {
-        let checks: Vec<_> = checks
-            .iter()
-            .map(|(name, end)| serde_json::json!({"name": name, "status": "COMPLETED", "conclusion": end}))
-            .collect();
-        std::fs::write(&known, serde_json::json!({"state": state, "statusCheckRollup": checks}).to_string()).unwrap();
-        h.sup.check_integration().await.unwrap();
-    };
+    Harness { _tmp: tmp, root, repo, sup }
+}
+
+async fn github_reports(h: &Harness, state: &str, checks: &[(&str, &str)]) {
+    let checks: Vec<_> = checks
+        .iter()
+        .map(|(name, end)| serde_json::json!({"name": name, "status": "COMPLETED", "conclusion": end}))
+        .collect();
+    let known = serde_json::json!({"state": state, "statusCheckRollup": checks});
+    std::fs::write(h.root.join("pr.json"), known.to_string()).unwrap();
+    h.sup.check_integration().await.unwrap();
+}
+
+/// "CI failed" is withdrawn once the checks no longer fail, and when the goal is merged or archived with it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
+    let h = harness_with_github().await;
+    let github_reports = async |state: &str, checks: &[(&str, &str)]| github_reports(&h, state, checks).await;
     let github_says = async |state: &str, check: &str| github_reports(state, &[("test", check)]).await;
     let open = |id: &str| h.sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::CiFailed);
 
@@ -967,4 +974,71 @@ async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
         }
         assert!(!open(&id), "archived: {archive}");
     }
+}
+
+// ---- What you write beside an option reaches the agent, or is refused ----------------------------------------------
+
+/// The last first message an engine took for the goal (the trace comes newest first).
+fn opening(h: &Harness, id: &str) -> String {
+    let trace = h.sup.trace(id, None, 400).unwrap();
+    let prompt = |e: tower_core::view::TraceEntry| match e.event {
+        EventKind::Injected { channel, text, .. } if channel == "prompt" => Some(text),
+        _ => None,
+    };
+    trace.into_iter().find_map(prompt).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_reaches_the_agent_or_is_refused() {
+    const NOTE: &str = "Half-cents round up";
+    // In the answer itself, which the agent reads before it goes on: a question, and a "Deny".
+    for (scenario, kind, option) in [("ask", InboxKind::Question, "b"), ("approval", InboxKind::Approval, "Deny")] {
+        let h = harness(scenario).await;
+        let id = create(&h).await;
+        let card = wait_inbox(&h, &id, kind).await;
+        h.sup.answer_with_note(&card.id, option, NOTE).await.unwrap();
+        wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+        let heard = std::fs::read_to_string(workspace(&h, &id).join("done.txt")).unwrap();
+        assert_eq!(heard, format!("{option}\n{NOTE}\n"), "{scenario}");
+    }
+
+    // A pause: with the run that "Continue" starts. "Abandon" starts none, so the note is refused and the card stays.
+    let h = harness("idle").await;
+    let id = create(&h).await;
+    let card = wait_inbox(&h, &id, InboxKind::Paused).await;
+    let refused = h.sup.answer_with_note(&card.id, "Abandon this goal", NOTE).await.unwrap_err().to_string();
+    assert!(refused.contains("does not start the agent"), "{refused}");
+    assert_eq!(wait_inbox(&h, &id, InboxKind::Paused).await.id, card.id);
+    h.sup.answer_with_note(&card.id, "Continue", NOTE).await.unwrap();
+    wait_for(&h, &id, |_| opening(&h, &id).contains(NOTE)).await;
+
+    // Failed checks: beside "Send the failures to the agent", and written alone, which means the same.
+    let h = harness_with_github().await;
+    for option in ["Send the failures to the agent", NOTE] {
+        let id = create(&h).await;
+        wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+        h.sup.accept(&id).await.unwrap();
+        h.sup.push(&id, true).await.unwrap();
+        github_reports(&h, "OPEN", &[("test", "FAILURE")]).await;
+        let card = wait_inbox(&h, &id, InboxKind::CiFailed).await;
+        let refused = h.sup.answer_with_note(&card.id, "Leave it", NOTE).await;
+        assert!(refused.is_err(), "nothing reads a note left with \"Leave it\"");
+        let note = if option == NOTE { "" } else { NOTE };
+        h.sup.answer_with_note(&card.id, option, note).await.unwrap();
+        wait_for(&h, &id, |_| opening(&h, &id).contains(NOTE)).await;
+        assert!(opening(&h, &id).contains("### test"), "{option}: the failures go with it");
+    }
+
+    // "Verify again" runs no agent: refused, and the card is still there.
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    let project = summary(&h, &id).project_id;
+    h.sup.update_project(&project, &patch("main", "exit 3")).unwrap();
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_reverified(&h, &id).await;
+    let card = wait_inbox(&h, &id, InboxKind::Paused).await;
+    for option in &card.options {
+        assert!(h.sup.answer_with_note(&card.id, option, NOTE).await.is_err(), "{option}");
+    }
+    assert_eq!(wait_inbox(&h, &id, InboxKind::Paused).await.id, card.id);
 }

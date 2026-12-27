@@ -148,7 +148,7 @@ describe("DecisionCard", () => {
     fireEvent.click(screen.getByText("Resume"));
     await Promise.resolve();
     expect(invoked.map((i) => i.cmd)).toEqual(["answer"]);
-    expect(invoked[0].args).toEqual({ inboxId: "I-1", response: "Resume" });
+    expect(invoked[0].args).toEqual({ inboxId: "I-1", response: "Resume", note: "" });
   });
 
   it("arms a destructive option on the first press and sends on the second", async () => {
@@ -163,7 +163,7 @@ describe("DecisionCard", () => {
       fireEvent.click(abandon);
       await Promise.resolve();
       expect(invoked.map((i) => i.cmd)).toEqual(["answer"]);
-      expect(invoked[0].args).toEqual({ inboxId: "I-1", response: "Abandon" });
+      expect(invoked[0].args).toEqual({ inboxId: "I-1", response: "Abandon", note: "" });
     } finally {
       vi.useRealTimers();
     }
@@ -329,7 +329,7 @@ describe("DecisionCard", () => {
     fireEvent.click(send);
     await Promise.resolve();
     expect(invoked.map((i) => i.cmd)).toEqual(["answer"]);
-    expect(invoked[0].args).toEqual({ inboxId: "H-1", response: "Half-cents round up" });
+    expect(invoked[0].args).toEqual({ inboxId: "H-1", response: "Half-cents round up", note: "" });
   });
 
   it("says a sandbox refusal is an environment problem before its details, keeps the sentences as prose and the refused path in the machine tail", () => {

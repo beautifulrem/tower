@@ -619,7 +619,13 @@ impl Supervisor {
     }
 
     pub async fn answer(&self, inbox_id: &str, response: &str) -> Result<()> {
-        actions::answer(&self.inner, inbox_id, response).await
+        self.answer_with_note(inbox_id, response, "").await
+    }
+
+    /// Answers with an option and what you wrote beside it, for the agent. An option that does not set the agent to
+    /// work is refused with a note, and the item stays open.
+    pub async fn answer_with_note(&self, inbox_id: &str, response: &str, note: &str) -> Result<()> {
+        actions::answer(&self.inner, inbox_id, response, note).await
     }
 
     /// Puts the workspace back to where run `run_no` started.

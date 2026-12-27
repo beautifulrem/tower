@@ -423,7 +423,7 @@ async fn handle_async(
         }
         (tiny_http::Method::Post, "/api/answer") => {
             let inbox_id = s("inbox_id");
-            let response_text = s("response");
+            let (response_text, note) = (s("response"), s("note"));
             let check = inner.store(|st| st.inbox_item(&inbox_id)).and_then(|item| {
                 if !answerable_away(&item, &response_text) {
                     return Err(crate::invalid(tower_core::tr!(
@@ -438,7 +438,7 @@ async fn handle_async(
                 Err(e) => map_result(lang, Err(e)),
                 Ok(goal) => {
                     let i = inner.clone();
-                    let action = async move { crate::actions::answer(&i, &inbox_id, &response_text).await };
+                    let action = async move { crate::actions::answer(&i, &inbox_id, &response_text, &note).await };
                     acted(lang, carry_out(&inner, goal, &events_tx, action).await)
                 }
             }

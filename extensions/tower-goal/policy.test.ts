@@ -154,6 +154,20 @@ test("a denied write or command tells the agent what was refused, in a sentence,
 	);
 });
 
+test("a declined approval says what you wrote", () => {
+	assert.equal(
+		declinedWrite("readonly", "migrations/001.sql", "Deny\nAdd a new migration instead.\nKeep 001 as it is."),
+		"The human declined to let you write to a path the contract makes read-only: migrations/001.sql. They said: Add a new migration instead.\nKeep 001 as it is.\nStay inside the contract's scope or ask_user.",
+	);
+	const v = checkBash("npm publish", "autonomous");
+	assert.ok(v.action === "ask");
+	assert.equal(
+		declinedCommand(v.reason, "拒绝\n等我来发"),
+		"The human declined this command. Tower asked because of: publish a package (one-way door). They said: 等我来发\nFind another way or ask_user.",
+	);
+	assert.ok(!isAllow("Deny\nAllow"));
+});
+
 // Review 23 (record only): a dialog no one answered (Tower closed it as the run stopped, or its time ran out) was told to
 // the agent as "The human declined", a person's no that no person gave.
 test("a write or command no one answered is never told as a person's no", () => {

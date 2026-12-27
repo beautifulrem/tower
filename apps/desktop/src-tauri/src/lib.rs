@@ -387,8 +387,8 @@ async fn steer(sup: Sup<'_>, id: String, text: String, queue: Option<bool>) -> R
 }
 
 #[tauri::command]
-async fn answer(sup: Sup<'_>, inbox_id: String, response: String) -> Res<()> {
-    sup.answer(&inbox_id, &response).await
+async fn answer(sup: Sup<'_>, inbox_id: String, response: String, note: String) -> Res<()> {
+    sup.answer_with_note(&inbox_id, &response, &note).await
 }
 
 #[tauri::command]

@@ -50,6 +50,12 @@ export const TEXT = {
 	ci_config: { zh: "修改 CI 配置", en: "change CI configuration" },
 } satisfies Record<string, Text>;
 
+/** What the person wrote below the option they chose (the answer's other lines), as the agent hears it. */
+function theirWords(choice: string | undefined): string {
+	const words = choice?.split("\n").slice(1).join("\n");
+	return words ? ` They said: ${words}\n` : " ";
+}
+
 /**
  * What the agent is told when a gated write is not allowed: the write it asked for, in the dialog's words, the path,
  * and the way on. The reasons above are verb phrases so this reads as a sentence (review 22: one copy here, not one per
@@ -59,7 +65,7 @@ export const TEXT = {
 export function declinedWrite(verdict: Exclude<WriteVerdict, "allowed" | "outside_workspace">, rel: string, choice: string | undefined): string {
 	const what = `${TEXT[verdict].en}: ${rel}`;
 	const said = choice === undefined ? `No one answered whether you may ${what}, so it was not written` : `The human declined to let you ${what}`;
-	return `${said}. Stay inside the contract's scope or ask_user.`;
+	return `${said}.${theirWords(choice)}Stay inside the contract's scope or ask_user.`;
 }
 
 /**
@@ -68,7 +74,7 @@ export function declinedWrite(verdict: Exclude<WriteVerdict, "allowed" | "outsid
  */
 export function declinedCommand(reason: Text, choice: string | undefined): string {
 	const said = choice === undefined ? "No one answered whether this command may run, so it did not run" : "The human declined this command";
-	return `${said}. Tower asked because of: ${reason.en}. Find another way or ask_user.`;
+	return `${said}. Tower asked because of: ${reason.en}.${theirWords(choice)}Find another way or ask_user.`;
 }
 
 /** Whether a dialog answer allows, in either language (the human may have switched). */

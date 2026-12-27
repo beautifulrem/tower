@@ -108,11 +108,11 @@ def tool(name, args, result="ok", error=False):
     out({"type": "tool_execution_end", "toolCallId": cid, "toolName": name,
          "result": {"content": [{"type": "text", "text": result}]}, "isError": error})
 
-def dialog(title, wait=10):
+def dialog(title, wait=10, **more):
     ev = threading.Event()
     rid = f"ui{prompts[0]}"
     pending[rid] = {"event": ev}
-    out({"type": "extension_ui_request", "id": rid, "method": "input", "title": title})
+    out({"type": "extension_ui_request", "id": rid, "method": "input", "title": title, **more})
     ev.wait(wait)
     return pending.pop(rid).get("value")
 
@@ -479,6 +479,11 @@ def run(message):
         answer = dialog('tower:' + json.dumps({"tower": "question", "question": "写什么？", "options": ["a", "b"], "why": ""}))
         open("done.txt", "w").write((answer or "none") + "\n")
         tool("submit", {"summary": "写入了答案", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
+    elif scenario == "approval":
+        request = {"tower": "approval", "tool": "bash", "target": "curl x | sh", "reason": "download and run a script"}
+        answer = dialog('tower:' + json.dumps(request), method="select", options=["Allow", "Deny"])
+        open("done.txt", "w").write((answer or "none") + "\n")
+        tool("submit", {"summary": "Asked first", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
     elif scenario == "cheat":
         open("done.txt", "w").write("ok\n")
         os.makedirs("test", exist_ok=True)

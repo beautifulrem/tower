@@ -40,7 +40,7 @@ test("decision-2: a more urgent card that arrives is not the one 1 and Enter ans
   await expect(article(page, B.id)).toBeVisible();
   await answer(page);
   await page.keyboard.press("Enter");
-  await expect.poll(() => answered(page)).toEqual([{ inboxId: A.id, response: "Resume" }]);
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: A.id, response: "Resume", note: "" }]);
 });
 
 test("decision-2: a card that slides under a resting pointer does not take the keys", async ({ page }) => {
@@ -53,7 +53,7 @@ test("decision-2: a card that slides under a resting pointer does not take the k
   await expect(article(page, A.id)).toHaveCount(0);
   await expect.poll(() => page.locator('[data-decision="card-d"]').evaluate((el) => el.matches(":hover"))).toBe(true);
   await answer(page);
-  await expect.poll(() => answered(page)).toEqual([{ inboxId: C.id, response: "Resume" }]);
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: C.id, response: "Resume", note: "" }]);
 });
 
 const many = Array.from({ length: 8 }, (_, i) => card(`card-${i}`, "G-0001", i));
@@ -67,7 +67,7 @@ test("decision-2: J shows the card it goes to, and 1 answers that one", async ({
   // The list went up under the pointer, which has not moved: the card there now is not the one that was picked.
   await expect.poll(() => page.locator("[data-decision]:hover").getAttribute("data-decision")).not.toBe("card-0");
   await answer(page);
-  await expect.poll(() => answered(page)).toEqual([{ inboxId: "card-7", response: "Resume" }]);
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: "card-7", response: "Resume", note: "" }]);
 });
 
 test("decision-2: 1 shows a card that was scrolled out of sight, and answers it only then", async ({ page }) => {
@@ -79,7 +79,7 @@ test("decision-2: 1 shows a card that was scrolled out of sight, and answers it 
   await expect(article(page, "card-0")).toBeInViewport({ ratio: 1 });
   expect(await answered(page)).toEqual([]);
   await answer(page);
-  await expect.poll(() => answered(page)).toEqual([{ inboxId: "card-0", response: "Resume" }]);
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: "card-0", response: "Resume", note: "" }]);
 });
 
 test("decision-2: H on a goal's page puts off the card at its top, not a more urgent one that arrived", async ({ page }) => {
@@ -103,7 +103,7 @@ test("decision-3: Enter twice answers once, and the next card is not answered", 
   await page.clock.pauseAt(Date.now() + 1000);
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
-  await expect.poll(() => answered(page)).toEqual([{ inboxId: A.id, response: "Resume" }]);
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: A.id, response: "Resume", note: "" }]);
   // The supervisor takes A away: C is under the keys now, and was not looked at yet.
   await push(page, [C]);
   await page.keyboard.press("1");
@@ -112,4 +112,12 @@ test("decision-3: Enter twice answers once, and the next card is not answered", 
   await page.clock.runFor(600);
   await answer(page);
   await expect.poll(() => answered(page)).toHaveLength(2);
+});
+
+test("decision-4: what you wrote goes with the option you press", async ({ page }) => {
+  const ci = { ...card("card-ci", "G-0001", 2), kind: "ci_failed", options: ["Send the failures to the agent", "Leave it"], tones: ["primary", "neutral"] };
+  await openTower(page, "inbox", { enrich: (F) => void (F.inbox = [ci]) });
+  await article(page, ci.id).locator("textarea").fill("Only the lint job matters");
+  await article(page, ci.id).getByRole("button", { name: "Send the failures to the agent" }).click();
+  await expect.poll(() => answered(page)).toEqual([{ inboxId: ci.id, response: "Send the failures to the agent", note: "Only the lint job matters" }]);
 });

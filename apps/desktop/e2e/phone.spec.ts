@@ -12,7 +12,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { paintedCommand } from "./command";
 import { HELD_OUT_BODY, HELD_OUT_OPTIONS, HELD_OUT_TONES, enrichRich } from "./rich";
-import { fixtures, settled } from "./tauri";
+import { failOnProblems, fixtures, settled } from "./tauri";
 
 const PAGE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../crates/tower-supervisor/src/remote.html"), "utf8");
 /** The page's Content-Security-Policy, as the supervisor sends it (remote.rs): a mark the policy blocks is tested blocked. */
@@ -47,6 +47,8 @@ async function openPhone(
   });
   await page.route("http://phone.test/api/snooze", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{\"ok\":true}" }));
   await page.route("http://phone.test/api/pause", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{\"ok\":true}" }));
+  // An answer the test refuses or withholds is the browser's own line in the console.
+  failOnProblems(page, /^Failed to load resource/);
   await page.goto("http://phone.test/#token");
   return F;
 }

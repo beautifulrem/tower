@@ -3,11 +3,12 @@
  * from JSON views dumped by a real supervisor (`cargo run -p
  * tower-supervisor --example dump_views -- <dir>`; E2E_FIXTURES points at
  * the directory). Commands that would change state are recorded instead.
+ * One it does not know is refused and fails the test, even when the interface swallows the refusal.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Locator, Page } from "@playwright/test";
+import { type Locator, type Page, expect } from "@playwright/test";
 
 /**
  * A goal page's (or readout's) criterion block by its id, matched on the id cell exactly. A bare `hasText: "C2"` is a
@@ -122,6 +123,24 @@ export function titleIn(lang: "en" | "zh-CN" | undefined, title: string): string
   return (fixtures("zh-CN").goals as Array<{ id: string; title: string }>).find((g) => g.id === id)?.title ?? title;
 }
 
+/** What a page left behind was still loading, for itself or for its worker: nobody is there to need it. */
+const LEFT_BEHIND = /Importing a module script failed|^Cannot load .+ due to access control checks/;
+/** What each page reported so far: a page opened twice is watched once. */
+const watched = new WeakMap<Page, string[]>();
+
+/** From now on an error the page throws, or a warning or error in its console, fails the running test on the spot. */
+export function failOnProblems(page: Page, expected = LEFT_BEHIND): string[] {
+  const errors: string[] = [];
+  const problem = (what: string) => {
+    if (LEFT_BEHIND.test(what) || expected.test(what)) return;
+    errors.push(what);
+    expect.soft(what, "the page reports a problem").toBe("");
+  };
+  page.on("pageerror", (e) => problem(String(e)));
+  page.on("console", (m) => ["warning", "error"].includes(m.type()) && problem(`${m.text()} (${m.location().url})`));
+  return errors;
+}
+
 export async function openTower(
   page: Page,
   route: string,
@@ -130,6 +149,8 @@ export async function openTower(
     /** Edits the dumped views before they are served, for states the demo does not reach (a second ready goal, a look criterion…). */
     enrich?: (F: Record<string, any>) => void;
     theme?: "light" | "dark";
+    /** A problem the test brings about itself; any other fails it. */
+    expected?: RegExp;
   } = {},
 ) {
   const F = fixtures(opts.lang) as Record<string, any>;
@@ -142,10 +163,10 @@ export async function openTower(
       const calls: Array<[string, unknown]> = [];
       (window as any).__towerCalls = calls;
       (window as any).__towerFixtures = F;
-      // Delivers an event to what the app listens for, as Tauri does: the handler is a registered callback id.
+      // Delivers an event to everyone listening for it, as Tauri does: a handler is a registered callback id.
+      const listeners = new Map<number, { event: string; handler: number }>();
       (window as any).__towerEmit = (event: string, payload: unknown) => {
-        const id = (window as any).__towerListeners?.[event];
-        (window as any)[`_${id}`]?.({ event, id: 0, payload });
+        for (const [id, l] of [...listeners]) if (l.event === event) (window as any)[`_${l.handler}`]?.({ event, id, payload: structuredClone(payload) });
       };
       (window as any).__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -158,132 +179,155 @@ export async function openTower(
           delete (window as any)[`_${id}`];
         },
         convertFileSrc: (p: string) => p,
-        async invoke(cmd: string, a: any = {}) {
-          calls.push([cmd, a]);
-          switch (cmd) {
-            case "startup_route":
-              return route;
-            case "environment":
-              return F.environment;
-            case "projects":
-              return F.projects;
-            case "settings":
-              return F.settings;
-            case "save_settings":
-              // Saved settings are what the next read returns, as with the supervisor.
-              F.settings = a.settings;
-              return null;
-            case "goals":
-              return F.goals;
-            case "inbox":
-              return F.inbox;
-            case "snoozed_inbox":
-              return F.snoozed ?? [];
-            case "goal":
-              // As the store answers for an id it has no row for.
-              if (!F[`goal-${a.id}`]) throw `not found: goal ${a.id}`;
-              return F[`goal-${a.id}`];
-            // Newest first, a page at a time. An earlier page takes a few frames, as over real IPC.
-            case "trace":
-              if (a.before !== null) await new Promise((r) => setTimeout(r, 100));
-              return (F[`trace-${a.id}`] ?? []).filter((e: { seq: number }) => a.before === null || e.seq < a.before).slice(0, a.limit);
-            case "review":
-              if (!F[`review-${a.id}`]) throw "no review";
-              // A fresh copy each read, as over real IPC: rows keyed by object are rebuilt on a refetch.
-              return structuredClone(F[`review-${a.id}`]);
-            case "file_text": {
-              const text = F.files[`${a.id}:${a.path}:${a.old ? "old" : "new"}`] ?? null;
-              // A test can hold reads (`__towerHold`) to see what lands after the snapshot moved on meanwhile.
-              await (window as any).__towerHold;
-              return text;
-            }
-            case "ui_state":
-              return {};
-            case "accept":
-              return `tower/${a.id}`;
-            case "look_image":
-              return F.lookImages?.[a.file] ?? null;
-            case "remote_info":
-              return F.remoteInfo ?? null;
-            case "reset_remote_token":
-              // A new pairing token: the old one stops working, as with the supervisor.
-              F.settings = { ...F.settings, remote_token: `fresh-${Date.now()}` };
-              return null;
-            case "push_status":
-              return F.pushStatus ?? null;
-            case "test_push":
-              if (F.testPushError) throw F.testPushError;
-              F.pushStatus = { at: Date.now(), error: null };
-              return null;
-            case "models":
-              return F.models ?? [];
-            case "validate_contract":
-              return [];
-            case "sandbox_posture":
-              return F.sandboxPosture ?? { backend_name: "macOS Seatbelt (S2)", warnings: [] };
-            case "engines":
-              return (
-                F.engines ?? [
-                  { id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" },
-                  { id: "claude-code", label: "Claude Code", trust_tier: "full_s2", installed: true, available: true, note: "" },
-                  { id: "codex", label: "Codex", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-                  { id: "gemini-cli", label: "Gemini CLI", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-                  { id: "opencode", label: "OpenCode", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-                ]
-              );
-            // The console's lists are fresh copies each read too: a refetch hands the view new objects, as over real IPC.
-            case "memory_proposals":
-              return structuredClone((F.memoryProposals ?? []).filter((p: any) => !a.status || p.status === a.status));
-            case "calibration_rows":
-              return structuredClone(F.calibrationRows ?? []);
-            case "scheduled_goals":
-              return structuredClone(F.scheduledGoals ?? []);
-            case "run_scheduled_goal_now":
-              if (F.runNowError) throw F.runNowError;
-              return null;
-            case "merge_queue":
-              if (F.mergeQueueError) throw F.mergeQueueError;
-              return structuredClone(F.mergeQueue ?? []);
-            // Work in no branch is refused, with the supervisor's words, until the call says you were told.
-            case "archive":
-            case "remove_workspace":
-              if (F.onlyCopy && !a.unaccepted) throw { unaccepted: F.onlyCopy };
-              return null;
-            case "storage_inventory":
-              return structuredClone(F.storageInventory ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] });
-            case "list_snapshots":
-              return F[`snapshots-${a.id}`] ?? [];
-            case "compare_snapshots":
-              if (F.compareError) throw F.compareError;
-              return F[`review-${a.id}`] ?? null;
-            case "workspace_files":
-              return F[`workspaceFiles-${a.id}`] ?? [];
-            case "generate_holdout_drafts":
-              return F.holdoutDrafts ?? [];
-            case "ratify_holdout_draft":
-              return a.filename ?? "holdout/boundary.test.js";
-            case "check_for_updates":
-              return F.updateCheck ?? { configured: false, available: false, current_version: "0.1.0", latest_version: null, notes: null, error: null };
-            case "plugin:event|listen":
-              // Kept so a test can push a live update the way the supervisor does (`__towerEmit`).
-              ((window as any).__towerListeners ??= {})[a.event] = a.handler;
-              return ++seq;
-            case "plugin:dialog|ask":
-              return true;
-            case "plugin:dialog|message":
-              // `ask` and `confirm` come here: unanswered (no) unless a test says yes (`__towerAsk = true`).
-              return (window as any).__towerAsk ? (a.buttons?.OkCancelCustom?.[0] ?? "Yes") : null;
-            default:
-              if (cmd.startsWith("plugin:menu|")) {
-                // Kept by label so a test can pick a native menu item (`__towerMenu["Edit this file"].onmessage()`).
-                if (cmd === "plugin:menu|new" && a.options?.text) ((window as any).__towerMenu ??= {})[a.options.text] = a.handler;
-                return [1, "m"];
-              }
-              return null;
-          }
+        // Over real IPC both ways are copies: neither side can change what the other holds.
+        async invoke(cmd: string, args: any = {}) {
+          // A native menu's handlers are channels, called on this side: they stay themselves.
+          const sent = cmd.startsWith("plugin:menu|") ? args : JSON.parse(JSON.stringify(args));
+          calls.push([cmd, sent]);
+          return structuredClone(await answer(cmd, sent));
         },
       };
-      (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      async function answer(cmd: string, a: any): Promise<unknown> {
+        switch (cmd) {
+          case "startup_route":
+            return route;
+          case "environment":
+            return F.environment;
+          case "projects":
+            return F.projects;
+          case "settings":
+            return F.settings;
+          case "save_settings":
+            // Saved settings are what the next read returns, as with the supervisor.
+            F.settings = a.settings;
+            return null;
+          case "goals":
+            return F.goals;
+          case "inbox":
+            return F.inbox;
+          case "snoozed_inbox":
+            return F.snoozed ?? [];
+          case "goal":
+            // As the store answers for an id it has no row for.
+            if (!F[`goal-${a.id}`]) throw `not found: goal ${a.id}`;
+            return F[`goal-${a.id}`];
+          // Newest first, a page at a time. An earlier page takes a few frames, as over real IPC.
+          case "trace":
+            if (a.before !== null) await new Promise((r) => setTimeout(r, 100));
+            return (F[`trace-${a.id}`] ?? []).filter((e: { seq: number }) => a.before === null || e.seq < a.before).slice(0, a.limit);
+          case "review":
+            if (!F[`review-${a.id}`]) throw "no review";
+            return F[`review-${a.id}`];
+          case "file_text": {
+            const text = F.files[`${a.id}:${a.path}:${a.old ? "old" : "new"}`] ?? null;
+            // A test can hold reads (`__towerHold`) to see what lands after the snapshot moved on meanwhile.
+            await (window as any).__towerHold;
+            return text;
+          }
+          case "ui_state":
+            return {};
+          case "accept":
+            return `tower/${a.id}`;
+          case "look_image":
+            return F.lookImages?.[a.file] ?? null;
+          case "remote_info":
+            return F.remoteInfo ?? null;
+          case "reset_remote_token":
+            // A new pairing token: the old one stops working, as with the supervisor.
+            F.settings = { ...F.settings, remote_token: `fresh-${Date.now()}` };
+            return null;
+          case "push_status":
+            return F.pushStatus ?? null;
+          case "test_push":
+            if (F.testPushError) throw F.testPushError;
+            F.pushStatus = { at: Date.now(), error: null };
+            return null;
+          case "models":
+            return F.models ?? [];
+          case "validate_contract":
+            return [];
+          case "sandbox_posture":
+            return F.sandboxPosture ?? { backend_name: "macOS Seatbelt (S2)", warnings: [] };
+          case "engines":
+            return (
+              F.engines ?? [
+                { id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" },
+                { id: "claude-code", label: "Claude Code", trust_tier: "full_s2", installed: true, available: true, note: "" },
+                { id: "codex", label: "Codex", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
+                { id: "gemini-cli", label: "Gemini CLI", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
+                { id: "opencode", label: "OpenCode", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
+              ]
+            );
+          case "memory_proposals":
+            return (F.memoryProposals ?? []).filter((p: any) => !a.status || p.status === a.status);
+          case "calibration_rows":
+            return F.calibrationRows ?? [];
+          case "scheduled_goals":
+            return F.scheduledGoals ?? [];
+          case "run_scheduled_goal_now":
+            if (F.runNowError) throw F.runNowError;
+            return null;
+          case "merge_queue":
+            if (F.mergeQueueError) throw F.mergeQueueError;
+            return F.mergeQueue ?? [];
+          // Work in no branch is refused, with the supervisor's words, until the call says you were told.
+          case "archive":
+          case "remove_workspace":
+            if (F.onlyCopy && !a.unaccepted) throw { unaccepted: F.onlyCopy };
+            return null;
+          case "storage_inventory":
+            return F.storageInventory ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] };
+          case "list_snapshots":
+            return F[`snapshots-${a.id}`] ?? [];
+          case "compare_snapshots":
+            if (F.compareError) throw F.compareError;
+            return F[`review-${a.id}`] ?? null;
+          case "workspace_files":
+            return F[`workspaceFiles-${a.id}`] ?? [];
+          case "generate_holdout_drafts":
+            return F.holdoutDrafts ?? [];
+          case "ratify_holdout_draft":
+            return a.filename ?? "holdout/boundary.test.js";
+          case "check_for_updates":
+            return F.updateCheck ?? { configured: false, available: false, current_version: "0.1.0", latest_version: null, notes: null, error: null };
+          case "plugin:event|listen":
+            // Kept so a test can push a live update the way the supervisor does (`__towerEmit`).
+            listeners.set(++seq, a);
+            return seq;
+          // Told, not asked: what comes of it a test puts in the fixtures or pushes.
+          case "answer":
+          case "create_goal":
+          case "mark_viewed":
+          case "push":
+          case "reclaim_storage":
+          case "set_git_identity":
+          case "set_ui_state":
+          case "snooze":
+          case "toggle_scheduled_goal":
+          case "update_project":
+          case "write_file":
+          case "plugin:dialog|open":
+          case "plugin:event|unlisten":
+          case "plugin:opener|open_path":
+          case "plugin:opener|open_url":
+            return null;
+          case "plugin:dialog|ask":
+            return true;
+          case "plugin:dialog|message":
+            // `ask` and `confirm` come here: unanswered (no) unless a test says yes (`__towerAsk = true`).
+            return (window as any).__towerAsk ? (a.buttons?.OkCancelCustom?.[0] ?? "Yes") : null;
+          default:
+            if (cmd.startsWith("plugin:menu|")) {
+              // Kept by label so a test can pick a native menu item (`__towerMenu["Edit this file"].onmessage()`).
+              if (cmd === "plugin:menu|new" && a.options?.text) ((window as any).__towerMenu ??= {})[a.options.text] = a.handler;
+              return [1, "m"];
+            }
+            // Reported apart from the refusal, which the interface may well turn into a passing toast.
+            console.error(`the fake backend does not know the command ${cmd}`);
+            throw `unknown command ${cmd}`;
+        }
+      }
+      (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_: string, id: number) => listeners.delete(id) };
       // The highlighting worker answers each request once: `settled` waits until every request has its answer. A worker
       // that failed to load or broke answers nothing more: what it owed is let go.
       // Each `openTower` adds this script again, so a page opened twice wraps the wrapper: each wrap keeps its own count.
@@ -317,11 +361,8 @@ export async function openTower(
     page.on("requestfailed", (r) => void open.delete(r));
     inflight.set(page, open);
   }
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
+  const errors = watched.get(page) ?? failOnProblems(page, opts.expected);
+  watched.set(page, errors);
   await page.goto("/");
   return { errors, fixtures: F };
 }

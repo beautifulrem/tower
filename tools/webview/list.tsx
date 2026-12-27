@@ -73,7 +73,7 @@ function Fleet() {
 
 const count = (n: number) => Array.from({ length: n }, (_, i) => i);
 const Sheet = (p: { g: Goal }) => (
-  <section class="sheet" style="width:1160px">
+  <section class="sheet" style="width:calc(var(--win, 1440px) - var(--fleet-w) - var(--gap))">
     <header class="bar" />
     <div class="body">
       <h1>{p.g.title}</h1>
@@ -103,8 +103,8 @@ export async function list(root: HTMLElement) {
   };
   // One goal is updated every 100 ms: is any other row touched?
   let now = "", otherRows = 0;
-  const seen = new MutationObserver((ms) => { for (const m of ms) if ((m.target as Element).parentElement?.closest("[data-goal]")?.getAttribute("data-goal") !== now) otherRows++; });
-  seen.observe(root, { subtree: true, characterData: true });
+  const seen = new MutationObserver((ms) => { for (const m of ms) if ((m.target instanceof Element ? m.target : m.target.parentElement)?.closest("[data-goal]")?.getAttribute("data-goal") !== now) otherRows++; });
+  seen.observe(root, { subtree: true, characterData: true, childList: true, attributes: true });
   let stop = frames();
   for (let k = 1; k <= 40; k++) { const i = 9 + (k * 7) % 19; now = idOf(i); change(i, k); await wait(100); }
   const update = { cost: stat(cost.splice(0)), frames: stop(), otherRows };
@@ -123,7 +123,7 @@ export async function idle(root: HTMLElement) {
   await draw(root);
   await wait(1000);
   setInterval(() => setClock((c) => c + 1), 1000);
-  await native("idle");
+  await native("cpu");
 }
 
 /** One-line text wider than its box, at the narrowest window and at the usual one. Text that ends in an ellipsis may be cut, and so may a title, which fades. */
@@ -133,7 +133,7 @@ export async function text(root: HTMLElement) {
   let lines = 0;
   for (const width of [1040, 1440])
     for (const id of [null, idOf(0)]) {
-      root.style.width = `${width}px`;
+      root.style.cssText = `width: ${width}px; --win: ${width}px`;
       setOpen(id);
       await painted();
       for (const el of root.querySelectorAll<HTMLElement>("*")) {

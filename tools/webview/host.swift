@@ -10,12 +10,12 @@ func fail(_ why: String, _ code: Int32) -> Never {
 var clock = mach_timebase_info_data_t()
 mach_timebase_info(&clock)
 
-/// The CPU time a process has used so far, in seconds.
-func cpu(_ pid: pid_t) -> Double {
+/// The CPU time a process has used so far, in seconds, and its memory, in MB.
+func use(_ pid: pid_t) -> (cpu: Double, mb: Double) {
   var r = rusage_info_v4()
   let ok = withUnsafeMutablePointer(to: &r) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) } }
-  guard ok == 0 else { fail("cannot read the CPU time of process \(pid)", 1) }
-  return Double(r.ri_user_time + r.ri_system_time) * Double(clock.numer) / Double(clock.denom) / 1e9
+  guard ok == 0 else { fail("cannot read what process \(pid) uses", 1) }
+  return (Double(r.ri_user_time + r.ri_system_time) * Double(clock.numer) / Double(clock.denom) / 1e9, Double(r.ri_phys_footprint) / 1_048_576)
 }
 
 final class Host: NSObject, WKScriptMessageHandler {
@@ -27,17 +27,19 @@ final class Host: NSObject, WKScriptMessageHandler {
   func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
     guard let s = m.body as? String, let d = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let name = d["name"] as? String else { return }
     switch name {
-    case "native": d["body"] as? String == "wheel" ? wheel() : idle(8)
-    case "end": exit(0)
+    case "native": d["body"] as? String == "wheel" ? wheel() : cpu(8)
+    case "end":
+      say(String(format: "{\"name\":\"memory\",\"body\":{\"pageMb\":%.0f}}", use(pid("_webProcessIdentifier")).mb))
+      exit(0)
     case "error": fail(s, 1)
     default: say(s)
     }
   }
 
-  func idle(_ seconds: Double) {
-    let page = pid("_webProcessIdentifier"), gpu = pid("_gpuProcessIdentifier"), from = (cpu(page), cpu(gpu))
+  func cpu(_ seconds: Double) {
+    let page = pid("_webProcessIdentifier"), gpu = pid("_gpuProcessIdentifier"), from = (use(page).cpu, use(gpu).cpu)
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
-      say(String(format: "{\"name\":\"idle\",\"body\":{\"pageCpuPercent\":%.2f,\"gpuCpuPercent\":%.2f}}", (cpu(page) - from.0) / seconds * 100, (cpu(gpu) - from.1) / seconds * 100))
+      say(String(format: "{\"name\":\"cpu\",\"body\":{\"pageCpuPercent\":%.2f,\"gpuCpuPercent\":%.2f}}", (use(page).cpu - from.0) / seconds * 100, (use(gpu).cpu - from.1) / seconds * 100))
       back()
     }
   }

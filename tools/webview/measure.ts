@@ -31,5 +31,5 @@ export const tell = (name: string, body: unknown) => {
   const native = (window as any).webkit?.messageHandlers?.probe;
   if (native) native.postMessage(s); else console.log(s);
 };
-/** Has the program around the page do what a page cannot: turn a real wheel, measure CPU. Returns once it is done. */
-export const native = (what: "wheel" | "idle") => new Promise<void>((r) => { (window as any).__native = r; tell("native", what); });
+/** Has the program around the page do what a page cannot: turn a real wheel, measure the CPU of 8 seconds. Returns once it is done. */
+export const native = (what: "wheel" | "cpu") => new Promise<void>((r) => { (window as any).__native = r; tell("native", what); });

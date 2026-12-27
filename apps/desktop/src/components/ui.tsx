@@ -1,5 +1,5 @@
 /** Small building blocks shared by every view. */
-import { type JSX, type Resource, Show, createUniqueId, onCleanup, onMount, splitProps } from "solid-js";
+import { type JSX, type Resource, Show, batch, createSignal, createUniqueId, onCleanup, onMount, splitProps } from "solid-js";
 
 import { errorText } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -142,6 +142,27 @@ export function Field(props: {
         <span class="field-hint">{props.hint}</span>
       </Show>
     </label>
+  );
+}
+
+/** The entries of a text with one per line: trimmed, without the empty ones. */
+export const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
+
+/** A box with one entry per line. It keeps the text as you type it, blanks and all, while its entries are the value's. */
+export function LinesBox(props: { value: string[]; onLines: (entries: string[]) => void; placeholder?: string; class?: string }) {
+  const [typed, setTyped] = createSignal("");
+  const saved = () => props.value.join("\n");
+  return (
+    <textarea
+      class={props.class}
+      rows={2}
+      value={lines(typed()).join("\n") === saved() ? typed() : saved()}
+      onInput={(e) => {
+        const text = e.currentTarget.value;
+        batch(() => (setTyped(text), props.onLines(lines(text))));
+      }}
+      placeholder={props.placeholder}
+    />
   );
 }
 

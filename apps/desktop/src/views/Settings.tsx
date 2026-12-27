@@ -13,7 +13,7 @@ import { GitIdentityForm } from "../components/GitIdentity";
 import { DangerMark, Icon, NeedsYouMark, NoticeMark } from "../components/Glyph";
 import { TrustPill } from "../components/ProvenanceFrame";
 import { TestCheckLine } from "../components/TestCheck";
-import { Button, ClauseHead, Empty, Failed, Field, IconButton, Loading, Select, Toggle } from "../components/ui";
+import { Button, ClauseHead, Empty, Failed, Field, IconButton, LinesBox, Loading, Select, Toggle, lines } from "../components/ui";
 import { SETTINGS_CLAUSES, SettingsIndex } from "./SettingsIndex";
 import type { ProjectView } from "../gen/ProjectView";
 import type { PushStatus } from "../gen/PushStatus";
@@ -47,12 +47,6 @@ export const engineOptions = () => [
 ];
 
 const MEMORY_MAX = 800;
-
-const lines = (s: string) =>
-  s
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
 
 /** "Saved at 21:03", shown for five seconds after a write. */
 function useSavedStamp() {
@@ -355,11 +349,10 @@ export function Settings() {
               <input class="mono" value={s()!.editor} onInput={(e) => patch({ editor: e.currentTarget.value })} placeholder={t("common.eg", { x: "code" })} />
             </Field>
             <Field label={t("settings.extraExtensions")} hint={t("settings.extraExtensionsHint")}>
-              <textarea
+              <LinesBox
                 class="mono"
-                rows={2}
-                value={s()!.extra_extensions.join("\n")}
-                onInput={(e) => patch({ extra_extensions: lines(e.currentTarget.value) })}
+                value={s()!.extra_extensions}
+                onLines={(extra_extensions) => patch({ extra_extensions })}
                 placeholder={t("common.eg", { x: "~/.pi/agent/npm/node_modules/pi-clinepass-provider/src/index.ts" })}
               />
             </Field>

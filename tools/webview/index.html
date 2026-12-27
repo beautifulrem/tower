@@ -5,14 +5,14 @@
 <link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="ui.css">
 <style>
 html, body, #root { height: 100%; margin: 0; }
-/* Safari 27 起浏览器自己会补一次滚动位置，更早的不会。关掉它，一律由我们补，否则新系统上补两次。 */
+/* Since Safari 27 the browser keeps the scroll position itself, older ones do not: off, so that it is never kept twice. */
 #sc { overflow-anchor: none; }
 .file { margin-bottom: 14px; overflow: clip; }
 .file > .fhead { position: sticky; top: 0; height: 36px; z-index: 1; background: var(--sheet); }
 .file > .diff { overflow-x: auto; }
 .wide { width: max-content; min-width: max(100%, 230ch); }
 .block:not(:empty) { display: grid; grid-template-columns: 74px minmax(0, 1fr); height: auto !important; }
-/* 每块只钉一列行号。逐行钉（每行一个 sticky）时，WebKit 40 秒滚不完同样的内容。 */
+/* One sticky column of line numbers a block. With one sticky element a line, WebKit does not scroll through in 40 s. */
 .gut { position: sticky; left: 0; background: var(--sheet); color: var(--ink-3); text-align: right; padding-right: 8px; white-space: pre; -webkit-user-select: none; user-select: none; }
 .row { height: 20px; white-space: pre; }
 </style>

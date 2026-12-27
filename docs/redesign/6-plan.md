@@ -133,7 +133,7 @@ PR 模板里已有的（对使用者有什么变化、怎么测的、风险、�
 | 1.3 | 13 种不可逆或对外的命令各一条用例，断言后端收到了什么：`ratify` `abandon` `archive` `push` `rollback` `undo_rollback` `revert_hunk` `remove_workspace` `remove_project` `enqueue_merge` `remove_from_merge_queue` `reorder_merge_queue` `install_update` | `e2e/commands.spec.ts` | +260 |
 | 1.4 | 其余 22 种：`pause` `resume` `retry_verify` `human_check` `open_workspace` `mark_viewed` `amend_contract` `open_file` `quick_goal` `answer_assumption` `reject_proposal` `check_integration` `create_scheduled_goal` `toggle_scheduled_goal` `reverify_merge_queue_entry` `check_merge_queue` `add_project` `check_project` `open_pi_login` `start_demo` `set_project_loopback` `generate_holdout_drafts` | 同上 | +310 |
 | 1.5 | 没有用例按过的键（`N` `G` `⌘⌥↓` `⌘3` `⌘4`；概览的 `↓` `↑` `1`–`9` `/`；速览的 `P`；需要你的 `K` `↓` `↑` `↩` `R` `H` `1`–`9`；目标页的 `P`；评审的 `J` `K` `V`，写意见的 `⌘↩`，看图的 `1` `←`；命令面板和跳文件的 `↓` `↑`；带句话的 `⌘↩` `⌘⌥↩`）；没有推过的更新（`inbox` `stream` `projects` `toast`）；从通知打开；菜单栏转给页面的 14 项 | `e2e/keys.spec.ts`、`e2e/pushes.spec.ts` | +300 |
-| 1.6 | 真窗口的量具：一个小 Swift 程序开真的 WKWebView，量 §5.12 里标着 `webview` 的几项。从 [`prototype/probe/`](prototype/probe) 搬来，补 `idle`、`text` 两个场面、上限和退出码。这时量的是照计划写法做的样例页：旧界面有不停的动画，闲着那一项本来就过不了 | `tools/webview/`；指向 `prototype/probe/` 的链接同一个 PR 里改 | +320 −5 |
+| 1.6 | 真窗口的量具：一个小 Swift 程序开真的 WKWebView，量 §5.12 里标着 `webview` 的几项。从 `prototype/probe/` 搬来，现在在 [`tools/webview/`](../../tools/webview)，补 `idle`、`text` 两个场面、上限和退出码。这时量的是照计划写法做的样例页：旧界面有不停的动画，闲着那一项本来就过不了 | `tools/webview/`；指向 `prototype/probe/` 的链接同一个 PR 里改 | +320 −5 |
 
 **出口**：1.6 在能找到的最老的机器和系统上跑过，§5.12 的上限都过。**过不了又修不好，就停在这里重新讨论外壳，不往下做。** 之后每个阶段结束时再跑一次。
 
@@ -233,7 +233,7 @@ PR 模板里已有的（对使用者有什么变化、怎么测的、风险、�
 
 | 编号 | 做什么 | 改哪里 | 约 |
 |---|---|---|---|
-| 7.1 【B35】 | 改动视图。先放在旧的评审里，一次还是一组；从[参考实现](prototype/probe/blocks.ts)写起。整份文件的编辑框和“应用建议”原样搬过来，7.7 再删 | `parts/Diff/`、`views/Review.tsx`；删 `views/review/FileDiff.tsx`、`VirtualBody.tsx`、`diffSelect.ts`、`lib/diffview.ts`、`lib/virtualDiff.ts`、`lib/worddiff.ts`、`lib/motion.ts`；`lib/highlight*.ts` 搬进来；`crates/tower-core/src/text.rs`、`view.rs`、`edits.rs`、`crates/tower-git/src/diff.rs` | +1,150 −1,750 |
+| 7.1 【B35】 | 改动视图。先放在旧的评审里，一次还是一组；从[参考实现](../../tools/webview/blocks.ts)写起。整份文件的编辑框和“应用建议”原样搬过来，7.7 再删 | `parts/Diff/`、`views/Review.tsx`；删 `views/review/FileDiff.tsx`、`VirtualBody.tsx`、`diffSelect.ts`、`lib/diffview.ts`、`lib/virtualDiff.ts`、`lib/worddiff.ts`、`lib/motion.ts`；`lib/highlight*.ts` 搬进来；`crates/tower-core/src/text.rs`、`view.rs`、`edits.rs`、`crates/tower-git/src/diff.rs` | +1,150 −1,750 |
 | 7.2 【B11】 | 组的理由带结构；要读多少行；每组约 200 行；组内先定义后使用 | `crates/tower-core/src/review.rs`、`view.rs`；`crates/tower-ast/`：一个文件定义、用到哪些顶层名字；`edits.rs`：把这些名字，和哪几处是挪位、是格式，交给 `build_units`；把理由当字符串用的 `views/Review.tsx`、`views/review/sidebar.tsx`、`notes.tsx` | +500 −170 |
 | 7.3 | 一条滚到底，加目录；`⌘P` 跳到文件。旧的验收、验证、退回三块面板和时间线、看图先原样接上，7.4、7.8 再换 | `sheets/review/`；删 `views/Review.tsx`、`views/review/sidebar.tsx`、`fitStats.ts`、`lib/filetree.ts` | +850 −1,320 |
 | 7.4 【B25】 | 关口，连同退回的框。验收命令动手前用同一个函数再核一次。填姓名邮箱的两个输入框做成 `parts/Identity.tsx`，设置和首次运行以后也用它 | `judge/gate.rs`、`actions.rs` 的 `accept`、`rules/verdict.ts`、`parts/Identity.tsx`；删 `views/review/panels.tsx`、`notes.tsx`、`types.ts`、`components/Honesty.tsx`、`HonestyCore.tsx`、`views/goal/ext.ts` | +850 −1,700 |

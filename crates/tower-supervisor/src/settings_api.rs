@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 use tower_core::view::{RemoteInfo, Settings};
 use tower_core::{Lang, tr};
 
-use crate::{Result, Supervisor, inner, invalid, remote, run};
+use crate::{Result, Supervisor, environment, inner, invalid, remote, run};
 
 impl Supervisor {
     pub fn settings(&self) -> Settings {
@@ -19,7 +19,9 @@ impl Supervisor {
 
     /// Saves settings. A language change applies to everything created from
     /// now on and to everything derived on read; the shell rebuilds its menu.
-    pub fn save_settings(&self, settings: Settings) -> Result<()> {
+    ///
+    /// Returns them as they were stored: a pairing token may have been filled in.
+    pub fn save_settings(&self, settings: Settings) -> Result<Settings> {
         // Errors speak the language being chosen, so switching reads right.
         let lang = settings.lang();
         if settings.max_concurrent == 0 || settings.max_concurrent > 10 {
@@ -45,7 +47,7 @@ impl Supervisor {
             settings.remote_token = remote::new_token();
         }
         self.inner.store(|s| s.save_settings(&settings))?;
-        *self.inner.models.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.inner.emit_settings();
         if remote_fields(&before) != remote_fields(&settings) {
             // Saved either way; Settings shows why the page is not served.
             let _ = self.apply_remote();
@@ -53,6 +55,7 @@ impl Supervisor {
         // Read-time text (card titles and Tower's own choices, goal labels)
         // is re-sent so open screens switch language without a reload.
         if before.lang() != lang {
+            self.inner.say_push();
             self.inner.emit_inbox();
             for goal in self.goals().unwrap_or_default() {
                 self.inner.emit_goal_now(&goal.id);
@@ -60,7 +63,18 @@ impl Supervisor {
         }
         let inner = self.inner.clone();
         self.inner.runtime.spawn(async move { run::schedule(&inner).await });
-        Ok(())
+        self.look_again();
+        Ok(settings)
+    }
+
+    /// Looks at the environment again, in the background: what changed is sent.
+    pub(crate) fn look_again(&self) {
+        let inner = self.inner.clone();
+        self.inner.runtime.spawn(async move {
+            if let Err(e) = environment::check(&inner).await {
+                tracing::warn!(error = %e, "could not look at the environment");
+            }
+        });
     }
 
     /// Starts or stops the phone page according to the settings. When it
@@ -76,6 +90,12 @@ impl Supervisor {
     /// settings no longer describe (another token, no local network) stops
     /// before Tailscale is asked, not after (F-146).
     pub(crate) fn apply_remote(&self) -> Result<()> {
+        let applied = self.apply_remote_now();
+        self.inner.set_desk(|d| d.phone = self.inner.remote.problem());
+        applied
+    }
+
+    fn apply_remote_now(&self) -> Result<()> {
         loop {
             {
                 let _one_at_a_time = self.inner.remote_apply.lock().unwrap_or_else(PoisonError::into_inner);
@@ -185,6 +205,7 @@ impl Supervisor {
             }
             None => self.inner.git.set_global_identity(name, email)?,
         }
+        self.look_again();
         Ok(())
     }
 
@@ -201,21 +222,12 @@ impl Supervisor {
         let result = tokio::task::spawn_blocking(move || inner::send_push(&url, &title, &body, None))
             .await
             .map_err(|e| invalid(e.to_string()))?;
-        inner::record_push(&self.inner.push_status, result.clone());
+        self.inner.record_push(result.clone());
         result.map_err(|e| invalid(e.text(lang)))
     }
 
-    /// The outcome of the last push, if one was sent since Tower started,
-    /// worded in the current language.
-    pub fn push_status(&self) -> Option<tower_core::view::PushStatus> {
-        let lang = self.inner.lang();
-        let mut status = self.inner.push_status.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-        status.error = status.error.map(|e| tower_core::reasons::PushError::render(&e, lang));
-        Some(status)
-    }
-
     /// A new pairing secret: phones paired before must pair again.
-    pub fn reset_remote_token(&self) -> Result<()> {
+    pub fn reset_remote_token(&self) -> Result<Settings> {
         let s = self.inner.settings();
         self.save_settings(Settings { remote_token: remote::new_token(), ..s })
     }

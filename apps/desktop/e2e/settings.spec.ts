@@ -40,8 +40,8 @@ test("Settings is set out like the contract: seven clauses, unnumbered since the
 test("git's scope picker in Settings shows its whole choice, never cut off", async ({ page }) => {
   await openTower(page, "settings", {
     enrich: (F) => {
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
-      F.environment.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
     },
   });
   const label = page.locator(".identity-scope .ellipsis").first();

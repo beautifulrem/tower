@@ -201,7 +201,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const humans = () => props.detail?.criteria.filter((c) => c.criterion.kind.type !== "exec") ?? [];
   const working = () => atWork(g()?.state);
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
-  const identityMissing = () => hasIssue(state.env, "git_identity_missing");
+  const identityMissing = () => hasIssue(state.desk.env, "git_identity_missing");
   // The pin is there only when this very snapshot was verified. A goal without machine criteria has none to wait for.
   const unverified = () => !!g()?.progress.machine && !g()?.verified_pin;
   const verifyAgain = () => void act(() => api.retryVerify(props.id)).then((done) => done !== undefined && props.onClose());

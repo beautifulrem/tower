@@ -667,7 +667,7 @@ fn answerable_away(item: &InboxItem, response: &str) -> bool {
 const PAGE: &str = include_str!("remote.html");
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
@@ -785,7 +785,7 @@ mod tests {
 
     /// The port `start` served the page on (it returns why it did not). A port that was free can be taken before the
     /// page binds it (tests run side by side), so a page that lost its port that way gets another.
-    fn on_a_free_port(start: impl Fn(u16) -> Option<String>) -> u16 {
+    pub(crate) fn on_a_free_port(start: impl Fn(u16) -> Option<String>) -> u16 {
         loop {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             match start(port) {

@@ -1,10 +1,56 @@
 //! The environment check shown on the welcome screen and in Settings:
 //! typed issues with a fix, so the interface never parses sentences.
 
+use std::sync::{Arc, PoisonError};
+
+use tower_core::ops::{EngineHealth, SandboxPosture};
 use tower_core::tr;
 use tower_core::view::{EnvIssue, EnvIssueKind, EnvironmentStatus};
 
-use crate::{Inner, acp_adapter, sandbox};
+use crate::{Inner, Result, acp_adapter, actions, invalid, sandbox};
+
+/// Looks at this Mac again: the programs, the sandbox, and which engines can run. What changed is sent.
+///
+/// It starts Pi twice (its version, its models), so never on the way to something the interface waits for.
+pub(crate) async fn check(inner: &Arc<Inner>) -> Result<EnvironmentStatus> {
+    let _one_at_a_time = inner.desk_check.lock().await;
+    // The settings may name another Pi, and you may have logged in to it.
+    *inner.models.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let i = inner.clone();
+    let env = tokio::task::spawn_blocking(move || status(&i)).await.map_err(|e| invalid(e.to_string()))?;
+    let is = |kind| env.issues.iter().any(|i| i.kind == kind);
+    let pi = if is(EnvIssueKind::PiMissing) || is(EnvIssueKind::PiBroken) {
+        EngineHealth::Missing
+    } else if is(EnvIssueKind::PiTooOld) {
+        EngineHealth::TooOld
+    } else {
+        match actions::pi_models(inner).await {
+            Ok(models) if models.is_empty() => EngineHealth::NoModels,
+            Ok(_) => EngineHealth::Ok,
+            Err(_) => EngineHealth::Unknown,
+        }
+    };
+    let engines = acp_adapter::inspect_engines(inner, pi);
+    inner.set_desk(|d| {
+        d.env = Some(env.clone());
+        d.sandbox = Some(sandbox_posture());
+        d.engines = engines;
+    });
+    Ok(env)
+}
+
+/// The OS sandbox the agent's commands run in, or why there is none.
+fn sandbox_posture() -> SandboxPosture {
+    if sandbox::available() {
+        return SandboxPosture { backend_name: "macOS Seatbelt (S2)".into(), warnings: Vec::new() };
+    }
+    let why = if cfg!(target_os = "macos") {
+        "/usr/bin/sandbox-exec was not found on this Mac."
+    } else {
+        "No OS sandbox backend is active on this host; path fencing only."
+    };
+    SandboxPosture { backend_name: "None (path-only)".into(), warnings: vec![why.into()] }
+}
 
 pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let pi = inner.pi_program();

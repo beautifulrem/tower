@@ -14,7 +14,7 @@ for (const [name, change] of [
     await openTower(page, "review/G-0003", {
       enrich: (F) => {
         F.goals.find((g: any) => g.id === "G-0003").verified_pin = null;
-        F.environment.issues = [];
+        F.desk.env.issues = [];
         change(F);
       },
     });

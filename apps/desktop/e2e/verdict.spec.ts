@@ -563,8 +563,8 @@ for (const w of [1100, 1440])
     await openTower(page, "overview", {
       lang: "zh-CN",
       enrich: (F) => {
-        F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
-        F.environment.issues.push({ kind: "git_identity_missing", blocking: false, text: "", fix: "git config --global user.name x" });
+        F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+        F.desk.env.issues.push({ kind: "git_identity_missing", blocking: false, text: "", fix: "git config --global user.name x" });
         F.projects = [];
         F.goals = [];
         F.inbox = [];

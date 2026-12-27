@@ -1042,3 +1042,38 @@ async fn a_note_reaches_the_agent_or_is_refused() {
     }
     assert_eq!(wait_inbox(&h, &id, InboxKind::Paused).await.id, card.id);
 }
+
+// ---- Approving a held-out draft writes a new file, or nothing ---------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_a_draft_never_overwrites() {
+    let h = harness("pass").await;
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    std::fs::create_dir_all(h.repo.join("holdout")).unwrap();
+    let mine = h.repo.join("holdout/boundary.test.js");
+    std::fs::write(&mine, "// mine\n").unwrap();
+    for name in ["boundary.test.js", "holdout/boundary.test.js", "./boundary.test.js"] {
+        let refused = h.sup.ratify_holdout_draft(&p.id, name, "// the draft\n").await.unwrap_err().to_string();
+        assert!(refused.contains("holdout/boundary.test.js"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "// mine\n");
+    }
+    assert_eq!(h.sup.ratify_holdout_draft(&p.id, "new.test.js", "// new\n").await.unwrap(), "holdout/new.test.js");
+    assert_eq!(std::fs::read_to_string(h.repo.join("holdout/new.test.js")).unwrap(), "// new\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_holdout_registration_is_said() {
+    let h = harness("pass").await;
+    let p = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap();
+    let refuse =
+        "CREATE TRIGGER refuse BEFORE UPDATE ON projects BEGIN SELECT RAISE(ABORT, 'projects are frozen'); END;";
+    meddle(&h, refuse);
+    let failed = h.sup.ratify_holdout_draft(&p.id, "new.test.js", "// new\n").await.unwrap_err().to_string();
+    assert!(failed.contains("projects are frozen"), "{failed}");
+    assert!(!h.repo.join("holdout/new.test.js").exists(), "a file no one registered would be shown to the agent");
+
+    meddle(&h, "DROP TRIGGER refuse;");
+    h.sup.ratify_holdout_draft(&p.id, "new.test.js", "// new\n").await.unwrap();
+    assert!(h.repo.join("holdout/new.test.js").exists());
+    assert!(h.sup.projects().unwrap()[0].holdout_files.contains(&"holdout/**".to_string()));
+}

@@ -85,9 +85,18 @@ export function activatesTarget(combo: string, target: EventTarget | null): bool
   );
 }
 
+let composedAt = -Infinity;
+
+/** The input method's own key: ↩, Esc or ⌘↩ while you choose a candidate. The one that ends a composition reads
+ *  `isComposing: false` in WebKit, and only its key code (229) or its time still tells. Every field asks here. */
+export function ime(e: KeyboardEvent): boolean {
+  return e.isComposing || e.keyCode === 229 || e.timeStamp - composedAt < 50;
+}
+
 if (typeof window !== "undefined") {
+  window.addEventListener("compositionend", (e) => (composedAt = e.timeStamp), true);
   window.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
+    if (ime(e)) return;
     const combo = normalizeCombo(e);
     // Keyboard and screen-reader users press Enter on what has focus.
     if (activatesTarget(combo, e.target)) return;

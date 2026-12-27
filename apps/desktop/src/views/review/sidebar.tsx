@@ -11,6 +11,7 @@ import type { ReviewUnit } from "../../gen/ReviewUnit";
 import type { TreeNode } from "../../lib/filetree";
 import { type Match, matchText, segments } from "../../lib/fuzzy";
 import { t } from "../../lib/i18n";
+import { ime } from "../../lib/keys";
 
 /** A unit as a group row of the tree: its title, line count; risk bars only when present. Its files are named once, under it.
     The current unit is the one on the selected ground; no caret, because nothing here folds (an always-open tree item). */
@@ -140,7 +141,7 @@ export function PathPalette(props: { paths: string[]; fileOf: (path: string) => 
           value={q()}
           onInput={(e) => (setQ(e.currentTarget.value), setSel(0))}
           onKeyDown={(e) => {
-            if (e.isComposing) return;
+            if (ime(e)) return;
             if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, hits().length - 1)));
             else if (e.key === "ArrowUp") (e.preventDefault(), setSel((s) => Math.max(s - 1, 0)));
             else if (e.key === "Enter") pick(sel());

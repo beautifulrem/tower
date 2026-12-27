@@ -23,6 +23,7 @@ import { autogrow } from "../lib/autogrow";
 import { refit } from "../lib/refit";
 import { ago, clock, count } from "../lib/format";
 import { t } from "../lib/i18n";
+import { ime } from "../lib/keys";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { approves, optionTone, statusWord } from "../lib/labels";
 import { popupActions } from "../lib/native";
@@ -323,7 +324,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
         value={text()}
         onInput={(e) => setText((drafts[draft] = e.currentTarget.value))}
         onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && text().trim() && !isAssumption()) {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !ime(e) && text().trim() && !isAssumption()) {
             e.preventDefault();
             void reply();
           }

@@ -9,6 +9,7 @@ import { Button, IconButton } from "../../components/ui";
 import { api, errorText } from "../../lib/api";
 import { matchText } from "../../lib/fuzzy";
 import { t } from "../../lib/i18n";
+import { ime } from "../../lib/keys";
 import { act, toast } from "../../lib/store";
 import type { PreviewedAttachment } from "./ext";
 
@@ -162,6 +163,7 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
             if (imgs.length) (e.preventDefault(), void addImgs(imgs));
           }}
           onKeyDown={(e) => {
+            if (ime(e)) return;
             const h = hits();
             if (at() && h.length) {
               if (e.key === "ArrowDown") return (e.preventDefault(), setSel((s) => Math.min(s + 1, h.length - 1)));

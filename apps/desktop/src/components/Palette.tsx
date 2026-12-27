@@ -10,6 +10,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { api } from "../lib/api";
 import { type Match, fuzzy, matchText, segments } from "../lib/fuzzy";
 import { t } from "../lib/i18n";
+import { ime } from "../lib/keys";
 import { isBlocking, statusWord } from "../lib/labels";
 import { closePalette, openActivity, openShortcuts, paletteOpen } from "../lib/layers";
 import { go, route } from "../lib/nav";
@@ -195,7 +196,7 @@ export function CommandPalette() {
               setSel(0);
             }}
             onKeyDown={(e) => {
-              if (e.isComposing) return;
+              if (ime(e)) return;
               if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, flat().length - 1)));
               else if (e.key === "ArrowUp") (e.preventDefault(), setSel((s) => Math.max(s - 1, 0)));
               else if (e.key === "Enter") run(flat()[sel()]);

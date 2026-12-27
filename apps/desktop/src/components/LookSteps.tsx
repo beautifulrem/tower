@@ -7,6 +7,7 @@
 import { For, Index, Show } from "solid-js";
 
 import { t } from "../lib/i18n";
+import { ime } from "../lib/keys";
 import { STEP_EXAMPLES, STEP_VERBS, type StepProblem, lookStepProblem } from "../lib/lookSteps";
 import { Icon } from "./Glyph";
 import { Button, IconButton } from "./ui";
@@ -76,7 +77,8 @@ export function LookStepsEdit(props: { id: string; steps: string[]; issues: stri
                     placeholder={t("common.eg", { x: STEP_EXAMPLES[i % STEP_EXAMPLES.length] })}
                     onInput={(e) => props.onChange(props.steps.map((x, j) => (j === i ? e.currentTarget.value : x)))}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.isComposing) {
+                      if (ime(e)) return;
+                      if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
                         e.preventDefault();
                         insert(i + 1);
                       } else if (e.key === "Backspace" && e.currentTarget.value === "") {

@@ -22,7 +22,7 @@ import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import { api } from "../lib/api";
 import { type Box, play, snapshot } from "../lib/flip";
-import { useKeys } from "../lib/keys";
+import { ime, useKeys } from "../lib/keys";
 import { clock } from "../lib/format";
 import { t, withLater } from "../lib/i18n";
 import { type Group, groupLabel, groupOf, isBlocking, modeLabel, pauseLabel, statusWord } from "../lib/labels";
@@ -357,7 +357,7 @@ function QuickPath(props: { project?: string }) {
   const current = () => state.projects.find((p) => p.id === (props.project ?? project())) ?? state.projects[0];
 
   const submit = async (e: KeyboardEvent) => {
-    if (e.key !== "Enter" || e.isComposing) return;
+    if (e.key !== "Enter" || ime(e)) return;
     const text = intent().trim();
     if (!text || !current()) return;
     e.preventDefault();

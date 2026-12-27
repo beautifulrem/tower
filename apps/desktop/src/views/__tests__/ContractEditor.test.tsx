@@ -37,7 +37,7 @@ vi.mock("../../data/store", async () => {
       },
     },
     inbox: [],
-    engines: [],
+    desk: { env: null, engines: [] },
   });
   return {
     state,
@@ -81,7 +81,6 @@ vi.mock("../../data/api", async () => {
         await draft.createGate;
         return { id: "G-0100" };
       },
-      sandboxPosture: () => invoke("sandbox_posture"),
       generateHoldoutDrafts: async (projectId: string, intent: string) => {
         await invoke("generate_holdout_drafts", { projectId, intent });
         if (draft.holdout === "none") throw "the project is gone";

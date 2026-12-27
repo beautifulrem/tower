@@ -37,7 +37,7 @@ async fn main() {
     )
     .await
     .expect("start");
-    let env = sup.environment();
+    let env = sup.environment().await.expect("environment");
     println!("pi {} at {}", env.pi_version.unwrap_or_default(), env.pi_path.unwrap_or_default());
     // TOWER_ENGINE=claude-code runs the goal on Claude Code through the ACP bridge.
     let engine = std::env::var("TOWER_ENGINE").unwrap_or_else(|_| "pi".into());

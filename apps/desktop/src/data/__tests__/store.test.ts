@@ -9,6 +9,7 @@ import type { ProjectView } from "../../gen/ProjectView";
 import type { Snapshot } from "../../gen/Snapshot";
 import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
+import { emptySnapshot } from "../../test/snapshot";
 import { api } from "../api";
 import { clearActivity, init, onTrace, state } from "../store";
 
@@ -19,11 +20,9 @@ import { clearActivity, init, onTrace, state } from "../store";
 let from = 0;
 /** What the backend holds after its `n`th update: goals by title. */
 const at = (n: number, goals: Record<string, string>): Snapshot => ({
+  ...emptySnapshot(),
   rev: from + n,
   goals: Object.entries(goals).map(([id, title]) => ({ id, title }) as GoalSummary),
-  inbox: [],
-  snoozed: [],
-  projects: [],
 });
 const goal = (id: string, title: string): UiUpdate => ({ type: "goal", goal: { id, title } as GoalSummary });
 const inbox = (subject: string): UiUpdate => ({ type: "inbox", items: [{ id: "I-1", subject } as InboxItem], snoozed: [] });
@@ -57,7 +56,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     if (cmd === "snapshot") return snapshot();
     if (cmd === "goal") throw "goal G-1 not found";
-    return cmd === "environment" ? { problems: [] } : cmd === "settings" ? { language: "en" } : null;
+    return null;
   });
 });
 afterEach(() => vi.useRealTimers());

@@ -11,9 +11,9 @@ vi.mock("../../../data/store", async () => {
       "G-0001": { id: "G-0001", state: "in_review", verified_pin: "a4a90b2deadbeef", branch: null, pr: null, project_id: "p1", project_name: "shop", progress: { verified: 2, observed: 1, machine: 2, human: 1, human_done: 0 } },
     } as Record<string, unknown>,
     inbox: [],
-    env: { issues: [] as Array<{ kind: string }> },
+    desk: { env: { issues: [] as Array<{ kind: string }> } },
   });
-  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
+  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), __setEnvIssues: (issues: Array<{ kind: string }>) => setState("desk", "env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
 });
 
 const { AcceptPanel, VerifyPanel } = await import("../panels");

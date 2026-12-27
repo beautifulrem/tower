@@ -81,7 +81,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   let fileInput!: HTMLInputElement;
 
   const engine = () => effectiveEngine(c.engine, state.settings?.engine);
-  const sandbox = () => t(hasIssue(state.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
+  const sandbox = () => t(hasIssue(state.desk.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
   const defaultModel = () => ({ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) });
   const mappedModels = () => modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
   const modelOptions = Object.assign(() => [defaultModel(), ...mappedModels()], { base: () => [defaultModel()] });
@@ -424,7 +424,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                 <div class="field">
                   <span class="field-label">{t("settings.sandboxBackend")}</span>
                   <span>{sandbox()}</span>
-                  <span class="field-hint">{t(hasIssue(state.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
+                  <span class="field-hint">{t(hasIssue(state.desk.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
                 </div>
                 <Toggle checked={c.network} onChange={(v) => setC("network", v)} label={t("contract.network")} hint={t("contract.networkHint")} />
                 <Show when={!c.network}>

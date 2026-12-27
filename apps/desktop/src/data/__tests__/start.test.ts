@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { InboxItem } from "../../gen/InboxItem";
+import { emptySnapshot } from "../../test/snapshot";
 
 const card: InboxItem = {
   id: "I-9",
@@ -21,6 +22,8 @@ const card: InboxItem = {
   snoozed_until: null,
 };
 
+const asked: string[] = [];
+
 describe("the first load", () => {
   it("keeps a decision card that arrived live while the snapshot was loading", async () => {
     const handlers: Record<string, (e: { payload: unknown }) => void> = {};
@@ -28,32 +31,24 @@ describe("the first load", () => {
       handlers[name] = cb as (e: { payload: unknown }) => void;
       return () => {};
     });
-    let releaseEnv!: () => void;
-    const envGate = new Promise<void>((r) => (releaseEnv = r));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      switch (cmd) {
-        case "snapshot":
-          return { rev: 0, goals: [], inbox: [], snoozed: [], projects: [] };
-        case "engines":
-          return [];
-        case "environment":
-          await envGate;
-          return { data_dir: "/x", problems: [] };
-        case "settings":
-          return { language: "en", remote_enabled: false };
-        default:
-          return null;
-      }
+      asked.push(cmd);
+      if (cmd !== "snapshot") return null;
+      await gate;
+      return emptySnapshot();
     });
     const { init, state } = await import("../store");
     const loading = init();
-    // The snapshot has been read (no cards); while the rest of the start-up is still waiting, a card arrives.
+    // The snapshot has been read (no cards); while it is on its way, a card arrives.
     await vi.waitFor(() => expect(handlers["tower://update"]).toBeDefined());
     await new Promise((r) => setTimeout(r, 0));
     handlers["tower://update"]({ payload: { rev: 1, update: { type: "inbox", items: [card], snoozed: [] } } });
-    releaseEnv();
+    release();
     await loading;
     expect(state.loaded).toBe(true);
     expect(state.inbox.map((i) => i.id)).toEqual(["I-9"]);
+    expect(asked.sort(), "one request holds all the interface starts from").toEqual(["snapshot", "startup_route"]);
   });
 });

@@ -135,7 +135,7 @@ test("the goal page's warnings and evidence speak Chinese too, with no English l
     enrich: (F) => {
       F["goal-G-0001"].contract.engine = "my-acp-agent";
       F["goal-G-0001"].escalated_model = "anthropic/claude-opus-4-5";
-      F.environment.issues = [...F.environment.issues, { kind: "no_sandbox", blocking: false, text: "", fix: null }];
+      F.desk.env.issues = [...F.desk.env.issues, { kind: "no_sandbox", blocking: false, text: "", fix: null }];
     },
   });
   const flags = page.locator(".goal-head .wb-exception");

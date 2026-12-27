@@ -184,17 +184,14 @@ vi.mock("../../data/store", async () => {
     projects: [{ id: "p1", name: "shop", root: "/tmp/shop", base_branch: "main", test_command: "pnpm test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false }],
     goals: {},
     inbox: [],
-    pendingProposals: 2,
-    activeSchedules: 1,
-    mergeConflicts: 1,
-    sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] },
+    counts: { rev: 0, proposals: 2, conflicts: 1, missed: 0 },
+    desk: { env: null, engines: [], sandbox: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] } },
   });
   return {
     state,
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => fn(),
     goalList: () => [],
-    refreshConsoleMeta: vi.fn(async () => {}),
   };
 });
 

@@ -1,17 +1,12 @@
 import "@fontsource-variable/inter/opsz.css";
 import "@fontsource-variable/jetbrains-mono";
-import "./styles/tokens.css";
-import "./styles/base.css";
 import "./styles/app.css";
-import "./styles/console.css";
-import "./styles/workbenches.css";
 
 import { render } from "solid-js/web";
 
 import { App } from "./App";
 import { ensureLocale, syncDocumentLang, systemLocale } from "./lib/i18n";
 import { init } from "./lib/store";
-
 import { watchTheme } from "./lib/theme";
 
 watchTheme();

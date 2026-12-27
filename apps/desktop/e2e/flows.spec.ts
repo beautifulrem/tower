@@ -2456,7 +2456,7 @@ for (const [lang, title, how] of [["en", "Set up Tower", "How a goal ends"], ["z
       expect(Math.abs(boxes[i]!.x - boxes[0]!.x), order[i]).toBeLessThan(1);
     }
     // No slogan or lede over the checks: the page says what to do.
-    expect(await welcome.locator(".welcome-lede, .lede").count()).toBe(0);
+    expect(await welcome.locator("h1").evaluate((h) => h.nextElementSibling?.className)).toBe("checks");
   });
 
 test("a missing git identity is a check on the welcome screen and in Settings, its two-command fix whole and copyable", async ({ page }) => {
@@ -2562,7 +2562,9 @@ test("start-up failure is Tower's own strip with the power off: dashes for readi
   await expect(failed.locator(".boot-gauges")).toContainText("1 error");
   await expect(failed.locator(".boot-gauges")).toContainText("—/— running");
   await expect(failed.locator(".boot-error")).toContainText("database locked");
-  await expect(failed.locator(".empty-rules")).toHaveCount(0);
+  // The wordmark, the title and one sentence.
+  const parts = failed.locator(".empty > *, .empty-text > *");
+  expect(await parts.evaluateAll((all) => all.map((e) => e.getAttribute("class")))).toEqual(["wordmark", "empty-row", "empty-title", "empty-body"]);
   await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible();
 });
 

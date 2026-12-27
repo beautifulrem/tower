@@ -732,7 +732,7 @@ test("the empty phone page says so in a line under each title and draws no stand
   await openPhone(page, { state: { goals: [], inbox: [], lang: "en" } });
   await expect(page.locator(".empty").first()).toContainText("Nothing needs you");
   await expect(page.locator(".empty")).toHaveCount(2);
-  await expect(page.locator("#app .row, #app .ghost, #app .bar")).toHaveCount(0);
+  expect(await page.locator("#app > *").evaluateAll((all) => all.map((e) => e.tagName))).toEqual(["H2", "P", "H2", "P"]);
   // Under each line comes the next title, or the end of the list.
   expect(await page.locator(".empty").evaluateAll((ps) => ps.map((p) => p.nextElementSibling?.tagName ?? "END"))).toEqual(["H2", "END"]);
   // Tracked capitals belong to the contract's masthead alone; a list title is a word, not a label.

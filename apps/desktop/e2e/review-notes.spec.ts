@@ -46,7 +46,8 @@ test("with nothing to review the status bar keeps Esc and ? only, the header off
   });
   await expect(page.locator(".review .page-loading > .empty")).toBeVisible();
   await expect(page.locator(".review-status kbd")).toHaveText(["Esc", "?"]);
-  await expect(page.locator(".review-status .status-mouse")).toHaveCount(0);
+  await expect(page.locator(".review-status > :not(.grow)")).toHaveCount(1);
+  await expect(page.locator(".review-status .review-keys > *")).toHaveCount(2);
   await expect(page.getByRole("button", { name: /Request changes/ })).toHaveCount(0);
   await expect(page.locator(".review .page-loading > .empty")).not.toContainText("Facts stay apart from claims");
 });

@@ -181,6 +181,7 @@ export interface AcceptPanelProps {
   viewed: number;
   total: number;
   detail: GoalDetail | undefined;
+  loading?: boolean;
   /** Reads the details again when they are not there. */
   onRetry?: () => void;
   onHumanCheck: (criterion: string, v: boolean) => void;
@@ -206,9 +207,10 @@ export function AcceptPanel(props: AcceptPanelProps) {
   /** What stands in the way: the sentence, a short one for beside the button, and what clears it. */
   const blockers = (): { text: string; short: string; verb?: string; run?: () => void }[] => {
     const ready = g()?.state === "in_review";
+    const unread = props.loading ? t("common.loading") : t("common.loadFailed");
     return [
       ...(ready ? [] : [{ text: t("review.notInReview"), short: t("review.notInReview") }]),
-      ...(props.detail ? [] : [{ text: t("common.loadFailed"), short: t("common.loadFailed"), verb: t("common.retry"), run: props.onRetry }]),
+      ...(props.detail ? [] : [{ text: unread, short: unread, verb: props.loading ? undefined : t("common.retry"), run: props.onRetry }]),
       ...(ready && unverified() ? [{ text: t("honesty.notMachineVerified"), short: t("honesty.notMachineVerified"), verb: t("goal.reverify"), run: verifyAgain }] : []),
       ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
     ];

@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The accept panel says the goal is loading while it is, not that it could not be loaded.
 - A file you changed yourself after accepting counts as work in no branch: cleaning up and archiving say so first.
 - “Send the failures to the agent” keeps its card, and your note, when GitHub cannot be asked.
 - Words alone on “Dependencies changed” tell the agent to do it another way without the network.

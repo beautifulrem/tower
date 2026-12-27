@@ -18,8 +18,8 @@ const details = (criteria: unknown[]) => ({ criteria, claims: [], sentinels: [],
 const stale = { pin: "old", passed: true, exit_code: 0, duration_ms: 1, output_tail: "", at: 0, stale: true, held_out: false };
 
 const retry = vi.fn();
-const open = (detail: GoalDetail | undefined) => {
-  render(() => <AcceptPanel id="G-1" viewed={1} total={1} detail={detail} onRetry={retry} onHumanCheck={() => {}} onClose={() => {}} onDone={() => {}} />);
+const open = (detail: GoalDetail | undefined, loading = false) => {
+  render(() => <AcceptPanel id="G-1" viewed={1} total={1} detail={detail} loading={loading} onRetry={retry} onHumanCheck={() => {}} onClose={() => {}} onDone={() => {}} />);
   const primary = document.querySelector<HTMLButtonElement>(".panel-actions .btn-primary")!;
   return { primary, words: screen.getByRole("dialog").textContent!, reason: document.querySelector(".panel-actions .panel-reason")?.textContent };
 };
@@ -51,6 +51,13 @@ describe("a snapshot nothing vouches for is not accepted", () => {
     expect([primary.disabled, reason]).toEqual([true, "Couldn't load this"]);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("the goal's details are still being read: says that, not that they could not be", () => {
+    __goal({ verified_pin: "a4a90b2", progress: { ...machine, verified: 2 } });
+    const { primary, reason } = open(undefined, true);
+    expect([primary.disabled, reason]).toEqual([true, "Loading…"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("without machine criteria there is nothing to verify: accepting is yours", () => {

@@ -18,7 +18,7 @@ import { type Gap, STEP, contextLines, gapsOf, revealOf, splitRows } from "../..
 import { highlight, hunkSides, languageOf } from "../../lib/highlight";
 import type { Tokens } from "../../lib/highlight.worker";
 import { t } from "../../lib/i18n";
-import { normalizeCombo } from "../../lib/keys";
+import { ime, normalizeCombo } from "../../lib/keys";
 import { baseMs } from "../../lib/motion";
 import { popupActions } from "../../lib/native";
 import type { Draft } from "../../lib/reviewState";
@@ -506,6 +506,7 @@ function FileEditor(props: { lines: string[]; draft?: string | null; onDraft?: (
         value={text()}
         onInput={(e) => (setText(e.currentTarget.value), props.onDraft?.(e.currentTarget.value))}
         onKeyDown={(e) => {
+          if (ime(e)) return;
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && dirty()) (e.preventDefault(), props.onSave(text()));
           if (e.key === "Escape") (e.stopPropagation(), props.onCancel());
         }}
@@ -769,6 +770,7 @@ function Composer(props: { initial?: string; onSubmit: (t: string) => void; onCa
         value={text()}
         onInput={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
+          if (ime(e)) return;
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), props.onSubmit(text()));
           if (e.key === "Escape") (e.stopPropagation(), props.onCancel());
         }}

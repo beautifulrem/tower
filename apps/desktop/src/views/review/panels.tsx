@@ -22,6 +22,7 @@ import { api } from "../../lib/api";
 import { ago, duration, short } from "../../lib/format";
 import { caveatList, caveats, heldOrTampered, notEvidence, wasAccepted } from "../../lib/discounted";
 import { locale, t } from "../../lib/i18n";
+import { ime } from "../../lib/keys";
 import { hasIssue } from "../../lib/labels";
 import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
@@ -470,7 +471,7 @@ export function ChangesPanel(props: { id: string; comments: Draft[]; onClose: ()
         value={summary()}
         onInput={(e) => setSummary(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSend()) {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !ime(e) && canSend()) {
             e.preventDefault();
             void send();
           }

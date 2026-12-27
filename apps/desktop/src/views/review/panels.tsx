@@ -181,6 +181,8 @@ export interface AcceptPanelProps {
   viewed: number;
   total: number;
   detail: GoalDetail | undefined;
+  /** Reads the details again when they are not there. */
+  onRetry?: () => void;
   onHumanCheck: (criterion: string, v: boolean) => void;
   onClose: () => void;
   onDone: () => void;
@@ -197,22 +199,25 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const humans = () => props.detail?.criteria.filter((c) => c.criterion.kind.type !== "exec") ?? [];
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
   const identityMissing = () => hasIssue(state.env, "git_identity_missing");
-  const blockers = () => {
-    const b: string[] = [];
-    if (g()?.state !== "in_review") b.push(t("review.notInReview"));
-    if (identityMissing()) b.push(t("review.identityMissing"));
-    return b;
+  // The pin is there only when this very snapshot was verified. A goal without machine criteria has none to wait for.
+  const unverified = () => !!g()?.progress.machine && !g()?.verified_pin;
+  const verifyAgain = () => void act(() => api.retryVerify(props.id)).then((done) => done !== undefined && props.onClose());
+  /** What stands in the way: the sentence, a short one for beside the button, and what clears it. */
+  const blockers = (): { text: string; short: string; verb?: string; run?: () => void }[] => {
+    const ready = g()?.state === "in_review";
+    return [
+      ...(ready ? [] : [{ text: t("review.notInReview"), short: t("review.notInReview") }]),
+      ...(props.detail ? [] : [{ text: t("common.loadFailed"), short: t("common.loadFailed"), verb: t("common.retry"), run: props.onRetry }]),
+      ...(ready && unverified() ? [{ text: t("honesty.notMachineVerified"), short: t("honesty.notMachineVerified"), verb: t("goal.reverify"), run: verifyAgain }] : []),
+      ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
+    ];
   };
   const blocked = () => blockers().length > 0 || unchecked() > 0;
   const uncheckedIds = () => humans().filter((h) => !h.human_checked).map((h) => h.criterion.id).join(", ");
   /** Why the button is disabled, said beside it — not only in its tooltip — and one click from the first thing to fix. */
-  const reasons = () => [
-    ...(g()?.state !== "in_review" ? [t("review.notInReview")] : []),
-    ...(identityMissing() ? [t("review.identityShort")] : []),
-    ...(unchecked() ? [t("review.humanUnchecked", { id: uncheckedIds() })] : []),
-  ];
+  const reasons = () => [...blockers().map((b) => b.short), ...(unchecked() ? [t("review.humanUnchecked", { id: uncheckedIds() })] : [])];
   const toBlocker = () => {
-    const el = document.querySelector<HTMLElement>(".panel .panel-blockers input, .panel .fact-row input:not(:checked)");
+    const el = document.querySelector<HTMLElement>(".panel .panel-blockers :is(input, button), .panel .fact-row input:not(:checked)");
     el?.scrollIntoView({ block: "center" });
     el?.focus();
   };
@@ -294,7 +299,10 @@ export function AcceptPanel(props: AcceptPanelProps) {
             {(b) => (
               <div class="panel-blocker">
                 <NoticeMark />
-                <span>{b}</span>
+                <span class="grow">{b.text}</span>
+                <Show when={b.verb}>
+                  <Button size="s" onClick={() => b.run?.()}>{b.verb}</Button>
+                </Show>
               </div>
             )}
           </For>
@@ -324,57 +332,59 @@ export function AcceptPanel(props: AcceptPanelProps) {
           </For>
         </div>
       </Show>
-      <div class="panel-section">
-        <div class="accept-verdict">
-          <Show
-            when={g()?.progress.machine}
-            fallback={
+      <Show when={props.detail}>
+        <div class="panel-section">
+          <div class="accept-verdict">
+            <Show
+              when={g()?.verified_pin && g()!.progress.machine}
+              fallback={
+                <span class="meta accept-basis">
+                  {unverified() ? "" : t("review.noMachine")}
+                  <Show when={props.total > 0 && props.viewed === props.total}>
+                    <span class="num accept-viewed">{t("review.viewedAll", { n: props.total })}</span>
+                  </Show>
+                </span>
+              }
+            >
+              <Show when={g()!.verified_pin}>
+                {(pin) => (
+                  <span class="accept-stamp">
+                    <Stamp pin={pin()} tampered={withheld()} qualified={caveats(g())} press />
+                  </span>
+                )}
+              </Show>
               <span class="meta accept-basis">
-                {t("review.noMachine")}
+                {highSentinels().length
+                  ? t("review.allPassedHeld", { n: g()!.progress.machine })
+                  : tampered().length > 0
+                    ? t("review.allPassedDiscounted", { v: counted(), n: g()!.progress.machine, d: tampered().length })
+                    : t("review.allPassed", { n: g()!.progress.machine })}
                 <Show when={props.total > 0 && props.viewed === props.total}>
                   <span class="num accept-viewed">{t("review.viewedAll", { n: props.total })}</span>
                 </Show>
               </span>
-            }
-          >
-            <Show when={g()!.verified_pin}>
-              {(pin) => (
-                <span class="accept-stamp">
-                  <Stamp pin={pin()} tampered={withheld()} qualified={caveats(g())} press />
-                </span>
-              )}
             </Show>
-            <span class="meta accept-basis">
-              {highSentinels().length
-                ? t("review.allPassedHeld", { n: g()!.progress.machine })
-                : tampered().length > 0
-                  ? t("review.allPassedDiscounted", { v: counted(), n: g()!.progress.machine, d: tampered().length })
-                  : t("review.allPassed", { n: g()!.progress.machine })}
-              <Show when={props.total > 0 && props.viewed === props.total}>
-                <span class="num accept-viewed">{t("review.viewedAll", { n: props.total })}</span>
-              </Show>
-            </span>
-          </Show>
 
-          <div class="seal-checks" aria-label={t("review.acceptTitle", { id: props.id })}>
-            <For
-              each={[
-                [snapshotFresh() ? "ok" : "warn", t(snapshotFresh() ? "review.sealFresh" : tampered().length ? "review.sealWithheld" : "review.sealStale")],
-                [highSentinels().length ? "danger" : "ok", highSentinels().length ? t("review.sealSentinelsHit", { n: highSentinels().length }) : t("review.sealSentinelsOk")],
-                [unchecked() ? "warn" : "ok", unchecked() ? t("review.sealHumanLeft", { n: unchecked() }) : t("review.sealHumanOk")],
-                [overlaps().length ? "notice" : "ok", overlaps().length ? t("goal.overlaps", { id: overlaps().map((o) => o.goal_id).join(", ") }) : t("review.sealMergeOk")],
-              ] as [keyof typeof SEAL_MARK, string][]}
-            >
-              {([cls, text]) => (
-                <div class={`seal-check seal-check-${cls}`}>
-                  {SEAL_MARK[cls]()}
-                  {text}
-                </div>
-              )}
-            </For>
+            <div class="seal-checks" aria-label={t("review.acceptTitle", { id: props.id })}>
+              <For
+                each={[
+                  [snapshotFresh() ? "ok" : "warn", t(snapshotFresh() ? "review.sealFresh" : tampered().length ? "review.sealWithheld" : "review.sealStale")],
+                  [highSentinels().length ? "danger" : "ok", highSentinels().length ? t("review.sealSentinelsHit", { n: highSentinels().length }) : t("review.sealSentinelsOk")],
+                  [unchecked() ? "warn" : "ok", unchecked() ? t("review.sealHumanLeft", { n: unchecked() }) : t("review.sealHumanOk")],
+                  [overlaps().length ? "notice" : "ok", overlaps().length ? t("goal.overlaps", { id: overlaps().map((o) => o.goal_id).join(", ") }) : t("review.sealMergeOk")],
+                ] as [keyof typeof SEAL_MARK, string][]}
+              >
+                {([cls, text]) => (
+                  <div class={`seal-check seal-check-${cls}`}>
+                    {SEAL_MARK[cls]()}
+                    {text}
+                  </div>
+                )}
+              </For>
+            </div>
           </div>
         </div>
-      </div>
+      </Show>
       <Show when={judgement().length}>
         <div class="panel-section open-judgement">
           <div class="meta t3">{t("review.openJudgementTitle")}</div>

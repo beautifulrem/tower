@@ -469,6 +469,11 @@
 .dl-del {
   background: var(--diff-del-bg);
 }
+/* A comment's quiet ink does not read on a changed word. */
+.w-add,
+.w-del {
+  --code-token-comment: var(--ink-2);
+}
 .w-add {
   background: var(--diff-add-word);
   border-radius: 2px;

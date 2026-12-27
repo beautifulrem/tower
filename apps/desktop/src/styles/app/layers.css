@@ -20,33 +20,12 @@
     opacity: 0;
   }
 }
-/* Floating material (tokens.css) is for small, passing layers only: a toast, the @ completion. The palette and the peek
-   drawer are lists you read word by word — through a 14% veil the board's own lines sat inside their rows wherever the
-   blur was not composited — so they are opaque, like every sheet you read in. Without backdrop blur, or when the system
-   asks for less transparency, the material is the opaque overlay surface too. */
+/* What floats over the page is opaque: through a veil the page's own lines showed inside its rows. */
 .palette,
-.peek-drawer {
-  background: var(--bg-overlay);
-}
+.peek-drawer,
 .toast,
 .steer-at-pop {
-  background: var(--material-float);
-  -webkit-backdrop-filter: var(--material-filter);
-  backdrop-filter: var(--material-filter);
-}
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .toast,
-  .steer-at-pop {
-    background: var(--bg-overlay);
-  }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .toast,
-  .steer-at-pop {
-    background: var(--bg-overlay);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+  background: var(--bg-overlay);
 }
 
 /* Keyboard-opened layers appear at once (§12.7). */

@@ -35,7 +35,7 @@ export function UnitNarrative(props: { claim?: string | null; riskReasons?: stri
   return (
     <Show when={props.claim}>
       <div class="unit-narrative prov-frame prov-claim">
-        <span class="unit-claim-tag halt">
+        <span class="unit-claim-tag">
           <span class="claim-rule" aria-hidden="true">┆</span> {t("review.agentWhy")}
           <span class="sr-only"> {t("honesty.srClaim")}</span>
         </span>
@@ -82,7 +82,7 @@ export function ReviewNotes(props: { notes: ReviewNote[] }) {
   );
   return (
     <Show when={sorted().length}>
-      <div class="review-notes halt" classList={{ open: open(), "has-danger": sorted()[0].danger }}>
+      <div class="review-notes" classList={{ open: open(), "has-danger": sorted()[0].danger }}>
         <Show
           when={sorted().length > 1}
           fallback={

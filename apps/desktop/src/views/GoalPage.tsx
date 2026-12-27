@@ -131,7 +131,7 @@ export function GoalPage(props: { id: string }) {
               </div>
               {/* The verdict and what it stands on, on the title's own reading path: the seal (or its withholding) and the
                   two tracks — how far from done, and on what evidence — before who, where and which run. */}
-              <div class="goal-verdict halt">
+              <div class="goal-verdict">
                 <Show when={!["accepted", "integrated"].includes(g().state)}>
                   <Seal pin={g().verified_pin} tampered={notEvidence(g())} qualified={caveats(g())} accepted={wasAccepted(g())} />
                 </Show>
@@ -147,7 +147,7 @@ export function GoalPage(props: { id: string }) {
                   </Show>
                 </span>
               </div>
-              <div class="goal-sub meta halt">
+              <div class="goal-sub meta">
                 <div class="goal-identity">
                   <span class="code-val t2">{g().id}</span>
                   <span>{g().project_name}</span>
@@ -174,7 +174,7 @@ export function GoalPage(props: { id: string }) {
               </div>
               <Show when={g().pr}>{(pr) => <div class="goal-overlaps meta"><PrLine pr={pr()} /></div>}</Show>
               <Show when={g().overlaps?.length}>
-                <div class="goal-overlaps meta halt">
+                <div class="goal-overlaps meta">
                   <For each={g().overlaps}>
                     {(o) => (
                       <button class="link-quiet row text-btn" style={{ gap: "5px" }} onClick={() => go({ name: "goal", id: o.goal_id })} title={o.title}>

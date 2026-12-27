@@ -174,7 +174,7 @@ export function LinesBox(props: { value: string[]; onLines: (entries: string[]) 
  */
 export function ClauseHead(p: { n?: number; title: string; id?: string; children?: JSX.Element }) {
   return (
-    <header class="clause-head halt">
+    <header class="clause-head">
       <Show when={p.n}>
         <span class="clause-no num" aria-hidden="true">
           {String(p.n).padStart(2, "0")}

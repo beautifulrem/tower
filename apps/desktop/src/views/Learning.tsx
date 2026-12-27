@@ -57,7 +57,7 @@ function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
     <article class={`proposal-card taint-level-${props.p.taint_level}`}>
       <div class="proposal-main">
         <div class="proposal-copy">
-          <div class="proposal-meta meta-inline meta halt">
+          <div class="proposal-meta meta-inline meta">
             <span>{t(`learning.scope_${props.p.scope}` as Parameters<typeof t>[0])}</span>
             <span hidden={!props.p.goal_id}>
               <button type="button" class="link-quiet code-val" onClick={() => props.p.goal_id && go({ name: "goal", id: props.p.goal_id })}>{props.p.goal_id}</button>

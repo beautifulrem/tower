@@ -7,7 +7,7 @@ const LIMITS = {
   diff: { firstPaint: ["≤", 150], mountedMax: ["≤", 1500], blankFrames: ["≤", 0], "frames.over50 / frames.n": ["<", 0.01], movedPx: ["<", 1] },
   trace: { pageCpuPercent: ["<", 20], "reading.movedPx": ["<", 1] },
   idle: { pageCpuPercent: ["≤", 1], gpuCpuPercent: ["≤", 1] },
-  text: { cut: ["≤", 0] },
+  text: { cut: ["≤", 0], weightsPx: ["≤", 0.01] },
 };
 
 const [scene, file] = process.argv.slice(2);

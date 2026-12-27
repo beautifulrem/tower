@@ -38,7 +38,7 @@ export function ProvenanceFrame(props: {
       class={`prov-frame prov-${props.kind}${props.class ? ` ${props.class}` : ""}`}
       classList={{ "prov-verified": props.kind === "fact" && !!props.verified, "prov-danger": props.kind === "fact" && !!props.danger }}
     >
-      <div class="prov-head halt">
+      <div class="prov-head">
         <span class="prov-badge">
           {props.kind === "fact" ? (
             <Icon name="harness" size={10} />

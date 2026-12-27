@@ -128,11 +128,6 @@
     user-select: none;
   }
 
-  /* Single-line labels: halve CJK punctuation width (PingFang SC "halt"). */
-  .halt {
-    font-feature-settings: var(--font-features-ui), "halt" 1;
-  }
-
   /* Scrollbars are the system's overlay ones: a desktop app, not a web page. */
 
   .mono {

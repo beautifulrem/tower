@@ -43,7 +43,7 @@ function ModeBadge(props: { goal: GoalSummary; mode?: GoalSummary["mode"] }) {
     ),
   );
   return (
-    <span ref={el} class="mode-badge halt" classList={{ "mode-attention": attention(), "mode-silent": isSilent() }}>
+    <span ref={el} class="mode-badge" classList={{ "mode-attention": attention(), "mode-silent": isSilent() }}>
       <Show when={attention()}>
         <NeedsYouMark />
       </Show>
@@ -179,7 +179,7 @@ export function LiveLine(props: { goal: GoalSummary; large?: boolean; hideTarget
   // running goals stays quiet.
   const shimmer = () => props.goal.state === "running" && moving(props.goal, state.now);
   return (
-    <div class="live-line halt" classList={{ "live-line-large": !!props.large, "live-moving": !!props.large && shimmer() && !!d().action }}>
+    <div class="live-line" classList={{ "live-line-large": !!props.large, "live-moving": !!props.large && shimmer() && !!d().action }}>
       <ModeBadge goal={props.goal} mode={held()} />
       {/* The tooltip carries the whole line, for the narrow window where only the verb stays on screen; the run's time on
           a line of its own, with the run's name, never after a command as if it were the command's (review 21), and apart

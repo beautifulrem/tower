@@ -59,7 +59,7 @@ export function SettingsIndex() {
     el.querySelector<HTMLElement>(".clause-title")?.focus({ preventScroll: true });
   };
   return (
-    <nav class="settings-index halt" aria-label={t("settings.indexLabel")}>
+    <nav class="settings-index" aria-label={t("settings.indexLabel")}>
       <ul>
         <For each={SETTINGS_CLAUSES}>
           {(c) => (

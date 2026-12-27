@@ -89,7 +89,7 @@ function BootFailed() {
   return (
     <div class="boot">
       <div class="boot-failed">
-        <div class="boot-gauges num halt" aria-hidden="true">
+        <div class="boot-gauges num" aria-hidden="true">
           <span class="gauge gauge-errors">
             <DangerMark />
             {t("chrome.errorsShort", { n: 1 })}

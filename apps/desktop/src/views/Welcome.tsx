@@ -80,7 +80,7 @@ const LIFE: LifecycleState[] = ["draft", "running", "claimed", "verifying", "in_
  */
 function LifeLine() {
   return (
-    <ol class="welcome-life halt" aria-label={t("welcome.life")}>
+    <ol class="welcome-life" aria-label={t("welcome.life")}>
       <For each={LIFE}>
         {(s) => (
           <li class="welcome-station">

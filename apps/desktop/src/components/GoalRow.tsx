@@ -194,13 +194,13 @@ export function GoalRow(props: { goal: GoalSummary; selected?: boolean; onSelect
         <CriteriaBar progress={g().progress} id={g().id} tiny />
       </div>
       {/* No change yet is not a reading: the column stays empty rather than drawing a dash. */}
-      <span class="g-diff num meta halt">
+      <span class="g-diff num meta">
         <Show when={g().diffstat?.files}>
           <span class="t1">+{count(g().diffstat!.additions)}</span>
           <span class="diff-del"> −{count(g().diffstat!.deletions)}</span>
         </Show>
       </span>
-      <span class="g-spend g-spend-cell num meta halt" classList={{ t1: overSoft() }} title={t("goal.budgetTitle")}>
+      <span class="g-spend g-spend-cell num meta" classList={{ t1: overSoft() }} title={t("goal.budgetTitle")}>
         <span class="g-spend-text">
           {spent(g())} <span class="t4">/</span> {usdLimit(g().budget.soft_usd)}
         </span>
@@ -209,10 +209,10 @@ export function GoalRow(props: { goal: GoalSummary; selected?: boolean; onSelect
           <i class="meter-micro-tick" style={{ left: `${softPct()}%` }} />
         </span>
       </span>
-      <span class="g-age num meta halt">{age()}</span>
+      <span class="g-age num meta">{age()}</span>
       {/* Identity, set flush right: the optional readings, then the engine and the project by name. Grouped by space and
           weight, never by a dot. */}
-      <span class="g-id meta halt" ref={fitId}>
+      <span class="g-id meta" ref={fitId}>
         <Show when={g().pr}>
           {(pr) => (
             <span onClick={(e) => e.stopPropagation()}>

@@ -33,7 +33,7 @@ export function ShortcutSheet() {
         <For each={groups()}>
           {(g) => (
             <section class="keys-group">
-              <h3 class="keys-group-title halt">{g.name}</h3>
+              <h3 class="keys-group-title">{g.name}</h3>
               <For each={g.bindings}>
                 {(b) => (
                   <div class="keys-row">

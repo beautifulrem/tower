@@ -218,7 +218,7 @@ export function Overview() {
         >
           <Show when={shownDecisions.list().length > 0}>
             <section class="board-group">
-              <h2 class="scale-title halt">
+              <h2 class="scale-title">
                 {t("group.needs_you")}
                 <span class="num">{decisions().length}</span>
               </h2>
@@ -238,7 +238,7 @@ export function Overview() {
           <For each={groupKeys()}>
             {(key, i) => (
               <section class="board-group">
-                <h2 class="scale-title halt">
+                <h2 class="scale-title">
                   {groupLabel(key)}
                   <span class="num">{goalsIn(key).length}</span>
                 </h2>
@@ -257,7 +257,7 @@ export function Overview() {
               </section>
             )}
           </For>
-          <p class="key-hints board-keys halt" aria-hidden="true">
+          <p class="key-hints board-keys" aria-hidden="true">
             <span>
               <Kbd k="j k" /> {t("inbox.keyMove")}
             </span>
@@ -294,7 +294,7 @@ export function Overview() {
  */
 function BoardCols(props: { class: string }) {
   return (
-    <div class={`g-row ${props.class} halt`} aria-hidden="true">
+    <div class={`g-row ${props.class}`} aria-hidden="true">
       <span />
       <span>{t("overview.colGoal")}</span>
       <span>{t("overview.colLive")}</span>
@@ -331,7 +331,7 @@ function Briefing() {
         : statusWord(g);
   return (
     <Show when={open() && changed().length > 0}>
-      <div class="today-bar halt" role="status">
+      <div class="today-bar" role="status">
         <span class="briefing-title">{t("overview.since", { time: clock(since) })}</span>
         <For each={shown()}>
           {(g) => (
@@ -399,7 +399,7 @@ function QuickPath(props: { project?: string }) {
           onInput={(e) => setIntent(e.currentTarget.value)}
           onKeyDown={submit}
         />
-        <div class="quick-hints halt" aria-hidden="true">
+        <div class="quick-hints" aria-hidden="true">
           {t("overview.quickHints")}
         </div>
       </div>

@@ -102,7 +102,7 @@ export function Inbox() {
 
   const Group = (props: { title: string; count: number; shown: Lingering<InboxItem>; aside?: JSX.Element }) => (
     <Show when={props.shown.list().length > 0}>
-      <h2 class="scale-title halt">
+      <h2 class="scale-title">
         {props.title}
         <span class="num">{props.count}</span>
         {props.aside}
@@ -148,7 +148,7 @@ export function Inbox() {
             </Show>
           }
         />
-        <p class="key-hints halt" aria-hidden="true">
+        <p class="key-hints" aria-hidden="true">
           <span>
             <Kbd k="j k" /> {t("inbox.keyMove")}
           </span>
@@ -174,7 +174,7 @@ function SnoozedFooter() {
   return (
     <Show when={list().length > 0}>
       <div class="snoozed" classList={{ open: open() }}>
-        <button class="snoozed-head link-plain meta t3 halt" aria-expanded={open()} onClick={() => setOpen((o) => !o)} title={t("inbox.snoozedTitle")}>
+        <button class="snoozed-head link-plain meta t3" aria-expanded={open()} onClick={() => setOpen((o) => !o)} title={t("inbox.snoozedTitle")}>
           <Icon name={open() ? "caret-down" : "caret-right"} size={10} />
           <Icon name="bell" size={10} />
           <span class="num">{t("inbox.snoozedCount", { n: list().length, time: clock(until(list()[0])) })}</span>

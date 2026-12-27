@@ -565,9 +565,9 @@ async fn a_goal_goes_from_intent_to_a_branch() {
     assert_eq!(review.files.len(), 1);
     assert_eq!(review.files[0].path, "done.txt");
     // Whole files on either side, for expanding context around a hunk.
-    assert_eq!(h.sup.file_text(&id, "README.md", true, None).await.unwrap().as_deref(), Some("hello\n"));
-    assert!(h.sup.file_text(&id, "done.txt", false, None).await.unwrap().is_some());
-    assert_eq!(h.sup.file_text(&id, "done.txt", true, None).await.unwrap(), None);
+    assert_eq!(h.sup.file_text(&id, "README.md", true, None, false).await.unwrap().as_deref(), Some("hello\n"));
+    assert!(h.sup.file_text(&id, "done.txt", false, None, false).await.unwrap().is_some());
+    assert_eq!(h.sup.file_text(&id, "done.txt", true, None, false).await.unwrap(), None);
 
     // The user's checkout is untouched until acceptance, and even then only
     // a branch is added.
@@ -856,6 +856,60 @@ async fn hunks_can_be_undone_and_runs_rolled_back() {
         assert!(h.sup.write_file(&id, path, "x").await.is_err(), "{path}");
     }
     assert!(!ws.join(".git/x").exists() && !ws.join("sub/.git").exists());
+}
+
+/// A goal waiting for review in a repository that already has `file`.
+async fn in_review_with(h: &Harness, file: &str, bytes: &[u8]) -> (String, PathBuf) {
+    std::fs::write(h.repo.join(file), bytes).unwrap();
+    git(&h.repo, &["add", "-A"]);
+    git(&h.repo, &["commit", "--quiet", "-m", "a file"]);
+    let id = create(h).await;
+    wait_for(h, &id, |g| g.state == LifecycleState::InReview).await;
+    let ws = h.sup.goal(&id).unwrap().workspace.unwrap();
+    (id, PathBuf::from(ws))
+}
+
+/// Editing one line changes that line: the interface sends the text with `\n` alone, and every other line keeps the
+/// ending it had, the last one too.
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_an_edit_keeps_line_endings_and_the_last_newline() {
+    let h = harness("pass").await;
+    for (n, (before, sent, after)) in [
+        ("a\r\nb\r\nc\r\n", "a\nB\nc\n", "a\r\nB\r\nc\r\n"),
+        ("a\r\nb\r\nc", "a\nB\nc", "a\r\nB\r\nc"),
+        ("a\nb\nc", "a\nB\nc", "a\nB\nc"),
+        // A mix stays a mix; a new line ends like the one before it, a first one like the first.
+        ("a\r\nb\nc\r\n", "a\nb\nnew\nc\n", "a\r\nb\nnew\nc\r\n"),
+        ("a\r\nb\n", "A\nb\n", "A\r\nb\n"),
+        // The last newline is yours to add or to take away.
+        ("a\r\nb", "a\nb\n", "a\r\nb\r\n"),
+        ("a\r\nb\r\n", "a\nb", "a\r\nb"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = format!("text{n}.txt");
+        let (id, ws) = in_review_with(&h, &file, before.as_bytes()).await;
+        h.sup.write_file(&id, &file, sent).await.unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join(&file)).unwrap(), after, "{before:?} with {sent:?}");
+        if n < 3 {
+            let changed = git(&ws, &["diff", "--numstat", "HEAD", "--", &file]);
+            assert_eq!(changed, format!("1\t1\t{file}"));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_not_utf8_cannot_be_edited() {
+    let h = harness("pass").await;
+    let gbk = b"\xd6\xd0\xce\xc4\n";
+    let (id, ws) = in_review_with(&h, "gbk.txt", gbk).await;
+    assert!(h.sup.file_text(&id, "gbk.txt", false, None, false).await.unwrap().is_some(), "still shown");
+    let read = h.sup.file_text(&id, "gbk.txt", false, None, true).await.unwrap_err().to_string();
+    assert!(read.contains("gbk.txt") && read.contains("not UTF-8"), "{read}");
+    let written = h.sup.write_file(&id, "gbk.txt", "text\n").await.unwrap_err().to_string();
+    assert_eq!(written, read);
+    assert_eq!(std::fs::read(ws.join("gbk.txt")).unwrap(), gbk);
 }
 
 /// Claude Code (or any ACP agent) runs behind the ACP bridge: Tower's own

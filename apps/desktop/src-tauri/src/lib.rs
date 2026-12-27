@@ -199,8 +199,15 @@ fn set_ui_state(sup: Sup<'_>, id: String, key: String, value: Option<String>) ->
 }
 
 #[tauri::command]
-async fn file_text(sup: Sup<'_>, id: String, path: String, old: bool, pin: Option<String>) -> Res<Option<String>> {
-    sup.file_text(&id, &path, old, pin).await
+async fn file_text(
+    sup: Sup<'_>,
+    id: String,
+    path: String,
+    old: bool,
+    pin: Option<String>,
+    edit: bool,
+) -> Res<Option<String>> {
+    sup.file_text(&id, &path, old, pin, edit).await
 }
 
 /// Opens Terminal running Pi, where `/login` connects a model account.

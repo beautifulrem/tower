@@ -712,6 +712,45 @@ fn rename_target(path: &str) -> String {
 /// is a FIFO, which would hold the write until someone read it; a link among
 /// the directories is refused.
 pub fn write_inside(root: &Path, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let target = inside(root, rel, true)?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        std::fs::remove_file(&target)?;
+    }
+    // create_new would refuse an existing file; truncate an existing regular
+    // file instead, with O_NOFOLLOW and O_NONBLOCK as a last guard against a
+    // racing link or FIFO.
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
+        .open(&target)?;
+    std::io::Write::write_all(&mut f, bytes)
+}
+
+/// Reads `root/rel` as [`write_inside`] writes it, never following a link; `None` when no regular file is there, which
+/// is when `write_inside` would make one.
+pub fn read_inside(root: &Path, rel: &str) -> std::io::Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let target = match inside(root, rel, false) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        target => target?,
+    };
+    if !std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
+        .open(&target)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// `root/rel`, once no directory on the way is a link; `create` makes the ones that are missing.
+fn inside(root: &Path, rel: &str, create: bool) -> std::io::Result<PathBuf> {
     let rel = Path::new(rel);
     if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Err(std::io::Error::new(
@@ -737,24 +776,11 @@ pub fn write_inside(root: &Path, rel: &str, bytes: &[u8]) -> std::io::Result<()>
                     format!("{} is not a directory", dir.display()),
                 ));
             }
-            Err(_) => std::fs::create_dir(&dir)?,
+            Err(_) if create => std::fs::create_dir(&dir)?,
+            Err(e) => return Err(e),
         }
     }
-    let target = root.join(rel);
-    if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-        std::fs::remove_file(&target)?;
-    }
-    // create_new would refuse an existing file; truncate an existing regular
-    // file instead, with O_NOFOLLOW and O_NONBLOCK as a last guard against a
-    // racing link or FIFO.
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
-        .open(&target)?;
-    std::io::Write::write_all(&mut f, bytes)
+    Ok(root.join(rel))
 }
 
 #[cfg(test)]

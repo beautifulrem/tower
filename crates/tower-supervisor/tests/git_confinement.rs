@@ -241,7 +241,7 @@ async fn reads_of_a_workspace_ignore_your_global_config() {
     assert_eq!(settled(&h, &id).await.state, LifecycleState::InReview);
     std::fs::write(h.home.join(".gitconfig"), "[core]\n\tabbrev = bogus\n").unwrap();
     let listed = h.sup.workspace_files(&id).await;
-    let text = h.sup.file_text(&id, "done.txt", false, None).await;
+    let text = h.sup.file_text(&id, "done.txt", false, None, false).await;
     std::fs::remove_file(h.home.join(".gitconfig")).unwrap();
     assert!(
         listed.as_ref().is_ok_and(|f| f.contains(&"README.md".to_string())),
@@ -268,7 +268,7 @@ async fn reads_of_a_broken_workspace_never_reach_a_repository_above() {
     // missing (none is tracked there): an error says what is wrong instead.
     let listed = h.sup.workspace_files(&id).await;
     assert!(listed.is_err(), "listed the workspace from the repository above: {listed:?}");
-    let text = h.sup.file_text(&id, "decoy.txt", false, Some(above)).await;
+    let text = h.sup.file_text(&id, "decoy.txt", false, Some(above), false).await;
     assert_eq!(text.ok().flatten(), None, "read a file of the repository above");
 }
 

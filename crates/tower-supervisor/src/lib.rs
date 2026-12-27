@@ -342,8 +342,15 @@ impl Supervisor {
 
     /// One file of a goal as it was on the base commit (`old`) or is in the
     /// reviewed snapshot, for expanding context around a hunk. Large files
-    /// are refused.
-    pub async fn file_text(&self, id: &str, path: &str, old: bool, pin: Option<String>) -> Result<Option<String>> {
+    /// are refused; with `edit`, so is one that could not be written back as it was.
+    pub async fn file_text(
+        &self,
+        id: &str,
+        path: &str,
+        old: bool,
+        pin: Option<String>,
+        edit: bool,
+    ) -> Result<Option<String>> {
         let rec = self.inner.store(|s| s.goal(id))?;
         let lang = self.inner.lang();
         let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
@@ -352,9 +359,14 @@ impl Supervisor {
         let rev = if old { base } else { pin.or(rec.pin).ok_or_else(|| invalid("no snapshot"))? };
         let git = self.inner.git.clone();
         let path = path.to_string();
-        let text = tokio::task::spawn_blocking(move || git.ws_file_at(Path::new(&ws), &rev, &path))
-            .await
-            .map_err(|e| invalid(e.to_string()))?;
+        let text = tokio::task::spawn_blocking(move || {
+            if edit {
+                edits::editable_text(Path::new(&ws), &path, lang)?;
+            }
+            Ok::<_, Error>(git.ws_file_at(Path::new(&ws), &rev, &path))
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
         if text.as_ref().is_some_and(|t| t.len() > 2 * 1024 * 1024) {
             return Err(invalid(tr!(lang, "文件太大，无法展开", "The file is too large to expand")));
         }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tower_core::review::{attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
 use tower_core::view::{DiffStat, ReviewView, SnapshotPoint};
-use tower_core::{EventKind, LifecycleState, tr};
+use tower_core::{EventKind, Lang, LifecycleState, tr};
 use tower_store::GoalRecord;
 
 use crate::{Inner, Result, invalid, run};
@@ -109,8 +109,63 @@ async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &
     Ok(())
 }
 
+/// The file of the workspace an edit replaces, `None` when there is none yet. One that is not UTF-8 is refused: its
+/// bytes would not survive the edit.
+pub(crate) fn editable_text(ws: &Path, path: &str, lang: Lang) -> Result<Option<String>> {
+    // The workspace is the agent's: never follow a link it may have planted.
+    let bytes = tower_git::read_inside(ws, path).map_err(|e| {
+        invalid(tr!(lang, "只能修改工作区里的文件（{e}）", "Only files inside the workspace can be edited ({e})"))
+    })?;
+    bytes.map(String::from_utf8).transpose().map_err(|_| {
+        invalid(tr!(
+            lang,
+            "{path} 不是 UTF-8 文本，在这里改会写坏它：在编辑器里改",
+            "{path} is not UTF-8 text and editing it here would damage it: use your editor"
+        ))
+    })
+}
+
+/// The lines of `text`, each with the ending it has: `\r\n`, `\n`, a lone `\r`, or none on the last.
+fn lines_with_endings(text: &str) -> Vec<(&str, &str)> {
+    let mut rest = text;
+    let mut lines = Vec::new();
+    while !rest.is_empty() {
+        let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let ending = if rest[end..].starts_with("\r\n") { 2 } else { usize::from(end < rest.len()) };
+        lines.push((&rest[..end], &rest[end..end + ending]));
+        rest = &rest[end + ending..];
+    }
+    lines
+}
+
+/// `edited`, whose line endings a text box made all alike, with those of `before`: a line that did not change keeps its
+/// own, one that did ends like the line before it.
+fn with_endings_of(before: &str, edited: &str) -> String {
+    let (old, new) = (lines_with_endings(before), lines_with_endings(edited));
+    let same = |(a, b): &(&(&str, &str), &(&str, &str))| a.0 == b.0;
+    let head = old.iter().zip(&new).take_while(same).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(same).count();
+    let mut ending = old.first().map_or("\n", |l| l.1);
+    let mut out = String::new();
+    for (i, (text, ended)) in new.iter().enumerate() {
+        let unchanged =
+            if i < head { old.get(i) } else { (i + tail).checked_sub(new.len()).map(|k| &old[old.len() - tail + k]) };
+        if let Some((_, kept)) = unchanged
+            && !kept.is_empty()
+        {
+            ending = kept;
+        }
+        out += text;
+        if !ended.is_empty() {
+            out += if ending.is_empty() { "\n" } else { ending };
+        }
+    }
+    out
+}
+
 /// Replaces one file of the workspace with the human's own text (a small
-/// edit made in the review). Recorded as the human's edit.
+/// edit made in the review), keeping the line endings it has. Recorded as
+/// the human's edit.
 pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
@@ -119,7 +174,10 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
     if path.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
         return Err(invalid(tr!(lang, "只能修改工作区里的文件", "Only files inside the workspace can be edited")));
     }
-    // The workspace is the agent's: never follow a link it may have planted.
+    let text = match editable_text(&ws, path, lang)? {
+        Some(before) => with_endings_of(&before, text),
+        None => text.to_string(),
+    };
     tower_git::write_inside(&ws, path, text.as_bytes()).map_err(|e| {
         invalid(tr!(lang, "只能修改工作区里的文件（{e}）", "Only files inside the workspace can be edited ({e})"))
     })?;

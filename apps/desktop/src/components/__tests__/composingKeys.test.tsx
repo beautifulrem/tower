@@ -115,7 +115,7 @@ const FIELDS: Field[] = [
     keys: [CHORD, ESC],
     show: () => {
       const done = vi.fn();
-      return diff({ lines: ["let sum = 0;"], editing: true, onSaveFile: done, onCancelEdit: done }, () => screen.getByLabelText<HTMLTextAreaElement>("Edit this file"), () => done.mock.calls.length);
+      return diff({ text: "let sum = 0;\n", editing: true, onSaveFile: done, onCancelEdit: done }, () => screen.getByLabelText<HTMLTextAreaElement>("Edit this file"), () => done.mock.calls.length);
     },
   },
   {

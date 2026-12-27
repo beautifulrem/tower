@@ -214,8 +214,8 @@ impl Supervisor {
         .map_err(|e| invalid(e.to_string()))
     }
 
-    /// Explicitly ratifies a human-reviewed holdout draft by writing it inside
-    /// `<project_root>/holdout/` and registering `holdout/**` on the project.
+    /// Explicitly ratifies a human-reviewed holdout draft by registering `holdout/**` on the project and writing it
+    /// as a new file inside `<project_root>/holdout/`.
     pub async fn ratify_holdout_draft(&self, project_id: &str, filename: &str, code: &str) -> Result<String> {
         let lang = self.inner.lang();
         let proj = self.inner.store(|s| s.project(project_id))?;
@@ -228,12 +228,16 @@ impl Supervisor {
                 "Holdout filename must stay inside holdout/ without path traversal"
             )));
         }
+        // Held-out files are not in git, so one written over could not be brought back.
         let root = PathBuf::from(&proj.root);
-        let rel_clone = rel.clone();
-        let bytes = code.as_bytes().to_vec();
-        tokio::task::spawn_blocking(move || tower_git::write_inside(&root, &rel_clone, &bytes))
-            .await
-            .map_err(|e| invalid(e.to_string()))??;
+        if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
+            return Err(invalid(tr!(
+                lang,
+                "{rel} 已经有了，没有写入：给草案换个文件名",
+                "{rel} is already there, so nothing was written: give the draft another name"
+            )));
+        }
+        // Registered before it is written: a file no one registered would be in what the agent sees.
         if !proj.holdout_files.iter().any(|p| p == "holdout/**" || p == &rel) {
             let mut holdouts = proj.holdout_files.clone();
             holdouts.push("holdout/**".into());
@@ -245,9 +249,13 @@ impl Supervisor {
                 setup_command: proj.setup_command,
                 holdout_files: holdouts,
             };
-            let _ = self.inner.store(|s| s.update_project(project_id, &patch));
+            self.inner.store(|s| s.update_project(project_id, &patch))?;
             self.inner.emit_projects();
         }
+        let (file, bytes) = (rel.clone(), code.as_bytes().to_vec());
+        tokio::task::spawn_blocking(move || tower_git::write_inside(&root, &file, &bytes))
+            .await
+            .map_err(|e| invalid(e.to_string()))??;
         Ok(rel)
     }
 }

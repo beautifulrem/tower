@@ -53,11 +53,17 @@ const color: Record<Tone, string> = {
 const DASH = "1.7 1.45";
 
 export function LifecycleGlyph(props: { goal: Pick<GoalSummary, "state" | "progress" | "verified_pin"> & { id?: string }; size?: number; turn?: boolean }) {
-  const verified = () => machineVerified(props.goal as GoalSummary);
+  const verified = () => machineVerified(props.goal as GoalSummary) && !notEvidence(props.goal);
   // Ready or accepted with a pass that is not evidence: the seal's amber ! stands where the green check would, so the
   // title, the sidebar and the board never draw green on a goal whose header says "Passed, not evidence".
   const discounted = () =>
     (props.goal.state === "in_review" || props.goal.state === "accepted") && notEvidence(props.goal);
+  // Merged, it asks nothing of you any more: the mark of a merge without machine evidence, and the words say which.
+  const said = () => {
+    const state = t(`state.${props.goal.state}`);
+    if (qualified()) return props.goal.state === "in_review" ? t("honesty.qualified") : `${state}, ${t("honesty.qualified")}`;
+    return props.goal.state === "integrated" && notEvidence(props.goal) ? `${state}, ${t("honesty.sealTampered")}` : state;
+  };
   const c = () => color[toneOf(props.goal.state, verified())];
   const s = () => props.size ?? 12;
   // Verified, with caveats: the ring keeps a gap at its lower right (docs/12 §12.5.2's notch), the check still green; the
@@ -73,7 +79,7 @@ export function LifecycleGlyph(props: { goal: Pick<GoalSummary, "state" | "progr
       stroke={c()}
       stroke-width="1.1"
       role="img"
-      aria-label={qualified() ? (props.goal.state === "in_review" ? t("honesty.qualified") : `${t(`state.${props.goal.state}`)}, ${t("honesty.qualified")}`) : t(`state.${props.goal.state}`)}
+      aria-label={said()}
     >
       {children}
     </svg>

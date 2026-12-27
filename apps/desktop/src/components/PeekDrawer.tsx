@@ -133,13 +133,13 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                     <For each={detail()?.criteria ?? []}>
                       {(c) => {
                         const ver = c.verified;
-                        const kind = c.canary === "tampered" || (ver?.passed && !ver.stale && heldOrTampered(c, detail()?.sentinels)) ? "tampered" : ver ? (ver.passed ? "pass" : "fail") : c.observed ? (c.observed.passed ? "obs-pass" : "obs-fail") : "pending";
+                        const kind = ver?.stale ? "stale" : c.canary === "tampered" || (ver?.passed && heldOrTampered(c, detail()?.sentinels)) ? "tampered" : ver ? (ver.passed ? "pass" : "fail") : c.observed ? (c.observed.passed ? "obs-pass" : "obs-fail") : "pending";
                         return (
                           <div class="peek-crit-item">
                             {kind === "tampered" ? <NeedsYouMark /> : <ResultMark kind={kind} />}
                             <span class="code-val t3">{c.criterion.id}</span>
                             <span class="ellipsis t1" title={c.criterion.title}>{c.criterion.title}</span>
-                            <span class="meta t3 num">{ver?.flaky ? t("peek.flaky") : ver?.passed && c.passed_on_base === false && c.canary !== "tampered" ? t("goal.redToGreen") : ""}</span>
+                            <span class="meta t3 num">{ver?.flaky ? t("peek.flaky") : ver?.passed && !ver.stale && c.passed_on_base === false && c.canary !== "tampered" ? t("goal.redToGreen") : ""}</span>
                           </div>
                         );
                       }}

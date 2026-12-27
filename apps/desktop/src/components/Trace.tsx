@@ -396,7 +396,12 @@ function TraceRow(props: { e: TraceEntry; calls?: Map<string, string>; repeat?: 
                 const c = x() as Extract<TraceEntry["event"], { kind: "baseline_result" }>;
                 return (
                   <div class="trace-cols">
-                    <ResultMark kind={c.error ? "pending" : c.passed ? "pass" : "fail"} />
+                    {/* No colour: before the change a new test should fail, and one that passes proves nothing. */}
+                    <Show when={!c.error} fallback={<ResultMark kind="pending" />}>
+                      <span class="result" title={t(c.passed ? "common.passed" : "common.failed")}>
+                        <Icon name={c.passed ? "check" : "cross"} size={10} />
+                      </span>
+                    </Show>
                     <span class="ellipsis" title={c.error ?? undefined}>
                       <Show when={!c.error} fallback={<>{t("trace.baselineError", { criterion: c.criterion })}<span class="t3"><span class="sep" />{c.error}</span></>}>
                         {t("trace.baseline", { criterion: c.criterion, result: c.passed ? t("common.passed") : t("common.failed") })}

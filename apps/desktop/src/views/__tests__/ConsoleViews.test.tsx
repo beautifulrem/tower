@@ -134,6 +134,7 @@ const mockStorage: StorageInventory = {
       cache_bytes: 100 * 1024 * 1024,
       total_bytes: 340 * 1024 * 1024,
       reclaimable: false,
+      unaccepted: false,
     },
     {
       goal_id: "G-0004",
@@ -146,6 +147,7 @@ const mockStorage: StorageInventory = {
       cache_bytes: 40 * 1024 * 1024,
       total_bytes: 180 * 1024 * 1024,
       reclaimable: true,
+      unaccepted: false,
     },
   ],
 };

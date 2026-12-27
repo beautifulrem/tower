@@ -264,6 +264,8 @@ pub struct GoalDiskUsage {
     pub total_bytes: u64,
     /// True only for archived or abandoned goals safe to reclaim.
     pub reclaimable: bool,
+    /// An ended goal whose workspace is the only copy of work you have not accepted: cleaned on its own, once you say so.
+    pub unaccepted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

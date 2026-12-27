@@ -31,6 +31,8 @@ pub struct GoalStorageMeta {
     pub open_inbox_count: u32,
     /// True when the goal's branch has not yet been merged/integrated.
     pub unmerged: bool,
+    /// True when the workspace is the only copy of work you have not accepted.
+    pub unaccepted: bool,
     /// Optional precomputed dirty flag (`None` checks `git status --porcelain`).
     pub dirty: Option<bool>,
 }
@@ -43,6 +45,7 @@ pub enum ReclaimRefusal {
     OpenNeedsYou,
     UnmergedBranch,
     DirtyWorkspace,
+    Unaccepted,
     UnknownGoal,
 }
 
@@ -53,6 +56,7 @@ impl std::fmt::Display for ReclaimRefusal {
             Self::OpenNeedsYou => write!(f, "goal has open Needs-You items waiting on human input"),
             Self::UnmergedBranch => write!(f, "goal has unmerged work that has not been integrated or archived"),
             Self::DirtyWorkspace => write!(f, "workspace has uncommitted changes"),
+            Self::Unaccepted => write!(f, "its changes were not accepted and are in no branch"),
             Self::UnknownGoal => write!(f, "goal is unknown"),
         }
     }
@@ -141,7 +145,7 @@ pub struct ReclaimResult {
 /// dirty non-terminal goals are always refused with a specific [`ReclaimRefusal`].
 pub fn check_reclaim_safety(meta: &GoalStorageMeta, workspace: &Path) -> Result<(), ReclaimRefusal> {
     if matches!(meta.state, LifecycleState::Archived | LifecycleState::Abandoned) {
-        return Ok(());
+        return if meta.unaccepted { Err(ReclaimRefusal::Unaccepted) } else { Ok(()) };
     }
     if meta.open_inbox_count > 0 {
         return Err(ReclaimRefusal::OpenNeedsYou);
@@ -406,6 +410,7 @@ mod tests {
             state,
             open_inbox_count: 0,
             unmerged: state.is_unmerged_work(),
+            unaccepted: false,
             dirty: Some(false),
         }
     }

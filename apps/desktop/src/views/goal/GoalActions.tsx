@@ -10,7 +10,7 @@ import { Button, IconButton } from "../../components/ui";
 import type { GoalDetail } from "../../gen/GoalDetail";
 import { api } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { ask, popupActions } from "../../lib/native";
+import { ask, popupActions, toldFirst } from "../../lib/native";
 import { go } from "../../lib/nav";
 import { act, setGoalMuted, state, toast } from "../../lib/store";
 
@@ -23,6 +23,7 @@ export function GoalActions(props: { goal: GoalDetail["summary"]; watching: bool
   const s = () => props.goal.state;
   const id = () => props.goal.id;
   const muted = () => !!state.settings?.muted_goals.includes(id());
+  const unlessLost = async (run: (unaccepted: boolean) => Promise<void>, ok: string, done: string) => (await act(() => toldFirst(run, { ok, cancel: t("common.cancel") }))) && toast("success", done);
   const confirmPush = async (pr: boolean) => {
     const ok = await ask(t("goal.confirmPush", { branch: props.goal.branch ?? "", pr }), {
       title: pr ? (props.goal.pr ? t("goal.pushUpdatePr") : t("goal.pushPr")) : t("goal.pushOnly"),
@@ -57,7 +58,7 @@ export function GoalActions(props: { goal: GoalDetail["summary"]; watching: bool
         },
         enabled: !!props.goal.branch,
       },
-      { label: t("goal.archive"), run: () => void act(() => api.archive(id()), t("state.archived")), enabled: ["accepted", "integrated", "in_review"].includes(s()) },
+      { label: t("goal.archive"), run: () => void unlessLost((u) => api.archive(id(), u), t("goal.archive"), t("state.archived")), enabled: ["accepted", "integrated", "in_review"].includes(s()) },
       {
         label: t("goal.removeWorkspace"),
         run: async () => {
@@ -67,7 +68,7 @@ export function GoalActions(props: { goal: GoalDetail["summary"]; watching: bool
             cancel: t("common.cancel"),
             kind: "warning",
           });
-          if (ok) void act(() => api.removeWorkspace(id()), t("trace.evWorkspaceRemoved"));
+          if (ok) void unlessLost((u) => api.removeWorkspace(id(), u), t("common.delete"), t("trace.evWorkspaceRemoved"));
         },
         enabled: ["archived", "abandoned"].includes(s()),
       },

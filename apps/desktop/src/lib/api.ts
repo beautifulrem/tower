@@ -96,11 +96,12 @@ export const api = {
   requestChanges: (id: string, summary: string, comments: ReviewComment[]) =>
     invoke<void>("request_changes", { id, summary, comments }),
   accept: (id: string) => invoke<string>("accept", { id }),
-  archive: (id: string) => invoke<void>("archive", { id }),
+  /** Refused with `{ unaccepted }`, what would be lost, until `unaccepted` says you were told (lib/native `toldFirst`). */
+  archive: (id: string, unaccepted: boolean) => invoke<void>("archive", { id, unaccepted }),
   checkIntegration: () => invoke<void>("check_integration"),
   humanCheck: (id: string, criterion: string, checked: boolean) =>
     invoke<void>("human_check", { id, criterion, checked }),
-  removeWorkspace: (id: string) => invoke<void>("remove_workspace", { id }),
+  removeWorkspace: (id: string, unaccepted: boolean) => invoke<void>("remove_workspace", { id, unaccepted }),
   reviewClaim: (id: string, claimId: string, approved: boolean, note: string) =>
     invoke<void>("review_claim", { id, claimId, approved, note }),
   /** Undoes hunk `hunk` (0-based, in ReviewView order) of `path` in the workspace; paused or in review only. */

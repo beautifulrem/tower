@@ -20,8 +20,10 @@ test("a class a spec looks for and nothing draws is found", () => {
     await expect(row).toHaveClass(/\\bshut\\b/);
     await expect(row).toHaveClass("row closed");
     await page.locator(".btn-danger").click();
+    await expect(page.locator(".left >> nth=0")).toHaveCount(0);
+    await expect(page.locator("output.away, circle.off >> visible=true")).toHaveCount(0);
   `;
-  assert.deepEqual(missingClasses(usedClasses(spec), source), ["old-name", "gone", "missing", "lost", "btn-danger", "shut", "closed"]);
+  assert.deepEqual(missingClasses(usedClasses(spec), source), ["old-name", "gone", "missing", "lost", "btn-danger", "left", "away", "off", "shut", "closed"]);
 });
 
 test("a class that is drawn, whole or put together, and a string that is no selector are left alone", () => {

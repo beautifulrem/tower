@@ -3,63 +3,63 @@ name: Tower
 description: A supervision desk for one engineer running several coding agents; evidence before claims, colour only where it means something.
 typography:
   stamp:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "28px"
     fontWeight: 580
     lineHeight: "36px"
     letterSpacing: "-0.022em"
     fontVariation: "\"opsz\" 32"
   display:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "24px"
     fontWeight: 500
     lineHeight: "32px"
     fontVariation: "\"opsz\" 32"
   title:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "20px"
     fontWeight: 500
     lineHeight: "28px"
     letterSpacing: "-0.012em"
     fontVariation: "\"opsz\" 32"
   question:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "16px"
     fontWeight: 500
     lineHeight: "24px"
     letterSpacing: "-0.008em"
   reading:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "14px"
     fontWeight: 400
     lineHeight: "22px"
     letterSpacing: "-0.006em"
   section:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "13px"
     fontWeight: 500
     lineHeight: "20px"
     letterSpacing: "-0.003em"
   body:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "13px"
     fontWeight: 400
     lineHeight: "20px"
     letterSpacing: "-0.003em"
     fontFeature: "\"calt\" 1, \"cv01\" 1, \"ss03\" 1"
   meta:
-    fontFamily: "Inter Variable, PingFang SC, -apple-system, sans-serif"
+    fontFamily: "Inter Variable, -apple-system, PingFang SC, sans-serif"
     fontSize: "12px"
     fontWeight: 400
     lineHeight: "16px"
   hint:
-    fontFamily: "JetBrains Mono Variable, ui-monospace, SF Mono, monospace"
+    fontFamily: "JetBrains Mono Variable, ui-monospace, monospace"
     fontSize: "11px"
     fontWeight: 500
     lineHeight: "16px"
     fontFeature: "\"liga\" 0, \"calt\" 0, \"zero\" 1"
   code:
-    fontFamily: "JetBrains Mono Variable, ui-monospace, SF Mono, monospace"
+    fontFamily: "JetBrains Mono Variable, ui-monospace, monospace"
     fontSize: "12.5px"
     fontWeight: 400
     lineHeight: "20px"
@@ -92,8 +92,8 @@ Values, roles and rules: `docs/12-visual-design-system.md` §12.2 and §12.4.
 
 ## Typography
 
-**Display / UI Font:** Inter Variable (falls back to PingFang SC, then -apple-system)
-**Mono Font:** JetBrains Mono Variable (falls back to ui-monospace, SF Mono)
+**Display / UI Font:** Inter Variable (falls back to the system's font, then PingFang SC)
+**Mono Font:** JetBrains Mono Variable (falls back to ui-monospace)
 
 **Character:** Inter with its display optical cut (`opsz 32`) for anything 20px and up, and JetBrains Mono for evidence. Mono text reads exactly as written: no ligatures, no contextual alternates, slashed zero (`=>` stays two characters, `===` stays three bars).
 

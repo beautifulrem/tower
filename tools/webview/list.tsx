@@ -127,7 +127,6 @@ export async function idle(root: HTMLElement) {
   await native("cpu");
 }
 
-/** One-line text wider than its box, at the narrowest window and at the usual one. Text that ends in an ellipsis may be cut, and so may a title, which fades. */
 /** How much a line of Chinese changes its width between the weights, in the app's own font: a title you have not seen is bold. */
 function weights(root: HTMLElement) {
   const line = root.appendChild(document.createElement("span"));
@@ -138,6 +137,7 @@ function weights(root: HTMLElement) {
   return Math.max(...widths) - Math.min(...widths);
 }
 
+/** One-line text wider than its box, at the narrowest window and at the usual one. Text that ends in an ellipsis may be cut, and so may a title, which fades. */
 export async function text(root: HTMLElement) {
   await draw(root);
   const cut = new Set<string>();

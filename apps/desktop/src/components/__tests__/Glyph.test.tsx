@@ -133,7 +133,7 @@ describe("the marks", () => {
   });
 
   it("are drawn by a stylesheet and on the phone from the very same paths", () => {
-    // Vitest hands a stylesheet's ?raw import over empty, so the file is read as it is (as inks.test does).
+    // Vitest hands a stylesheet's ?raw import over empty, so the file is read as it is.
     const tokensCss = readFileSync("src/styles/tokens.css", "utf8") as string;
     const masks = Object.fromEntries([...tokensCss.matchAll(/--mark-(\w+): url\("data:image\/svg\+xml,[^"]*d='([^']+)'/g)].map((m) => [m[1], m[2]]));
     // The hook a carried-over row of a command wears (review 22) is drawn by stylesheets alone, the desk's and the

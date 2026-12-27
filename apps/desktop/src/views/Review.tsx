@@ -733,6 +733,7 @@ export function Review(props: { id: string }) {
           viewed={viewedUnits()}
           total={units().length}
           detail={detail()}
+          loading={detailRes.loading}
           onRetry={() => void refetchDetail()}
           onHumanCheck={async (cid, v) => {
             await act(() => api.humanCheck(props.id, cid, v));

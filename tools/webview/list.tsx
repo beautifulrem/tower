@@ -2,6 +2,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { render } from "solid-js/web";
+import tokens from "../../apps/desktop/src/styles/tokens.css?raw";
 import { frames, native, painted, stat, tell, wait } from "./measure";
 
 const GROUPS = { you: "需要你", review: "待评审", going: "进行中", later: "未开始", held: "已暂停", done: "已验收" };
@@ -127,6 +128,16 @@ export async function idle(root: HTMLElement) {
 }
 
 /** One-line text wider than its box, at the narrowest window and at the usual one. Text that ends in an ellipsis may be cut, and so may a title, which fades. */
+/** How much a line of Chinese changes its width between the weights, in the app's own font: a title you have not seen is bold. */
+function weights(root: HTMLElement) {
+  const line = root.appendChild(document.createElement("span"));
+  line.textContent = "登录失败时说清楚原因，再试一次就能进去";
+  line.style.cssText = `position: absolute; white-space: nowrap; font-size: 13px; font-family: ${/--font-ui: ([^;]+);/.exec(tokens)![1]}`;
+  const widths = [400, 500, 600].map((weight) => ((line.style.fontWeight = `${weight}`), line.getBoundingClientRect().width));
+  line.remove();
+  return Math.max(...widths) - Math.min(...widths);
+}
+
 export async function text(root: HTMLElement) {
   await draw(root);
   const cut = new Set<string>();
@@ -144,5 +155,5 @@ export async function text(root: HTMLElement) {
       }
     }
   if (!lines) throw new Error("no one-line text to look at");
-  tell("text", { lines, cut: cut.size, which: [...cut] });
+  tell("text", { lines, cut: cut.size, which: [...cut], weightsPx: weights(root) });
 }

@@ -170,9 +170,9 @@
 
 /* What the pages before the redesign still use: type, space, measures, motion and marks. */
 :root {
-  --font-ui: "Inter Variable", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB",
-    "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", "PingFang SC", monospace;
+  /* The system's font before PingFang: named first, PingFang draws 500 and 600 2% wider than 400, and a title that turns bold breaks elsewhere. */
+  --font-ui: "Inter Variable", -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, -apple-system, "PingFang SC", monospace;
   --font-features-ui: "calt" 1, "cv01" 1, "ss03" 1;
   /* Mono is evidence and reads exactly as written: no ligatures, no contextual alternates (`===` stays three bars,
      `=>` two characters, `://` unspaced), a slashed zero. */

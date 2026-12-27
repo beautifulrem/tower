@@ -189,7 +189,7 @@ export function Operations() {
                   </div>
                 </td>
                 <td>
-                  <span class="mq-status meta halt" classList={{ t1: entry.status === "conflict", t2: entry.status !== "conflict" }}>
+                  <span class="mq-status meta" classList={{ t1: entry.status === "conflict", t2: entry.status !== "conflict" }}>
                     {/* git's word on the merge, observed: ink and a cross, never the verifier's red (docs/12 §12.4.3, review 18). */}
                     {entry.status === "conflict" && <Icon name="cross" size={10} />}
                     <span>{t(`ops.mq_${entry.status}` as Parameters<typeof t>[0])}</span>
@@ -197,7 +197,7 @@ export function Operations() {
                   {/* Merging cleanly is git's word; whether the pass counts is the verifier's, said beside it. */}
                   <Show when={notEvidence(state.goals[entry.goal_id]) && state.goals[entry.goal_id]}>
                     {(g) => (
-                      <span class="mq-status meta halt t1">
+                      <span class="mq-status meta t1">
                         <LifecycleGlyph goal={g()} />
                         <span>{statusWord(g())}</span>
                       </span>

@@ -258,9 +258,9 @@ export function DecisionLine(props: { item: InboxItem; onOpen: () => void; onPee
         </span>
       </span>
       {/* The board's one age format and its one identity grammar, as on every goal row under it. */}
-      <span class="g-age num meta halt">{ago(it().created_at, state.now)}</span>
+      <span class="g-age num meta">{ago(it().created_at, state.now)}</span>
       <Show when={named()}>
-        <span class="g-id meta halt">
+        <span class="g-id meta">
           <span class="t3 ellipsis g-project">{goal()!.project_name}</span>
         </span>
       </Show>
@@ -347,7 +347,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
       tabindex="-1"
       aria-label={`${head()}, ${it().goal_id}, ${it().subject}`}
     >
-      <header class="decision-head halt">
+      <header class="decision-head">
         <NeedsYouMark />
         <span class="decision-kind">{head()}</span>
         <Show when={props.showGoal !== false}>
@@ -368,7 +368,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
             <>
               <Show when={goal()} fallback={<p class="decision-question">{it().subject}</p>}>
                 {(g) => (
-                  <div class="decision-readout decision-readout-main halt">
+                  <div class="decision-readout decision-readout-main">
                     {/* The head already says the verdict: a withheld seal keeps its ! and pin, not the words again. */}
                     <Seal pin={g().verified_pin} large tampered={notEvidence(g())} qualified={caveats(g())} accepted={wasAccepted(g())} text={notEvidence(g()) || caveats(g()).length ? "" : undefined} />
                     <Show when={g().diffstat}>
@@ -424,7 +424,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
                   }
                 >
                   <div class="prov-frame prov-claim">
-                    <div class="prov-head halt">
+                    <div class="prov-head">
                       <span class="prov-badge">
                         <span class="claim-rule" aria-hidden="true">┆</span>
                         <span>{agentBlocked() ? t("decision.blockedClaim") : t("decision.holdoutDraftClaim")}</span>
@@ -481,7 +481,7 @@ export function DecisionCard(props: { item: InboxItem; focused?: boolean; quiet?
             </Show>
             <Show when={held().failures.length}>
               <div class="heldout">
-                <span class="heldout-label halt" title={t("goal.heldOutLong")}>
+                <span class="heldout-label" title={t("goal.heldOutLong")}>
                   {t("decision.heldOutForYou")}
                 </span>
                 <For each={held().failures}>

@@ -51,7 +51,7 @@ export function TelemetryStrip() {
   };
 
   return (
-    <div class="titlebar-gauges num halt" data-tauri-drag-region>
+    <div class="titlebar-gauges num" data-tauri-drag-region>
       <Show when={state.unseenActivity > 0}>
         <button
           class="gauge gauge-errors link-plain"

@@ -32,7 +32,7 @@ export function PrLine(props: { pr: PrView; compact?: boolean; aside?: boolean }
   const s = () => props.pr.status;
   return (
     <button
-      class="pr-line link-quiet row text-btn halt"
+      class="pr-line link-quiet row text-btn"
       data-state={s().state}
       data-failing={s().failed > 0 ? "true" : undefined}
       tabIndex={props.aside ? -1 : undefined}

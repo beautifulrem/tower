@@ -25,7 +25,7 @@ export const inPlace = (key = "id") => <T,>(init: T | undefined): Signal<T | und
 /** Shared section header with calm inline tabular metadata and right-aligned controls. */
 export function SecHead(props: { title: string; meta?: JSX.Element; children?: JSX.Element }) {
   return (
-    <div class="console-sec-head halt">
+    <div class="console-sec-head">
       <div class="meta-inline">
         <h2 class="section-title">{props.title}</h2>
         {props.meta}

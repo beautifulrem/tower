@@ -216,7 +216,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
         <div class="editor">
           <div class="editor-main">
             {/* What this is, then where: "New contract  shop", told apart by a gap and the project's weight (no dot: docs/12). */}
-            <div class="contract-mast halt">
+            <div class="contract-mast">
               <span class="contract-mast-word">{mastState()}</span>
               <Show when={projectName()}>
                 <span class="sep" />

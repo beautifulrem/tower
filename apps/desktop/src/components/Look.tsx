@@ -196,7 +196,7 @@ function LookCompare(props: { look: LookView; title: string; initialViewport?: V
         </Show>
         <span class="grow" />
         {/* The keys, where the hands are: the same voice as the review's status bar. */}
-        <span class="key-hints halt look-keys" aria-hidden="true">
+        <span class="key-hints look-keys" aria-hidden="true">
           <span>
             <Kbd k="1 2 3" /> {t("look.keyModes")}
           </span>

@@ -495,7 +495,7 @@ export function Review(props: { id: string }) {
             <Show when={queue()}>{(q) => <span class="meta t3 num">{t("review.queuePosition", { i: q().i, n: q().n })}</span>}</Show>
           </div>
           <Show when={view()}>
-            <div class="review-stats meta halt" classList={{ comparing: scope() === "compare" }} ref={fitStats}>
+            <div class="review-stats meta" classList={{ comparing: scope() === "compare" }} ref={fitStats}>
               <span class="review-stat-group num">
                 <Show when={units().length > 0}>
                   <span>
@@ -583,7 +583,7 @@ export function Review(props: { id: string }) {
             <div class="review-body" classList={{ solo: solo() && !showTree() }}>
               <Show when={!solo() || showTree()}>
                 <aside class="review-units" aria-label={t("review.unitsLabel")}>
-                  <div class="tree-head halt">
+                  <div class="tree-head">
                     <span>{t("review.filesLabel")}</span>
                     <span class="num">{allPaths().length}</span>
                     <span class="grow" />
@@ -668,7 +668,7 @@ export function Review(props: { id: string }) {
         </Show>
       </Show>
 
-      <div class="review-status halt">
+      <div class="review-status">
         <span class="review-keys">
           <Show
             when={units().length > 0}

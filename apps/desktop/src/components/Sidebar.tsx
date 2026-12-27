@@ -145,13 +145,13 @@ export function Sidebar() {
                 <Show
                   when={grp().key === "done"}
                   fallback={
-                    <div class="side-group-title halt">
+                    <div class="side-group-title">
                       <span>{groupLabel(grp().key)}</span>
                       <span class="num">{grp().count}</span>
                     </div>
                   }
                 >
-                  <button class="side-group-title side-group-toggle halt" aria-expanded={doneOpen()} onClick={() => setDoneOpen((o) => !o)}>
+                  <button class="side-group-title side-group-toggle" aria-expanded={doneOpen()} onClick={() => setDoneOpen((o) => !o)}>
                     <span>
                       <Icon name={doneOpen() ? "caret-down" : "caret-right"} size={10} />
                       {groupLabel(grp().key)}
@@ -170,7 +170,7 @@ export function Sidebar() {
         <Show when={ended().length > 0}>
           <div class="side-group">
             <button
-              class="side-group-title side-group-toggle halt"
+              class="side-group-title side-group-toggle"
               aria-expanded={endedOpen()}
               onClick={() => setEndedOpen((o) => !o)}
             >

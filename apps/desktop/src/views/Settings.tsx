@@ -202,7 +202,7 @@ export function Settings() {
         </Show>
         {/* The title bar's gauge cluster, brought down to the page: one line of readings — name, mark, value — and every problem
             spelled out under it in its check row, with its fix. The engine's path and the data folder are the quiet line between. */}
-        <div class="env-gauges halt" role="list" aria-label={t("settings.environment")}>
+        <div class="env-gauges" role="list" aria-label={t("settings.environment")}>
           <For each={envGauges(state.env, state.settings?.engine)}>
             {(g) => (
               <span class="gauge env-gauge" role="listitem" data-key={g.key} data-mark={g.mark} title={g.title}>
@@ -302,7 +302,7 @@ export function Settings() {
             <Field label={t("chrome.engine")} hint={engineDesc()?.note || (engine() === "claude-code" ? t("settings.engineTrust") : t("settings.engineHintPi"))}>
               <Select value={engine()} options={engineOptions()} onChange={(v) => void patchNow({ engine: v, default_model: "" })} />
             </Field>
-            <div class="engine-trust-row meta-inline halt">
+            <div class="engine-trust-row meta-inline">
               <TrustPill tier={trustTier()} label={t(`trust.${trustTier()}`)} />
               <span class="field-hint">{t(`trust.hint_${trustTier()}` as Parameters<typeof t>[0])}</span>
             </div>

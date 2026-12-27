@@ -109,7 +109,7 @@
 |---|---|---|
 | 包体 | `tools/bundle-budget.sh` | CI 与 `tools/pre-push.sh` |
 | 50 个目标时看板打开、视图切换的额外时间 | `apps/desktop/e2e/perf.spec.ts` | CI 与 `tools/pre-push.sh`（都经 `tools/e2e.sh`） |
-| 真的 WKWebView 里的列表、长改动、轨迹、闲着时的 CPU、被截断的文字 | `tools/webview/run.sh` | 手动，要有屏幕的 Mac；超过上限时退出码为 3 |
+| 真的 WKWebView 里的列表、长改动、轨迹、闲着时的 CPU、被截断的文字、各字重的中文宽度 | `tools/webview/run.sh` | 手动，要有屏幕的 Mac；超过上限时退出码为 3 |
 | 约 2 000 个源文件的仓库验证一次 | `crates/tower-supervisor/tests/perf_verify.rs` | CI；默认被 `#[ignore]`，要显式运行 |
 
 写性能测试时的规则，都来自曾经得出过的错误数字：

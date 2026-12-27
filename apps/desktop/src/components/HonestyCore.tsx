@@ -26,7 +26,7 @@ import { t } from "../lib/i18n";
 export function Claim(props: { children: JSX.Element; kind?: string; aside?: JSX.Element; bare?: boolean; dim?: boolean }) {
   return (
     <div class="claim" classList={{ "claim-dim": !!props.dim }}>
-      <span class="claim-label halt">
+      <span class="claim-label">
         <span class="claim-rule" aria-hidden="true">
           ┆
         </span>
@@ -84,7 +84,7 @@ export function CriteriaBar(props: { progress: Progress; criteria?: readonly Cri
           {/* By position, so a segment that changes keeps its element and fills on its transition. */}
           <Index each={segs()}>{(s) => <span class={`seg seg-${s()}`} />}</Index>
         </span>
-        <span class="meta num halt" aria-hidden="true">
+        <span class="meta num" aria-hidden="true">
           <Show
             when={!props.tiny}
             fallback={

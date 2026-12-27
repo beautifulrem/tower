@@ -101,7 +101,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                   <button class="icon-btn peek-close" aria-label={t("common.close")} onClick={props.onClose}><Icon name="cross" size={12} /></button>
                 </div>
                 <h2 class="peek-title">{s().title}</h2>
-                <div class="peek-meta meta halt">
+                <div class="peek-meta meta">
                   <span class="meta-inline">
                     <span class="t2">{engineLabel(engine())}</span>
                     <TrustPill tier={tier()} label={t(`trust.${tier()}`)} />
@@ -114,9 +114,9 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
 
               <div class="peek-body">
                 <section class="peek-band">
-                  <h3 class="peek-band-head halt">{t("peek.l1")}</h3>
+                  <h3 class="peek-band-head">{t("peek.l1")}</h3>
                   <LiveLine goal={s() as GoalSummary} large />
-                  <div class="meta-inline meta halt">
+                  <div class="meta-inline meta">
                     <span class="num t2">{t("live.runN", { n: Math.max(1, s().run_no) })}</span>
                     <span class="t3 num" hidden={!s().rework_cycles}>{t("card.rework", { n: s().rework_cycles, max: s().max_rework })}</span>
                     <code class="code-val t2" hidden={!detail()?.escalated_model}>{detail()?.escalated_model}</code>
@@ -127,7 +127,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                 </section>
 
                 <section class="peek-band">
-                  <h3 class="peek-band-head halt">{t("peek.l2")}</h3>
+                  <h3 class="peek-band-head">{t("peek.l2")}</h3>
                   <CriteriaBar progress={s().progress} criteria={detail()?.criteria} compact />
                   <div class="peek-crit-list" hidden={!detail()?.criteria?.length}>
                     <For each={detail()?.criteria ?? []}>
@@ -160,7 +160,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
                 </section>
 
                 <section class="peek-band">
-                  <h3 class="peek-band-head halt">{t("peek.l3")}</h3>
+                  <h3 class="peek-band-head">{t("peek.l3")}</h3>
                   <div class="budget">
                     <div class="budget-bar">
                       <div class="budget-fill" classList={{ some: s().cost_usd > 0, over: s().cost_usd >= s().budget.soft_usd }} style={{ width: `${pct(s().cost_usd, s().budget.hard_usd)}%` }} />

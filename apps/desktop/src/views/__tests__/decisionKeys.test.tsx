@@ -83,11 +83,25 @@ describe("keys answer only the card in front of you", () => {
     for (const key of ["1", "h", "Enter"]) press(key);
     await landed();
     expect(answers()).toEqual([]);
+    expect(invoked.filter((i) => i.cmd.startsWith("plugin:menu|")), "no menu of times to put it aside").toEqual([]);
     expect(nav.route()).toEqual({ name: "inbox" });
     await vi.advanceTimersByTimeAsync(1);
     press("1");
     await landed();
     expect(answers().map((i) => i.args)).toEqual([{ inboxId: "B", response: "Resume", note: "" }]);
+  });
+
+  it("opens no review with R for 600 ms after the card changes", async () => {
+    const ready = item("B", { kind: "review_ready", options: [], tones: [], allow_text: false });
+    __inbox([item("A"), ready]);
+    render(() => <Inbox />);
+    __inbox([ready]);
+    await vi.advanceTimersByTimeAsync(599);
+    press("r");
+    expect(nav.route()).toEqual({ name: "inbox" });
+    await vi.advanceTimersByTimeAsync(1);
+    press("r");
+    expect(nav.route()).toEqual({ name: "review", id: "G-B" });
   });
 
   it("answers once when a key is pressed twice before the inbox comes back", async () => {

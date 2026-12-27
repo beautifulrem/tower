@@ -708,6 +708,9 @@ pub fn event_words(e: &crate::event::EventKind, lang: impl FnOnce() -> Lang) -> 
             | E::MemoryRatified { .. }
             | E::HoldoutDraftRatified { .. }
             | E::RolledBack { .. }
+            | E::VerifyFinished { .. }
+            | E::SetupFinished { .. }
+            | E::HumanCheck { .. }
     ) {
         return None;
     }
@@ -765,7 +768,7 @@ pub fn event_words(e: &crate::event::EventKind, lang: impl FnOnce() -> Lang) -> 
                 "You rolled the workspace back to the start of run {run_no}"
             )
         }
-        _ => return None,
+        _ => return crate::briefing::outcome(e, lang),
     })
 }
 

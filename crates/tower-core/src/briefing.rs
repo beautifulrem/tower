@@ -19,15 +19,7 @@ pub fn describe(event: &EventKind, lang: Lang) -> Option<String> {
         EventKind::StateChanged { from, to, .. } => {
             format!("{} → {}", state_label(*from, lang), state_label(*to, lang))
         }
-        EventKind::VerifyFinished { passed: true, .. } => tr!(
-            lang,
-            "验证通过：全部机器标准在干净环境中通过",
-            "Verified: every machine criterion passed in a clean checkout"
-        ),
-        EventKind::VerifyFinished { env_error: true, .. } => {
-            tr!(lang, "验证环境出错，未得出结论", "Verification environment error; no verdict")
-        }
-        EventKind::VerifyFinished { passed: false, .. } => tr!(lang, "验证未通过", "Verification failed"),
+        EventKind::VerifyFinished { .. } => return outcome(event, lang),
         EventKind::CriterionResult { criterion, passed: false, .. } => {
             tr!(lang, "{criterion} 验证失败", "{criterion} failed verification")
         }
@@ -71,6 +63,42 @@ pub fn describe(event: &EventKind, lang: Lang) -> Option<String> {
     })
 }
 
+/// How a verification, a setup command or a check of yours went; `None` for any other event. The trace says it for all
+/// three, the briefing for a verification.
+pub(crate) fn outcome(event: &EventKind, lang: Lang) -> Option<String> {
+    Some(match event {
+        EventKind::VerifyFinished { env_error: true, .. } => {
+            tr!(lang, "验证环境出错，未得出结论", "Verification environment error; no verdict")
+        }
+        EventKind::VerifyFinished { passed: false, .. } => tr!(lang, "验证未通过", "Verification failed"),
+        EventKind::VerifyFinished { tree: Some(_), .. } => tr!(
+            lang,
+            "验证通过：全部机器标准在干净环境中通过",
+            "Verified: every machine criterion passed in a clean checkout"
+        ),
+        // Nothing was checked out, because there was nothing to run.
+        EventKind::VerifyFinished { contract_version: Some(_), .. } => {
+            tr!(lang, "验证结束：没有机器标准", "Verification finished: there are no machine criteria")
+        }
+        // Written by a Tower that recorded neither.
+        EventKind::VerifyFinished { .. } => tr!(lang, "验证通过", "Verification passed"),
+        EventKind::SetupFinished { ok: true, .. } => tr!(lang, "准备命令成功", "The setup command succeeded"),
+        EventKind::SetupFinished { exit_code: Some(code), .. } => {
+            tr!(lang, "准备命令失败，退出码 {code}", "The setup command failed with exit code {code}")
+        }
+        EventKind::SetupFinished { .. } => {
+            tr!(lang, "准备命令没能启动，或没有跑完", "The setup command did not start, or was stopped")
+        }
+        EventKind::HumanCheck { criterion, checked: true, .. } => {
+            tr!(lang, "你勾选了 {criterion}", "You checked {criterion}")
+        }
+        EventKind::HumanCheck { criterion, .. } => {
+            tr!(lang, "你取消了 {criterion} 的勾选", "You unchecked {criterion}")
+        }
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +130,47 @@ mod tests {
         assert_eq!(describe(&one, Lang::En).unwrap(), "You changed 1 file while paused");
         assert_eq!(describe(&two, Lang::En).unwrap(), "You changed 2 files while paused");
         assert_eq!(describe(&two, Lang::Zh).unwrap(), "你在暂停期间改了 2 个文件");
+    }
+
+    /// Each ending is said as it was, in both languages, also for the events an older Tower wrote.
+    #[test]
+    fn the_trace_says_how_it_went() {
+        let verified = |passed, env_error, contract_version, tree: Option<&str>| EventKind::VerifyFinished {
+            pin: "abc".into(),
+            passed,
+            env_error,
+            contract_version,
+            tree: tree.map(str::to_string),
+            inputs: None,
+        };
+        let setup =
+            |ok, exit_code| EventKind::SetupFinished { command: "npm ci".into(), ok, exit_code, duration_ms: 1 };
+        let check =
+            |checked| EventKind::HumanCheck { criterion: "H1".into(), checked, pin: None, contract_version: None };
+        let events = [
+            verified(true, false, Some(1), Some("t")),
+            verified(false, false, Some(1), Some("t")),
+            verified(false, true, Some(1), None),
+            verified(true, false, Some(1), None),
+            verified(true, false, None, None),
+            setup(true, Some(0)),
+            setup(false, Some(7)),
+            setup(false, None),
+            check(true),
+            check(false),
+        ];
+        let words = |e: &EventKind, lang| crate::i18n::event_words(e, || lang).unwrap_or_default();
+        for lang in Lang::ALL {
+            let said: Vec<String> = events.iter().map(|e| words(e, lang)).collect();
+            let unique: std::collections::HashSet<&String> = said.iter().collect();
+            assert_eq!(unique.len(), events.len(), "each says its own: {said:?}");
+        }
+        assert_eq!(words(&events[3], Lang::En), "Verification finished: there are no machine criteria");
+        assert!(words(&events[6], Lang::Zh).contains("退出码 7"));
+        assert_eq!(words(&events[8], Lang::Zh), "你勾选了 H1");
+        assert_eq!(words(&events[9], Lang::En), "You unchecked H1");
+        // The briefing says a verification's ending in the same words, and leaves the others out.
+        assert_eq!(describe(&events[3], Lang::Zh), Some(words(&events[3], Lang::Zh)));
+        assert_eq!(describe(&events[5], Lang::Zh), None);
     }
 }

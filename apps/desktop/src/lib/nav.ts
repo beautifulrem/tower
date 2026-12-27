@@ -34,12 +34,16 @@ export function transitionKind(from: Route, to: Route): TransitionKind {
   return from.name === "review" || to.name === "review" ? "space" : "view";
 }
 
+let latest: ViewTransition | null = null;
 function transition(from: Route, to: Route, apply: () => void) {
-  const dvt = document as Document & { startViewTransition?: (cb: () => void) => { finished?: Promise<void> } | undefined };
+  const dvt = document as Document & { startViewTransition?: (cb: () => void) => ViewTransition };
   if (!dvt.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
   document.documentElement.dataset.transition = transitionKind(from, to);
   const vt = dvt.startViewTransition(apply);
-  void vt?.finished?.finally(() => delete document.documentElement.dataset.transition);
+  latest = vt;
+  // A move made before this one has drawn aborts it: the view is changed all the same, and the kind is the next one's.
+  vt.ready.catch(() => {});
+  void vt.finished.finally(() => latest === vt && delete document.documentElement.dataset.transition);
 }
 
 /** The goal whose page or review was opened last: back on the board, its line is the one selected. */

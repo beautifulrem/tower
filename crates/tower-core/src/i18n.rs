@@ -173,6 +173,7 @@ pub enum Choice {
     Allow,
     Deny,
     InstallWithNetwork,
+    AnotherWay,
     SendCiFailures,
     Dismiss,
     ShowHeldOutFailure,
@@ -181,7 +182,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub const ALL: [Choice; 24] = [
+    pub const ALL: [Choice; 25] = [
         Choice::Approve,
         Choice::Reject,
         Choice::Retry,
@@ -201,6 +202,7 @@ impl Choice {
         Choice::Allow,
         Choice::Deny,
         Choice::InstallWithNetwork,
+        Choice::AnotherWay,
         Choice::SendCiFailures,
         Choice::Dismiss,
         Choice::ShowHeldOutFailure,
@@ -230,6 +232,7 @@ impl Choice {
             Allow => lang.pick("允许", "Allow"),
             Deny => lang.pick("拒绝", "Deny"),
             InstallWithNetwork => lang.pick("我看过改动，这次联网安装", "I've checked, install with the network"),
+            AnotherWay => lang.pick("让 Agent 换个做法", "Have the agent do it another way"),
             SendCiFailures => lang.pick("把失败发给 Agent 修复", "Send the failures to the agent"),
             Dismiss => lang.pick("先不管", "Leave it"),
             RealTestFailure => lang.pick(

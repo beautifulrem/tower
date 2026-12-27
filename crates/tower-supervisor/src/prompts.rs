@@ -468,6 +468,25 @@ If the goal cannot be satisfied honestly within the contract, call `submit` with
     s
 }
 
+/// The human sent back a change whose setup needs the network: `files` are the dependency files it changes.
+pub fn another_way(files: &[String]) -> String {
+    let mut s = String::from(
+        "The project's setup command failed on your work: this contract keeps the network off, and the human chose not \
+to install with it. Reach the goal another way, with what is already installed.\n",
+    );
+    if !files.is_empty() {
+        s.push_str(&format!(
+            "\nYou changed these dependency files; undo what needs a download: {}\n",
+            files.join(", ")
+        ));
+    }
+    s.push_str(
+        "\nThen submit again. If the goal cannot be reached without the network, call `submit` with \
+`outcome: \"blocked\"` and `blocker_reason`.",
+    );
+    s
+}
+
 pub const NUDGE: &str = "You stopped without calling `submit`. If the goal is done, call `submit`. \
 If the specification is impossible or contradictory, call `submit` with `outcome: \"blocked\"` and `blocker_reason`. \
 If you need a decision, ask the human with `ask_user`. Otherwise continue.";

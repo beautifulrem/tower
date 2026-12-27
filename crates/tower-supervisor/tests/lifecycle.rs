@@ -623,6 +623,29 @@ async fn a_note_written_while_a_hand_in_finishes_reaches_the_agent() {
     assert!(first.contains("NOTE-LATE"), "the note never reached the agent; run 2 began with:\n{first}");
 }
 
+/// The agent's new dependencies need the network, which the contract keeps off, and the card offered to allow it or to
+/// give the goal up. Sent back, the agent hears why, which files it is about and what you wrote; nothing is allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn dependencies_can_be_sent_back() {
+    let h = harness("deps").await;
+    let mut contract = contract_with("test -f done.txt");
+    contract.setup = "if [ -f done.txt ]; then exit 1; fi".into();
+    let id = create(&h, contract, true).await;
+    let g = wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    assert_eq!(g.pause_reason, Some(PauseReason::DependenciesChanged), "trace: {:#?}", events(&h, &id));
+    let card = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused).unwrap();
+    assert!(card.allow_text, "the card has a place to write");
+    let option = "Have the agent do it another way";
+    h.sup.answer_with_note(&card.id, option, "NOTE-XYZ use the standard library").await.unwrap();
+    let first = second_runs_first_message(&h, &id).await;
+    let approved = events(&h, &id).iter().any(|e| matches!(e.event, EventKind::SetupNetworkApproved { .. }));
+    h.sup.abandon(&id).await.unwrap();
+    for said in ["NOTE-XYZ use the standard library", "package.json", "network"] {
+        assert!(first.contains(said), "no {said} in run 2's first message:\n{first}");
+    }
+    assert!(!approved, "sending it back allows no install with the network");
+}
+
 /// Review round 1: the same for a file you changed while the hand-in was
 /// paused. The verification judged your change with the agent's, and its
 /// automatic rework asked the agent to fix code without saying which of it

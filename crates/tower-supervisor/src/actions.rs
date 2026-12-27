@@ -17,11 +17,11 @@ use crate::api::{ReviewComment, ToastLevel};
 use crate::{Inner, Result, control, invalid, prompts, run, verify};
 
 /// The ways out of each pause reason, offered on its Needs-You card.
-pub(crate) fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choice> {
+pub(crate) fn pause_options(reason: PauseReason) -> Vec<Choice> {
     use Choice::*;
     match reason {
         PauseReason::VerifyFailedLimit => vec![OneMoreRework, Abandon],
-        PauseReason::VerifyEnvError => vec![Reverify, Continue, Abandon],
+        PauseReason::VerifyEnvError => vec![Reverify, Abandon],
         PauseReason::BudgetSoftCap => vec![RaiseSoftCap, Abandon],
         PauseReason::BudgetHardCap => vec![DoubleBudget, Abandon],
         PauseReason::IdleWithoutSubmit => vec![Continue, Abandon],
@@ -30,7 +30,7 @@ pub(crate) fn pause_options(reason: PauseReason, _goal: &GoalRecord) -> Vec<Choi
         }
         PauseReason::SentinelHigh => vec![SentinelRework, OverrideSentinel, Abandon],
         PauseReason::WallClockCap => vec![MoreTime, Abandon],
-        PauseReason::DependenciesChanged => vec![InstallWithNetwork, Abandon],
+        PauseReason::DependenciesChanged => vec![InstallWithNetwork, AnotherWay, Abandon],
         PauseReason::HeldOutFailed => vec![TellFailingNames, ShowHeldOutFailure, Abandon],
         PauseReason::CriteriaCannotRun => vec![Retry, RealTestFailure, Abandon],
         PauseReason::AgentReportedBlocked => vec![Continue, Abandon],
@@ -300,6 +300,10 @@ async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>)
             let hits = inner.store(|s| s.sentinel_hits(goal))?;
             run::start_run(inner, goal, "rework", prompts::sentinel_rework(&hits)).await
         }
+        Some(Choice::AnotherWay) => {
+            let files = changed_dependencies(inner, &rec).await?;
+            run::start_run(inner, goal, "rework", prompts::another_way(&files)).await
+        }
         Some(Choice::MoreTime) => {
             let mut c = rec.contract.clone();
             c.budget.wall_minutes += 30;
@@ -322,6 +326,18 @@ async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>)
         // Continue, retry, or words alone.
         _ => run::resume(inner, goal).await,
     }
+}
+
+/// The dependency files the goal's snapshot changes.
+async fn changed_dependencies(inner: &Inner, rec: &GoalRecord) -> Result<Vec<String>> {
+    let (Some(ws), Some(base), Some(pin)) = (rec.workspace.clone(), rec.base_commit.clone(), rec.pin.clone()) else {
+        return Ok(Vec::new());
+    };
+    let git = inner.git.clone();
+    let files = tokio::task::spawn_blocking(move || git.diff(Path::new(&ws), &base, &pin))
+        .await
+        .map_err(|e| invalid(e.to_string()))??;
+    Ok(files.into_iter().map(|f| f.path).filter(|p| verify::is_dependency_file(p)).collect())
 }
 
 /// The most recent failing results, as rework evidence. Results from runs
@@ -762,6 +778,44 @@ mod tests {
         assert_eq!(slug("修复重复扣款"), None);
         assert_eq!(slug("修复 checkout 扣款").as_deref(), Some("checkout"));
         assert_eq!(slug("给 total() 增加税率参数 taxRate").as_deref(), Some("total-taxrate"));
+    }
+
+    /// Whatever stopped a goal, its card has a way on beside giving up, and no two buttons for the same one: verifying
+    /// again, continuing and retrying all go to `run::resume`.
+    #[test]
+    fn every_pause_has_distinct_ways_on() {
+        use PauseReason::*;
+        // Each reason names the one after it, so one that is new does not compile until it is asked here too.
+        let after = |reason| match reason {
+            Human => Some(AppQuit),
+            AppQuit => Some(BudgetSoftCap),
+            BudgetSoftCap => Some(BudgetHardCap),
+            BudgetHardCap => Some(WallClockCap),
+            WallClockCap => Some(IdleWithoutSubmit),
+            IdleWithoutSubmit => Some(AgentReportedBlocked),
+            AgentReportedBlocked => Some(EngineCrash),
+            EngineCrash => Some(ProviderError),
+            ProviderError => Some(PrepareFailed),
+            PrepareFailed => Some(Internal),
+            Internal => Some(VerifyFailedLimit),
+            VerifyFailedLimit => Some(SentinelHigh),
+            SentinelHigh => Some(HeldOutFailed),
+            HeldOutFailed => Some(CriteriaCannotRun),
+            CriteriaCannotRun => Some(VerifyEnvError),
+            VerifyEnvError => Some(DependenciesChanged),
+            DependenciesChanged => None,
+        };
+        for reason in std::iter::successors(Some(Human), |r| after(*r)) {
+            let options = pause_options(reason);
+            assert!(options.iter().any(|o| *o != Choice::Abandon), "{reason:?} has a way on");
+            let resumes = [Choice::Reverify, Choice::Continue, Choice::Retry];
+            assert!(options.iter().filter(|o| resumes.contains(o)).count() <= 1, "{reason:?}: {options:?}");
+        }
+        assert_eq!(pause_options(VerifyEnvError), [Choice::Reverify, Choice::Abandon]);
+        assert_eq!(
+            pause_options(DependenciesChanged),
+            [Choice::InstallWithNetwork, Choice::AnotherWay, Choice::Abandon]
+        );
     }
 
     #[test]

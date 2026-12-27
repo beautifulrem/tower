@@ -123,6 +123,20 @@ export function titleIn(lang: "en" | "zh-CN" | undefined, title: string): string
   return (fixtures("zh-CN").goals as Array<{ id: string; title: string }>).find((g) => g.id === id)?.title ?? title;
 }
 
+/** What the supervisor was sent with `command`, one entry a call. */
+export const calls = (page: Page, command: string): Promise<any[]> =>
+  page.evaluate((command) => (window as any).__towerCalls.filter(([c]: [string]) => c === command).map(([, a]: [string, unknown]) => a), command);
+
+/** Answers yes to every question the interface asks from now on. */
+export const sayYes = (page: Page) => page.evaluate(() => void ((window as any).__towerAsk = true));
+
+/** Picks `item` in the goal's "…" menu, a native one. */
+export async function pickAction(page: Page, item: string) {
+  await page.getByRole("button", { name: "More actions" }).click();
+  await expect.poll(() => page.evaluate((item) => !!(window as any).__towerMenu?.[item], item)).toBe(true);
+  await page.evaluate((item) => (window as any).__towerMenu[item].onmessage("click"), item);
+}
+
 /** What a page left behind was still loading, for itself or for its worker: nobody is there to need it. */
 const LEFT_BEHIND = /Importing a module script failed|^Cannot load .+ due to access control checks/;
 /** What each page reported so far: a page opened twice is watched once. */
@@ -295,15 +309,26 @@ export async function openTower(
             listeners.set(++seq, a);
             return seq;
           // Told, not asked: what comes of it a test puts in the fixtures or pushes.
+          case "abandon":
           case "answer":
           case "create_goal":
+          case "enqueue_merge":
+          case "install_update":
           case "mark_viewed":
           case "push":
+          case "ratify":
           case "reclaim_storage":
+          case "remove_from_merge_queue":
+          case "remove_project":
+          case "reorder_merge_queue":
+          case "revert_hunk":
+          case "rollback":
           case "set_git_identity":
           case "set_ui_state":
           case "snooze":
           case "toggle_scheduled_goal":
+          case "undo_rollback":
+          case "update_draft":
           case "update_project":
           case "write_file":
           case "plugin:dialog|open":

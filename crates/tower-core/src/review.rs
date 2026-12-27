@@ -2,12 +2,12 @@
 //! slices of at most ~300 changed lines and order them by risk, so review is
 //! a transfer of understanding rather than a scroll.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::contract::{Scope, ScopeFence, WriteVerdict};
 use crate::honesty::ClaimKind;
 use crate::i18n::{Lang, Risk};
-use crate::view::{ClaimView, DiffFile, FileStatus, LineKind, ReviewUnit};
+use crate::view::{ClaimView, DiffFile, FileStatus, Hunk, LineKind, ReviewUnit};
 
 pub const UNIT_LINE_BUDGET: u32 = 300;
 
@@ -185,62 +185,43 @@ pub fn attach_unit_claim_summaries(units: &mut [ReviewUnit], claims: &[ClaimView
     }
 }
 
-/// Classifies per-file hunk indices that are formatting-only (pure whitespace
-/// differences) or moved-unchanged (blocks of >= 3 non-empty lines relocated
-/// without logic changes). Returns `(moved_hunks, formatting_hunks)`.
-pub fn classify_hunk_noise(files: &[DiffFile]) -> (BTreeMap<String, Vec<usize>>, BTreeMap<String, Vec<usize>>) {
-    let mut moved: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut formatting: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+/// Per file, the 0-based indices of some of its hunks.
+pub type HunkIndices = BTreeMap<String, Vec<usize>>;
 
-    // Collect normalized added and deleted non-empty blocks across the diff
-    // so code moved within a file or across files can be spotted cleanly.
-    let mut added_blocks: HashMap<String, usize> = HashMap::new();
-    let mut deleted_blocks: HashMap<String, usize> = HashMap::new();
+/// Classifies per-file hunk indices that only change blank lines and spaces at
+/// the end of lines, or are moved unchanged (blocks of >= 3 non-empty lines
+/// relocated as they were, indentation included). Any other space may mean
+/// something: which `if` a line belongs to, what a string says. Returns
+/// `(moved_hunks, formatting_hunks)`.
+pub fn classify_hunk_noise(files: &[DiffFile]) -> (HunkIndices, HunkIndices) {
+    let mut moved = HunkIndices::new();
+    let mut formatting = HunkIndices::new();
+    let side = |h: &Hunk, kind: LineKind| -> Vec<String> {
+        let lines = h.lines.iter().filter(|l| l.kind == kind).map(|l| l.text.trim_end());
+        lines.filter(|s| !s.is_empty()).map(str::to_string).collect()
+    };
 
-    for f in files {
-        for h in &f.hunks {
-            let adds: Vec<&str> = h
-                .lines
-                .iter()
-                .filter(|l| l.kind == LineKind::Add)
-                .map(|l| l.text.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let dels: Vec<&str> = h
-                .lines
-                .iter()
-                .filter(|l| l.kind == LineKind::Del)
-                .map(|l| l.text.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if adds.len() >= 3 && dels.is_empty() {
-                *added_blocks.entry(adds.join("\n")).or_default() += 1;
-            }
-            if dels.len() >= 3 && adds.is_empty() {
-                *deleted_blocks.entry(dels.join("\n")).or_default() += 1;
-            }
+    // The blocks added and deleted across the diff, so code moved within a
+    // file or across files can be spotted.
+    let mut added_blocks: HashSet<Vec<String>> = HashSet::new();
+    let mut deleted_blocks: HashSet<Vec<String>> = HashSet::new();
+    for h in files.iter().flat_map(|f| &f.hunks) {
+        let (adds, dels) = (side(h, LineKind::Add), side(h, LineKind::Del));
+        if adds.len() >= 3 && dels.is_empty() {
+            added_blocks.insert(adds);
+        } else if dels.len() >= 3 && adds.is_empty() {
+            deleted_blocks.insert(dels);
         }
     }
 
     for f in files {
         for (idx, h) in f.hunks.iter().enumerate() {
-            let adds: Vec<&str> = h.lines.iter().filter(|l| l.kind == LineKind::Add).map(|l| l.text.as_str()).collect();
-            let dels: Vec<&str> = h.lines.iter().filter(|l| l.kind == LineKind::Del).map(|l| l.text.as_str()).collect();
-            if !adds.is_empty() && !dels.is_empty() {
-                let compact = |lines: &[&str]| -> String {
-                    lines.iter().flat_map(|s| s.chars()).filter(|c| !c.is_whitespace()).collect()
-                };
-                if compact(&adds) == compact(&dels) {
-                    formatting.entry(f.path.clone()).or_default().push(idx);
-                    continue;
-                }
-            }
-            let add_norm: Vec<&str> = adds.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-            let del_norm: Vec<&str> = dels.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-            let is_moved =
-                (add_norm.len() >= 3 && del_norm.is_empty() && deleted_blocks.contains_key(&add_norm.join("\n")))
-                    || (del_norm.len() >= 3 && add_norm.is_empty() && added_blocks.contains_key(&del_norm.join("\n")));
-            if is_moved {
+            let (adds, dels) = (side(h, LineKind::Add), side(h, LineKind::Del));
+            if adds == dels {
+                formatting.entry(f.path.clone()).or_default().push(idx);
+            } else if (dels.is_empty() && deleted_blocks.contains(&adds))
+                || (adds.is_empty() && added_blocks.contains(&dels))
+            {
                 moved.entry(f.path.clone()).or_default().push(idx);
             }
         }
@@ -326,62 +307,57 @@ mod tests {
         assert_eq!(units[0].unit_claim_summary.as_deref(), Some("Updated cart.ts to clamp discounts at zero"));
     }
 
+    /// One hunk of `path`; each line starts with its mark (`-`, `+` or a space).
+    fn hunk_of(path: &str, lines: &[&str]) -> DiffFile {
+        use crate::view::DiffLine;
+        let line = |l: &&str| {
+            let kind = match &l[..1] {
+                "-" => LineKind::Del,
+                "+" => LineKind::Add,
+                _ => LineKind::Context,
+            };
+            DiffLine { kind, old_no: None, new_no: None, text: l[1..].into() }
+        };
+        DiffFile {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            hunks: vec![Hunk { header: String::new(), lines: lines.iter().map(line).collect() }],
+        }
+    }
+
     #[test]
     fn classifies_formatting_and_moved_hunks() {
-        use crate::view::{DiffLine, Hunk};
-        let fmt_file = DiffFile {
-            path: "src/a.rs".into(),
-            old_path: None,
-            status: FileStatus::Modified,
-            additions: 1,
-            deletions: 1,
-            binary: false,
-            hunks: vec![Hunk {
-                header: "@@ -1,1 +1,1 @@".into(),
-                lines: vec![
-                    DiffLine { kind: LineKind::Del, old_no: Some(1), new_no: None, text: "let x=1+2;".into() },
-                    DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(1), text: "let x = 1 + 2;".into() },
-                ],
-            }],
-        };
-        let moved_file = DiffFile {
-            path: "src/b.rs".into(),
-            old_path: None,
-            status: FileStatus::Modified,
-            additions: 3,
-            deletions: 3,
-            binary: false,
-            hunks: vec![
-                Hunk {
-                    header: "@@ -1,3 +1,0 @@".into(),
-                    lines: vec![
-                        DiffLine { kind: LineKind::Del, old_no: Some(1), new_no: None, text: "fn helper() {".into() },
-                        DiffLine { kind: LineKind::Del, old_no: Some(2), new_no: None, text: "    compute()".into() },
-                        DiffLine { kind: LineKind::Del, old_no: Some(3), new_no: None, text: "}".into() },
-                    ],
-                },
-                Hunk {
-                    header: "@@ -20,0 +17,3 @@".into(),
-                    lines: vec![
-                        DiffLine {
-                            kind: LineKind::Add,
-                            old_no: None,
-                            new_no: Some(17),
-                            text: "  fn helper() {".into(),
-                        },
-                        DiffLine {
-                            kind: LineKind::Add,
-                            old_no: None,
-                            new_no: Some(18),
-                            text: "      compute()".into(),
-                        },
-                        DiffLine { kind: LineKind::Add, old_no: None, new_no: Some(19), text: "  }".into() },
-                    ],
-                },
-            ],
-        };
-        let (moved, fmt) = classify_hunk_noise(&[fmt_file, moved_file]);
-        assert_eq!(fmt.get("src/a.rs"), Some(&vec![0]));
+        let spaced = hunk_of("src/a.rs", &["-let x=1+2;", "+let x = 1 + 2;"]);
+        let mut moved_file = hunk_of("src/b.rs", &["-fn helper() {", "-    compute()", "-}"]);
+        moved_file.hunks.extend(hunk_of("src/b.rs", &["+fn helper() {", "+    compute()", "+}"]).hunks);
+        let (moved, fmt) = classify_hunk_noise(&[spaced, moved_file]);
+        assert_eq!(fmt.get("src/a.rs"), None);
         assert_eq!(moved.get("src/b.rs"), Some(&vec![0, 1]));
+    }
+
+    #[test]
+    fn formatting_only_is_never_a_guess() {
+        let content: [&[&str]; 4] = [
+            &[" if ok:", "-    save()", "+save()"],
+            &["-  port: 80", "+    port: 80"],
+            &["-split(\" \")", "+split(\"\")"],
+            &["-let x=1+2;", "+let x = 1 + 2;"],
+        ];
+        for lines in content {
+            assert_eq!(classify_hunk_noise(&[hunk_of("a.txt", lines)]), Default::default(), "{lines:?}");
+        }
+        let out = hunk_of("a.txt", &["-    one()", "-    two()", "-    three()"]);
+        let back = hunk_of("b.txt", &["+one()", "+two()", "+three()"]);
+        assert_eq!(classify_hunk_noise(&[out, back]), Default::default(), "moved out of its block");
+
+        let formatting: [&[&str]; 3] = [&["-one()  ", "+one()"], &[" one()", "+", " two()"], &["-  ", " one()"]];
+        for lines in formatting {
+            let (moved, fmt) = classify_hunk_noise(&[hunk_of("a.txt", lines)]);
+            assert_eq!((moved.len(), fmt.get("a.txt")), (0, Some(&vec![0])), "{lines:?}");
+        }
     }
 }

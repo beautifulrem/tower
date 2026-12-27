@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The review folds a change as “formatting” or “moved” only when that is certain. A Python line that leaves its `if`, another YAML parent, a space in a string and a comment that turns a check off are shown.
 - One setting Tower cannot read, after going back to an older version for example, no longer resets all the others.
 - A comment you are writing in a long file stays, with the caret, when you scroll.
 - Changing one line in the review changes only that line: Windows line endings and a missing newline at the end stay as they were. A file that is not UTF-8 text is not edited there, and the message says why.

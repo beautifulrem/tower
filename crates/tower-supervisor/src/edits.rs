@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tower_core::review::{attach_unit_claim_summaries, build_units, classify_hunk_noise};
+use tower_core::review::{HunkIndices, attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
-use tower_core::view::{DiffStat, ReviewView, SnapshotPoint};
+use tower_core::view::{DiffLine, DiffStat, LineKind, ReviewView, SnapshotPoint};
 use tower_core::{EventKind, Lang, LifecycleState, tr};
 use tower_store::GoalRecord;
 
@@ -318,9 +318,7 @@ pub(crate) async fn review_range(
         additions: files.iter().map(|f| f.additions).sum(),
         deletions: files.iter().map(|f| f.deletions).sum(),
     };
-    let (mut moved_hunks, mut formatting_hunks) = classify_hunk_noise(&files);
-    // Augment text-level noise classification with AST-level moved-block and
-    // formatting-only hunk detection from `tower-ast`.
+    // What the text shows, then what the syntax tree knows of the languages `tower-ast` reads.
     let ast_git = inner.git.clone();
     let (ast_ws, ast_from, ast_pin) = (ws.clone(), from.clone(), target_pin.clone());
     type HunkLineSpan = (Option<(usize, usize)>, Option<(usize, usize)>);
@@ -332,73 +330,54 @@ pub(crate) async fn review_range(
                 .hunks
                 .iter()
                 .map(|h| {
-                    let old_lines: Vec<usize> = h.lines.iter().filter_map(|l| l.old_no.map(|n| n as usize)).collect();
-                    let new_lines: Vec<usize> = h.lines.iter().filter_map(|l| l.new_no.map(|n| n as usize)).collect();
-                    let old_span = old_lines.first().zip(old_lines.last()).map(|(&a, &b)| (a, b));
-                    let new_span = new_lines.first().zip(new_lines.last()).map(|(&a, &b)| (a, b));
-                    (old_span, new_span)
+                    let changed = |kind: LineKind, no: fn(&DiffLine) -> Option<u32>| {
+                        let mut lines = h.lines.iter().filter(|l| l.kind == kind).filter_map(no).map(|n| n as usize);
+                        let first = lines.next()?;
+                        Some((first, lines.next_back().unwrap_or(first)))
+                    };
+                    (changed(LineKind::Del, |l| l.old_no), changed(LineKind::Add, |l| l.new_no))
                 })
                 .collect();
             (f.path.clone(), spans)
         })
         .collect();
-    if !ast_files.is_empty()
-        && let Ok(ast_noise) = tokio::task::spawn_blocking(move || {
-            let ws_p = Path::new(&ast_ws);
-            let mut m = Vec::new();
-            let mut f = Vec::new();
-            for (path, hunk_spans) in ast_files {
-                let Some(lang) = tower_ast::Language::from_path(&path) else { continue };
-                let (Some(old_src), Some(new_src)) =
-                    (ast_git.ws_file_at(ws_p, &ast_from, &path), ast_git.ws_file_at(ws_p, &ast_pin, &path))
-                else {
-                    continue;
-                };
-                if old_src.len() > 256 * 1024 || new_src.len() > 256 * 1024 {
-                    continue;
+    let tree = tokio::task::spawn_blocking(move || {
+        let ws_p = Path::new(&ast_ws);
+        let (mut m, mut f) = (HunkIndices::new(), HunkIndices::new());
+        for (path, hunk_spans) in ast_files {
+            let Some(lang) = tower_ast::Language::from_path(&path) else { continue };
+            let (Some(old_src), Some(new_src)) =
+                (ast_git.ws_file_at(ws_p, &ast_from, &path), ast_git.ws_file_at(ws_p, &ast_pin, &path))
+            else {
+                continue;
+            };
+            if old_src.len() > 256 * 1024 || new_src.len() > 256 * 1024 {
+                continue;
+            }
+            let summary = tower_ast::semantic_moved_hunks(&old_src, &new_src, lang);
+            let mut m_idx = Vec::new();
+            let mut f_idx = Vec::new();
+            for (idx, (old_r, new_r)) in hunk_spans.into_iter().enumerate() {
+                let (is_moved, is_fmt) = summary.classify_hunk(old_r, new_r);
+                if is_moved {
+                    m_idx.push(idx);
                 }
-                let summary = tower_ast::semantic_moved_hunks(&old_src, &new_src, lang);
-                let mut m_idx = Vec::new();
-                let mut f_idx = Vec::new();
-                for (idx, (old_r, new_r)) in hunk_spans.into_iter().enumerate() {
-                    let (is_moved, is_fmt) = summary.classify_hunk(old_r, new_r);
-                    if is_moved {
-                        m_idx.push(idx);
-                    }
-                    if is_fmt {
-                        f_idx.push(idx);
-                    }
-                }
-                if !m_idx.is_empty() {
-                    m.push((path.clone(), m_idx));
-                }
-                if !f_idx.is_empty() {
-                    f.push((path, f_idx));
+                if is_fmt {
+                    f_idx.push(idx);
                 }
             }
-            (m, f)
-        })
-        .await
-    {
-        for (path, indices) in ast_noise.0 {
-            let entry = moved_hunks.entry(path).or_default();
-            for i in indices {
-                if !entry.contains(&i) {
-                    entry.push(i);
-                }
+            if !m_idx.is_empty() {
+                m.insert(path.clone(), m_idx);
             }
-            entry.sort_unstable();
+            if !f_idx.is_empty() {
+                f.insert(path, f_idx);
+            }
         }
-        for (path, indices) in ast_noise.1 {
-            let entry = formatting_hunks.entry(path).or_default();
-            for i in indices {
-                if !entry.contains(&i) {
-                    entry.push(i);
-                }
-            }
-            entry.sort_unstable();
-        }
-    }
+        (m, f)
+    })
+    .await
+    .unwrap_or_default();
+    let (moved_hunks, formatting_hunks) = with_tree(classify_hunk_noise(&files), tree);
     let mut units = build_units(&files, Some(&rec.contract.scope), inner.lang());
     let hits = inner.read_store(|s| s.sentinel_hits(id))?;
     for u in &mut units {
@@ -431,4 +410,41 @@ pub(crate) async fn review_range(
         moved_hunks,
         formatting_hunks,
     })
+}
+
+/// The noise the text shows and the noise the syntax tree finds, each `(moved, formatting)`, as one. In a language the
+/// tree reads, only the tree says what is formatting: a space at the end of a line can be inside a string.
+fn with_tree(text: (HunkIndices, HunkIndices), tree: (HunkIndices, HunkIndices)) -> (HunkIndices, HunkIndices) {
+    let (mut moved, mut formatting) = text;
+    formatting.retain(|path, _| tower_ast::Language::from_path(path).is_none());
+    formatting.extend(tree.1);
+    for (path, indices) in tree.0 {
+        let all = moved.entry(path).or_default();
+        all.extend(indices);
+        all.sort_unstable();
+        all.dedup();
+    }
+    (moved, formatting)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_has_the_last_word() {
+        let one = |path: &str| HunkIndices::from([(path.to_string(), vec![0])]);
+        // A space at the end of a line inside a Python string: the text calls it formatting, the tree does not.
+        let (old, new) = ("TEXT = \"\"\"one  \ntwo\"\"\"\n", "TEXT = \"\"\"one\ntwo\"\"\"\n");
+        let found = tower_ast::semantic_moved_hunks(old, new, tower_ast::Language::Python);
+        assert_eq!(found.classify_hunk(Some((1, 1)), Some((1, 1))), (false, false));
+        assert_eq!(with_tree((HunkIndices::new(), one("a.py")), Default::default()), Default::default());
+
+        // In a language it does not read, the text has it; and what the tree finds is added.
+        let text = (one("b.py"), one("notes.md"));
+        let tree = (HunkIndices::from([("b.py".into(), vec![0, 2])]), one("c.rs"));
+        let (moved, formatting) = with_tree(text, tree);
+        assert_eq!(moved, HunkIndices::from([("b.py".into(), vec![0, 2])]));
+        assert_eq!(formatting, one("notes.md").into_iter().chain(one("c.rs")).collect());
+    }
 }

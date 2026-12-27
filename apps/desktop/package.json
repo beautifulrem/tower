@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.64.1",
+    "@playwright/test": "^1.66.1",
     "@solidjs/testing-library": "^0.8.10",
     "@tauri-apps/cli": "^2.12.6",
     "jsdom": "^31.0.1",

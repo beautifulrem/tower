@@ -1,10 +1,23 @@
 use rusqlite::{OptionalExtension, params};
+use serde_json::{Map, Value};
 use tower_core::Lang;
 use tower_core::view::Settings;
 
 use crate::{Result, Store};
 
 const SETTINGS_KEY: &str = "settings";
+
+/// The settings of `stored` that can be read, and the default for each of the others: a Tower that went back a version
+/// meets values it does not know, and saving would otherwise write the defaults over all you had set.
+fn readable_settings(stored: Map<String, Value>) -> Result<Settings> {
+    let mut settings = Settings::default();
+    for (key, value) in stored {
+        let mut with = serde_json::to_value(&settings)?;
+        with[key] = value;
+        settings = serde_json::from_value(with).unwrap_or(settings);
+    }
+    Ok(settings)
+}
 
 impl Store {
     pub fn settings(&self) -> Result<Settings> {
@@ -13,7 +26,10 @@ impl Store {
             .query_row("SELECT value FROM settings WHERE key = ?1", [SETTINGS_KEY], |r| r.get(0))
             .optional()?;
         Ok(match raw {
-            Some(json) => serde_json::from_str(&json)?,
+            Some(json) => match serde_json::from_str(&json) {
+                Ok(settings) => settings,
+                Err(_) => readable_settings(serde_json::from_str(&json)?)?,
+            },
             None => Settings::default(),
         })
     }
@@ -36,6 +52,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::params;
+    use tower_core::view::{QuietHours, Settings};
+
     use crate::test_support::store;
 
     #[test]
@@ -46,6 +65,29 @@ mod tests {
         cfg.max_concurrent = 5;
         s.save_settings(&cfg).unwrap();
         assert_eq!(s.settings().unwrap().max_concurrent, 5);
+    }
+
+    /// Written by a newer Tower: one value this one does not know, or of another type.
+    #[test]
+    fn one_unreadable_setting_keeps_the_rest() {
+        for (key, value) in [("default_sandbox_tier", "\"s9_microvm\""), ("max_concurrent", "\"a lot\"")] {
+            let (mut s, _) = store();
+            let mine = Settings {
+                user_memory: "Use pnpm".into(),
+                muted_goals: vec!["G-0001".into()],
+                quiet_hours: Some(QuietHours { start: 1320, end: 480 }),
+                flaky_rerun: false,
+                ..Settings::default()
+            };
+            s.save_settings(&mine).unwrap();
+            s.conn
+                .execute("UPDATE settings SET value = json_set(value, '$.' || ?1, json(?2))", params![key, value])
+                .unwrap();
+            assert_eq!(s.settings().unwrap(), mine, "{key} alone is back at its default");
+            let changed = Settings { editor: "zed".into(), ..s.settings().unwrap() };
+            s.save_settings(&changed).unwrap();
+            assert_eq!(s.settings().unwrap(), Settings { editor: "zed".into(), ..mine });
+        }
     }
 
     #[test]

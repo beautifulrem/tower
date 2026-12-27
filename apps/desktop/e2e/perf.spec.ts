@@ -29,7 +29,9 @@ function control(F: Record<string, any>) {
 }
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-const RUNS = 3;
+// The first reading of a board is a cold start, two to five times the others: of three, the median was the slower of the
+// two that were left, so one busy moment on a CI machine failed it.
+const RUNS = 5;
 
 /** Milliseconds from asking for the board to its last card on the page. */
 async function boardPaint(page: Page, which: "fifty" | "control"): Promise<number> {

@@ -1,231 +1,246 @@
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-}
-
-html {
-  font-optical-sizing: auto;
-}
-
-body {
-  background: var(--bg-app);
-  color: var(--text-1);
-  font-family: var(--font-ui);
-  font-feature-settings: var(--font-features-ui);
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-  letter-spacing: var(--tr-13);
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-  overflow: hidden;
-  /* An app, not a page: only text you may want to copy selects (claims, findings, code, questions). Written with the
-     prefix too: WebKit reads only `-webkit-user-select`, and the dev server, unlike the build, adds no prefix. */
-  -webkit-user-select: none;
-  user-select: none;
-  cursor: default;
-}
-
-h1,
-h2,
-h3,
-p {
-  margin: 0;
-  font-weight: inherit;
-}
-
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-
-/* A desktop app, not a web page: no hand cursor on controls. */
-button,
-[role="button"],
-[role="tab"],
-[role="radio"],
-[role="switch"],
-[role="option"],
-label,
-summary,
-a {
-  cursor: default;
-}
-
-input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-textarea {
-  resize: none;
-}
-
-input,
-textarea,
-[contenteditable] {
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-/* The machine values you take elsewhere — a goal's title, an id, a pin for `git show`, a command to rerun, a path —
-   select too (review 15). Not where a click on them is a move or a drag: a button (a crowded PR line's set-aside words
-   among them), a board row, a palette option, the title bar. */
-.goal-title,
-.review-title,
-.code-val,
-.held-out-files,
-.file-path,
-.ev-hf {
-  -webkit-user-select: text;
-  user-select: text;
-}
-:is(button, .g-row, [role="option"], .titlebar) .code-val,
-button.code-val {
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-::selection {
-  background: var(--selection);
-}
-
-:focus-visible {
-  outline: 1.5px solid var(--focus);
-  outline-offset: 2px;
-}
-
-/* Single-line labels: halve CJK punctuation width (PingFang SC "halt"). */
-.halt {
-  font-feature-settings: var(--font-features-ui), "halt" 1;
-}
-
-/* Scrollbars are the system's overlay ones: a desktop app, not a web page. */
-
-.mono {
-  font-family: var(--font-mono);
-  font-size: max(0.923em, 11.5px);
-  letter-spacing: 0;
-}
-/* Every mono text — code, a sentinel's evidence, a command, a test name — reads exactly as written (tokens.css). */
-code,
-pre,
-samp,
-kbd,
-.mono,
-.hint {
-  font-variant-ligatures: none;
-  font-feature-settings: var(--font-features-mono);
-}
-/* Tabular figures in the UI font: counts, money, durations. */
-.num {
-  font-variant-numeric: tabular-nums;
-}
-/* Machine values: hashes, ids, commands, paths. */
-.code-val {
-  font-family: var(--font-mono);
-  font-size: max(0.923em, 11.5px);
-  letter-spacing: 0;
-  font-feature-settings: var(--font-features-num);
-}
-.t1 { color: var(--text-1); }
-.t2 { color: var(--text-2); }
-.t3 { color: var(--text-3); }
-.t4 { color: var(--text-4); }
-.meta {
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  color: var(--text-2);
-}
-.hint {
-  font-family: var(--font-mono);
-  font-size: var(--fs-hint);
-  line-height: var(--lh-hint);
-  font-weight: 500;
-  color: var(--text-3);
-}
-.sep {
-  font-family: var(--font-ui);
-  color: var(--text-3);
-  padding: 0 0.35em;
-}
-/* Most separators are only space now: a group is told by a gap and a change of weight, not by a dot. The middle
-   dot stays on the two instrument lines, the criteria scale and the budget. */
-.sep:empty {
-  display: inline-block;
-  padding: 0 0.3em;
-}
-.ellipsis {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.grow {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.col {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-}
-
-/* Scale-style group title: 12/500 text-3 with a precision hairline running right. */
-.scale-title {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: var(--sp-4) 0 var(--sp-2);
-  font-size: var(--fs-meta);
-  line-height: var(--lh-meta);
-  font-weight: 500;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-:root[lang="zh-CN"] body {
-  letter-spacing: 0;
-}
-.scale-title .num {
-  color: var(--text-2);
-  font-weight: 400;
-}
-.scale-title::after {
-  content: "";
-  flex: 1;
-  border-top: 1px solid var(--border-grid);
-}
-
-/* Every box, its ::before and ::after too (a criteria segment's fill, a shimmer's band): nothing moves. */
-@media (prefers-reduced-motion: reduce) {
+/*
+ * The rules on elements, the only ones in the app, in `reset` and `base`: below `old`, so that an older rule on a class
+ * always wins. The rules on classes at the end are older ones; they go with the pages that use them.
+ */
+@layer reset {
   *,
   *::before,
   *::after {
-    animation-duration: 0ms !important;
-    transition-duration: 0ms !important;
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+    font-weight: inherit;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  textarea {
+    resize: none;
+  }
+}
+
+@layer base {
+  html {
+    font-optical-sizing: auto;
+  }
+
+  body {
+    background: var(--bg-app);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-feature-settings: var(--font-features-ui);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    letter-spacing: var(--tr-13);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow: hidden;
+    /* An app, not a page: only text you may want to copy selects (claims, findings, code, questions). Written with the
+       prefix too: WebKit reads only `-webkit-user-select`, and the dev server, unlike the build, adds no prefix. */
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+  }
+
+  :root[lang="zh-CN"] body {
+    letter-spacing: 0;
+  }
+
+  /* A desktop app, not a web page: no hand cursor on controls. */
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="radio"],
+  [role="switch"],
+  [role="option"],
+  label,
+  summary,
+  a {
+    cursor: default;
+  }
+
+  input,
+  textarea,
+  [contenteditable] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  ::selection {
+    background: var(--selection);
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  /* Every mono text — code, a sentinel's evidence, a command, a test name — reads exactly as written (tokens.css). */
+  code,
+  pre,
+  samp,
+  kbd {
+    font-variant-ligatures: none;
+    font-feature-settings: var(--font-features-mono);
+  }
+}
+
+@layer old {
+  /* The machine values you take elsewhere — a goal's title, an id, a pin for `git show`, a command to rerun, a path —
+     select too (review 15). Not where a click on them is a move or a drag: a button (a crowded PR line's set-aside words
+     among them), a board row, a palette option, the title bar. */
+  .goal-title,
+  .review-title,
+  .code-val,
+  .held-out-files,
+  .file-path,
+  .ev-hf {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  :is(button, .g-row, [role="option"], .titlebar) .code-val,
+  button.code-val {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Single-line labels: halve CJK punctuation width (PingFang SC "halt"). */
+  .halt {
+    font-feature-settings: var(--font-features-ui), "halt" 1;
+  }
+
+  /* Scrollbars are the system's overlay ones: a desktop app, not a web page. */
+
+  .mono {
+    font-family: var(--font-mono);
+    font-size: max(0.923em, 11.5px);
+    letter-spacing: 0;
+  }
+  .mono,
+  .hint {
+    font-variant-ligatures: none;
+    font-feature-settings: var(--font-features-mono);
+  }
+  /* Tabular figures in the UI font: counts, money, durations. */
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Machine values: hashes, ids, commands, paths. */
+  .code-val {
+    font-family: var(--font-mono);
+    font-size: max(0.923em, 11.5px);
+    letter-spacing: 0;
+    font-feature-settings: var(--font-features-num);
+  }
+  .t1 { color: var(--text-1); }
+  .t2 { color: var(--text-2); }
+  .t3 { color: var(--text-3); }
+  .t4 { color: var(--text-4); }
+  .meta {
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    color: var(--text-2);
+  }
+  .hint {
+    font-family: var(--font-mono);
+    font-size: var(--fs-hint);
+    line-height: var(--lh-hint);
+    font-weight: 500;
+    color: var(--text-3);
+  }
+  .sep {
+    font-family: var(--font-ui);
+    color: var(--text-3);
+    padding: 0 0.35em;
+  }
+  /* Most separators are only space now: a group is told by a gap and a change of weight, not by a dot. The middle
+     dot stays on the two instrument lines, the criteria scale and the budget. */
+  .sep:empty {
+    display: inline-block;
+    padding: 0 0.3em;
+  }
+  .ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .grow {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  /* Scale-style group title: 12/500 text-3 with a precision hairline running right. */
+  .scale-title {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-4) 0 var(--sp-2);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .scale-title .num {
+    color: var(--text-2);
+    font-weight: 400;
+  }
+  .scale-title::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--border-grid);
+  }
+
+  /* Every box, its ::before and ::after too (a criteria segment's fill, a shimmer's band): nothing moves. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0ms !important;
+      transition-duration: 0ms !important;
+    }
   }
 }

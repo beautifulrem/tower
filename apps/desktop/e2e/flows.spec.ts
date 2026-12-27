@@ -959,7 +959,8 @@ test("the goal in view that is moving shimmers its words; on the board its row k
     const band = getComputedStyle(el, "::after");
     let ground = el.parentElement!;
     while (getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)" && ground.parentElement) ground = ground.parentElement;
-    const keys = [...document.styleSheets].flatMap((s) => [...s.cssRules]).find((r): r is CSSKeyframesRule => r instanceof CSSKeyframesRule && r.name === band.animationName);
+    const rules = (list: CSSRuleList): CSSRule[] => [...list].flatMap((r) => (r instanceof CSSLayerBlockRule ? rules(r.cssRules) : r));
+    const keys = [...document.styleSheets].flatMap((s) => rules(s.cssRules)).find((r): r is CSSKeyframesRule => r instanceof CSSKeyframesRule && r.name === band.animationName);
     const props = new Set(keys ? [...keys.cssRules].flatMap((k) => [...(k as CSSKeyframeRule).style]) : []);
     const rgba = (c: string) => {
       const x = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d")!;

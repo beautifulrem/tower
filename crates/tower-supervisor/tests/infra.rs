@@ -574,6 +574,26 @@ async fn accepted_work_verified_again_from_a_pause_is_never_reworked_on_towers_o
     assert_eq!(g.run_no, runs, "no automatic rework of accepted work");
 }
 
+/// You changed a file of accepted work yourself: the branch holds what you accepted, not your change, so deleting the
+/// workspace has to be said, and "Clean all" leaves it out.
+#[tokio::test(flavor = "multi_thread")]
+async fn your_own_change_after_you_accepted_is_not_cleaned_up_unsaid() {
+    let h = harness("pass").await;
+    let id = accepted_and_queued(&h, contract_with("test -f done.txt")).await;
+    h.sup.update_project(&summary(&h, &id).project_id, &patch("main", "exit 3")).unwrap();
+    h.sup.reverify_merge_queue_entry(&id).await.unwrap();
+    wait_reverified(&h, &id).await;
+    h.sup.write_file(&id, "done.txt", "mine\n").await.unwrap();
+    h.sup.abandon(&id).await.unwrap();
+
+    let listed = h.sup.storage_inventory().await.unwrap();
+    let shown: Vec<_> = listed.goals.iter().map(|g| (g.reclaimable, g.unaccepted)).collect();
+    assert_eq!(shown, [(false, true)]);
+    let refused = h.sup.remove_workspace(&id, false).await.unwrap_err().to_string();
+    assert!(refused.contains("since you last accepted are in no branch"), "{refused}");
+    assert_eq!(std::fs::read_to_string(workspace(&h, &id).join("done.txt")).unwrap(), "mine\n");
+}
+
 /// Honest use: work you hand back to the agent after accepting it is the agent's again; a verification of it that
 /// fails is reworked automatically, as for any goal.
 #[tokio::test(flavor = "multi_thread")]
@@ -990,6 +1010,7 @@ fn opening(h: &Harness, id: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_note_reaches_the_agent_or_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
     const NOTE: &str = "Half-cents round up";
     // In the answer itself, which the agent reads before it goes on: a question, and a "Deny".
     for (scenario, kind, option) in [("ask", InboxKind::Question, "b"), ("approval", InboxKind::Approval, "Deny")] {
@@ -1024,6 +1045,12 @@ async fn a_note_reaches_the_agent_or_is_refused() {
         let refused = h.sup.answer_with_note(&card.id, "Leave it", NOTE).await;
         assert!(refused.is_err(), "nothing reads a note left with \"Leave it\"");
         let note = if option == NOTE { "" } else { NOTE };
+        // Without GitHub's answer there is nothing to send: the card stays, to try again with the same words.
+        let gh = h.root.join("bin/gh");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).unwrap();
+        h.sup.answer_with_note(&card.id, option, note).await.unwrap_err();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(wait_inbox(&h, &id, InboxKind::CiFailed).await.id, card.id);
         h.sup.answer_with_note(&card.id, option, note).await.unwrap();
         wait_for(&h, &id, |_| opening(&h, &id).contains(NOTE)).await;
         assert!(opening(&h, &id).contains("### test"), "{option}: the failures go with it");

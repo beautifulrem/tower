@@ -12,7 +12,7 @@ use tower_core::{EventKind, LifecycleState, tr};
 use tower_store::NewInboxItem;
 
 use crate::api::ToastLevel;
-use crate::{Inner, Result, invalid, prompts, run};
+use crate::{Inner, Result, invalid, prompts};
 
 /// Pushes the accepted branch to `origin` and, when asked and the GitHub
 /// CLI is available, opens a pull request. Both are one-way doors: they run
@@ -271,10 +271,9 @@ fn fails_anew(before: &PrStatus, now: &PrStatus) -> bool {
     now.failed > before.failed || all_named && now.failing.iter().any(|name| !before.failing.contains(name))
 }
 
-/// Sends the PR's failing checks (names, links and the tail of their logs)
-/// back to the agent: the accepted goal runs again, and its next
-/// acceptance updates the same branch.
-pub(crate) async fn send_ci_failures(inner: &Arc<Inner>, goal: &str) -> Result<()> {
+/// The PR's failing checks (names, links and the tail of their logs), worded for the agent: the accepted goal runs again
+/// with them, and its next acceptance updates the same branch.
+pub(crate) async fn ci_failures(inner: &Inner, goal: &str) -> Result<String> {
     let lang = inner.lang();
     let pr = inner.store(|s| s.summary(goal))?.pr.ok_or_else(|| invalid(tr!(lang, "没有 PR", "There is no PR")))?;
     let gh = inner.env.which("gh").ok_or_else(|| invalid(tr!(lang, "没有找到 gh", "gh was not found")))?;
@@ -310,9 +309,7 @@ pub(crate) async fn send_ci_failures(inner: &Arc<Inner>, goal: &str) -> Result<(
         let cut = report.char_indices().nth(16_000).map_or(report.len(), |(i, _)| i);
         report.truncate(cut);
     }
-    let note = tr!(lang, "把 CI 失败发给了 Agent", "Sent the CI failures to the agent");
-    inner.transition(goal, Transition::RequestChanges, None, &note)?;
-    run::start_run(inner, goal, "ci-fix", prompts::ci_failures(&pr.url, &report)).await
+    Ok(prompts::ci_failures(&pr.url, &report))
 }
 
 /// How long one `gh` call (a request to GitHub) may take.

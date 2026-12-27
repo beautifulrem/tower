@@ -270,10 +270,15 @@ impl Supervisor {
 }
 
 /// Whether deleting this goal's workspace would lose work: it changed something you have not accepted, or not since you
-/// last accepted, so no branch holds it. Runs git, so not on the reactor.
+/// last accepted, so no branch holds it. That is also so when you edited what you had accepted. Runs git, so not on the
+/// reactor.
 fn is_only_copy(inner: &Inner, goal: &GoalSummary) -> Result<bool> {
     let workspace = inner.paths.workspace(&goal.id);
-    if !workspace.exists() || inner.store(|s| s.accepted_work(&goal.id))?.is_some() {
+    if !workspace.exists() {
+        return Ok(false);
+    }
+    let (accepted, now) = inner.store(|s| Ok((s.accepted_work(&goal.id)?, s.goal(&goal.id)?.pin)))?;
+    if accepted.is_some_and(|a| a.pin.is_none() || a.pin == now) {
         return Ok(false);
     }
     Ok(goal.diffstat.as_ref().is_some_and(|d| d.files > 0) || crate::storage::is_workspace_dirty(&workspace))

@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The trace says how a verification and a setup command went, not only that they finished, and names the human criterion you checked or unchecked. A goal without machine criteria is no longer briefed as “every machine criterion passed”.
 - Green checks stand only for passes that count: not for a stale result in the peek, a merged goal whose pass was discounted, or how a test went before the change.
 - The accept panel no longer says that all machine criteria passed when the snapshot was not verified. Accepting waits until it is, with “Verify again” right there; it waits too when the goal's details could not be read.
 - The review folds a change as “formatting” or “moved” only when that is certain. A Python line that leaves its `if`, another YAML parent, a space in a string and a comment that turns a check off are shown.

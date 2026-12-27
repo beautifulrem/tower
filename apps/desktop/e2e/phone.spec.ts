@@ -276,7 +276,7 @@ test("a refresh repaints only what changed and keeps what you are doing: a selec
   await expect(box).toBeFocused();
   // Send, pressed with that state waiting (and the card itself changed in it), goes: the repaint comes after the press.
   await cards.filter({ hasText: "Which discount applies first?" }).getByRole("button", { name: "Send", exact: true }).click();
-  await expect.poll(() => answers.at(-1), { message: "the press that left the box is not lost" }).toEqual({ inbox_id: "q", response: "Percentage first, then the fixed amount" });
+  await expect.poll(() => answers.at(-1), { message: "the press that left the box is not lost" }).toEqual({ inbox_id: "q", response: "Percentage first, then the fixed amount", note: "" });
   await expect(gauges, "the box left, the page has the newer state").toHaveText("Spent $1.25");
   await expect(foot).toHaveText("Read at 10:04, again every 5 s");
 
@@ -589,7 +589,7 @@ const HELD_OUT_STATE = {
   lang: "en",
 };
 
-test("a held-out failure on the phone is the desk's card: the output for you only, names before the failure, showing it and the hint kept at the desk", async ({ page }) => {
+test("a held-out failure on the phone is the desk's card: the output for you only, names before the failure, showing it kept at the desk", async ({ page }) => {
   await openPhone(page, { state: HELD_OUT_STATE });
   const card = page.locator(".card").first();
   await expect(card.locator(".body")).toContainText("Every visible criterion passed");
@@ -604,12 +604,13 @@ test("a held-out failure on the phone is the desk's card: the output for you onl
   // Chips, as on the desk: a hairline around each name.
   expect(await held.locator(".names code").first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
   await expect(held.locator(".tail")).toContainText("AssertionError");
-  // The output stands above the agent-facing choices. Words alone restart no paused goal from a phone: the hint is
-  // written at the desk, and the card says so.
+  // The output stands above the agent-facing choices. Words alone restart no paused goal from a phone: the hint has no
+  // Send of its own, and goes with the choice you press.
   const ys = await Promise.all([held, card.locator(".opts")].map(async (l) => (await l.boundingBox())!.y));
   expect(ys[0]).toBeLessThan(ys[1]);
-  await expect(card.locator("textarea")).toHaveCount(0);
-  await expect(card.locator(".desk")).toContainText("Send the hint and resume");
+  const area = card.locator("textarea");
+  await expect(area).toHaveAttribute("placeholder", /A hint for the agent/);
+  await expect(card.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
   // Telling only the names is offered; showing the failure stays at the desk; abandoning asks twice.
   await expect(card.getByRole("button", { name: "Tell the agent only which tests failed" })).toBeVisible();
   await expect(card.getByRole("button", { name: /Show the agent the failure/ })).toHaveCount(0);
@@ -618,8 +619,9 @@ test("a held-out failure on the phone is the desk's card: the output for you onl
   await expect(card.getByRole("button", { name: "Press again" })).toBeVisible();
   await expect(card.locator(".note")).toContainText("keeps the tests hidden");
   const sent = page.waitForRequest((r) => r.url().endsWith("/api/answer") && r.method() === "POST");
+  await area.fill("Half-cents round up");
   await card.getByRole("button", { name: "Tell the agent only which tests failed" }).click();
-  expect((await sent).postDataJSON()).toEqual({ inbox_id: "h", response: "Tell the agent only which tests failed" });
+  expect((await sent).postDataJSON()).toEqual({ inbox_id: "h", response: "Tell the agent only which tests failed", note: "Half-cents round up" });
 });
 
 // Review 17 (found by the reviewer): a running goal's Pause on the phone took no press from 256df69 to 3d27690 — the
@@ -686,7 +688,22 @@ for (const [lang, atDesk, options] of [
     for (const [n, o] of options.entries()) await expect(cards.nth(n).locator(".desk")).toHaveText(new RegExp(`^${atDesk}.*${o.slice(0, 6)}`));
   });
 
-test("a reply box stands only where words alone are an answer, and says what it asks for", async ({ page }) => {
+// Words alone answer a question or a stall; anywhere else on the phone they go with the choice you press.
+test("phone-note: what you wrote goes with the choice you press", async ({ page }) => {
+  await openPhone(page, {
+    state: {
+      goals: [],
+      inbox: [{ id: "c", goal_id: "G-0005", goal_title: "Round the totals", kind: "ci_failed", title: "", subject: "lint", body: "", options: ["Send the failures to the agent", "Leave it"], tones: ["primary", "neutral"], allow_text: true, created_at: Date.now() }],
+      lang: "en",
+    },
+  });
+  await page.locator("#t-c").fill("Only the lint job matters");
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/answer"));
+  await page.getByRole("button", { name: "Send the failures to the agent" }).click();
+  expect((await sent).postDataJSON()).toEqual({ inbox_id: "c", response: "Send the failures to the agent", note: "Only the lint job matters" });
+});
+
+test("every reply box on the phone says what it asks for, and has a Send only where words alone are an answer", async ({ page }) => {
   await openPhone(page, {
     state: {
       goals: [],
@@ -701,8 +718,10 @@ test("a reply box stands only where words alone are an answer, and says what it 
   });
   await expect(page.locator("#t-q")).toHaveAttribute("placeholder", "Write your answer…");
   await expect(page.locator("#t-s")).toHaveAttribute("placeholder", "A note for the agent (optional)…");
-  // Where the supervisor takes no words alone, there is no box to write them in.
-  await expect(page.locator(".card textarea")).toHaveCount(2);
+  await expect(page.locator("#t-p")).toHaveAttribute("placeholder", "A note for the agent (optional)…");
+  // Where the supervisor takes no words alone, there is no button to send them with.
+  await expect(page.locator(".card textarea")).toHaveCount(4);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(2);
 });
 
 // Review 16 (R16-P3-03): grey bars under an empty list drew rows that were not there, the shape the desk keeps for a

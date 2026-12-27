@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tower_core::i18n::Choice;
 use tower_core::lifecycle::Transition;
-use tower_core::view::{InboxKind, ModelInfo};
+use tower_core::view::{InboxItem, InboxKind, ModelInfo};
 use tower_core::{EventKind, LifecycleState, PauseReason, tr};
 use tower_pi::{Engine, EngineConfig};
 use tower_store::GoalRecord;
@@ -51,7 +51,7 @@ pub(crate) fn pick_option<'a>(options: &'a [String], response: &str) -> Option<&
 }
 
 /// Confirms or rejects an assumption card, with an optional note to the
-/// agent either way (`answer` can only carry one of the two).
+/// agent either way.
 pub(crate) async fn answer_assumption(inner: &Arc<Inner>, inbox_id: &str, approved: bool, note: &str) -> Result<()> {
     let item = inner.store(|s| s.inbox_item(inbox_id))?;
     if item.kind != InboxKind::Assumption {
@@ -64,7 +64,54 @@ pub(crate) async fn answer_assumption(inner: &Arc<Inner>, inbox_id: &str, approv
     review_claim(inner, &item.goal_id, &resolved.engine_ref.unwrap_or_default(), approved, note.trim()).await
 }
 
-pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -> Result<()> {
+/// Whether an agent reads what you write beside this option. It is refused beside a choice that sets no agent to work,
+/// and in a dialog of an extension of yours, which knows only the options it wrote.
+fn takes_note(inner: &Inner, item: &InboxItem, choice: Option<Choice>) -> Result<bool> {
+    use Choice::*;
+    Ok(match item.kind {
+        InboxKind::Question => item.allow_text,
+        InboxKind::Approval | InboxKind::Assumption => true,
+        // Every way on from here is a verification.
+        InboxKind::Paused
+            if inner.store(|s| s.goal(&item.goal_id))?.pause_reason == Some(PauseReason::VerifyEnvError) =>
+        {
+            false
+        }
+        _ => !matches!(
+            choice,
+            Some(Abandon | Reverify | InstallWithNetwork | OverrideSentinel | Dismiss | KeepWaiting | Pause)
+        ),
+    })
+}
+
+/// What an answer says: the option as the item stores it (so the engine, or the extension that offered it, sees the
+/// label it wrote, whatever language was used), and what you wrote, beside it or alone.
+fn read_answer<'a>(
+    inner: &Inner,
+    item: &'a InboxItem,
+    response: &'a str,
+    note: &'a str,
+) -> Result<(Option<&'a str>, &'a str)> {
+    let lang = inner.lang();
+    let Some(option) = pick_option(&item.options, response) else {
+        if item.options.is_empty() || item.allow_text {
+            return Ok((None, response.trim()));
+        }
+        return Err(invalid(tr!(lang, "请选择一个选项", "Pick one of the options")));
+    };
+    if !note.trim().is_empty() && !takes_note(inner, item, Choice::parse(option))? {
+        return Err(invalid(tr!(
+            lang,
+            "这一项不启动 Agent，写的字没有地方送；清空再选",
+            "This choice does not start the agent, so nothing would read what you wrote; clear it, then choose"
+        )));
+    }
+    Ok((Some(option), note.trim()))
+}
+
+/// Answers an open item with `response`, one of its options or your own words, and with `note`, what you wrote beside
+/// the option for the agent.
+pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str, note: &str) -> Result<()> {
     let item = inner.store(|s| s.inbox_item(inbox_id))?;
     let lang = inner.lang();
     if item.kind == InboxKind::ReviewReady {
@@ -74,58 +121,69 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str) -
             "Accept this goal or request changes in the review"
         )));
     }
-    // Answer with the option's own text, so the engine (or the extension
-    // that offered it) sees the label it wrote, whatever language was used.
-    let response = match pick_option(&item.options, response) {
-        Some(option) => option,
-        None if item.options.is_empty() || item.allow_text => response,
-        None => return Err(invalid(tr!(lang, "请选择一个选项", "Pick one of the options"))),
+    let (option, words) = read_answer(inner, &item, response, note)?;
+    let choice = option.and_then(Choice::parse);
+    // The agent hears a note on a question or a refusal in the answer itself: sent on its own, it would wait for the
+    // turn to end, and be dropped if the agent hands its work in first.
+    let allowed = item.kind == InboxKind::Approval && choice == Some(Choice::Allow);
+    let said = match (option, item.kind) {
+        (Some(o), InboxKind::Question | InboxKind::Approval) if !words.is_empty() && !allowed => {
+            format!("{o}\n{words}")
+        }
+        _ => option.unwrap_or(words).to_string(),
     };
-    let resolved = inner.store(|s| s.resolve_inbox(inbox_id, response))?;
+    let resolved = inner.store(|s| s.resolve_inbox(inbox_id, &said))?;
     inner.emit_inbox();
     inner.emit_goal_now(&item.goal_id);
     let goal = item.goal_id.as_str();
 
     match item.kind {
         InboxKind::Question | InboxKind::Approval => {
+            if allowed && !words.is_empty() {
+                run::steer(inner, goal, words).await?;
+            }
             let ui_id = resolved
                 .engine_ref
                 .ok_or_else(|| invalid(tr!(lang, "缺少引擎请求编号", "The engine request id is missing")))?;
-            run::answer_dialog(inner, goal, &ui_id, response)?;
+            run::answer_dialog(inner, goal, &ui_id, &said)?;
         }
         InboxKind::Assumption => {
             let claim_id = resolved.engine_ref.unwrap_or_default();
-            let choice = Choice::parse(response);
-            let approved = choice == Some(Choice::Approve);
-            let note = if approved || choice == Some(Choice::Reject) { "" } else { response };
-            review_claim(inner, goal, &claim_id, approved, note).await?;
+            review_claim(inner, goal, &claim_id, choice == Some(Choice::Approve), words).await?;
         }
         InboxKind::Paused => {
-            // Only what this card offers is a choice; the words of another card's button are a note (F-051).
-            let choice = item.options.iter().any(|o| o == response).then(|| Choice::parse(response)).flatten();
-            on_pause_choice(inner, goal, choice, response).await?
+            for_next_run(inner, goal, words)?;
+            on_pause_choice(inner, goal, choice).await?
         }
-        InboxKind::Stalled => match Choice::parse(response) {
+        InboxKind::Stalled => match choice {
             Some(Choice::KeepWaiting) => {}
             Some(Choice::Pause) => {
                 let note = tr!(lang, "你在卡住提醒中暂停了它", "You paused it from the stall alert");
                 run::pause(inner, goal, PauseReason::Human, &note).await?
             }
             _ => {
-                run::steer(inner, goal, response).await?;
+                run::steer(inner, goal, words).await?;
             }
         },
-        InboxKind::ReviewReady => {}
-        InboxKind::CiFailed => {
-            if Choice::parse(response) == Some(Choice::SendCiFailures) {
-                crate::pr::send_ci_failures(inner, goal).await?;
-            }
+        InboxKind::CiFailed if choice != Some(Choice::Dismiss) => {
+            // Words alone go with the failures: what they ask of the agent is about them.
+            for_next_run(inner, goal, words)?;
+            crate::pr::send_ci_failures(inner, goal).await?;
         }
+        InboxKind::ReviewReady | InboxKind::CiFailed => {}
     }
     Ok(())
 }
 
-async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>, response: &str) -> Result<()> {
+/// Records what you wrote to the agent of a goal with no run: the next run opens with it.
+fn for_next_run(inner: &Inner, goal: &str, note: &str) -> Result<()> {
+    if !note.is_empty() {
+        inner.append(goal, EventKind::Steered { text: note.into(), said: None })?;
+    }
+    Ok(())
+}
+
+async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>) -> Result<()> {
     let rec = inner.store(|s| s.goal(goal))?;
     let lang = inner.lang();
     match choice {
@@ -261,13 +319,8 @@ async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>,
             inner.append(goal, EventKind::ContractRatified { contract: c })?;
             run::resume(inner, goal).await
         }
-        // Continue, retry, or free text (a note for the agent).
-        choice => {
-            if !matches!(choice, Some(Choice::Continue | Choice::Retry)) && !response.trim().is_empty() {
-                inner.append(goal, EventKind::Steered { text: response.trim().into(), said: None })?;
-            }
-            run::resume(inner, goal).await
-        }
+        // Continue, retry, or words alone.
+        _ => run::resume(inner, goal).await,
     }
 }
 

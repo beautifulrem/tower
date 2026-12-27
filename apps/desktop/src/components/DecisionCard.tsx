@@ -66,8 +66,8 @@ export async function chooseOption(item: InboxItem, index: number, text = ""): P
     setArmed(null);
     clearTimeout(armTimer);
   }
-  // Assumptions carry the note with either verdict.
-  const ok = (await act(() => (item.kind === "assumption" ? api.answerAssumption(item.id, approves(item, index), text.trim()) : api.answer(item.id, option)))) !== undefined;
+  const note = text.trim();
+  const ok = (await act(() => (item.kind === "assumption" ? api.answerAssumption(item.id, approves(item, index), note) : api.answer(item.id, option, note)))) !== undefined;
   if (ok) delete drafts[item.id];
   return ok;
 }

@@ -1979,7 +1979,7 @@ test("a held-out failure's card keeps the output for you, makes the hint the one
   await expect(page.locator(".goal-page textarea")).toHaveCount(1);
   await card.locator("textarea").fill("Half-cents round up, not down");
   await page.keyboard.press("Meta+Enter");
-  await expect.poll(async () => (await calls(page)).find(([cmd]) => cmd === "answer")?.[1]).toEqual({ inboxId: expect.any(String), response: "Half-cents round up, not down" });
+  await expect.poll(async () => (await calls(page)).find(([cmd]) => cmd === "answer")?.[1]).toEqual({ inboxId: expect.any(String), response: "Half-cents round up, not down", note: "" });
 });
 
 test("under the Chinese seed the enriched cards speak Chinese too: the held-out card and the CI card", async ({ page }) => {

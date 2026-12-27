@@ -87,7 +87,8 @@ export const api = {
   abandon: (id: string) => invoke<void>("abandon", { id }),
   steer: (id: string, text: string, queue?: boolean) =>
     invoke<string>("steer", queue ? { id, text, queue } : { id, text }),
-  answer: (inboxId: string, response: string) => invoke<void>("answer", { inboxId, response }),
+  /** `note` is what you wrote beside the option; the supervisor refuses it where no agent would read it. */
+  answer: (inboxId: string, response: string, note = "") => invoke<void>("answer", { inboxId, response, note }),
   /** Approves or rejects an assumption, with a note to the agent either way. */
   answerAssumption: (inboxId: string, approved: boolean, note: string) =>
     invoke<void>("answer_assumption", { inboxId, approved, note }),

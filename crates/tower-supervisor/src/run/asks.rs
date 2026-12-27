@@ -448,7 +448,7 @@ done"#;
         on_ui_request(inner, &run, confirm("u2", Some(100))).unwrap();
         let item = open_item(inner, &g).unwrap();
         until("the second question times out", || open_item(inner, &g).is_none()).await;
-        assert!(crate::actions::answer(inner, &item, "Yes").await.is_err());
+        assert!(crate::actions::answer(inner, &item, "Yes", "").await.is_err());
         let log = std::fs::read_to_string(&sent).unwrap();
         assert!(!log.contains(r#""id":"u2""#), "nothing went to the engine for it: {log}");
     }

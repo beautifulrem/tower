@@ -447,6 +447,8 @@
 }
 .trace-scroll {
   overflow: auto;
+  /* The trace keeps your place itself; from Safari 27 WebKit would do it a second time. */
+  overflow-anchor: none;
   height: 62vh;
   padding: 6px 0 12px;
   scroll-padding-top: 16px;

@@ -132,6 +132,12 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str, n
         }
         _ => option.unwrap_or(words).to_string(),
     };
+    // Fetched first: without GitHub's answer there is nothing to send, and the card stays to try again.
+    let ci_failures = if item.kind == InboxKind::CiFailed && choice != Some(Choice::Dismiss) {
+        Some(crate::pr::ci_failures(inner, &item.goal_id).await?)
+    } else {
+        None
+    };
     let resolved = inner.store(|s| s.resolve_inbox(inbox_id, &said))?;
     inner.emit_inbox();
     inner.emit_goal_now(&item.goal_id);
@@ -165,12 +171,16 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str, n
                 run::steer(inner, goal, words).await?;
             }
         },
-        InboxKind::CiFailed if choice != Some(Choice::Dismiss) => {
-            // Words alone go with the failures: what they ask of the agent is about them.
-            for_next_run(inner, goal, words)?;
-            crate::pr::send_ci_failures(inner, goal).await?;
+        InboxKind::CiFailed => {
+            if let Some(failures) = ci_failures {
+                // Words alone go with the failures: what they ask of the agent is about them.
+                for_next_run(inner, goal, words)?;
+                let note = tr!(lang, "把 CI 失败发给了 Agent", "Sent the CI failures to the agent");
+                inner.transition(goal, Transition::RequestChanges, None, &note)?;
+                run::start_run(inner, goal, "ci-fix", failures).await?;
+            }
         }
-        InboxKind::ReviewReady | InboxKind::CiFailed => {}
+        InboxKind::ReviewReady => {}
     }
     Ok(())
 }
@@ -300,7 +310,11 @@ async fn on_pause_choice(inner: &Arc<Inner>, goal: &str, choice: Option<Choice>)
             let hits = inner.store(|s| s.sentinel_hits(goal))?;
             run::start_run(inner, goal, "rework", prompts::sentinel_rework(&hits)).await
         }
-        Some(Choice::AnotherWay) => {
+        // On this card words alone say what to do instead.
+        choice
+            if choice == Some(Choice::AnotherWay)
+                || choice.is_none() && rec.pause_reason == Some(PauseReason::DependenciesChanged) =>
+        {
             let files = changed_dependencies(inner, &rec).await?;
             run::start_run(inner, goal, "rework", prompts::another_way(&files)).await
         }

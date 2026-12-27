@@ -627,6 +627,14 @@ async fn a_note_written_while_a_hand_in_finishes_reaches_the_agent() {
 /// give the goal up. Sent back, the agent hears why, which files it is about and what you wrote; nothing is allowed.
 #[tokio::test(flavor = "multi_thread")]
 async fn dependencies_can_be_sent_back() {
+    // Chosen with a note beside it, or the words alone: they say what to do instead.
+    const NOTE: &str = "NOTE-XYZ use the standard library";
+    for (answer, note) in [("Have the agent do it another way", NOTE), (NOTE, "")] {
+        sent_back_dependencies(answer, note).await;
+    }
+}
+
+async fn sent_back_dependencies(answer: &str, note: &str) {
     let h = harness("deps").await;
     let mut contract = contract_with("test -f done.txt");
     contract.setup = "if [ -f done.txt ]; then exit 1; fi".into();
@@ -635,8 +643,7 @@ async fn dependencies_can_be_sent_back() {
     assert_eq!(g.pause_reason, Some(PauseReason::DependenciesChanged), "trace: {:#?}", events(&h, &id));
     let card = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Paused).unwrap();
     assert!(card.allow_text, "the card has a place to write");
-    let option = "Have the agent do it another way";
-    h.sup.answer_with_note(&card.id, option, "NOTE-XYZ use the standard library").await.unwrap();
+    h.sup.answer_with_note(&card.id, answer, note).await.unwrap();
     let first = second_runs_first_message(&h, &id).await;
     let approved = events(&h, &id).iter().any(|e| matches!(e.event, EventKind::SetupNetworkApproved { .. }));
     h.sup.abandon(&id).await.unwrap();

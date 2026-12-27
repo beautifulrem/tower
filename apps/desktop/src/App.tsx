@@ -13,6 +13,7 @@ import { useKeys } from "./lib/keys";
 import { activityOpen, openActivity, openPalette, openShortcuts, paletteOpen, shortcutsOpen, toggleActivity, togglePalette, toggleShortcuts } from "./lib/layers";
 import { useMenu } from "./lib/menu";
 import { type Route, back, go, route } from "./lib/nav";
+import { nextGoal } from "./lib/nextItem";
 import { reviewEach } from "./lib/reviewQueue";
 import { t, withLater } from "./lib/i18n";
 import { prewarmReviews } from "./lib/prewarm";
@@ -37,13 +38,13 @@ const CommandPalette = lazy(withLater(() => loadConsole().then((m) => ({ default
 const ShortcutSheet = lazy(withLater(() => loadConsole().then((m) => ({ default: m.ShortcutSheet }))));
 const ActivityPanel = lazy(withLater(() => loadConsole().then((m) => ({ default: m.ActivityPanel }))));
 
-/** The next item that needs you, cycling (Codex ⌘⌥A, Conductor ⌘⌥L). */
+/** The goals that need you, when the one in view was last among them. */
+let waitingBefore: string[] = [];
+const waiting = () => state.inbox.map((i) => i.goal_id);
+/** The next goal that needs you, cycling (Codex ⌘⌥A, Conductor ⌘⌥L). */
 function nextNeedsYou() {
-  const items = state.inbox;
-  if (!items.length) return;
-  const r = route();
-  const current = r.name === "goal" ? items.findIndex((i) => i.goal_id === r.id) : -1;
-  go({ name: "goal", id: items[(current + 1) % items.length].goal_id });
+  const id = nextGoal(waiting(), at("goal")?.id, waitingBefore);
+  if (id) go({ name: "goal", id });
 }
 
 /** The current route if it has the given name, narrowed. */
@@ -136,6 +137,10 @@ function BootFailed() {
 }
 
 export function App() {
+  createEffect(() => {
+    const ids = waiting(), id = at("goal")?.id;
+    if (id && ids.includes(id)) waitingBefore = ids;
+  });
   // Inactive windows dim their chrome (HIG); status colours stay. The window
   // events are enough here, so the window module stays out of the bundle.
   const active = (on: boolean) => () => (document.documentElement.dataset.windowActive = on ? "true" : "false");

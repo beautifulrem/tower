@@ -112,7 +112,7 @@ const mockQueue: MergeQueueEntry[] = [
     project_id: "p1",
     goal_title: "Checkout retry idempotency",
     branch: "tower/g-0001-retry",
-    position: 0,
+    position: 1,
     status: "conflict",
     conflict_files: ["src/checkout.ts"],
     updated_at: Date.now() - 10_000,

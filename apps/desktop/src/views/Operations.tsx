@@ -175,7 +175,7 @@ export function Operations() {
             onRetry={rfQueue}
             row={(entry) => (
               <tr class="mq-row" classList={{ "mq-conflict": entry.status === "conflict", "mq-ready": entry.status === "ready" }}>
-                <td class="mq-pos">#{entry.position + 1}</td>
+                <td class="mq-pos">#{entry.position}</td>
                 <td>
                   <div class="col">
                     <div class="row">

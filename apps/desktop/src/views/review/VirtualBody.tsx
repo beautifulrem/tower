@@ -123,14 +123,36 @@ export function VirtualBody(props: { path: string; rows: VRow[]; cols: number; r
   });
 
   const range = createMemo(() => (tick(), geom.range(scrollTop(), viewH(), 24)));
-  const visible = createMemo(() => props.rows.slice(range().start, range().end).map((row, i) => ({ row, idx: range().start + i })));
-  createEffect(() => (visible(), gate.schedule(measure)));
+  // One object per row for as long as the rows are the same, so a scroll keeps the elements of those still in view.
+  const numbered = createMemo(() => props.rows.map((row, idx) => ({ row, idx })));
+  // The note you are writing stays drawn wherever you scroll, and is never moved among the others: either would take the
+  // caret and the input method's candidates away. The rows above it and those below are two lists around it.
+  const note = createMemo(() => numbered().find((it) => it.row.kind === "composer"));
+  const split = () => note()?.idx ?? props.rows.length;
+  createEffect(() => (range(), numbered(), gate.schedule(measure)));
+
+  const Spacer = (p: { height: number }) => (
+    <Show when={p.height > 0}><tr class="vdiff-spacer" aria-hidden="true"><td colspan={props.cols} style={{ height: `${p.height}px` }} /></tr></Show>
+  );
+  /** The rows of `from`..`to` in view, and the height of those above and below. */
+  const Rows = (p: { from: number; to: number }) => {
+    const within = (i: number) => Math.min(Math.max(i, p.from), p.to);
+    const start = () => within(range().start), end = () => within(range().end);
+    const height = (from: number, to: number) => (tick(), geom.rowTop(to) - geom.rowTop(from));
+    return (
+      <>
+        <Spacer height={height(p.from, start())} />
+        <For each={numbered().slice(start(), end())}>{(it) => props.renderRow(it.row, it.idx)}</For>
+        <Spacer height={height(end(), p.to)} />
+      </>
+    );
+  };
 
   return (
     <tbody ref={tbody} data-virtualized="true" data-total-rows={props.rows.length}>
-      <Show when={range().topPad > 0}><tr class="vdiff-spacer" aria-hidden="true"><td colspan={props.cols} style={{ height: `${range().topPad}px` }} /></tr></Show>
-      <For each={visible()}>{(it) => props.renderRow(it.row, it.idx)}</For>
-      <Show when={range().bottomPad > 0}><tr class="vdiff-spacer" aria-hidden="true"><td colspan={props.cols} style={{ height: `${range().bottomPad}px` }} /></tr></Show>
+      <Rows from={0} to={split()} />
+      <Show when={note()} keyed>{(it) => props.renderRow(it.row, it.idx)}</Show>
+      <Rows from={Math.min(split() + 1, props.rows.length)} to={props.rows.length} />
     </tbody>
   );
 }

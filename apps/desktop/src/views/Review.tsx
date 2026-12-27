@@ -38,6 +38,8 @@ const RELOAD_VIEW = new Set(["pinned", "human_edited", "rolled_back"]);
 const RELOAD_DETAIL = new Set(["pinned", "human_edited", "rolled_back", "sentinel_hit", "verify_finished", "criterion_result", "claim_reviewed", "human_check", "original_tests_result"]);
 const TREE_FROM = 2;
 type HunkRef = { path: string; index: number };
+/** A file as one snapshot has it, and its lines to show. */
+type FileText = { raw: string; lines: string[] };
 
 export function Review(props: { id: string }) {
   const [persisted] = createResource<ReviewState>(() => loadReviewState(props.id));
@@ -139,7 +141,7 @@ export function Review(props: { id: string }) {
   // scope, or from a view still loading, would point at different code.
   const editable = () => (g()?.state === "paused" || g()?.state === "in_review") && scope() === "all" && !viewRes.loading;
 
-  const [texts, setTexts] = createSignal<Record<string, string[] | null>>({});
+  const [texts, setTexts] = createSignal<Record<string, FileText | null>>({});
   const [reveals, setReveals] = createSignal<Record<string, Reveals>>({});
   const [whole, setWhole] = createSignal<Record<string, boolean>>({});
   const [editingPath, setEditingPath] = createSignal<string | null>(null);
@@ -174,10 +176,11 @@ export function Review(props: { id: string }) {
     setEditDraft(null);
     if (p && staleEdit() === p) (dropText(p), setStaleEdit(null));
   };
-  const ensureText = async (f: DiffFile): Promise<string[] | null> => {
+  /** `edit`: read afresh, and refused when it could not be written back as it was. */
+  const ensureText = async (f: DiffFile, edit = false): Promise<FileText | null> => {
     const have = texts()[f.path];
     if (staleEdit() === f.path) return null;
-    if (have !== undefined) return have;
+    if (have !== undefined && !edit) return have;
     // While the view reloads its pin is the one before: a read now would be of the old snapshot.
     if (loading.has(f.path) || viewRes.loading) return null;
     const mine = {};
@@ -185,11 +188,11 @@ export function Review(props: { id: string }) {
     const current = () => loading.get(f.path) === mine;
     const pin = view()?.pin ?? null;
     try {
-      const raw = await api.fileText(props.id, f.path, f.status === "deleted", pin);
+      const raw = await api.fileText(props.id, f.path, f.status === "deleted", pin, edit);
       if (!current() || (view()?.pin ?? null) !== pin) return null;
-      const lines = raw === null ? null : splitLines(raw);
-      setTexts((m) => ({ ...m, [f.path]: lines }));
-      return lines;
+      const text = raw === null ? null : { raw, lines: splitLines(raw) };
+      setTexts((m) => ({ ...m, [f.path]: text }));
+      return text;
     } catch (e) {
       if (current()) toast("error", errorText(e), { goalId: props.id });
       return null;
@@ -198,8 +201,7 @@ export function Review(props: { id: string }) {
     }
   };
   const reveal = async (f: DiffFile, gap: Gap, how: "top" | "bottom" | "all") => {
-    const lines = await ensureText(f);
-    if (!lines) return;
+    if (!(await ensureText(f))) return;
     setReveals((m) => {
       const forFile = { ...(m[f.path] ?? {}) };
       const cur = forFile[gap.index] ?? { top: 0, bottom: 0 };
@@ -208,10 +210,7 @@ export function Review(props: { id: string }) {
     });
   };
   const toggleWhole = async (f: DiffFile) => {
-    if (!whole()[f.path]) {
-      const lines = await ensureText(f);
-      if (!lines) return;
-    }
+    if (!whole()[f.path] && !(await ensureText(f))) return;
     setWhole((m) => ({ ...m, [f.path]: !m[f.path] }));
   };
   const changed = async (f: DiffFile) => {
@@ -234,16 +233,14 @@ export function Review(props: { id: string }) {
     if (done !== undefined) await changed(f);
   };
   const editFile = async (f: DiffFile) => {
-    const lines = await ensureText(f);
-    if (lines) (setEditDraft(null), setEditingPath(f.path));
+    if (await ensureText(f, true)) (setEditDraft(null), setEditingPath(f.path));
   };
   const saveFile = async (f: DiffFile, text: string) => {
     if (staleEdit() === f.path) {
       // The editor was opened on an older snapshot: a save must not quietly undo what came since.
-      const opened = texts()[f.path]?.join("\n");
       // No pin: the supervisor's latest. The view's may still be the one before while it reloads.
-      const now = await api.fileText(props.id, f.path, false, null).catch(() => undefined);
-      const moved = now === undefined || (now === null ? null : splitLines(now).join("\n")) !== opened;
+      const now = await api.fileText(props.id, f.path, false, null, false).catch(() => undefined);
+      const moved = now === undefined || now !== texts()[f.path]?.raw;
       if (moved && !(await ask(t("review.fileMovedConfirm", { path: f.path }), { ok: t("common.save"), cancel: t("common.cancel"), kind: "warning" }))) return;
     }
     const done = await act(() => api.writeFile(props.id, f.path, text), t("review.fileSaved"));
@@ -255,9 +252,9 @@ export function Review(props: { id: string }) {
   };
   const applyTo = async (f: DiffFile, line: number, suggestion: string) => {
     if (editingPath() === f.path) return;
-    const lines = await ensureText(f);
-    if (!lines) return;
-    const text = applySuggestion(lines.join("\n") + "\n", line, suggestion);
+    const have = await ensureText(f, true);
+    if (!have) return;
+    const text = applySuggestion(have.raw, line, suggestion);
     const done = await act(() => api.writeFile(props.id, f.path, text), t("review.suggestionApplied"));
     if (done === undefined) return;
     await changed(f);
@@ -633,7 +630,8 @@ export function Review(props: { id: string }) {
                     <FileDiff
                       file={f}
                       split={split()}
-                      lines={texts()[f.path]}
+                      lines={texts()[f.path] && texts()[f.path]!.lines}
+                      text={texts()[f.path]?.raw}
                       reveals={reveals()[f.path] ?? {}}
                       whole={!!whole()[f.path]}
                       onReveal={(gap, how) => void reveal(f, gap, how)}

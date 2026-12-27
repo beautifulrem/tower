@@ -61,8 +61,8 @@ export const api = {
   review: (id: string, since: string | null = null) => invoke<ReviewView>("review", { id, since }),
   openFile: (id: string, path: string, line: number | null) => invoke<void>("open_file", { id, path, line }),
   /** One whole file on the base side (`old`) or in the reviewed snapshot; null when absent on that side. */
-  fileText: (id: string, path: string, old: boolean, pin: string | null) =>
-    invoke<string | null>("file_text", { id, path, old, pin }),
+  fileText: (id: string, path: string, old: boolean, pin: string | null, edit: boolean) =>
+    invoke<string | null>("file_text", { id, path, old, pin, edit }),
 
   settings: () => invoke<Settings>("settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),

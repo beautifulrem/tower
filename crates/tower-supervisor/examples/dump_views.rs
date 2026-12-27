@@ -124,7 +124,7 @@ async fn main() {
         if let Ok(review) = sup.review(&g.id, None).await {
             for f in &review.files {
                 for old in [false, true] {
-                    if let Ok(Some(text)) = sup.file_text(&g.id, &f.path, old, None).await {
+                    if let Ok(Some(text)) = sup.file_text(&g.id, &f.path, old, None, false).await {
                         files.insert(format!("{}:{}:{}", g.id, f.path, if old { "old" } else { "new" }), text.into());
                     }
                 }

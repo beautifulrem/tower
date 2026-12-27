@@ -33,6 +33,8 @@ export interface FileDiffProps {
   file: DiffFile;
   split: boolean;
   lines: string[] | null | undefined;
+  /** The whole text, for the editor. */
+  text?: string;
   reveals: Reveals;
   whole: boolean;
   onReveal: (gap: Gap, how: "top" | "bottom" | "all") => void;
@@ -170,7 +172,7 @@ export function FileDiff(props: FileDiffProps) {
     popupActions([
       { label: t("review.comment"), run: () => props.onAnchor(fileAnchor()) },
       { label: t("review.openInEditor"), run: () => props.onOpen(null) },
-      ...(props.onEditFile && props.file.status !== "deleted" ? [{ label: t("review.editFile"), run: () => props.onEditFile!(), separatorBefore: true }] : []),
+      ...(props.onEditFile && props.file.status !== "deleted" && !props.file.binary ? [{ label: t("review.editFile"), run: () => props.onEditFile!(), separatorBefore: true }] : []),
     ]);
   const helpId = createUniqueId();
   const isAccepted = (index: number | null) => index !== null && !!props.accepted?.(index);
@@ -354,8 +356,8 @@ export function FileDiff(props: FileDiffProps) {
       <For each={commentsAt(fileAnchor())}>
         {(x) => <CommentRow draft={x.c} onEdit={() => props.onEdit(x.index)} onRemove={() => props.onRemove(x.index)} />}
       </For>
-      <Show when={props.editing && props.lines}>
-        <FileEditor lines={props.lines!} draft={props.editDraft} onDraft={props.onEditDraft} onSave={(text) => props.onSaveFile?.(text)} onCancel={() => props.onCancelEdit?.()} />
+      <Show when={props.editing && props.text !== undefined}>
+        <FileEditor text={props.text!} draft={props.editDraft} onDraft={props.onEditDraft} onSave={(text) => props.onSaveFile?.(text)} onCancel={() => props.onCancelEdit?.()} />
       </Show>
       <Show when={!props.file.binary && !props.editing} fallback={<Show when={!props.editing}><div class="meta file-binary">{t("review.binary")}</div></Show>}>
         <span id={helpId} class="sr-only">
@@ -491,8 +493,9 @@ function AcceptButton(props: { accepted: boolean; current: boolean; lines: numbe
 }
 
 /** `draft` is what was typed before the row was rebuilt (a refetch brings new file objects); `onDraft` keeps it. */
-function FileEditor(props: { lines: string[]; draft?: string | null; onDraft?: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
-  const initial = props.lines.join("\n") + "\n";
+function FileEditor(props: { text: string; draft?: string | null; onDraft?: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
+  // As a text box gives it back: every line ending is `\n`. The supervisor puts the file's own back.
+  const initial = props.text.replace(/\r\n?/g, "\n");
   const [text, setText] = createSignal(props.draft ?? initial);
   const dirty = () => text() !== initial;
   return (
@@ -500,7 +503,7 @@ function FileEditor(props: { lines: string[]; draft?: string | null; onDraft?: (
       <textarea
         class="file-editor-text mono"
         ref={(el) => setTimeout(() => el.focus())}
-        rows={Math.min(40, Math.max(6, props.lines.length + 1))}
+        rows={Math.min(40, Math.max(6, initial.split("\n").length))}
         spellcheck={false}
         aria-label={t("review.editFile")}
         value={text()}

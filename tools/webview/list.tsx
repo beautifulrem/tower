@@ -1,4 +1,4 @@
-// 概览：50 个目标，数据层就用计划里的写法（按编号的 store、`reconcile`、`For`）。
+// The list: 50 goals, with the data kept as the plan has it (a store by id, `reconcile`, `For`).
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { render } from "solid-js/web";
@@ -82,11 +82,15 @@ const Sheet = (p: { g: Goal }) => (
   </section>
 );
 
-export async function list(root: HTMLElement) {
-  const t0 = performance.now();
+async function draw(root: HTMLElement) {
   setGoals(Object.fromEntries(count(50).map((i) => [idOf(i), make(i)])));
   render(() => <div class="win"><Fleet /><Show when={open()}>{(id) => <Sheet g={goals[id()]} />}</Show></div>, root);
   await painted();
+}
+
+export async function list(root: HTMLElement) {
+  const t0 = performance.now();
+  await draw(root);
   const firstPaint = Math.round(performance.now() - t0);
   await wait(300);
 
@@ -97,7 +101,7 @@ export async function list(root: HTMLElement) {
     void document.body.offsetHeight;
     cost.push(performance.now() - t);
   };
-  // 每 100 ms 有一个目标更新：别的行有没有被碰到。
+  // One goal is updated every 100 ms: is any other row touched?
   let now = "", otherRows = 0;
   const seen = new MutationObserver((ms) => { for (const m of ms) if ((m.target as Element).parentElement?.closest("[data-goal]")?.getAttribute("data-goal") !== now) otherRows++; });
   seen.observe(root, { subtree: true, characterData: true });
@@ -112,9 +116,33 @@ export async function list(root: HTMLElement) {
   const timed = async (into: number[], id: string | null) => { const t = performance.now(); setOpen(id); await painted(); into.push(performance.now() - t); await wait(150); };
   for (let k = 0; k < 10; k++) { await timed(opens, idOf(10 + k)); await timed(closes, null); }
   tell("list", { firstPaint, update, regroup, openSheet: stat(opens), closeSheet: stat(closes) });
+}
 
-  // 闲着：只有时钟每秒走一次。CPU 由外面的程序量。
-  const ticking = setInterval(() => setClock((c) => c + 1), 1000);
+/** Nothing happens but the clock, once a second. */
+export async function idle(root: HTMLElement) {
+  await draw(root);
+  await wait(1000);
+  setInterval(() => setClock((c) => c + 1), 1000);
   await native("idle");
-  clearInterval(ticking);
+}
+
+/** One-line text wider than its box, at the narrowest window and at the usual one. Text that ends in an ellipsis may be cut, and so may a title, which fades. */
+export async function text(root: HTMLElement) {
+  await draw(root);
+  const cut = new Set<string>();
+  let lines = 0;
+  for (const width of [1040, 1440])
+    for (const id of [null, idOf(0)]) {
+      root.style.width = `${width}px`;
+      setOpen(id);
+      await painted();
+      for (const el of root.querySelectorAll<HTMLElement>("*")) {
+        const style = getComputedStyle(el);
+        if (style.whiteSpace !== "nowrap" || !el.clientWidth || !el.textContent!.trim() || style.textOverflow === "ellipsis" || el.matches(".title.fade")) continue;
+        lines++;
+        if (el.scrollWidth > el.clientWidth) cut.add(`${el.className || el.tagName}: ${el.textContent}`);
+      }
+    }
+  if (!lines) throw new Error("no one-line text to look at");
+  tell("text", { lines, cut: cut.size, which: [...cut] });
 }

@@ -1,12 +1,12 @@
-// 长改动。§5.8 “改动”一节的参考实现：
-//   一个文件的行分成块，每块最多 100 行，左边一列行号、右边一列代码，行是静态的 HTML，没有组件也没有监听器。
-//   没挂上的块是一个高度正确的空盒子，所以每一行的位置始终由浏览器给，不自己算。
-//   附近的块滚到之前就挂好；其余的空闲时挂，合计不超过 1,500 行，超了先卸最远的。
-//   意见把所在的块切成两段，框放在中间。眼前的行不动。
+// A long change: 40 files, 6,000 lines.
+//   A file's lines come in blocks of at most 100: a column of line numbers and one of code, static HTML, no component, no listener.
+//   A block that is not mounted is an empty box of the right height, so the browser places every line, never we.
+//   The blocks near the view are mounted before it gets there, the others when idle: 1,500 lines at most, the farthest go first.
+//   A comment cuts its block in two and sits between them. The lines you look at stay where they are.
 import { frames, native, painted, stat, took, tell, wait, yieldNow } from "./measure";
 
 const ROW = 20, HUNK = 26, SIZE = 100, CAP = 1500, NEAR = 1600;
-const q = new URLSearchParams(location.search), FILES = Number(q.get("files") ?? 40), ROWS = Number(q.get("rows") ?? 150);
+const FILES = 40, ROWS = 150;
 
 const isHunk = (i: number) => i % 50 === 0, isDel = (i: number) => i % 7 === 2, isAdd = (i: number) => i % 7 === 3;
 const code = (f: number, i: number) => {
@@ -42,7 +42,7 @@ function drop(b: Block) {
   b.on = false;
   mounted -= b.to - b.from;
 }
-/** 位置只在有东西变高变矮以后读一次。 */
+/** Positions are read once, after something changed its height. */
 function measure() {
   const zero = sc.getBoundingClientRect().top - sc.scrollTop;
   for (const b of list) b.top = b.el.getBoundingClientRect().top - zero;
@@ -60,7 +60,7 @@ function near(margin: number) {
 async function idle() {
   for (const b of list) { if (b.on) continue; if (mounted + b.to - b.from > CAP) break; mount(b); await yieldNow(); }
 }
-/** 在第 `row` 行下面放一个框。框在眼前的行上方时，滚动位置跟着补上。 */
+/** Puts `box` under line `row`. Above what you look at, the scroll position makes up for it. */
 function insert(b: Block, row: number, box: HTMLElement) {
   const a = block(b.file, b.from, row + 1), c = block(b.file, row + 1, b.to), above = b.top + a.height < sc.scrollTop, was = sc.scrollHeight;
   drop(b);
@@ -88,7 +88,7 @@ export async function blocks(root: HTMLElement) {
   const firstPaint = Math.round(performance.now() - t0);
   near(NEAR); await idle(); await painted();
   const rest = Math.round(performance.now() - t0 - firstPaint);
-  tell("diff · open", { rows: FILES * ROWS, firstPaint, rest, mounted, nodes: document.querySelectorAll("*").length });
+  tell("diff", { rows: FILES * ROWS, firstPaint, rest, mounted, nodes: document.querySelectorAll("*").length });
 
   const html = document.documentElement, sheet = document.querySelector<HTMLElement>(".sheet")!;
   const theme = await took(() => (html.dataset.theme = "light")); await took(() => (html.dataset.theme = "dark"));
@@ -100,7 +100,7 @@ export async function blocks(root: HTMLElement) {
   const moved = Math.round((sc.querySelector<HTMLElement>(`[data-r="${id}"]`)!.getBoundingClientRect().top - y) * 100) / 100;
   sc.querySelector(".diff")!.scrollLeft = 200;
   const pinned = Math.round(sc.querySelector(".gut")!.getBoundingClientRect().left - sc.querySelector(".diff")!.getBoundingClientRect().left);
-  tell("diff · change", { theme, width, comment, movedPx: moved, gutterOffsetAfterScrollLeft: pinned });
+  tell("diff", { theme, width, comment, movedPx: moved, gutterOffsetAfterScrollLeft: pinned });
 
   sc.scrollTop = 0; near(NEAR); await painted(); await wait(100); mountCost.length = 0;
   let most = 0, blank = 0, lastY = 0, lastT = 0;
@@ -113,5 +113,6 @@ export async function blocks(root: HTMLElement) {
     if (list.some((b) => !b.on && b.top + b.height > top + 1 && b.top < end - 1)) blank++;
   });
   await native("wheel");
-  tell("diff · scroll", { frames: stop(), pxPerSecond: Math.round(stat(speed).p50), reachedEnd: sc.scrollTop + sc.clientHeight > sc.scrollHeight - 60, mountedMax: most, mountCost: stat(mountCost), blankFrames: blank });
+  if (sc.scrollTop + sc.clientHeight < sc.scrollHeight - 60) throw new Error("the wheel did not reach the end");
+  tell("diff", { frames: stop(), pxPerSecond: Math.round(stat(speed).p50), mountedMax: most, mountCost: stat(mountCost), blankFrames: blank });
 }

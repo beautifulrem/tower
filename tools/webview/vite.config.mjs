@@ -1,4 +1,4 @@
-// 在 apps/desktop 里运行：pnpm exec vite build --config ../../docs/redesign/prototype/probe/vite.config.mjs
+// Run from apps/desktop, whose packages it uses (run.sh does).
 import { createRequire } from "node:module";
 const app = createRequire(`${process.cwd()}/package.json`), solid = `${process.cwd()}/node_modules/solid-js`;
 const { default: plugin } = await import(app.resolve("vite-plugin-solid"));

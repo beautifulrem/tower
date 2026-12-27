@@ -30,7 +30,7 @@
 | [`5-architecture.md`](5-architecture.md) | 目录、数据流、命令表、样式分层、预算、测试；要后端加的 41 样；为什么先不升 Solid 2 | 动手之前读一遍 |
 | [`6-plan.md`](6-plan.md) | 次序：12 个阶段 88 个 PR，每个改哪里、多大；风险和停下来的条件 | 安排工作时 |
 | [`7-goals.md`](7-goals.md) | 同样 88 个编号，每个怎样算做完、跑哪条命令 | 交给 Agent 时 |
-| [`prototype/`](prototype/) | 能按键试的原型；`prototype/probe/` 是在真的 WKWebView 里量速度的三个小页面 | 文字和图说不清的时候；画法以它为准 |
+| [`prototype/`](prototype/) | 能按键试的原型；在真的 WKWebView 里量速度的小页面在 [`tools/webview/`](../../tools/webview) | 文字和图说不清的时候；画法以它为准 |
 | [`mock/`](mock/) | 每一页的图，已经嵌在各文档里 | |
 | [`evidence/`](evidence/) | 调研用的截图；出处和原图的 sha256 在 `1-research.md` §1.14 | |
 

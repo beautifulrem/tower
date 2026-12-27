@@ -1,4 +1,4 @@
-// 轨迹：挂 200 行，每秒来 30 条，后端每 100 ms 交一批；正在写的那句话每 150 ms 变一次。
+// The trace: 200 lines mounted, 30 more a second in batches every 100 ms; the sentence being written changes every 150 ms.
 import { For, Show, createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { render } from "solid-js/web";

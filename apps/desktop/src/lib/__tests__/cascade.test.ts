@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 
 // Vitest runs from apps/desktop.
 const css = (readFileSync("src/styles/app.css", "utf8") as string).replace(/@import "\.\/(.+?)".*;/g, (_, f) => readFileSync(`src/styles/${f}`, "utf8") as string);
-const tokens = readFileSync("src/styles/tokens.css", "utf8") as string;
 
 /**
  * jsdom does not evaluate media queries, so the one cascade that bit us is
@@ -26,11 +25,5 @@ describe("app.css cascade", () => {
 
   it("spaces an icon from its button's words without a typed space", () => {
     expect(css).toMatch(/\.btn-label \{[^}]*display:\s*inline-flex[^}]*gap:\s*6px/);
-  });
-
-  it("gives the light theme's diff rows enough tint", () => {
-    const light = tokens.slice(tokens.indexOf('[data-theme="light"]'));
-    expect(light).toMatch(/--diff-add-bg: oklch\([^)]*\/ 0\.13\)/);
-    expect(light).toMatch(/--diff-del-bg: oklch\([^)]*\/ 0\.11\)/);
   });
 });

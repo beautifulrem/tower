@@ -1,9 +1,174 @@
 /*
  * Design tokens (docs/12-visual-design-system.md §12.2–12.4, §12.11).
- * Components use semantic tokens only; status colours (--st-*) give glyphs
- * and tinted backgrounds, never small text.
+ * Components use semantic tokens only; the signal colours give glyphs and
+ * tinted grounds, never small text.
  */
 
+:root {
+  /* Type: role = size / line height. */
+  --t-headline: 24px; --lh-headline: 32px;
+  --t-answer: 20px; --lh-answer: 28px;
+  --t-question: 16px; --lh-question: 24px;
+  --t-reading: 14px; --lh-reading: 22px;
+  --t-body: 13px; --lh-body: 20px;
+  --t-meta: 12px; --lh-meta: 16px;
+  --t-code: 12.5px; --lh-code: 20px;
+  --t-key: 11px; --lh-key: 18px; /* keycaps only */
+
+  /* The desk and the sheets on it. */
+  --fleet-w: 288px;
+  --gap: 6px;
+  --bar-h: 52px;
+  --head-h: 40px;
+  --row-2: 48px;
+  --row-1: 32px;
+  --group-h: 28px;
+  --foot-h: 44px;
+  --ref-w: 324px;
+
+  /* Corners: the outer one is the inner one plus the space between. */
+  --r-tick: 2px; --r-key: 4px; --r-ctl: 7px; --r-card: 10px; --r-sheet: 12px;
+
+  --ease: cubic-bezier(.23, 1, .32, 1);
+  --wrap: pretty; /* `wrap` in Chinese: newer WebKit breaks inside a word with `pretty` */
+  --d-fast: 100ms; --d-sheet: 180ms; --d-spin: 1100ms;
+}
+
+:lang(zh) {
+  --wrap: wrap;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --desk: oklch(.150 .004 70);
+  --sheet: oklch(.200 .005 70);
+  --ref: oklch(.180 .004 70);
+  --card: oklch(.228 .005 70);
+  --well: oklch(.162 .004 70);
+  --hover: oklch(1 0 0 / .045);
+  --sel: oklch(1 0 0 / .080);
+  --line: oklch(1 0 0 / .070);
+  --edge: oklch(1 0 0 / .120);
+  --edge-2: oklch(1 0 0 / .200);
+  --ink: oklch(.950 .003 70);
+  --ink-2: oklch(.800 .005 70);
+  --ink-3: oklch(.675 .006 70);
+  --amber: oklch(.800 .150 75);
+  --red: oklch(.720 .165 25);
+  --green: oklch(.770 .140 155);
+  --blue: oklch(.770 .120 235);
+  --amber-bg: oklch(.262 .042 75);
+  --red-bg: oklch(.252 .045 25);
+  --btn: oklch(.935 .003 70);
+  --btn-ink: oklch(.190 .004 70);
+  --lift: 0 0 0 .5px oklch(1 0 0 / .120), 0 1px 2px oklch(0 0 0 / .30), 0 14px 36px oklch(0 0 0 / .30);
+  --add: oklch(.770 .130 155 / .10); --add-w: oklch(.770 .130 155 / .22);
+  --del: oklch(.720 .165 25 / .11); --del-w: oklch(.720 .165 25 / .26);
+  --scrim: oklch(0 0 0 / .28);
+  --k-key: oklch(.780 .085 300); --k-str: oklch(.800 .065 190); --k-fn: oklch(.830 .060 250); --k-num: oklch(.820 .070 45);
+
+  /* Older names with a value of their own; they go with the pages that use them. */
+  --card-lift: 0 1px 0 oklch(0 0 0 / 0.30);
+  --selection: oklch(1 0 0 / 0.16);
+  --attention-flash: oklch(0.800 0.150 75 / 0.24);
+  --material-edge: inset 0 0.5px 0 oklch(1 0 0 / 0.07);
+  --scrim-soft: oklch(0.08 0.004 70 / 0.22);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --desk: oklch(.952 .005 80);
+  --sheet: oklch(.997 .001 80);
+  --ref: oklch(.982 .003 80);
+  --card: oklch(1 0 0);
+  --well: oklch(.970 .004 80);
+  --hover: oklch(.2 .01 70 / .045);
+  --sel: oklch(.2 .01 70 / .070);
+  --line: oklch(.2 .01 70 / .080);
+  --edge: oklch(.2 .01 70 / .140);
+  --edge-2: oklch(.2 .01 70 / .240);
+  --ink: oklch(.230 .006 70);
+  --ink-2: oklch(.400 .006 70);
+  --ink-3: oklch(.500 .006 70);
+  --amber: oklch(.605 .148 62);
+  --red: oklch(.545 .195 25);
+  --green: oklch(.550 .135 155);
+  --blue: oklch(.520 .140 242);
+  --amber-bg: oklch(.958 .042 85);
+  --red-bg: oklch(.957 .028 25);
+  --btn: oklch(.250 .006 70);
+  --btn-ink: oklch(.985 .002 80);
+  --lift: 0 0 0 .5px oklch(.2 .01 70 / .140), 0 1px 2px oklch(.2 .01 70 / .05), 0 12px 30px oklch(.2 .01 70 / .07);
+  --add: oklch(.550 .130 155 / .12); --add-w: oklch(.550 .130 155 / .19);
+  --del: oklch(.545 .195 25 / .09); --del-w: oklch(.545 .195 25 / .16);
+  --scrim: oklch(0 0 0 / .28);
+  --k-key: oklch(.470 .130 300); --k-str: oklch(.455 .080 190); --k-fn: oklch(.460 .100 250); --k-num: oklch(.480 .100 45);
+
+  /* Older names, as above. */
+  --card-lift: none;
+  --selection: oklch(0.2 0.01 70 / 0.14);
+  --attention-flash: oklch(0.600 0.150 65 / 0.18);
+  --material-edge: inset 0 0.5px 0 oklch(1 0 0 / 0.9);
+  --scrim-soft: oklch(0.25 0.01 70 / 0.10);
+}
+
+/* Older names for the colours, shadows and corners above. */
+:root {
+  --bg-app: var(--sheet);
+  --bg-sidebar: var(--desk);
+  --bg-raised: var(--card);
+  --bg-overlay: var(--card);
+  --bg-inset: var(--well);
+  --bg-field: var(--well);
+  --bg-hover: var(--hover);
+  --kbd-bg: var(--hover);
+  --bg-selected: var(--sel);
+  --text-1: var(--ink);
+  --text-2: var(--ink-2);
+  --text-3: var(--ink-3);
+  --text-4: var(--ink-3);
+  --st-attention: var(--amber);
+  --st-danger: var(--red);
+  --st-verified: var(--green);
+  --st-active: var(--blue);
+  --st-neutral: var(--ink-3);
+  --focus: var(--ink);
+  --attention-bg: var(--amber-bg);
+  --danger-bg: var(--red-bg);
+  --border-subtle: var(--line);
+  --border-grid: var(--line);
+  --meter-track: var(--line);
+  --border: var(--edge);
+  --card-edge: var(--edge);
+  --border-strong: var(--edge-2);
+  --link-underline: var(--edge-2);
+  --shadow-overlay: var(--lift);
+  --shadow-drawer: var(--lift);
+  --diff-add-bg: var(--add);
+  --diff-add-word: var(--add-w);
+  --diff-del-bg: var(--del);
+  --diff-del-word: var(--del-w);
+  --radius-xs: var(--r-key);
+  --radius-s: var(--r-key);
+  --radius-m: var(--r-ctl);
+  --radius-l: var(--r-sheet);
+  --radius-full: var(--r-tick);
+
+  /* The highlighter asks for these names (lib/highlight.worker.ts). */
+  --code-foreground: var(--ink);
+  --code-background: transparent;
+  --code-token-keyword: var(--k-key);
+  --code-token-string: var(--k-str);
+  --code-token-string-expression: var(--k-str);
+  --code-token-function: var(--k-fn);
+  --code-token-constant: var(--k-num);
+  --code-token-parameter: var(--ink);
+  --code-token-punctuation: var(--ink-2);
+  --code-token-link: var(--ink-2);
+  --code-token-comment: var(--ink-3);
+}
+
+/* What the pages before the redesign still use: type, space, measures, motion and marks. */
 :root {
   --font-ui: "Inter Variable", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB",
     "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
@@ -22,10 +187,8 @@
   --tr-13: -0.003em;
   --tr-14: -0.006em;
   --tr-16: -0.008em;
-  --tr-20: -0.008em;
 
   /* Type roles: size / line height */
-  --fs-display: 24px;   --lh-display: 32px;
   --fs-title: 20px;     --lh-title: 28px;
   --fs-section: 13px;   --lh-section: 20px;
   --fs-body: 13px;      --lh-body: 20px;
@@ -38,13 +201,8 @@
   /* Space: 4px grid */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px;
 
-  --radius-xs: 3px; /* kbd */
-  --radius-s: 4px; /* badges, chips */
-  --radius-m: 6px; /* buttons, inputs, cards, decision cards, diff frames */
-  --radius-l: 10px; /* floating layers only: palette, menus, toasts */
-  --radius-full: 999px; /* capsules that hold no words: criteria segments */
   /* Concentric corners: what sits inside a rounded layer is rounded by the layer's radius minus its inset, so the two
-     curves share a centre. A floating layer (10) holds its rows (6) at this inset. */
+     curves share a centre. A floating layer holds its rows at this inset. */
   --float-inset: 4px;
 
   /* Component constants */
@@ -120,162 +278,4 @@
 }
 :root[data-size="large"] body {
   zoom: 1.1;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg-sidebar: oklch(0.155 0.004 70);
-  --bg-app: oklch(0.180 0.004 70);
-  /* Raised stands 0.035 L above the page: a difference the eye sees before it finds the hairline. */
-  --bg-raised: oklch(0.215 0.005 70);
-  --bg-hover: oklch(0.235 0.005 70);
-  --bg-selected: oklch(0.265 0.006 70);
-  --bg-overlay: oklch(0.225 0.005 70);
-  --bg-inset: oklch(0.160 0.004 70);
-  /* Page-level text fields; fields inside raised cards use --bg-app instead,
-     so an input never reads as a hole in the card. */
-  --bg-field: oklch(0.170 0.004 70);
-  --border-subtle: oklch(1 0 0 / 0.06);
-  --border: oklch(1 0 0 / 0.10);
-  --border-strong: oklch(1 0 0 / 0.16);
-  --border-grid: oklch(1 0 0 / 0.08);
-  /* A card's material: its hairline, and in the dark one line of shadow under its foot — a thing set on the
-     page, not drawn on it. Glass is not attempted. */
-  --card-edge: var(--border-subtle);
-  --card-lift: 0 1px 0 oklch(0 0 0 / 0.30);
-
-  /* Contrast on --bg-app (0.180): text-1 ≈ 16:1, text-2 ≈ 12:1, text-3 ≈ 7.6:1, text-4 ≈ 5.5:1. Each holds 4.5:1 on
-     every surface it can sit on, the selected row (0.265) included: text-4 there is 4.6:1. */
-  --text-1: oklch(0.945 0.003 70);
-  --text-2: oklch(0.860 0.005 70);
-  --text-3: oklch(0.720 0.006 70);
-  --text-4: oklch(0.645 0.006 70);
-
-  /* No accent hue: selection and focus are carried by lightness. */
-  --focus: oklch(0.945 0.003 70 / 0.70);
-  --select-edge: oklch(1 0 0 / 0.28);
-  --link-underline: oklch(1 0 0 / 0.26);
-  --selection: oklch(1 0 0 / 0.16);
-  --kbd-bg: oklch(1 0 0 / 0.06);
-
-  --st-attention: oklch(0.800 0.150 75);
-  --st-danger: oklch(0.750 0.150 25);
-  --st-verified: oklch(0.770 0.130 155);
-  /* Enough chroma that the running arc is told from a neutral grey at 10px. */
-  --st-active: oklch(0.780 0.120 235);
-  --st-neutral: var(--text-3);
-  --attention-bg: oklch(0.225 0.030 75);
-  /* The one-shot arrival flash a decision card decays from (§12.7). */
-  --attention-flash: oklch(0.800 0.150 75 / 0.24);
-  --danger-bg: oklch(0.215 0.030 25);
-  --verified-bg: oklch(0.218 0.026 155);
-  --active-bg: oklch(0.212 0.022 235);
-  --meter-track: oklch(1 0 0 / 0.09);
-
-  --diff-add-bg: oklch(0.770 0.130 155 / 0.10);
-  --diff-add-word: oklch(0.770 0.130 155 / 0.26);
-  --diff-del-bg: oklch(0.750 0.150 25 / 0.10);
-  --diff-del-word: oklch(0.750 0.150 25 / 0.26);
-
-  --shadow-overlay: 0 16px 48px oklch(0 0 0 / 0.45), 0 0 0 1px var(--border);
-  /* Floating material: the small passing layers that float over content (toasts, the @ completion) let what is under
-     them show through, blurred, so you keep your place; the palette and the peek drawer are read, so they are opaque. Tuned per theme: on Warm Carbon the surface stays
-     dark enough for text-2 and the top edge catches a faint light; sheets you read in stay opaque. The veil is thick
-     (HIG's thick material): blur does the softening, and where a renderer has none the layer still reads. */
-  --material-float: oklch(0.225 0.005 70 / 0.86);
-  --material-filter: blur(24px) saturate(1.5);
-  --material-edge: inset 0 0.5px 0 oklch(1 0 0 / 0.07);
-  /* Scrims dim what a layer covers: a sheet asks for the room, the peek drawer only leans over the board. */
-  --scrim: oklch(0.08 0.004 70 / 0.40);
-  --scrim-soft: oklch(0.08 0.004 70 / 0.22);
-  --shadow-drawer: -12px 0 36px oklch(0 0 0 / 0.40);
-
-  /* Syntax: low chroma, hues kept away from the five status colours. */
-  --code-foreground: var(--text-1);
-  --code-background: transparent;
-  --code-token-keyword: oklch(0.78 0.085 300);
-  --code-token-string: oklch(0.80 0.065 190);
-  --code-token-string-expression: oklch(0.80 0.065 190);
-  --code-token-function: oklch(0.83 0.06 250);
-  --code-token-constant: oklch(0.82 0.07 45);
-  --code-token-parameter: oklch(0.88 0.02 70);
-  --code-token-comment: var(--text-3);
-  --code-token-punctuation: var(--text-2);
-  --code-token-link: var(--text-2);
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg-sidebar: oklch(0.965 0.004 80);
-  --bg-app: oklch(0.992 0.002 80);
-  --bg-raised: oklch(1 0 0);
-  --bg-hover: oklch(0.955 0.004 80);
-  --bg-selected: oklch(0.940 0.006 80);
-  --bg-overlay: oklch(1 0 0);
-  --bg-inset: oklch(0.975 0.003 80);
-  --bg-field: oklch(1 0 0);
-  --border-subtle: oklch(0.20 0.01 70 / 0.08);
-  --border: oklch(0.20 0.01 70 / 0.14);
-  --border-strong: oklch(0.20 0.01 70 / 0.22);
-  --border-grid: oklch(0.20 0.01 70 / 0.10);
-  /* On the warm white page a card's edge is cream, not grey: the same hue a touch warmer, no shadow. */
-  --card-edge: oklch(0.42 0.035 80 / 0.20);
-  --card-lift: none;
-
-  /* Contrast on --bg-app (0.992): text-1 ≈ 15:1, text-2 ≈ 7.9:1, text-3 ≈ 6.7:1,
-     text-4 ≈ 5.3:1 (AA), so a line number or an empty segment drawn in it
-     is still legible; it is never used for a run of text. Both hold 4.5:1 on the
-     darkest light surface they meet, the selected row (0.940): 5.7:1 and 4.5:1.
-     text-4 cannot get lighter, so text-3 sits between it and text-2 (1.19:1 and
-     1.27:1 apart): the two quiet inks stay two steps, not one. */
-  --text-1: oklch(0.230 0.006 70);
-  --text-2: oklch(0.430 0.006 70);
-  --text-3: oklch(0.470 0.006 70);
-  --text-4: oklch(0.525 0.005 70);
-
-  --focus: oklch(0.230 0.006 70 / 0.65);
-  --select-edge: oklch(0.20 0.01 70 / 0.30);
-  --link-underline: oklch(0.20 0.01 70 / 0.28);
-  --selection: oklch(0.2 0.01 70 / 0.14);
-  --kbd-bg: oklch(0.2 0.01 70 / 0.06);
-
-  --st-attention: oklch(0.600 0.150 65);
-  --st-danger: oklch(0.540 0.190 25);
-  --st-verified: oklch(0.550 0.130 155);
-  --st-active: oklch(0.500 0.130 240);
-  --st-neutral: var(--text-3);
-  /* Amber proper, not peach: hue 85 and little chroma on white. */
-  --attention-bg: oklch(0.962 0.034 85);
-  --attention-flash: oklch(0.600 0.150 65 / 0.18);
-  --danger-bg: oklch(0.965 0.025 25);
-  --verified-bg: oklch(0.962 0.024 155);
-  --active-bg: oklch(0.960 0.020 235);
-  --meter-track: oklch(0.20 0.01 70 / 0.10);
-
-  /* Diff rows on white need a touch more than on dark, or the line tints vanish. */
-  --diff-add-bg: oklch(0.550 0.130 155 / 0.13);
-  --diff-add-word: oklch(0.550 0.130 155 / 0.22);
-  --diff-del-bg: oklch(0.540 0.190 25 / 0.11);
-  --diff-del-word: oklch(0.540 0.190 25 / 0.20);
-
-  --shadow-overlay: 0 16px 48px oklch(0.2 0.01 70 / 0.18), 0 0 0 1px var(--border);
-  /* Warm Parchment: a lighter veil (paper over paper reads through less), a white top edge, warm-tinted shade. */
-  --material-float: oklch(0.995 0.002 82 / 0.84);
-  --material-filter: blur(24px) saturate(1.8);
-  --material-edge: inset 0 0.5px 0 oklch(1 0 0 / 0.9);
-  --scrim: oklch(0.25 0.01 70 / 0.18);
-  --scrim-soft: oklch(0.25 0.01 70 / 0.10);
-  --shadow-drawer: -12px 0 36px oklch(0.2 0.01 70 / 0.12);
-
-  --code-foreground: var(--text-1);
-  --code-background: transparent;
-  --code-token-keyword: oklch(0.47 0.13 300);
-  --code-token-string: oklch(0.48 0.08 190);
-  --code-token-string-expression: oklch(0.48 0.08 190);
-  --code-token-function: oklch(0.46 0.10 250);
-  --code-token-constant: oklch(0.52 0.11 45);
-  --code-token-parameter: oklch(0.32 0.02 70);
-  --code-token-comment: var(--text-3);
-  --code-token-punctuation: var(--text-2);
-  --code-token-link: var(--text-2);
 }

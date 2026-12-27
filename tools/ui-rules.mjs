@@ -13,8 +13,8 @@ const IMPORTANT = 43;
 const root = path.resolve(import.meta.dirname, "..");
 
 const TAGS = new Set(
-  ("a article aside b body button canvas code col colgroup dd del details dialog div dl dt em fieldset figcaption figure footer form g h1 h2 h3 h4 h5 h6 " +
-    "header hr html i iframe img input ins kbd label legend li main mark menu nav ol optgroup option p path pre rect s section select small span strong " +
+  ("a article aside b body button canvas circle code col colgroup dd del details dialog div dl dt em fieldset figcaption figure footer form g h1 h2 h3 h4 h5 h6 " +
+    "header hr html i iframe img input ins kbd label legend li main mark menu nav ol optgroup option output p path pre rect s section select small span strong " +
     "sub summary sup svg table tbody td textarea tfoot th thead time tr u ul video").split(" "),
 );
 
@@ -68,6 +68,7 @@ export function scan(text) {
 export function selectorClasses(string) {
   const words = string
     .replace(/"[^"]*"|'[^']*'/g, "")
+    .replace(/>>\s*(nth|visible)=\S+/g, "")
     .replace(/\[[^\]]*\]/g, "")
     .replace(/::?[a-z-]+/g, "")
     .replace(/[()>+~,]/g, " ")

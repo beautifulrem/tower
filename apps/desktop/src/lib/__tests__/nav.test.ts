@@ -14,11 +14,11 @@ describe("view transitions", () => {
 
   it("are told to the document as each route changes, back included", () => {
     const kinds: string[] = [];
-    const dvt = document as unknown as { startViewTransition?: (cb: () => void) => { finished: Promise<void> } };
+    const dvt = document as unknown as { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
     dvt.startViewTransition = (cb) => {
       kinds.push(document.documentElement.dataset.transition!);
       cb();
-      return { finished: Promise.resolve() };
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
     };
     try {
       go({ name: "inbox" });
@@ -29,6 +29,28 @@ describe("view transitions", () => {
       back();
       expect(route()).toEqual({ name: "inbox" });
       expect(kinds).toEqual(["view", "space", "page", "page", "space"]);
+    } finally {
+      delete dvt.startViewTransition;
+      go({ name: "overview" });
+    }
+  });
+
+  it("cut short by the next one leave no rejection unhandled (vitest fails on one), and the next keeps its own kind", async () => {
+    const finish: (() => void)[] = [];
+    const dvt = document as unknown as { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+    dvt.startViewTransition = (cb) => {
+      cb();
+      return { ready: Promise.reject(new DOMException("aborted by a new one", "AbortError")), finished: new Promise((done) => finish.push(done)) };
+    };
+    try {
+      go({ name: "inbox" });
+      go({ name: "review", id: "G-0001" });
+      finish[0]();
+      await new Promise((r) => setTimeout(r));
+      expect(document.documentElement.dataset.transition).toBe("space");
+      finish[1]();
+      await new Promise((r) => setTimeout(r));
+      expect(document.documentElement.dataset.transition).toBeUndefined();
     } finally {
       delete dvt.startViewTransition;
       go({ name: "overview" });

@@ -225,3 +225,16 @@ for (const [route, lang] of [["new", "en"], ["new", "zh-CN"], ["settings", "zh-C
     );
     expect(clash).toEqual([]);
   });
+
+// A box with one entry per line threw away each space and new line as it was typed.
+test("contract-2: a list takes spaces and new lines, and ⌘↩ from inside it sends its last line", async ({ page }) => {
+  await openTower(page, "new");
+  await page.getByRole("textbox").first().fill("Tidy the notes");
+  const box = page.getByLabel("May change");
+  await box.click();
+  await page.keyboard.type("src/**\nmy notes/** ");
+  await expect(box).toHaveValue("src/**\nmy notes/** ");
+  await page.keyboard.press("Meta+Enter");
+  const sent = () => page.evaluate(() => (window as any).__towerCalls.filter(([c]: [string]) => c === "create_goal").map(([, a]: [string, any]) => a.input.contract.scope.include));
+  await expect.poll(sent).toEqual([["src/**", "my notes/**"]]);
+});

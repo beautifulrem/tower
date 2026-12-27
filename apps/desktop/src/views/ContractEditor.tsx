@@ -14,7 +14,7 @@ import { Icon, LifecycleGlyph } from "../components/Glyph";
 import { LookStepsEdit as LookSteps } from "../components/LookSteps";
 import { ContractSkeleton } from "../components/ContractSkeleton";
 import { BaseTestsNotice } from "../components/TestCheck";
-import { Button, ClauseHead, Failed, Field, IconButton, Select, Toggle, fitUnit } from "../components/ui";
+import { Button, ClauseHead, Failed, Field, IconButton, LinesBox, Select, Toggle, fitUnit } from "../components/ui";
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
@@ -60,8 +60,6 @@ export function blankContract(intent = "", testCommand: string | null = null): C
 export const parsePorts = (s: string): number[] => [
   ...new Set(s.split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536)),
 ];
-
-const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 
 /** A title made from the purpose: its first line, cut at a word (or, in Chinese, any character) near 60, with "…" when cut. */
 export const titleFrom = (intent: string): string => {
@@ -328,18 +326,18 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               <ClauseHead n={3} title={t("contract.scopeBlock")} />
               <p class="field-hint" style={{ "margin-bottom": "12px" }}>{t("contract.scopeHint")}</p>
               <div class="editor-grid3">
-                <Field label={t("contract.include")}><textarea class="mono" rows={2} value={c.scope.include.join("\n")} onInput={(e) => setC("scope", "include", lines(e.currentTarget.value))} placeholder={t("contract.includePlaceholder")} /></Field>
-                <Field label={t("contract.exclude")}><textarea class="mono" rows={2} value={c.scope.exclude.join("\n")} onInput={(e) => setC("scope", "exclude", lines(e.currentTarget.value))} /></Field>
-                <Field label={t("contract.readonly")}><textarea class="mono" rows={2} value={c.scope.readonly.join("\n")} onInput={(e) => setC("scope", "readonly", lines(e.currentTarget.value))} placeholder={t("common.eg", { x: "**/__snapshots__/**" })} /></Field>
+                <Field label={t("contract.include")}><LinesBox class="mono" value={c.scope.include} onLines={(l) => setC("scope", "include", l)} placeholder={t("contract.includePlaceholder")} /></Field>
+                <Field label={t("contract.exclude")}><LinesBox class="mono" value={c.scope.exclude} onLines={(l) => setC("scope", "exclude", l)} /></Field>
+                <Field label={t("contract.readonly")}><LinesBox class="mono" value={c.scope.readonly} onLines={(l) => setC("scope", "readonly", l)} placeholder={t("common.eg", { x: "**/__snapshots__/**" })} /></Field>
               </div>
               <Show when={issueFor("scope.include") ?? issueFor("scope.exclude") ?? issueFor("scope.readonly")}>
                 {(err) => <p class="field-error">{err()}</p>}
               </Show>
               <Field label={t("contract.stopConditions")}>
-                <textarea rows={2} value={c.stop_conditions.join("\n")} onInput={(e) => setC("stop_conditions", lines(e.currentTarget.value))} placeholder={t("contract.stopConditionsPlaceholder")} />
+                <LinesBox value={c.stop_conditions} onLines={(l) => setC("stop_conditions", l)} placeholder={t("contract.stopConditionsPlaceholder")} />
               </Field>
               <Field label={t("contract.constraints")}>
-                <textarea rows={2} value={c.constraints.join("\n")} onInput={(e) => setC("constraints", lines(e.currentTarget.value))} placeholder={t("contract.constraintsPlaceholder")} />
+                <LinesBox value={c.constraints} onLines={(l) => setC("constraints", l)} placeholder={t("contract.constraintsPlaceholder")} />
               </Field>
             </div>
 

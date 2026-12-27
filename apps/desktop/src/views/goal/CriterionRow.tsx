@@ -12,6 +12,7 @@ import { api } from "../../lib/api";
 import { heldOrTampered } from "../../lib/discounted";
 import { ago, duration, short } from "../../lib/format";
 import { t, withLater } from "../../lib/i18n";
+import { atWork } from "../../lib/labels";
 import { act, state } from "../../lib/store";
 import { qualifiers } from "./ext";
 
@@ -46,7 +47,7 @@ export function CriterionRow(props: { goalId: string; c: CriterionView; state: s
           when={!human()}
           fallback={
             <label class="hit-28" onClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" class="human-check" checked={c().human_checked} disabled={!["in_review", "verifying", "running", "paused", "claimed"].includes(props.state)} onChange={(e) => void act(() => api.humanCheck(props.goalId, c().criterion.id, e.currentTarget.checked))} title={t("goal.humanCriterionTitle")} aria-label={`${c().criterion.id} ${c().criterion.title}`} />
+              <input type="checkbox" class="human-check" checked={c().human_checked} disabled={!["in_review", "verifying", "paused"].includes(props.state)} onChange={(e) => void act(() => api.humanCheck(props.goalId, c().criterion.id, e.currentTarget.checked))} title={t("goal.humanCriterionTitle")} aria-label={`${c().criterion.id} ${c().criterion.title}`} />
             </label>
           }
         >
@@ -68,7 +69,7 @@ export function CriterionRow(props: { goalId: string; c: CriterionView; state: s
         </span>
         <Show
           when={v()}
-          fallback={<span class="col-span t3">{human() ? (c().human_checked ? t("goal.youChecked") : t("goal.awaitingCheck")) : t("goal.awaitingVerify")}</span>}
+          fallback={<span class="col-span t3">{!human() ? t("goal.awaitingVerify") : atWork(props.state) ? t("goal.checkWhenStopped") : c().human_checked ? t("goal.youChecked") : t("goal.awaitingCheck")}</span>}
         >
           <button class="col-click col-result" onClick={() => setOpen((o) => !o)} title={`${t("goal.viewOutput")}, ${duration(v()!.duration_ms)}, @${short(v()!.pin)}`} aria-expanded={open()}>
             <span class="sr-only">{t("honesty.srVerified")} </span>

@@ -636,6 +636,7 @@ export const zhLater = {
     viewOutput: "查看输出",
     youChecked: "你已勾选",
     awaitingCheck: "待你勾选",
+    checkWhenStopped: "Agent 正在运行，先暂停再勾",
     awaitingConfirm: "待你确认",
     budget: "预算",
     budgetLine: "{spent} · 软上限 {soft} 的 {pct}",

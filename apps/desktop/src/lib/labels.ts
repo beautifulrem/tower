@@ -44,6 +44,9 @@ export function machineVerified(g: GoalSummary): boolean {
   return g.progress.machine > 0 && g.verified_pin !== null;
 }
 
+/** Whether the agent may still change the work: there is no snapshot yet to judge. */
+export const atWork = (state: string | undefined) => state === "running" || state === "claimed";
+
 /**
  * Sidebar and board groups, in order of how much they need the human. The
  * verification line (claimed done, verifying) is its own group: "to accept"

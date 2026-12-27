@@ -232,8 +232,8 @@ test("operations: the merge queue keeps a goal id whole and a long branch on one
       enrichRich(F);
       const pid = F.projects?.[0]?.id ?? "p1";
       F.mergeQueue = [
-        { goal_id: "G-0001", project_id: pid, goal_title: "Fix the cart total", branch: "tower/G-0001-fix-cart-total", position: 0, status: "ready", conflict_files: [] },
-        { goal_id: "G-0003", project_id: pid, goal_title: "Clean up cart edge cases", branch: "tower/G-0003-cart-edge-cases-and-rounding-at-tax-boundaries", position: 1, status: "conflict", conflict_files: ["src/cart.js", "test/cart.test.js"] },
+        { goal_id: "G-0001", project_id: pid, goal_title: "Fix the cart total", branch: "tower/G-0001-fix-cart-total", position: 1, status: "ready", conflict_files: [] },
+        { goal_id: "G-0003", project_id: pid, goal_title: "Clean up cart edge cases", branch: "tower/G-0003-cart-edge-cases-and-rounding-at-tax-boundaries", position: 2, status: "conflict", conflict_files: ["src/cart.js", "test/cart.test.js"] },
       ];
     },
   });

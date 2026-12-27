@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Fixed
+- The first goal in the merge queue is “#1”, not “#2”.
 - In a review, the name of the file you read stays at the top as you scroll through it.
 - While the agent runs, a human criterion cannot be ticked and says why, instead of failing once you tick it.
 - `G` goes to every goal that needs you. It stayed on a goal that waited for two things, and started over when the goal in view had just been dealt with.

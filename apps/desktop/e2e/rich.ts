@@ -506,8 +506,8 @@ export function enrichConsole(F: F) {
     { id: "sc-2", project_id: pid, title: "Weekly flaky test hunt", cron_expr: "0 4 * * 0", enabled: true, unattended_strict: true, next_run_at: now + 48 * 3600_000, last_goal_id: null },
   ];
   F.mergeQueue = [
-    { goal_id: "G-0001", project_id: pid, goal_title: "Fix the cart total", branch: "tower/G-0001-fix-cart-total", position: 0, status: "ready", conflict_files: [] },
-    { goal_id: "G-0003", project_id: pid, goal_title: "Clean up cart edge cases", branch: "tower/G-0003-cart-edge-cases", position: 1, status: "conflict", conflict_files: ["src/cart.js", "test/cart.test.js"] },
+    { goal_id: "G-0001", project_id: pid, goal_title: "Fix the cart total", branch: "tower/G-0001-fix-cart-total", position: 1, status: "ready", conflict_files: [] },
+    { goal_id: "G-0003", project_id: pid, goal_title: "Clean up cart edge cases", branch: "tower/G-0003-cart-edge-cases", position: 2, status: "conflict", conflict_files: ["src/cart.js", "test/cart.test.js"] },
   ];
   F.storageInventory = {
     total_bytes: 184 * 1024 * 1024,

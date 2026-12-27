@@ -236,6 +236,8 @@
 
 .review-diff {
   overflow: auto;
+  /* A line walked to with the arrow keys stops below the file's head, 32px high and always at the top. */
+  scroll-padding-top: 32px;
   padding: var(--sp-4) var(--sp-5) var(--sp-10);
 }
 /* What to know before reading, as one band over the diff: folded, one line led by the weightiest note in its own mark
@@ -328,7 +330,8 @@
   margin-bottom: var(--sp-4);
   border: 1px solid var(--card-edge);
   border-radius: var(--radius-m);
-  overflow: hidden;
+  /* Not hidden: that makes a scroller of the card, and its head would stick to the card instead of the pane. */
+  overflow: clip;
   background: var(--bg-raised);
   box-shadow: var(--card-lift);
 }

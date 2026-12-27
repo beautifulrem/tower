@@ -34,6 +34,22 @@ export async function ask(message: string, opts: { title?: string; ok: string; c
   });
 }
 
+/**
+ * Does `run`; true once done. When that would lose the only copy of work you have not accepted, the supervisor refuses
+ * with what would be lost: you are asked with those words, and `ok` does it.
+ */
+export async function toldFirst(run: (unaccepted: boolean) => Promise<unknown>, buttons: { ok: string; cancel: string }): Promise<boolean> {
+  try {
+    await run(false);
+  } catch (e) {
+    const lost = (e as { unaccepted?: string }).unaccepted;
+    if (!lost) throw e;
+    if (!(await ask(lost, { ...buttons, kind: "warning" }))) return false;
+    await run(true);
+  }
+  return true;
+}
+
 export interface Choice<T extends string> {
   value: T;
   label: string;

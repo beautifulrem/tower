@@ -83,11 +83,18 @@ pub enum Error {
         "Another Tower is already using the data folder {0}: quit it first, or start this one with TOWER_HOME set to another folder"
     )]
     InUse(PathBuf),
+    /// The workspace is the only copy of work you have not accepted, and you were not told: what would be lost.
+    #[error("{0}")]
+    Unaccepted(String),
 }
 
 impl Serialize for Error {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
+        match self {
+            // Told apart by the interface, which asks with these words and calls again.
+            Self::Unaccepted(lost) => s.serialize_newtype_variant("Error", 0, "unaccepted", lost),
+            _ => s.serialize_str(&self.to_string()),
+        }
     }
 }
 
@@ -514,6 +521,19 @@ impl Supervisor {
     /// packages), after any verification still winding down has stopped, so
     /// nothing recreates them behind the removal.
     pub async fn remove_project(&self, id: &str) -> Result<()> {
+        let (inner, project) = (self.inner.clone(), id.to_string());
+        let only_copies = tokio::task::spawn_blocking(move || desk::only_copies(&inner, |g| g.project_id == project))
+            .await
+            .map_err(|e| invalid(e.to_string()))??;
+        if !only_copies.is_empty() {
+            let lang = self.inner.lang();
+            let goals = only_copies.join(lang.pick("、", ", "));
+            return Err(invalid(tr!(
+                lang,
+                "这些目标的改动没有写进任何分支，移除项目会一起删掉：{goals}。先逐个删除它们的工作区",
+                "The changes of these goals are in no branch, and removing the project would delete them: {goals}. Delete their workspaces one by one first"
+            )));
+        }
         let goals = self.inner.store(|s| s.remove_project(id))?;
         self.emit_projects();
         // Their records are gone, so nothing could reach or reclaim these later.
@@ -679,7 +699,16 @@ impl Supervisor {
         actions::accept(&self.inner, id).await
     }
 
-    pub async fn archive(&self, id: &str) -> Result<()> {
+    /// Archives a goal. Work you have not accepted is refused with what would be lost, unless `unaccepted` says you
+    /// were told.
+    pub async fn archive(&self, id: &str, unaccepted: bool) -> Result<()> {
+        if !unaccepted && let Some(lost) = self.only_copy(id).await? {
+            return Err(Error::Unaccepted(tr!(
+                self.inner.lang(),
+                "{lost}，清理时会被删掉",
+                "{lost}; cleaning up deletes them"
+            )));
+        }
         control::archive(&self.inner, id, "").await
     }
 
@@ -689,8 +718,9 @@ impl Supervisor {
 
     /// Deletes an ended goal's workspace, package cache, verification checkout
     /// and temporary folders. The event log, trace, Pi session and screenshots
-    /// stay; nothing in the user's repository is touched.
-    pub async fn remove_workspace(&self, id: &str) -> Result<()> {
+    /// stay; nothing in the user's repository is touched. Work you have not accepted is refused with what would be
+    /// lost, unless `unaccepted` says you were told.
+    pub async fn remove_workspace(&self, id: &str, unaccepted: bool) -> Result<()> {
         let rec = self.inner.store(|s| s.goal(id))?;
         if !rec.state.is_terminal() {
             return Err(invalid(tr!(
@@ -699,7 +729,14 @@ impl Supervisor {
                 "Only an archived or abandoned goal's workspace can be removed"
             )));
         }
-        self.reclaim_storage(vec![id.to_string()]).await.map(drop)
+        if !unaccepted && let Some(lost) = self.only_copy(id).await? {
+            return Err(Error::Unaccepted(tr!(
+                self.inner.lang(),
+                "{lost}，删掉就找不回来",
+                "{lost}; deleted, they cannot be brought back"
+            )));
+        }
+        self.reclaim(id).await.map(drop)
     }
 
     /// Pushes an accepted goal's branch to `origin`, optionally opening a pull

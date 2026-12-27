@@ -961,3 +961,77 @@ async fn a_written_answer_is_only_ever_one_of_the_cards_own_choices() {
     assert!(!events(&h, &id).iter().any(|e| e.event.name() == "verify_started"), "nothing was verified");
     assert!(second_runs_first_message(&h, &id).await.contains(other), "the agent reads what you wrote");
 }
+
+// ---- Work you have not accepted is in no branch: its workspace is the only copy --------------------------------------
+
+/// A goal waiting for your acceptance; `sent_back`: accepted once, then sent back and worked on again.
+async fn unaccepted(h: &Harness, sent_back: bool) -> String {
+    let id = create(h, contract_with("test -f done.txt"), true).await;
+    wait_for(h, &id, |g| g.state == LifecycleState::InReview).await;
+    if sent_back {
+        h.sup.accept(&id).await.unwrap();
+        h.sup.request_changes(&id, "Once more", vec![]).await.unwrap();
+        wait_for(h, &id, |g| g.run_no == 2 && g.state == LifecycleState::InReview).await;
+    }
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_unaccepted_work_must_be_said() {
+    let h = harness("pass").await;
+    for (sent_back, lost) in [(false, "are in no branch"), (true, "since you last accepted are in no branch")] {
+        let id = unaccepted(&h, sent_back).await;
+        let refused = h.sup.archive(&id, false).await.unwrap_err().to_string();
+        assert!(refused.contains(lost) && refused.contains("cleaning up deletes them"), "{refused}");
+        assert_eq!(summary(&h, &id).state, LifecycleState::InReview);
+        h.sup.archive(&id, true).await.unwrap();
+        assert_eq!(summary(&h, &id).state, LifecycleState::Archived);
+    }
+    // Accepted, and merged: the branch holds it.
+    for merged in [false, true] {
+        let id = unaccepted(&h, false).await;
+        h.sup.accept(&id).await.unwrap();
+        if merged {
+            git(&h.repo, &["merge", "--quiet", "--no-ff", "--no-edit", &summary(&h, &id).branch.unwrap()]);
+            h.sup.check_integration().await.unwrap();
+            assert_eq!(summary(&h, &id).state, LifecycleState::Integrated);
+        }
+        h.sup.archive(&id, false).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_leaves_unaccepted_work_alone() {
+    let h = harness("pass").await;
+    let (never, again, accepted) =
+        (unaccepted(&h, false).await, unaccepted(&h, true).await, unaccepted(&h, false).await);
+    h.sup.accept(&accepted).await.unwrap();
+    for id in [&never, &again, &accepted] {
+        h.sup.archive(id, true).await.unwrap();
+    }
+    let there = |id: &str| h.paths().workspace(id).exists();
+
+    // "Clean all" takes the accepted one alone, and counts it alone.
+    let listed = h.sup.storage_inventory().await.unwrap();
+    let mut shown: Vec<_> = listed.goals.iter().map(|g| (g.goal_id.clone(), g.reclaimable, g.unaccepted)).collect();
+    shown.sort();
+    assert_eq!(shown, [(never.clone(), false, true), (again.clone(), false, true), (accepted.clone(), true, false)]);
+    h.sup.reclaim_storage(vec![never.clone(), again.clone(), accepted.clone()]).await.unwrap();
+    assert!(there(&never) && there(&again) && !there(&accepted));
+    assert_eq!(h.sup.storage_inventory().await.unwrap().reclaimable_bytes, 0);
+
+    // The project does not take them along either, and names them.
+    let project = summary(&h, &never).project_id;
+    let refused = h.sup.remove_project(&project).await.unwrap_err().to_string();
+    assert!(refused.contains(&never) && refused.contains(&again) && !refused.contains(&accepted), "{refused}");
+
+    // One alone goes when you say so.
+    for (id, lost) in [(&never, "are in no branch"), (&again, "since you last accepted are in no branch")] {
+        let refused = h.sup.remove_workspace(id, false).await.unwrap_err().to_string();
+        assert!(refused.contains(lost) && refused.contains("cannot be brought back"), "{refused}");
+        assert!(there(id));
+        h.sup.remove_workspace(id, true).await.unwrap();
+        assert!(!there(id));
+    }
+    h.sup.remove_project(&project).await.unwrap();
+}

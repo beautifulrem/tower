@@ -17,7 +17,7 @@ import { bytes, dayClock } from "../lib/format";
 import { cronWords } from "../lib/cron";
 import { t } from "../lib/i18n";
 import { stateLabel, statusWord } from "../lib/labels";
-import { ask } from "../lib/native";
+import { ask, toldFirst } from "../lib/native";
 import { go } from "../lib/nav";
 import { act, goalList, refreshConsoleMeta, state } from "../lib/store";
 import { blankContract } from "./ContractEditor";
@@ -89,6 +89,9 @@ export function Operations() {
       await run(() => api.reclaimStorage(ids), rfStore);
     }
   };
+
+  // The only copy of work you have not accepted: "Clean all" leaves it, and alone it goes once you were told.
+  const cleanUnaccepted = (id: string) => run(() => toldFirst((u) => api.removeWorkspace(id, u), { ok: t("ops.clean"), cancel: t("common.cancel") }), rfStore);
 
   // Each bar is the goal's share of everything Tower keeps, so two equal goals are two half bars, not two full ones.
   const maxBytes = createMemo(() => Math.max(1, inv().total_bytes));
@@ -252,7 +255,7 @@ export function Operations() {
                 <td class="col-r meta">{bytes(g.verify_bytes)}</td>
                 <td class="col-r meta">{bytes(g.cache_bytes)}</td>
                 <td class="col-r"><MeterCell wrapCls="storage-bar-cell" label={bytes(g.total_bytes)} width={`${Math.round((g.total_bytes / maxBytes()) * 100)}%`} /></td>
-                <td class="col-r">{g.reclaimable ? <SmBtn onClick={() => void cleanGoals([g.goal_id])}>{t("ops.clean")}</SmBtn> : <span class="meta t3">{t("ops.protected")}</span>}</td>
+                <td class="col-r">{g.reclaimable || g.unaccepted ? <SmBtn onClick={() => void (g.unaccepted ? cleanUnaccepted(g.goal_id) : cleanGoals([g.goal_id]))}>{t("ops.clean")}</SmBtn> : <span class="meta t3">{t("ops.protected")}</span>}</td>
               </tr>
             )}
           />

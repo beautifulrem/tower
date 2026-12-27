@@ -412,8 +412,8 @@ async fn accept(sup: Sup<'_>, id: String) -> Res<String> {
 }
 
 #[tauri::command]
-async fn archive(sup: Sup<'_>, id: String) -> Res<()> {
-    sup.archive(&id).await
+async fn archive(sup: Sup<'_>, id: String, unaccepted: bool) -> Res<()> {
+    sup.archive(&id, unaccepted).await
 }
 
 #[tauri::command]
@@ -422,8 +422,8 @@ async fn check_integration(sup: Sup<'_>) -> Res<()> {
 }
 
 #[tauri::command]
-async fn remove_workspace(sup: Sup<'_>, id: String) -> Res<()> {
-    sup.remove_workspace(&id).await
+async fn remove_workspace(sup: Sup<'_>, id: String, unaccepted: bool) -> Res<()> {
+    sup.remove_workspace(&id, unaccepted).await
 }
 
 #[tauri::command]

@@ -8,4 +8,8 @@ export type GoalDiskUsage = { goal_id: string, project_id: string, title: string
 /**
  * True only for archived or abandoned goals safe to reclaim.
  */
-reclaimable: boolean, };
+reclaimable: boolean, 
+/**
+ * An ended goal whose workspace is the only copy of work you have not accepted: cleaned on its own, once you say so.
+ */
+unaccepted: boolean, };

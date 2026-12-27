@@ -242,6 +242,11 @@ export async function openTower(
             case "merge_queue":
               if (F.mergeQueueError) throw F.mergeQueueError;
               return structuredClone(F.mergeQueue ?? []);
+            // Work in no branch is refused, with the supervisor's words, until the call says you were told.
+            case "archive":
+            case "remove_workspace":
+              if (F.onlyCopy && !a.unaccepted) throw { unaccepted: F.onlyCopy };
+              return null;
             case "storage_inventory":
               return structuredClone(F.storageInventory ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] });
             case "list_snapshots":

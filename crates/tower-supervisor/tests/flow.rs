@@ -760,7 +760,7 @@ async fn pausing_stops_the_engine_and_resume_continues() {
     std::fs::write(go_mod.join("go.mod"), "module m\n").unwrap();
     std::fs::set_permissions(&go_mod, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
     std::fs::create_dir_all(&shots).unwrap();
-    h.sup.remove_workspace(&id).await.unwrap();
+    h.sup.remove_workspace(&id, false).await.unwrap();
     assert!(!Path::new(&ws).exists());
     assert!(!cache.exists(), "the package cache goes with it");
     assert!(shots.exists(), "the screenshots stay with the record");
@@ -1973,7 +1973,7 @@ async fn archiving_or_dropping_a_dependency_starts_the_goal_that_waited() {
     h.sup.amend_contract(&second, contract()).await.unwrap();
     wait_for(&h, &second, |g| g.state == LifecycleState::InReview).await;
     assert_eq!(h.sup.goal(&third).unwrap().summary.state, LifecycleState::Ready, "still waiting for the first");
-    h.sup.archive(&first).await.unwrap();
+    h.sup.archive(&first, true).await.unwrap();
     wait_for(&h, &third, |g| g.state == LifecycleState::InReview).await;
 }
 

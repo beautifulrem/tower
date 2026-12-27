@@ -967,7 +967,7 @@ async fn a_ci_card_goes_once_the_checks_pass_or_the_goal_is_done() {
             assert_eq!(cards[0].title, format!("CI failed: {}", failing.join(", ")));
         }
         if archive {
-            h.sup.archive(&id).await.unwrap();
+            h.sup.archive(&id, false).await.unwrap();
         } else {
             github_says("MERGED", "FAILURE").await;
             assert_eq!(summary(&h, &id).state, LifecycleState::Integrated);

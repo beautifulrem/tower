@@ -308,6 +308,7 @@ export const enLater: DictLater = {
     wallClock: "Wall clock, all runs",
     maxRework: "Automatic rework limit",
     dependsOn: "Depends on goals",
+    dependsOnCleared: (p) => `Cleared ${p.n} ${plural(p.n, "dependency", "dependencies")} from the previous project`,
     noneActive: "None active",
     network: "Allow network",
     networkHint:

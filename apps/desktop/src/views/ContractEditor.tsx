@@ -24,7 +24,7 @@ import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
-import { act, goalList, state } from "../lib/store";
+import { act, goalList, state, toast } from "../lib/store";
 import { engineOptions, thinkingOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";
 import { AttachChips, collectImages, extractImages } from "./goal/SteerBox";
@@ -88,7 +88,9 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const escOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...mappedModels()];
   const projectGoals = createMemo(() => goalList().filter((g) => g.project_id === projectId() && g.id !== editingId && !["archived", "abandoned"].includes(g.state)));
 
-  let loaded = false;
+  let initialized = false;
+  let syncing = false;
+  let c1SeededCmd: string | null = null;
   // A draft or contract that could not be read is not this blank form: nothing may be saved over it.
   const [loadFailed, setLoadFailed] = createSignal<unknown>(null);
   // Nor is it while it is still being read: until then the skeleton stands in, and nothing saves.
@@ -108,32 +110,53 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     setC({ ...structuredClone(d.contract), escalation_model: d.contract.escalation_model ?? "", escalation_after_reworks: d.contract.escalation_after_reworks ?? 2, attachments: d.contract.attachments ?? [], sandbox_tier: d.contract.sandbox_tier ?? "default", depends_on: d.contract.depends_on ?? [] });
     setReady(true);
     base = now();
+    initialized = true;
   };
   onMount(async () => {
-    setTimeout(() => (loaded = true), 300);
     if (editingId) await load();
     else {
       const project = state.projects.find((p) => p.id === projectId());
       const intent = sessionStorage.getItem("tower.draftIntent") ?? "";
       sessionStorage.removeItem("tower.draftIntent");
-      setC(blankContract("", project?.test_command ?? null));
+      c1SeededCmd = project?.test_command || null;
+      setC(blankContract("", c1SeededCmd));
       setTitle("");
       // Words carried in from the board are yours too: the blank form is the baseline, so leaving with them asks.
       base = now();
       if (intent) (setC("intent", intent), setTitle(titleFrom(intent)));
+      initialized = true;
       // A new contract starts where you write: the intent (the title is optional, made from it), caret after any carried words.
       queueMicrotask(() => intentEl && (intentEl.focus(), intentEl.setSelectionRange(intentEl.value.length, intentEl.value.length)));
     }
   });
 
   let vt: number | undefined;
+  let valSeq = 0;
+  let effectRan = false;
+  let lastValidatedKey: string | null = null;
+  const validationKey = () => JSON.stringify([c.intent, c.criteria, c.budget, c.scope]);
+  const runValidation = async () => {
+    clearTimeout(vt);
+    const key = untrack(validationKey);
+    const seq = ++valSeq;
+    const res = await api.validateContract(unwrap(c)).catch(() => []);
+    if (seq === valSeq) {
+      lastValidatedKey = key;
+      setIssues(res);
+    }
+    return res;
+  };
+  onCleanup(() => clearTimeout(vt));
   createEffect(
     on(
       () => JSON.stringify(c),
       () => {
-        if (loaded) setTouched(true);
+        const first = !effectRan;
+        effectRan = true;
+        if (!first && initialized && !syncing) setTouched(true);
         clearTimeout(vt);
-        vt = window.setTimeout(async () => setIssues(await api.validateContract(unwrap(c)).catch(() => [])), 200);
+        if (first || !initialized) void runValidation();
+        else vt = window.setTimeout(() => void runValidation(), 200);
       },
     ),
   );
@@ -141,7 +164,40 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const errors = () => issues().filter((i) => i.level === "error");
   const issueFor = (field: string) => (touched() ? (issues().find((i) => i.field === field)?.message ?? null) : null);
 
+  let editorEl: HTMLDivElement | undefined;
   let intentEl: HTMLTextAreaElement | undefined;
+  let softCapEl: HTMLInputElement | undefined;
+  let hardCapEl: HTMLInputElement | undefined;
+  const focusFirstInvalid = (errs: ContractIssue[]) => {
+    const field = errs[0]?.field ?? "";
+    let el: HTMLElement | null | undefined;
+    if (field === "intent") el = intentEl;
+    else if (field.startsWith("criteria.") && field.endsWith(".steps")) {
+      const id = field.slice("criteria.".length, -".steps".length);
+      el = editorEl?.querySelector<HTMLElement>('.look-step input[aria-invalid="true"]') ?? editorEl?.querySelector<HTMLElement>(`input[aria-label^="${id} step "]`);
+    } else if (field === "criteria") {
+      const rows = editorEl?.querySelectorAll<HTMLElement>(".criterion-edit") ?? [];
+      for (let i = 0; i < c.criteria.length; i++) {
+        const cr = c.criteria[i];
+        const row = rows[i];
+        if (!row) continue;
+        if (!cr.title.trim()) { el = row.querySelector<HTMLElement>("input"); break; }
+        if (cr.kind.type === "exec" && !cr.kind.command.trim()) { el = row.querySelector<HTMLElement>(".criterion-cmd-row"); break; }
+        if (cr.kind.type === "look" && !cr.kind.start.trim()) { el = row.querySelector<HTMLElement>(".look-fields input"); break; }
+        if (cr.kind.type === "look" && !["http://localhost", "http://127.0.0.1"].some((p) => cr.kind.type === "look" && cr.kind.url.startsWith(p))) {
+          el = row.querySelectorAll<HTMLElement>(".look-fields input")[1];
+          break;
+        }
+      }
+      el ??= editorEl?.querySelector<HTMLElement>(".criterion-edit input");
+    } else if (field === "budget") {
+      el = c.budget.soft_usd > 0 && !(c.budget.hard_usd > 0) ? hardCapEl : softCapEl;
+    } else if (field.startsWith("scope.")) {
+      const idx = field === "scope.include" ? 0 : field === "scope.exclude" ? 1 : 2;
+      el = editorEl?.querySelectorAll<HTMLElement>(".editor-grid3 textarea")[idx];
+    }
+    (el ?? intentEl)?.focus();
+  };
   // A criterion you add is one you are about to name: its title takes the focus.
   let focusId: string | null = null;
   const addCriterion = (kind: Criterion["kind"]["type"]) => {
@@ -180,14 +236,58 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   };
   onCleanup(() => ((closed = true), saved || drop(added)));
   const toggleDep = (id: string) => setC("depends_on", (l) => ((l ?? []).includes(id) ? (l ?? []).filter((x) => x !== id) : [...(l ?? []), id]));
+  const switchProject = (nextId: string) => {
+    if (nextId === projectId()) return;
+    const nextProject = state.projects.find((p) => p.id === nextId);
+    const nextCmd = nextProject?.test_command || null;
+    const c1Index = c.criteria.findIndex((x) => x.id === "C1");
+    const c1 = c1Index >= 0 ? c.criteria[c1Index] : undefined;
+    const c1Pristine = !!c1SeededCmd && !!c1 && c1.title === t("contract.defaultCriterion") && c1.kind.type === "exec" && c1.kind.command === c1SeededCmd;
+    const validGoalIds = new Set(goalList().filter((g) => g.project_id === nextId).map((g) => g.id));
+    const prevDeps = c.depends_on ?? [];
+    const nextDeps = prevDeps.filter((id) => validGoalIds.has(id));
+    const removedDeps = prevDeps.length - nextDeps.length;
+    syncing = true;
+    try {
+      setProjectId(nextId);
+      if (c1Pristine) {
+        if (nextCmd) {
+          setKind(c1Index, (k) => k.type === "exec" && (k.command = nextCmd));
+          c1SeededCmd = nextCmd;
+        } else {
+          setC("criteria", (l) => l.filter((_, j) => j !== c1Index));
+          c1SeededCmd = null;
+        }
+      } else if (c.criteria.length === 0 && nextCmd) {
+        setC("criteria", [{ id: "C1", title: t("contract.defaultCriterion"), kind: { type: "exec", command: nextCmd, timeout_secs: 600 } }]);
+        c1SeededCmd = nextCmd;
+      } else {
+        c1SeededCmd = null;
+      }
+      if (removedDeps > 0) setC("depends_on", nextDeps);
+    } finally {
+      syncing = false;
+    }
+    setHoldoutOpen(false);
+    if (removedDeps > 0) toast("info", t("contract.dependsOnCleared", { n: removedDeps }));
+  };
 
   const save = async (ratify: boolean) => {
     // ⌘↩ is not a button: a second press while the first save is in flight must not create the goal twice.
     if (busy() || !ready() || loadFailed()) return;
-    const contract = structuredClone(unwrap(c));
-    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
     setBusy(true);
     try {
+      if (ratify) {
+        const currentIssues = lastValidatedKey === untrack(validationKey) ? issues() : await runValidation();
+        const currentErrors = currentIssues.filter((i) => i.level === "error");
+        if (currentErrors.length > 0) {
+          setTouched(true);
+          focusFirstInvalid(currentErrors);
+          return;
+        }
+      }
+      const contract = structuredClone(unwrap(c));
+      if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
       if (props.amendId) {
         if ((await act(() => api.amendContract(props.amendId!, contract), t("contract.amended"))) !== undefined) markSaved(), back();
       } else if (props.draftId) {
@@ -205,7 +305,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     }
   };
 
-  useKeys([{ key: "mod+enter", run: () => !busy() && !errors().length && void save(true), inInputs: true }]);
+  useKeys([{ key: "mod+enter", run: () => !busy() && void save(true), inInputs: true }]);
 
   const projectName = () => state.projects.find((p) => p.id === projectId())?.name ?? "";
   const mastState = () => (props.amendId ? t("contract.mastAmend", { v: c.version }) : props.draftId ? t("contract.mastDraft") : t("contract.mastNew"));
@@ -213,7 +313,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   return (
     <Show when={!loadFailed()} fallback={<div class="page-loading"><Failed error={loadFailed()} onRetry={() => void load()} /></div>}>
       <Show when={ready()} fallback={<ContractSkeleton />}>
-        <div class="editor">
+        <div class="editor" ref={editorEl}>
           <div class="editor-main">
             {/* What this is, then where: "New contract  shop", told apart by a gap and the project's weight (no dot: docs/12). */}
             <div class="contract-mast">
@@ -228,7 +328,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               <ClauseHead n={1} title={t("contract.intentBlock")} />
               <Show when={!editingId && state.projects.length > 1}>
                 <Field label={t("contract.project")}>
-                  <Select value={projectId()} options={state.projects.map((p) => ({ value: p.id, label: p.name }))} onChange={setProjectId} />
+                  <Select value={projectId()} options={state.projects.map((p) => ({ value: p.id, label: p.name }))} onChange={switchProject} />
                 </Field>
               </Show>
               <Field label={t("contract.title")}>
@@ -349,11 +449,11 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                 fallback={
                   <>
                     <Button busy={busy()} onClick={() => save(false)}>{t("contract.saveDraft")}</Button>
-                    <Button variant="primary" busy={busy()} disabled={errors().length > 0} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyStart")}</Button>
+                    <Button variant="primary" busy={busy()} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyStart")}</Button>
                   </>
                 }
               >
-                <Button variant="primary" busy={busy()} disabled={errors().length > 0} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyAmend")}</Button>
+                <Button variant="primary" busy={busy()} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyAmend")}</Button>
               </Show>
             </div>
           </div>
@@ -364,7 +464,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               {/* Folded to one line of what is set, the security-relevant settings (sandbox, network, autonomy) among them:
                   a new goal rarely changes these, and the line still says them, with every setting that is not the default
                   (a thinking level, an escalation model, ports on this Mac, an open loopback): an amendment folds nothing away. */}
-              <details class="clause-fold">
+              <details class="clause-fold" open={!!props.amendId}>
                 <summary class="clause-summary">
                   <Icon name="chevron-right" size={10} />
                   {/* Each setting whole; in the side column's width they wrap as settings, under the first. */}
@@ -455,8 +555,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
             <div class="editor-block">
               <ClauseHead n={5} title={t("contract.budgetBlock")} />
               <div class="editor-grid2">
-                <Field label={t("contract.softCap")} error={issueFor("budget")} unit="$" unitLeft><input class="num" type="number" step="0.5" min="0" value={c.budget.soft_usd} onInput={(e) => setC("budget", "soft_usd", Number(e.currentTarget.value))} /></Field>
-                <Field label={t("contract.hardCap")} unit="$" unitLeft><input class="num" type="number" step="0.5" min="0" value={c.budget.hard_usd} onInput={(e) => setC("budget", "hard_usd", Number(e.currentTarget.value))} /></Field>
+                <Field label={t("contract.softCap")} error={issueFor("budget")} unit="$" unitLeft><input ref={softCapEl} class="num" type="number" step="0.5" min="0" value={c.budget.soft_usd} onInput={(e) => setC("budget", "soft_usd", Number(e.currentTarget.value))} /></Field>
+                <Field label={t("contract.hardCap")} unit="$" unitLeft><input ref={hardCapEl} class="num" type="number" step="0.5" min="0" value={c.budget.hard_usd} onInput={(e) => setC("budget", "hard_usd", Number(e.currentTarget.value))} /></Field>
                 <Field label={t("contract.wallClock")} unit={t("contract.minutes")}><input class="num" type="number" min="1" value={c.budget.wall_minutes} onInput={(e) => setC("budget", "wall_minutes", Number(e.currentTarget.value) || 1)} /></Field>
                 <Field label={t("contract.maxRework")} unit={t("contract.times")}><input class="num" type="number" min="0" max="10" value={c.max_rework} onInput={(e) => setC("max_rework", Number(e.currentTarget.value) || 0)} /></Field>
               </div>

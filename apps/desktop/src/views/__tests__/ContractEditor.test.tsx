@@ -3,9 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({
+  const [state, setState] = createStore({
     settings: { language: "en", engine: "pi", default_model: "", default_thinking: "" },
-    projects: [{ id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" }],
+    projects: [{ id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" }] as Array<{
+      id: string;
+      name: string;
+      root: string;
+      test_command: string | null;
+      base_branch: string;
+    }>,
     goals: {
       "G-0009": {
         id: "G-0009",
@@ -35,13 +41,14 @@ vi.mock("../../lib/store", async () => {
         pr: null,
         engine: "pi",
       },
-    },
+    } as Record<string, Record<string, unknown>>,
     inbox: [],
     engines: [],
     now: Date.now(),
   });
   return {
     state,
+    setState,
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => {
       try {
@@ -54,8 +61,26 @@ vi.mock("../../lib/store", async () => {
   };
 });
 
+const nativeChoice = vi.hoisted(() => ({ next: null as string | null }));
+vi.mock("../../lib/native", async (orig) => {
+  const actual = await orig<typeof import("../../lib/native")>();
+  return {
+    ...actual,
+    popupChoice: async () => nativeChoice.next,
+  };
+});
+
 const validated: unknown[] = [];
-const draft = vi.hoisted(() => ({ tier: "default", fail: false, goalFails: false, holdout: "ok" as "ok" | "none" | "ratifyFails", atts: [] as Array<Record<string, unknown>>, createGate: null as Promise<void> | null, goalGate: null as Promise<void> | null }));
+const draft = vi.hoisted(() => ({
+  tier: "default",
+  fail: false,
+  goalFails: false,
+  holdout: "ok" as "ok" | "none" | "ratifyFails",
+  atts: [] as Array<Record<string, unknown>>,
+  createGate: null as Promise<void> | null,
+  goalGate: null as Promise<void> | null,
+  validate: null as ((c: { intent: string }) => Array<{ level: "error" | "warning"; field: string; message: string }>) | null,
+}));
 const look = {
   id: "C4",
   title: "The checkout page still looks right",
@@ -71,7 +96,7 @@ vi.mock("../../lib/api", async () => {
       ],
       validateContract: async (c: unknown) => {
         validated.push(structuredClone(c));
-        return [];
+        return draft.validate ? draft.validate(c as { intent: string }) : [];
       },
       baseTests: async () => null,
       updateDraft: (id: string, title: string, contract: unknown) =>
@@ -463,5 +488,146 @@ describe("a title made from the purpose", () => {
     expect(long).toBe("Checkout shows the discounted total on every page…");
     expect(long.length).toBeLessThanOrEqual(61);
     expect(titleFrom("First line\nsecond line")).toBe("First line");
+  });
+});
+
+describe("switching projects", () => {
+  const multiProjects = [
+    { id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" },
+    { id: "p2", name: "ledger", root: "/x/ledger", test_command: "cargo test", base_branch: "main" },
+    { id: "p3", name: "docs", root: "/x/docs", test_command: null, base_branch: "main" },
+  ];
+
+  const withMultiProjects = async (fn: () => Promise<void>) => {
+    const store = (await import("../../lib/store")) as unknown as {
+      state: { projects: typeof multiProjects };
+      setState: (key: "projects", value: typeof multiProjects) => void;
+    };
+    const prev = store.state.projects.map((p) => ({ ...p }));
+    store.setState("projects", multiProjects);
+    try {
+      await fn();
+    } finally {
+      cleanup();
+      nativeChoice.next = null;
+      store.setState("projects", prev);
+    }
+  };
+
+  it("syncs pristine C1, prunes cross-project depends_on, closes holdout drafts, and notifies when dependencies are cleared", async () => {
+    const { toast } = await import("../../lib/store");
+    await withMultiProjects(async () => {
+      vi.mocked(toast).mockClear();
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const cmdInput = () => container.querySelector<HTMLInputElement>(".criterion-cmd-row");
+      await waitFor(() => expect(cmdInput()?.value).toBe("pnpm test"));
+
+      // Select a dependency belonging to p1 and open holdout drafts.
+      const depBtn = screen.getByRole("button", { name: /G-0009/ });
+      fireEvent.click(depBtn);
+      expect(depBtn.getAttribute("aria-pressed")).toBe("true");
+      const holdoutBtn = screen.getByRole("button", { name: /Generate synthetic holdout drafts/ });
+      fireEvent.click(holdoutBtn);
+      await waitFor(() => expect(holdoutBtn.getAttribute("aria-expanded")).toBe("true"));
+
+      // Switch p1 -> p2: pristine C1 updates to cargo test, depends_on is pruned, holdout closes, info toast fires.
+      nativeChoice.next = "p2";
+      const projectSelect = container.querySelector<HTMLButtonElement>(".editor-block .select")!;
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(cmdInput()?.value).toBe("cargo test"));
+      expect(holdoutBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(vi.mocked(toast)).toHaveBeenCalledWith("info", expect.stringContaining("Cleared 1 dependency"));
+      await waitFor(() => {
+        const latest = validated.at(-1) as { depends_on?: string[]; criteria: Array<{ id: string; kind: { command?: string } }> };
+        expect(latest?.depends_on).toEqual([]);
+        expect(latest?.criteria[0]?.kind.command).toBe("cargo test");
+      });
+
+      // Switch p2 -> p3 (no test_command): pristine C1 is removed, no extra toast since depends_on was already empty.
+      vi.mocked(toast).mockClear();
+      nativeChoice.next = "p3";
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(container.querySelectorAll(".criterion-edit")).toHaveLength(0));
+      expect(vi.mocked(toast)).not.toHaveBeenCalled();
+
+      // Switch p3 -> p2 (criteria empty, p2 defines test_command): fresh C1 is seeded.
+      nativeChoice.next = "p2";
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(cmdInput()?.value).toBe("cargo test"));
+    });
+  });
+
+  it("preserves a user-customized C1 while still pruning cross-project depends_on", async () => {
+    await withMultiProjects(async () => {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const cmdInput = () => container.querySelector<HTMLInputElement>(".criterion-cmd-row")!;
+      await waitFor(() => expect(cmdInput()?.value).toBe("pnpm test"));
+
+      fireEvent.input(cmdInput(), { target: { value: "pnpm test -- checkout" } });
+      fireEvent.click(screen.getByRole("button", { name: /G-0009/ }));
+
+      nativeChoice.next = "p2";
+      fireEvent.click(container.querySelector<HTMLButtonElement>(".editor-block .select")!);
+      await waitFor(() => expect(container.querySelector(".contract-mast-project")?.textContent).toBe("ledger"));
+      expect(cmdInput().value).toBe("pnpm test -- checkout");
+      await waitFor(() => {
+        const latest = validated.at(-1) as { depends_on?: string[]; criteria: Array<{ kind: { command?: string } }> };
+        expect(latest?.depends_on).toEqual([]);
+        expect(latest?.criteria[0]?.kind.command).toBe("pnpm test -- checkout");
+      });
+    });
+  });
+});
+
+describe("Clause 4 disclosure", () => {
+  it("opens Clause 4 by default when amending and keeps it collapsed for a new contract", async () => {
+    const newView = render(() => <ContractEditor projectId="p1" />);
+    const newFold = newView.container.querySelector<HTMLDetailsElement>("details.clause-fold")!;
+    expect(newFold.open).toBe(false);
+    cleanup();
+
+    const amendView = render(() => <ContractEditor amendId="G-0001" />);
+    await waitFor(() => expect(amendView.container.querySelector("details.clause-fold")).toBeTruthy());
+    const amendFold = amendView.container.querySelector<HTMLDetailsElement>("details.clause-fold")!;
+    expect(amendFold.open).toBe(true);
+  });
+});
+
+describe("validation feedback on submit", () => {
+  it("keeps the primary button enabled, hides errors until submit, then reveals errors and focuses the first invalid field", async () => {
+    const { invoked } = await import("../../test/setup");
+    draft.validate = (c) => (c.intent.trim() ? [] : [{ level: "error", field: "intent", message: "The intent cannot be empty" }]);
+    const before = invoked.filter((x) => x.cmd === "create_goal").length;
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const submitBtn = screen.getByRole("button", { name: /Approve and start/ }) as HTMLButtonElement;
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      const titleInput = container.querySelector<HTMLInputElement>(".editor-block input")!;
+
+      // Fresh untouched form: button is enabled, no initial red error text.
+      expect(submitBtn.disabled).toBe(false);
+      expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("");
+      expect(container.querySelector(".field-intent .field-error")).toBeNull();
+
+      // Move focus away, then click submit immediately (no 300ms wait).
+      titleInput.focus();
+      expect(document.activeElement).toBe(titleInput);
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("The intent cannot be empty");
+        expect(container.querySelector(".field-intent .field-error")?.textContent).toBe("The intent cannot be empty");
+      });
+      expect(document.activeElement).toBe(intent);
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+
+      // Mod+Enter also reveals validation and focuses the invalid field without creating a goal.
+      titleInput.focus();
+      fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(document.activeElement).toBe(intent));
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+    } finally {
+      draft.validate = null;
+    }
   });
 });

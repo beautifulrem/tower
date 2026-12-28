@@ -302,6 +302,7 @@ export const zhLater = {
     wallClock: "墙钟（所有运行合计）",
     maxRework: "自动返工上限",
     dependsOn: "前置依赖目标",
+    dependsOnCleared: (p: { n: number }) => `已清除上一个项目的 ${p.n} 个前置依赖`,
     noneActive: "暂无活跃目标",
     network: "允许联网",
     networkHint: "关闭时，不能访问本机以外；本机上也只能访问下面的端口，以及 Agent 或验收检查自己的进程在监听的端口。准备命令始终可以联网。",

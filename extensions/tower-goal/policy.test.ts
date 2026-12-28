@@ -208,6 +208,7 @@ test("reasons and answers work in both languages", () => {
 
 test("standard asks for new dependencies but not tests", () => {
 	assert.equal(checkBash("pnpm add zod", "standard").action, "ask");
+	assert.equal(checkBash("pnpm add --config example-config", "standard").action, "ask");
 	assert.equal(checkBash("pnpm install", "standard").action, "allow");
 	assert.equal(checkBash("pnpm test -- checkout", "standard").action, "allow");
 	assert.equal(checkBash("sed -i '' s/a/b/ x.ts", "standard").action, "allow");
@@ -642,6 +643,7 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		"rg --pre=sh pattern README.md",
 		"rg --pre sudo pattern README.md",
 		"rg --pre=sudo pattern README.md",
+		"rg -e foo --pre=sh README.md",
 		"rg --pre ./pre.sh pattern README.md",
 		'rg --pre "$PRE" pattern README.md',
 		"env rg --pre sudo pattern README.md",
@@ -673,17 +675,40 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		assert.equal(checkBash(cmd, "autonomous").action, "allow", `autonomous should allow benign: ${cmd}`);
 	}
 
-	// Plain read-only fd/rg searches and flags after `--` remain allowed in all modes.
+	// Dynamic args before `--` for fd/fdfind/rg can inject `-x`/`--pre` and must ask in cautious mode.
+	for (const cmd of [
+		'FLAG=-x; fdfind "$FLAG" touch marker',
+		"fd $OPTS",
+		'fd "$FLAG" . src',
+		'rg "$X" pattern',
+		"rg $OPTS pattern",
+		'rg -e -- "$PAT" src',
+		'fd -e -- "$FLAG" src',
+	]) {
+		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject dynamic option arg: ${cmd}`);
+	}
+
+	// Plain read-only fd/rg searches, attached/separate option values, and flags or dynamic operands after `--` remain allowed.
 	for (const cmd of [
 		"fd '*.ts'",
 		"fd -H -e ts src",
+		"fd -etxt . src",
+		"fd -Hetxt . src",
+		"fd -e -x . src",
 		"fdfind '*.ts'",
 		"fd -- -x",
 		"fd -- -X git push",
+		'fd -- "$PAT"',
+		'fdfind -- "$PAT"',
 		"rg foo src",
 		"rg -n --hidden foo src",
+		"rg -e --pre=sh README.md",
+		"rg -ne --pre=sh README.md",
+		"rg --regexp --pre=sh README.md",
 		"rg -- --pre file.txt",
 		"rg -- --pre=sudo file.txt",
+		'rg -- "$PAT" src',
+		'rg -n -- "$PAT" src',
 	]) {
 		for (const mode of ["autonomous", "standard", "cautious"] as const) {
 			assert.equal(checkBash(cmd, mode).action, "allow", `expected allow in ${mode}: ${cmd}`);

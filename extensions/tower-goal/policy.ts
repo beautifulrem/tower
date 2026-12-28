@@ -425,8 +425,8 @@ function isReadOnlyOrTestCommand(cmd: SimpleCommand): boolean {
 	if (PURE_READ_ONLY.has(name)) return true;
 	if (name === "command") return args.some((a) => a === "-v" || a === "-V");
 	if (name === "find") return !args.some((a) => FIND_MUTATING.has(a));
-	if (name === "fd" || name === "fdfind") return !hasFdExecFlag(args);
-	if (name === "rg") return !hasRgPreFlag(args);
+	if (name === "fd" || name === "fdfind") return !cmd.hasDynamicOptionArg && !hasFdExecFlag(args);
+	if (name === "rg") return !cmd.hasDynamicOptionArg && !hasRgPreFlag(args);
 	if (name === "git") {
 		const { sub, hasConfigFlag } = gitSubcommand(args);
 		return !hasConfigFlag && GIT_READ_ONLY.has(sub);

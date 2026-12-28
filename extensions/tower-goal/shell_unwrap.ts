@@ -290,52 +290,91 @@ function findActions(tail: WordToken[]): string[] {
 	return out;
 }
 
+const FD_SHORT_VALUE_FLAGS = new Set(["d", "t", "e", "E", "c", "S", "j", "o"]);
+const FD_LONG_VALUE_FLAGS = new Set([
+	"--max-depth", "--min-depth", "--exact-depth", "--type", "--extension", "--exclude", "--ignore-file",
+	"--color", "--size", "--changed-within", "--changed-before", "--owner", "--threads", "--max-buffer-time",
+	"--max-results", "--base-directory", "--path-separator", "--search-path", "--format", "--and",
+]);
+
+function scanFdFlag(a: string): { exec: string | null; takesNext: boolean } {
+	if (a === "-x" || a === "-X" || a === "--exec" || a === "--exec-batch") return { exec: "", takesNext: false };
+	if (a.startsWith("--exec=")) return { exec: a.slice("--exec=".length), takesNext: false };
+	if (a.startsWith("--exec-batch=")) return { exec: a.slice("--exec-batch=".length), takesNext: false };
+	if (a.startsWith("--")) return { exec: null, takesNext: FD_LONG_VALUE_FLAGS.has(a) };
+	if (a.startsWith("-") && a.length > 1) {
+		for (let c = 1; c < a.length; c++) {
+			const ch = a[c];
+			if (ch === "x" || ch === "X") return { exec: a.slice(c + 1), takesNext: false };
+			if (FD_SHORT_VALUE_FLAGS.has(ch)) return { exec: null, takesNext: c + 1 === a.length };
+		}
+	}
+	return { exec: null, takesNext: false };
+}
+
+const RG_SHORT_VALUE_FLAGS = new Set(["A", "B", "C", "E", "e", "f", "g", "j", "m", "M", "r", "t", "T"]);
+const RG_LONG_VALUE_FLAGS = new Set([
+	"--after-context", "--before-context", "--context", "--context-separator", "--field-context-separator",
+	"--field-match-separator", "--color", "--colors", "--dfa-size-limit", "--encoding", "--engine", "--file",
+	"--glob", "--iglob", "--ignore-file", "--max-columns", "--max-count", "--max-depth", "--max-filesize",
+	"--path-separator", "--pre-glob", "--regex-size-limit", "--regexp", "--replace", "--sort", "--sortr",
+	"--threads", "--type", "--type-add", "--type-clear", "--type-not", "--hyperlink-format", "--hostname-bin",
+]);
+
+function rgTakesNext(a: string): boolean {
+	if (a.startsWith("--")) return !a.includes("=") && RG_LONG_VALUE_FLAGS.has(a);
+	if (a.startsWith("-") && a.length > 1) {
+		for (let c = 1; c < a.length; c++) {
+			if (RG_SHORT_VALUE_FLAGS.has(a[c])) return c + 1 === a.length;
+		}
+	}
+	return false;
+}
+
 /** Whether `fd`/`fdfind` args contain any execution flag before `--`. */
 export function hasFdExecFlag(args: string[]): boolean {
-	for (const a of args) {
-		if (a === "--") break;
-		if (a === "-x" || a === "-X" || a === "--exec" || a === "--exec-batch" || a.startsWith("--exec=") || a.startsWith("--exec-batch=")) return true;
-		if (a.startsWith("-") && !a.startsWith("--") && /[xX]/.test(a.slice(1))) return true;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === "--") break;
+		const r = scanFdFlag(args[i]);
+		if (r.exec !== null) return true;
+		if (r.takesNext) i++;
 	}
 	return false;
 }
 
 /** Whether `rg` args pass `--pre` or `--pre=...` before `--`. */
 export function hasRgPreFlag(args: string[]): boolean {
-	for (const a of args) {
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
 		if (a === "--") break;
 		if (a === "--pre" || a.startsWith("--pre=")) return true;
+		if (rgTakesNext(a)) i++;
 	}
 	return false;
 }
 
 /** The commands `fd`/`fdfind` runs (`-x`, `-X`, `--exec`, `--exec-batch`, clustered `-Hx`, `--exec=CMD`), up to `;` or end. */
-function fdActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean } {
+function fdActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean; dynamicBeforeDashDash: boolean } {
 	const scripts: string[] = [];
 	let dynamic = false;
+	let dynamicBeforeDashDash = false;
 	for (let i = 0; i < tail.length; i++) {
-		const v = tail[i].value;
-		if (v === "--") break;
-		let attached: string | null = null;
-		if (v === "-x" || v === "-X" || v === "--exec" || v === "--exec-batch") {
-			attached = "";
-		} else if (v.startsWith("--exec=")) {
-			attached = v.slice("--exec=".length);
-		} else if (v.startsWith("--exec-batch=")) {
-			attached = v.slice("--exec-batch=".length);
-		} else if (v.startsWith("-") && !v.startsWith("--")) {
-			const xIdx = v.slice(1).search(/[xX]/);
-			if (xIdx >= 0) attached = v.slice(2 + xIdx);
+		const w = tail[i];
+		if (!w.hasDynamic && w.value === "--") break;
+		if (w.hasDynamic) dynamicBeforeDashDash = true;
+		const r = scanFdFlag(w.value);
+		if (r.exec === null) {
+			if (r.takesNext && tail[i + 1] && !tail[i + 1].hasDynamic) i++;
+			continue;
 		}
-		if (attached === null) continue;
-		if (attached.length > 0 && tail[i].hasDynamic) dynamic = true;
+		if (r.exec.length > 0 && w.hasDynamic) dynamic = true;
 		let end = i + 1;
 		while (end < tail.length && tail[end].value !== ";") end++;
-		const parts = [attached, ...tail.slice(i + 1, end).map((w) => w.raw)].filter((s) => s.length > 0);
+		const parts = [r.exec, ...tail.slice(i + 1, end).map((t) => t.raw)].filter((s) => s.length > 0);
 		if (parts.length > 0) scripts.push(parts.join(" "));
 		i = end;
 	}
-	return { scripts, dynamic };
+	return { scripts, dynamic, dynamicBeforeDashDash };
 }
 
 function isDynamicPreprocessor(pre: string): boolean {
@@ -349,12 +388,15 @@ function isDynamicPreprocessor(pre: string): boolean {
 }
 
 /** The preprocessor command `rg --pre` / `--pre=CMD` runs on each matched file. */
-function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean } {
+function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean; dynamicBeforeDashDash: boolean } {
 	const scripts: string[] = [];
 	let dynamic = false;
+	let dynamicBeforeDashDash = false;
 	for (let i = 0; i < tail.length; i++) {
-		const v = tail[i].value;
-		if (v === "--") break;
+		const w = tail[i];
+		const v = w.value;
+		if (!w.hasDynamic && v === "--") break;
+		if (w.hasDynamic) dynamicBeforeDashDash = true;
 		if (v === "--pre") {
 			const next = tail[i + 1];
 			if (!next) {
@@ -366,11 +408,13 @@ function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean } {
 			i++;
 		} else if (v.startsWith("--pre=")) {
 			const pre = v.slice("--pre=".length);
-			if (tail[i].hasDynamic || isDynamicPreprocessor(pre)) dynamic = true;
+			if (w.hasDynamic || isDynamicPreprocessor(pre)) dynamic = true;
 			if (pre.length > 0) scripts.push(pre);
+		} else if (rgTakesNext(v) && tail[i + 1] && !tail[i + 1].hasDynamic) {
+			i++;
 		}
 	}
-	return { scripts, dynamic };
+	return { scripts, dynamic, dynamicBeforeDashDash };
 }
 
 /**
@@ -537,16 +581,19 @@ function unwrapOne(
 		inlineScript = true;
 	}
 	// What `find`, `fd`/`fdfind`, and `rg --pre` run for each file is a command of its own.
+	let hasDynamicOptionArg = false;
 	if (name === "find") nestedScripts.push(...findActions(tail));
 	if (name === "fd" || name === "fdfind") {
 		const res = fdActions(tail);
 		nestedScripts.push(...res.scripts);
 		if (res.dynamic) dynamicScript = true;
+		hasDynamicOptionArg = res.dynamicBeforeDashDash;
 	}
 	if (name === "rg") {
 		const res = rgActions(tail);
 		nestedScripts.push(...res.scripts);
 		if (res.dynamic) dynamicScript = true;
+		hasDynamicOptionArg = res.dynamicBeforeDashDash;
 	}
 	// Input from a file or a here-document is not what a pipe feeds it
 	// (`/dev/stdin` is); from a process substitution it is only known when it runs.
@@ -566,6 +613,7 @@ function unwrapOne(
 		wrappers,
 		hasDynamicName: head.hasDynamic || globName || (name === "eval" && hasDynamicArgs) || dynamicScript,
 		hasDynamicArgs,
+		hasDynamicOptionArg,
 		hasEscapedWhitespaceInName: head.hasEscapedWhitespace,
 		inlineScript,
 		readsStdin,
@@ -596,8 +644,8 @@ const TOOL_FLAGS: Record<string, ToolFlagSpec> = {
 		["-h", "--help", "-v", "--version", "-s", "--silent", "-q", "--quiet", "-d", "--dd", "--ddd", "--verbose", "--workspaces", "--ws", "--if-present", "--no-audit", "--no-fund", "--json", "--offline", "--prefer-offline", "--prefer-online", "--dry-run", "-g", "--global", "-D", "--save-dev", "-P", "--save-prod", "-O", "--save-optional", "-E", "--save-exact", "--no-save", "--legacy-peer-deps", "--force", "-f", "--ignore-scripts"],
 	),
 	pnpm: spec(
-		["-C", "--dir", "--filter", "-F", "--workspace-concurrency", "--store-dir", "--cache-dir", "--config", "--loglevel", "--reporter", "--registry", "--prefix", "--tag", "--otp", "--access"],
-		["-h", "--help", "-v", "--version", "-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--if-present", "--stream", "--parallel", "--offline", "--prefer-offline", "--frozen-lockfile", "--no-frozen-lockfile", "--ignore-scripts", "--prod", "-P", "--dev", "-D", "--optional", "-O", "--save-exact", "-E", "--global", "-g", "--force", "-f", "--aggregate-output", "--color", "--no-color"],
+		["-C", "--dir", "--filter", "-F", "--workspace-concurrency", "--store-dir", "--cache-dir", "--loglevel", "--reporter", "--registry", "--prefix", "--tag", "--otp", "--access"],
+		["-h", "--help", "--config", "-v", "--version", "-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--if-present", "--stream", "--parallel", "--offline", "--prefer-offline", "--frozen-lockfile", "--no-frozen-lockfile", "--ignore-scripts", "--prod", "-P", "--dev", "-D", "--optional", "-O", "--save-exact", "-E", "--global", "-g", "--force", "-f", "--aggregate-output", "--color", "--no-color"],
 	),
 	yarn: spec(
 		["--cwd", "--cache-folder", "--modules-folder", "--global-folder", "--registry", "--network-timeout", "--network-concurrency", "--mutex", "--mode"],

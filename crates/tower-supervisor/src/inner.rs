@@ -302,7 +302,8 @@ impl Inner {
         }
         // The copy Tower installed from its lockfile (`acp_adapter::ensure_for`
         // runs before every Claude Code run); never a download at run time.
-        let installed = crate::acp_adapter::entry(&self.paths);
+        let installed = crate::acp_adapter::entry_for(&self.paths, "claude-code")
+            .expect("claude-code profile defines adapter_dir and adapter_entry");
         let node = self.env.which("node").map_or_else(|| "node".to_string(), |n| n.display().to_string());
         // A shell command line (the bridge runs it with `sh -c`).
         let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));

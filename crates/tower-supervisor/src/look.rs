@@ -139,28 +139,6 @@ fn holder(pid: Option<i32>) -> String {
     format!("{name}, pid {pid}")
 }
 
-/// Starts the app, captures `url` into `out`, stops the app. Kept
-/// source-compatible with existing `verify/bench/looks.rs` callers; use
-/// [`capture_evidence`] for captured `console_errors` and multi-viewport shots.
-#[allow(clippy::too_many_arguments)]
-pub async fn capture(
-    id: &str,
-    root: &Path,
-    dir: &Path,
-    env: &[(String, String)],
-    profile: Option<&Path>,
-    start: &str,
-    url: &str,
-    timeout: Duration,
-    network: bool,
-    steps: &[String],
-    out: &Path,
-) -> Result<PathBuf, LookError> {
-    capture_evidence(id, root, dir, env, profile, start, url, timeout, network, steps, out, &LookOptions::default())
-        .await
-        .map(|r| r.screenshot)
-}
-
 /// Starts the app, captures desktop (and optional mobile) screenshots of `url`
 /// alongside browser `Runtime.exceptionThrown` / `console.error` / `Log.entryAdded`
 /// error facts over CDP, then stops the app.
@@ -486,21 +464,7 @@ pub(crate) fn data_url(root: &Path, file: &str) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    Some(format!("data:image/png;base64,{}", base64(&bytes)))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+    Some(format!("data:image/png;base64,{}", tower_core::base64::encode(&bytes)))
 }
 
 #[cfg(test)]
@@ -509,9 +473,6 @@ mod tests {
 
     #[test]
     fn base64_and_urls() {
-        assert_eq!(base64(b"Man"), "TWFu");
-        assert_eq!(base64(b"Ma"), "TWE=");
-        assert_eq!(base64(b"M"), "TQ==");
         assert_eq!(split("http://localhost:3000/cart").unwrap(), ("127.0.0.1:3000".into(), "/cart".into()));
         assert_eq!(split("http://127.0.0.1:8080").unwrap(), ("127.0.0.1:8080".into(), "/".into()));
         assert!(split("https://example.com").is_none());

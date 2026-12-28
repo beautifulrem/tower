@@ -503,7 +503,7 @@ mod tests {
         let (sup, pid) = test_supervisor(&tmp).await;
         let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
         // Saved before the goal has an id, under the draft slot.
-        let pasted = sup.save_attachment("draft", "pasted.png", &crate::attachments::encode_base64(&png)).unwrap();
+        let pasted = sup.save_attachment("draft", "pasted.png", &tower_core::base64::encode(&png)).unwrap();
         let mut contract =
             tower_core::contract::Contract::quick("Match the mock", Some("npm test".into()), tower_core::Lang::En);
         contract.attachments = vec![pasted.clone()];
@@ -533,7 +533,7 @@ mod tests {
 
         // 1. Valid PNG attachment saves & loads via data URL; invalid bytes rejected.
         let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
-        let b64 = crate::attachments::encode_base64(&png);
+        let b64 = tower_core::base64::encode(&png);
         let att = sup.save_attachment(&g.id, "screenshot.png", &b64).unwrap();
         assert_eq!(att.mime, "image/png");
         assert!(sup.attachment_data_url(&g.id, &att.path).unwrap().starts_with("data:image/png;base64,"));

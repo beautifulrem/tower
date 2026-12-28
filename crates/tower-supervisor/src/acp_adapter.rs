@@ -179,16 +179,6 @@ pub(crate) fn is_acp(engine_id: &str) -> bool {
     !id.is_empty() && !id.eq_ignore_ascii_case("pi")
 }
 
-/// The default Claude Code adapter directory under Tower's extension (kept for compatibility).
-pub(crate) fn dir(paths: &Paths) -> PathBuf {
-    paths.extension_dir().join("acp-adapter")
-}
-
-/// The default Claude Code adapter entry point once installed (kept for compatibility).
-pub(crate) fn entry(paths: &Paths) -> PathBuf {
-    dir(paths).join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")
-}
-
 /// The bundled adapter directory for `engine_id`, if that engine ships one.
 pub(crate) fn dir_for(paths: &Paths, engine_id: &str) -> Option<PathBuf> {
     let p = profile(engine_id)?;
@@ -428,6 +418,20 @@ mod tests {
         assert!(is_acp("codex"));
         assert!(is_acp("gemini-cli"));
         assert!(is_acp("opencode"));
+    }
+
+    #[test]
+    fn entry_for_claude_code_resolves_bundled_adapter_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path());
+        assert_eq!(
+            entry_for(&paths, "claude-code"),
+            Some(
+                paths
+                    .extension_dir()
+                    .join("acp-adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")
+            )
+        );
     }
 
     /// Every adapter a profile names ships with Tower, its package pinned.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../store", () => ({ state: { settings: { language: "en" } } }));
+vi.mock("../../data/store", () => ({ state: { settings: { language: "en" } } }));
 
 const { en } = await import("../locales/en");
 const { zh } = await import("../locales/zh-CN");

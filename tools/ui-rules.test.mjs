@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { brokenLinks, countImportant, missingClasses, selectorClasses, usedClasses } from "./ui-rules.mjs";
+import { brokenLinks, countImportant, missingClasses, selectorClasses, usedClasses, wrongUses } from "./ui-rules.mjs";
 
 const source = `
   // a comment may say old-name
@@ -41,6 +41,21 @@ test("a class that is drawn, whole or put together, and a string that is no sele
 test("every !important counts, and nothing else does", () => {
   assert.equal(countImportant("a { color: red !important; margin: 0 !important }"), 2);
   assert.equal(countImportant("a { color: red } /* important */"), 0);
+});
+
+test("an import against the direction, and what Solid 2 has no more, are found in a new folder", () => {
+  assert.deepEqual(wrongUses("kit/Button.tsx", 'import { api } from "../data/api";\nimport { Trace } from "../parts/Trace";'), ["data/api", "parts/Trace"]);
+  assert.deepEqual(wrongUses("rules/time.ts", 'import { t } from "../locales";'), ["locales"]);
+  assert.deepEqual(wrongUses("sheets/goal/Goal.tsx", 'const Fleet = lazy(() => import("../../shell/Fleet"));'), ["shell/Fleet"]);
+  assert.deepEqual(wrongUses("parts/Look.tsx", "const [a] = createResource(b);\n<div use:drag classList={{ on: a() }} />;"), ["createResource", "use:", "classList"]);
+  assert.deepEqual(wrongUses("components/Old.tsx", 'import { Portal } from "solid-js/web";'), ["solid-js/web"]);
+});
+
+test("an import with the direction, and an older folder's ways, are left alone", () => {
+  assert.deepEqual(wrongUses("kit/Button.tsx", 'import { Portal } from "../data/solid";\nimport { ime } from "../commands/ime";\nimport { cx } from "./cx"; // classList'), []);
+  assert.deepEqual(wrongUses("data/store.ts", 'import { t } from "../lib/i18n";\nimport type { Goal } from "../gen/Goal";\nconst because = "use: this";'), []);
+  assert.deepEqual(wrongUses("data/solid.ts", 'export { render } from "solid-js/web";'), []);
+  assert.deepEqual(wrongUses("components/Old.tsx", 'import { api } from "../data/api";\n<div classList={{ on: true }} />;'), []);
 });
 
 const files = { "docs/a.md": "# One\n\n## 二、两件事（含 `code`）\n## Same\n## Same\n", "docs/img/x.png": "", docs: "" };

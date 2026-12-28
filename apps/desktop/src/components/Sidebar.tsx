@@ -13,7 +13,7 @@ import { type Group, groupLabel, groupOf, isBlocking, statusWord } from "../lib/
 import { reviewEach, toReviewIds } from "../lib/reviewQueue";
 import { t } from "../lib/i18n";
 import { go, route } from "../lib/nav";
-import { goalList, state } from "../lib/store";
+import { goalList, state } from "../data/store";
 import { Icon, LifecycleGlyph, NoticeMark } from "./Glyph";
 import { Kbd } from "./ui";
 

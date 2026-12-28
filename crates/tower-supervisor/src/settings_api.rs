@@ -5,7 +5,6 @@ use std::sync::PoisonError;
 use tower_core::view::{RemoteInfo, Settings};
 use tower_core::{Lang, tr};
 
-use crate::api::UiUpdate;
 use crate::{Result, Supervisor, inner, invalid, remote, run};
 
 impl Supervisor {
@@ -55,10 +54,8 @@ impl Supervisor {
         // is re-sent so open screens switch language without a reload.
         if before.lang() != lang {
             self.inner.emit_inbox();
-            if let Ok(goals) = self.inner.store(|s| s.summaries()) {
-                for goal in goals {
-                    self.inner.sink.emit(UiUpdate::Goal { goal });
-                }
+            for goal in self.goals().unwrap_or_default() {
+                self.inner.emit_goal_now(&goal.id);
             }
         }
         let inner = self.inner.clone();

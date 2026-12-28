@@ -89,7 +89,7 @@
 ### 8.6.2 推导规则
 
 - **有问题等你时，模式一直是“等你”**，不论同时有什么工具在运行或结束。否则并行的工具调用会把唯一需要你的状态盖住（`crates/tower-supervisor/src/run/asks.rs`）。
-- `log`、`submit`、`ask_user` 不算工作。它们是 Agent 对 Tower 说话，不是在推进 Goal；算进去，一个只写说法的 Agent 会一直显得很忙。桌面的在途工具（`beat`，`apps/desktop/src/lib/store.ts`）用同一条规则。
+- `log`、`submit`、`ask_user` 不算工作。它们是 Agent 对 Tower 说话，不是在推进 Goal；算进去，一个只写说法的 Agent 会一直显得很忙。桌面的在途工具（`beat`，`apps/desktop/src/data/store.ts`）用同一条规则。
 - 几个工具同时在途时，显示最新开始的那个；一个结束，其余的仍算在途。
 - 不同模式在界面上的画法见 `12` §12.6.3 与 §12.6.4。
 

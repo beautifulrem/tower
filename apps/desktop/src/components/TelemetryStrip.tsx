@@ -11,14 +11,15 @@ import { t } from "../lib/i18n";
 import { engineLabel, hasIssue, isBlocking, moving, spent } from "../lib/labels";
 import { openActivity } from "../lib/layers";
 import { go } from "../lib/nav";
-import { goalList, quietNow, quietUntil, state } from "../lib/store";
+import { now } from "../data/clock";
+import { goalList, quietNow, quietUntil, state } from "../data/store";
 import { Heartbeat, pickQuiet } from "./Chrome";
 import { DangerMark, Icon, NeedsYouMark, NoticeMark, Spinner } from "./Glyph";
 
 export function TelemetryStrip() {
   const running = () => goalList().filter((g) => g.state === "running").length;
   // The gauge's arc turns while some running goal moves; when every one waits on you or has gone quiet it holds still.
-  const moves = () => goalList().some((g) => g.state === "running" && moving(g, state.now));
+  const moves = () => goalList().some((g) => g.state === "running" && moving(g, now()));
   const total = () => spent({ cost_usd: goalList().reduce((s, g) => s + g.cost_usd, 0), cost_unmeasured: goalList().some((g) => g.cost_unmeasured) });
   const max = () => state.settings?.max_concurrent ?? 3;
   const blocking = () => state.inbox.filter(isBlocking).length;

@@ -172,12 +172,12 @@ const apiMock = {
   reclaimStorage: vi.fn(async () => 180 * 1024 * 1024),
 };
 
-vi.mock("../../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
+vi.mock("../../data/api", async () => {
+  const actual = await vi.importActual<typeof import("../../data/api")>("../../data/api");
   return { ...actual, api: { ...actual.api, ...apiMock } };
 });
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({
     settings: { language: "en" },
@@ -188,7 +188,6 @@ vi.mock("../../lib/store", async () => {
     activeSchedules: 1,
     mergeConflicts: 1,
     sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] },
-    now: Date.now(),
   });
   return {
     state,

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 const settings = vi.hoisted(() => ({ language: "en" }));
 // The setup file has loaded i18n already (on the real store); format reads the locale through this one.
 vi.mock("../i18n", async (actual) => ({ ...(await actual<typeof import("../i18n")>()), locale: () => (settings.language === "zh-CN" ? "zh-CN" : "en") }));
-vi.mock("../store", () => ({ state: { settings } }));
+vi.mock("../../data/store", () => ({ state: { settings } }));
 
 const { ago, bytes, dayClock, duration, usd, usdLimit, short, sameMinute } = await import("../format");
 

@@ -2540,14 +2540,14 @@ test("the command palette can put the page's card aside, and H does the same", a
 
 test("start-up failure is Tower's own strip with the power off: dashes for readings, one error lit, no rules line", async ({ page }) => {
   await page.addInitScript(() => {
-    // The supervisor does not answer: `goals` throws, like a Tauri command whose state is missing.
+    // The supervisor does not answer: `snapshot` throws, like a Tauri command whose state is missing.
     const orig = (window as any).__TAURI_INTERNALS__;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       set(v) {
         const invoke = v.invoke;
         v.invoke = async (cmd: string, a: unknown) => {
-          if (cmd === "goals") throw "supervisor did not start: database locked";
+          if (cmd === "snapshot") throw "supervisor did not start: database locked";
           return invoke(cmd, a);
         };
         Object.defineProperty(window, "__TAURI_INTERNALS__", { value: v, configurable: true, writable: true });

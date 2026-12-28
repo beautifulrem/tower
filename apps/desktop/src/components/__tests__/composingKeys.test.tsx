@@ -7,7 +7,7 @@ import type { DiffFile } from "../../gen/DiffFile";
 import type { InboxItem } from "../../gen/InboxItem";
 import { invoked } from "../../test/setup";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -16,7 +16,6 @@ vi.mock("../../lib/store", async () => {
     inbox: [],
     snoozed: [],
     env: { issues: [] },
-    now: Date.now(),
   });
   return { state, drafts: {}, toast: vi.fn(), goalList: () => [], patchSettings: vi.fn(), quietNow: () => false, act: async <T,>(fn: () => Promise<T>) => fn() };
 });

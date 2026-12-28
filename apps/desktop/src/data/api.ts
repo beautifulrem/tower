@@ -2,15 +2,15 @@
  * Typed bridge to the supervisor. Every call maps to one Tauri command; the
  * renderer never computes authoritative state.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as call, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
+import type { Envelope } from "../gen/Envelope";
 import type { EnvironmentStatus } from "../gen/EnvironmentStatus";
 import type { GoalDetail } from "../gen/GoalDetail";
 import type { GoalSummary } from "../gen/GoalSummary";
-import type { InboxItem } from "../gen/InboxItem";
 import type { ModelInfo } from "../gen/ModelInfo";
 import type { NewGoalInput } from "../gen/NewGoalInput";
 import type { OpenTarget } from "../gen/OpenTarget";
@@ -28,17 +28,31 @@ import type { NewScheduledGoalInput } from "../gen/NewScheduledGoalInput";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
+import type { Snapshot } from "../gen/Snapshot";
 import type { StorageInventory } from "../gen/StorageInventory";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
-import { noteDetail } from "./discounted";
+import { noteDetail } from "../lib/discounted";
 import type { ReviewComment } from "../gen/ReviewComment";
 import type { ReviewView } from "../gen/ReviewView";
 import type { Settings } from "../gen/Settings";
 import type { TraceEntry } from "../gen/TraceEntry";
-import type { UiUpdate } from "../gen/UiUpdate";
+
+let goalGone: (id: string) => void = () => {};
+/** `fn` hears of a goal a command named and the supervisor does not have. */
+export const onGoalGone = (fn: (id: string) => void) => void (goalGone = fn);
+
+const invoke = <T>(cmd: string, args?: InvokeArgs): Promise<T> =>
+  call<T>(cmd, args).catch((e) => {
+    // The store's own words (`StoreError::NotFound`): an error has no kind yet.
+    const id = /^goal (\S+) not found$/.exec(errorText(e))?.[1];
+    if (id) goalGone(id);
+    throw e;
+  });
 
 export const api = {
   startupRoute: () => invoke<string | null>("startup_route"),
+  /** Everything the store keeps, and the number of the latest update in it. */
+  snapshot: () => invoke<Snapshot>("snapshot"),
   environment: () => invoke<EnvironmentStatus>("environment"),
   projects: () => invoke<ProjectView[]>("projects"),
   addProject: (path: string) => invoke<ProjectView>("add_project", { path }),
@@ -48,15 +62,11 @@ export const api = {
   openWorkspace: (id: string, target: OpenTarget) => invoke<void>("open_workspace", { id, target }),
   removeProject: (id: string) => invoke<void>("remove_project", { id }),
 
-  goals: () => invoke<GoalSummary[]>("goals"),
   // Read through `noteDetail`, so every glyph of a goal with a pass that is not evidence learns it.
   goal: (id: string) => invoke<GoalDetail>("goal", { id }).then(noteDetail),
   markViewed: (id: string) => invoke<void>("mark_viewed", { id }),
   trace: (id: string, before: number | null, limit: number) =>
     invoke<TraceEntry[]>("trace", { id, before, limit }),
-  inbox: () => invoke<InboxItem[]>("inbox"),
-  /** Open items put aside until later, so the inbox can say where they went. */
-  snoozedInbox: () => invoke<InboxItem[]>("snoozed_inbox"),
   review: (id: string, since: string | null = null) => invoke<ReviewView>("review", { id, since }),
   openFile: (id: string, path: string, line: number | null) => invoke<void>("open_file", { id, path, line }),
   /** One whole file on the base side (`old`) or in the reviewed snapshot; null when absent on that side. */
@@ -175,8 +185,8 @@ export const api = {
     invoke<string>("ratify_holdout_draft", { projectId, filename, code }),
 };
 
-export function onUpdate(handler: (u: UiUpdate) => void): Promise<UnlistenFn> {
-  return listen<UiUpdate>("tower://update", (e) => handler(e.payload));
+export function onUpdate(handler: (e: Envelope) => void): Promise<UnlistenFn> {
+  return listen<Envelope>("tower://update", (e) => handler(e.payload));
 }
 
 /** A route to open (`goal/G-0003`), sent when a notification brings Tower to the front. */

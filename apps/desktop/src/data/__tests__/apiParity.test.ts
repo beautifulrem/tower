@@ -3,13 +3,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { api } from "../api";
 
-// Vitest runs from apps/desktop. Collect every non-test source file outside src/lib/api.ts.
+// Vitest runs from apps/desktop. Collect every non-test source file outside src/data/api.ts.
 const files: string[] = [];
 const walk = (dir: string) => {
   for (const name of readdirSync(dir) as string[]) {
     const p = `${dir}/${name}`;
     if (statSync(p).isDirectory()) name !== "__tests__" && name !== "test" && name !== "gen" && walk(p);
-    else if (/\.tsx?$/.test(name) && p !== "src/lib/api.ts") files.push(p);
+    else if (/\.tsx?$/.test(name) && p !== "src/data/api.ts") files.push(p);
   }
 };
 walk("src");

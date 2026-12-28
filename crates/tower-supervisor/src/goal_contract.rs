@@ -55,6 +55,8 @@ impl Supervisor {
         run::refuse_circle(&self.inner, id, &contract)?;
         contract.version = rec.contract.version + 1;
         self.inner.append(id, EventKind::ContractRatified { contract })?;
+        let why = tr!(lang, "合同已修订，需要重新验证", "The contract was amended and needs verifying again");
+        self.inner.withdraw(id, &[InboxKind::ReviewReady], &why);
         self.inner.emit_goal_now(id);
         // It may no longer depend on what held it back.
         run::schedule(&self.inner).await;

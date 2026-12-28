@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tower_core::review::{HunkIndices, attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
-use tower_core::view::{DiffLine, DiffStat, LineKind, ReviewView, SnapshotPoint};
+use tower_core::view::{DiffLine, DiffStat, InboxKind, LineKind, ReviewView, SnapshotPoint};
 use tower_core::{EventKind, Lang, LifecycleState, tr};
 use tower_store::GoalRecord;
 
@@ -38,6 +38,11 @@ fn editable_workspace(inner: &Arc<Inner>, goal: &str) -> Result<(GoalRecord, Pat
     Ok((rec, ws))
 }
 
+fn withdraw_review_ready(inner: &Inner, goal: &str) {
+    let why = tr!(inner.lang(), "工作区已变化，需要重新验证", "The workspace changed and needs verifying again");
+    inner.withdraw(goal, &[InboxKind::ReviewReady], &why);
+}
+
 /// Puts the workspace back to where run `run_no` started. What was there
 /// is saved first, so the rollback itself can be undone; the undone work
 /// also stays in the trace and that run's snapshots. The change is the
@@ -51,6 +56,7 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
     let saved = save_workspace(inner, goal, &ws).await?;
     restore(inner, goal, &ws, &start).await?;
     inner.append(goal, EventKind::RolledBack { run_no, saved })?;
+    withdraw_review_ready(inner, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -71,6 +77,7 @@ pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> 
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
     inner.append(goal, EventKind::Note { text, tower: true, undid_rollback: true })?;
+    withdraw_review_ready(inner, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -183,6 +190,7 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
     })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
     run::repin(inner, goal).await?;
+    withdraw_review_ready(inner, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -208,6 +216,7 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
         })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
     run::repin(inner, goal).await?;
+    withdraw_review_ready(inner, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }

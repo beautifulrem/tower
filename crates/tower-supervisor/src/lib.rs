@@ -61,7 +61,10 @@ use tower_git::{Git, GitError};
 use tower_pi::EngineError;
 use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError};
 
-pub use api::{NewGoalInput, NewScheduledGoalInput, NullSink, OpenTarget, ReviewComment, ToastLevel, UiSink, UiUpdate};
+pub use api::{
+    Envelope, NewGoalInput, NewScheduledGoalInput, NullSink, OpenTarget, ReviewComment, Snapshot, ToastLevel, UiSink,
+    UiUpdate,
+};
 pub(crate) use inner::Inner;
 pub use paths::Paths;
 use shell_env::ShellEnv;
@@ -188,6 +191,7 @@ impl Supervisor {
             store: Mutex::new(store),
             read_pool,
             sink,
+            rev: Mutex::default(),
             runtime: tokio::runtime::Handle::current(),
             runs: Mutex::default(),
             verifications: Mutex::default(),
@@ -216,7 +220,7 @@ impl Supervisor {
         sweep(&sup.inner.paths, had_store);
         if let Err(e) = sup.apply_remote() {
             tracing::warn!(error = %e, "phone page not started");
-            sup.inner.sink.emit(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None });
+            sup.inner.emit(|| Some(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None }));
         }
         sup.recover().await;
         Ok(sup)
@@ -318,6 +322,21 @@ impl Supervisor {
         environment::status(&self.inner)
     }
 
+    /// Everything the interface keeps. The number is read before the rest: an update sent meanwhile may be in it
+    /// already, and carries the whole object, so applying it again does no harm.
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let rev = *self.inner.rev.lock().unwrap_or_else(PoisonError::into_inner);
+        self.inner.read_store(|s| {
+            Ok(Snapshot {
+                rev,
+                goals: s.summaries()?,
+                inbox: s.open_inbox_items()?,
+                snoozed: s.snoozed_inbox_items()?,
+                projects: s.projects()?,
+            })
+        })
+    }
+
     pub fn projects(&self) -> Result<Vec<ProjectView>> {
         self.inner.read_store(|s| s.projects())
     }
@@ -385,11 +404,6 @@ impl Supervisor {
 
     pub fn trace(&self, id: &str, before: Option<i64>, limit: u32) -> Result<Vec<TraceEntry>> {
         self.inner.read_store(|s| s.trace(id, before, limit.min(500)))
-    }
-
-    /// Open items put aside until later.
-    pub fn snoozed_inbox(&self) -> Result<Vec<InboxItem>> {
-        self.inner.read_store(|s| s.snoozed_inbox_items())
     }
 
     pub fn inbox(&self) -> Result<Vec<InboxItem>> {
@@ -492,7 +506,7 @@ impl Supervisor {
         let project = self.inner.store(|s| {
             s.add_project(NewProject { name, root: root.display().to_string(), base_branch: branch, test_command })
         })?;
-        self.emit_projects();
+        self.inner.emit_projects();
         // The base check runs your setup with the network, so it waits for
         // you to ask for it (check_project); the demo asks for itself.
         Ok(project)
@@ -516,7 +530,7 @@ impl Supervisor {
             })?;
         }
         let p = self.inner.store(|s| s.update_project(id, patch))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         Ok(p)
     }
 
@@ -524,7 +538,7 @@ impl Supervisor {
     /// opens it itself when your own tests needed it on the base.
     pub fn set_project_loopback(&self, id: &str, open: bool) -> Result<ProjectView> {
         let p = self.inner.store(|s| s.set_project_loopback_open(id, open).and_then(|_| s.project(id)))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         Ok(p)
     }
 
@@ -547,7 +561,7 @@ impl Supervisor {
             )));
         }
         let goals = self.inner.store(|s| s.remove_project(id))?;
-        self.emit_projects();
+        self.inner.emit_projects();
         // Their records are gone, so nothing could reach or reclaim these later.
         for g in &goals {
             self.stop_verification(g).await;
@@ -573,12 +587,6 @@ impl Supervisor {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    fn emit_projects(&self) {
-        if let Ok(projects) = self.projects() {
-            self.inner.sink.emit(UiUpdate::Projects { projects });
         }
     }
 

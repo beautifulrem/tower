@@ -3,10 +3,10 @@
  * project filter, provenance rows, the instrument table, and list storage that updates rows in place.
  */
 import { For, type JSX, Show, type Signal } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
 
 import { t } from "../lib/i18n";
-import { state } from "../lib/store";
+import { createStore, reconcile } from "../data/solid";
+import { state } from "../data/store";
 import { ProvenanceFrame } from "./ProvenanceFrame";
 import { Empty, Failed, Select } from "./ui";
 

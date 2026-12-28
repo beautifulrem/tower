@@ -95,8 +95,32 @@ pub enum UiUpdate {
     },
 }
 
+/// An update and its number, one more than the number of the update sent before it. A gap tells the interface that one
+/// was lost on the way: it then reads the [`Snapshot`] again.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct Envelope {
+    pub rev: u64,
+    pub update: UiUpdate,
+}
+
+/// Everything the interface keeps, read in one go: what it starts from, and starts again from.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct Snapshot {
+    /// The number of the latest update sent before the rest was read.
+    pub rev: u64,
+    pub goals: Vec<GoalSummary>,
+    pub inbox: Vec<InboxItem>,
+    /// Open items put aside until later.
+    pub snoozed: Vec<InboxItem>,
+    pub projects: Vec<ProjectView>,
+}
+
 pub trait UiSink: Send + Sync + 'static {
-    fn emit(&self, update: UiUpdate);
+    /// Takes an update. It is called on the thread the change happened on, under the lock that numbers the updates, so
+    /// it must neither wait for another thread (one may be waiting for that lock) nor send an update itself.
+    fn emit(&self, envelope: Envelope);
 }
 
 /// A sink that drops everything (tests, headless use).
@@ -104,5 +128,5 @@ pub trait UiSink: Send + Sync + 'static {
 pub struct NullSink;
 
 impl UiSink for NullSink {
-    fn emit(&self, _update: UiUpdate) {}
+    fn emit(&self, _envelope: Envelope) {}
 }

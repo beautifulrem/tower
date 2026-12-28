@@ -9,7 +9,7 @@
  */
 import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewComment } from "../gen/ReviewComment";
-import { api } from "./api";
+import { api } from "../data/api";
 
 /** A draft comment: a review comment, or one anchored to a deleted (old) line. */
 export interface Draft extends ReviewComment {

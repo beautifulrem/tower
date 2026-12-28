@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", engine: "pi", default_model: "", default_thinking: "" },
@@ -44,7 +44,6 @@ vi.mock("../../lib/store", async () => {
     } as Record<string, Record<string, unknown>>,
     inbox: [],
     engines: [],
-    now: Date.now(),
   });
   return {
     state,
@@ -86,7 +85,7 @@ const look = {
   title: "The checkout page still looks right",
   kind: { type: "look", start: "npm run dev", url: "http://localhost:3000/checkout", timeout_secs: 60, steps: ["click #buy", "type #qty 2"] },
 };
-vi.mock("../../lib/api", async () => {
+vi.mock("../../data/api", async () => {
   const { invoke } = await import("@tauri-apps/api/core");
   return {
     api: {
@@ -368,7 +367,7 @@ describe("synthetic holdout drafts", () => {
   });
 
   it("does not stamp a draft ratified when writing it failed", async () => {
-    const { toast } = await import("../../lib/store");
+    const { toast } = await import("../../data/store");
     draft.holdout = "ratifyFails";
     try {
       render(() => <ContractEditor projectId="p1" />);
@@ -499,7 +498,7 @@ describe("switching projects", () => {
   ];
 
   const withMultiProjects = async (fn: () => Promise<void>) => {
-    const store = (await import("../../lib/store")) as unknown as {
+    const store = (await import("../../data/store")) as unknown as {
       state: { projects: typeof multiProjects };
       setState: (key: "projects", value: typeof multiProjects) => void;
     };
@@ -515,7 +514,7 @@ describe("switching projects", () => {
   };
 
   it("syncs pristine C1, prunes cross-project depends_on, closes holdout drafts, and notifies when dependencies are cleared", async () => {
-    const { toast } = await import("../../lib/store");
+    const { toast } = await import("../../data/store");
     await withMultiProjects(async () => {
       vi.mocked(toast).mockClear();
       const { container } = render(() => <ContractEditor projectId="p1" />);

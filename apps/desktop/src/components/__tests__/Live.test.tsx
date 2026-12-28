@@ -2,14 +2,14 @@ import { render } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
 const now = Date.now();
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({ settings: { language: "en" }, goals: {}, inbox: [] as object[], pulse: {}, now });
   return { state, setState, livenessOf: (g: { updated_at: number }) => ({ at: g.updated_at, tool: null }) };
 });
 
 const { liveDetail, LiveLine } = await import("../Live");
-const { setState } = (await import("../../lib/store")) as unknown as { setState: (key: "inbox", items: object[]) => void };
+const { setState } = (await import("../../data/store")) as unknown as { setState: (key: "inbox", items: object[]) => void };
 
 // Review 19 (R19-P3-03): a call that had ended was still written as what the run was doing.
 describe("the live line's detail", () => {

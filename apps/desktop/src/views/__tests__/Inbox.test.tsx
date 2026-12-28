@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invoked } from "../../test/setup";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -27,7 +27,6 @@ vi.mock("../../lib/store", async () => {
         snoozed_until: new Date(2026, 9, 27, 4, 2).getTime(),
       },
     ],
-    now: Date.now(),
   });
   return {
     state,
@@ -40,7 +39,7 @@ vi.mock("../../lib/store", async () => {
 });
 
 const { Inbox } = await import("../Inbox");
-const { __supervisorDrops } = (await import("../../lib/store")) as unknown as { __supervisorDrops: (id: string) => void };
+const { __supervisorDrops } = (await import("../../data/store")) as unknown as { __supervisorDrops: (id: string) => void };
 
 describe("Inbox", () => {
   beforeEach(() => invoked.splice(0));

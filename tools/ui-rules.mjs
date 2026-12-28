@@ -4,6 +4,8 @@
 //               class nobody draws passes for ever
 //   important   `!important` is used as often as counted below; fewer, and the count goes down with it
 //   links       a relative link in docs/ or in a root document leads to a file, and to a heading, that exists
+//   imports     the new folders of src/ depend on each other one way only, and Solid's other packages come from data/solid.ts
+//   solid       the new folders use nothing of Solid that Solid 2 has no more: createResource, classList, use:
 // Usage: node tools/ui-rules.mjs
 import fs from "node:fs";
 import path from "node:path";
@@ -135,6 +137,34 @@ export function brokenLinks(file, markdown, read) {
   });
 }
 
+/** Which folders of src/ each may import, besides itself. The older folders (components, views, lib) are not judged. */
+const MAY = {
+  rules: ["gen"],
+  data: ["gen", "rules", "locales"],
+  kit: ["gen", "rules", "locales"],
+  commands: ["gen", "rules", "locales", "data", "kit"],
+  parts: ["gen", "rules", "locales", "data", "kit", "commands"],
+  sheets: ["gen", "rules", "locales", "data", "kit", "commands", "parts"],
+  floats: ["gen", "rules", "locales", "data", "kit", "commands", "parts"],
+  shell: ["gen", "rules", "locales", "data", "kit", "commands", "parts", "sheets", "floats"],
+};
+const ANYONE = ["data/solid", "commands/ime"];
+
+/** What a source file (its path from src/) imports against the direction, or uses that it may not. */
+export function wrongUses(file, source) {
+  const { code } = scan(source);
+  const from = file.split("/")[0];
+  const wrong = [];
+  for (const [, name] of code.matchAll(/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)) {
+    if (/^solid-js\//.test(name) && file !== "data/solid.ts") wrong.push(name);
+    const to = name.startsWith(".") ? path.posix.join(path.posix.dirname(file), name).replace(/\.tsx?$/, "") : "";
+    const folder = to.split("/")[0];
+    if (from in MAY && (folder in MAY || folder === "locales") && folder !== from && !MAY[from].includes(folder) && !ANYONE.includes(to)) wrong.push(to);
+  }
+  if (from in MAY) wrong.push(...(code.match(/\b(createResource|classList)\b|(?<=\s)use:(?=\w)/g) ?? []));
+  return [...new Set(wrong)];
+}
+
 function main() {
   const at = (f) => path.join(root, f);
   const text = (f) => fs.readFileSync(at(f), "utf8");
@@ -142,7 +172,9 @@ function main() {
   const problems = [];
 
   const app = "apps/desktop";
-  const desk = list(`${app}/src`, /\.tsx?$/).filter((f) => !/\/(__tests__|gen)\//.test(f)).map(text).join("\n");
+  const sources = list(`${app}/src`, /\.tsx?$/).filter((f) => !/\/(__tests__|gen)\//.test(f));
+  for (const f of sources) for (const what of wrongUses(f.slice(`${app}/src/`.length), text(f))) problems.push(`${f}: may not use ${what} (see MAY in tools/ui-rules.mjs)`);
+  const desk = sources.map(text).join("\n");
   const phone = text("crates/tower-supervisor/src/remote.html").replace(/<style>[\s\S]*?<\/style>/g, "");
   for (const f of list(`${app}/e2e`, /\.ts$/)) {
     const source = /\/phone\.spec/.test(f) ? phone : /\/(tauri|rich|command)\.ts$/.test(f) ? `${desk}\n${phone}` : desk;

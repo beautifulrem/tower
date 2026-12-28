@@ -44,16 +44,27 @@ async fn the_demo_runs_without_pi() {
     let goal = sup.start_demo().await.unwrap();
     assert_eq!(goal.title, "Demo: fix the cart total");
 
+    let trace = || sup.trace(&goal.id, None, 100).unwrap();
     let mut question = None;
-    for _ in 0..200 {
+    // As below: its tests come first, and a busy machine takes long over them.
+    for _ in 0..3600 {
         question = sup.inbox().unwrap().into_iter().find(|i| i.kind == InboxKind::Question);
         if question.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let question = question.expect("the demo asks a question first");
-    sup.answer(&question.id, "Before").await.unwrap();
+    let question = question.unwrap_or_else(|| panic!("the demo asks a question first, trace: {:#?}", trace()));
+    if let Err(e) = sup.answer(&question.id, "Before").await {
+        // What ended the run is recorded after the run is gone.
+        for _ in 0..200 {
+            if sup.goals().unwrap()[0].state != LifecycleState::Running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{e}, trace: {:#?}", trace());
+    }
 
     let mut state = LifecycleState::Running;
     // Done as soon as it settles; a verification on a busy machine can take minutes.
@@ -64,7 +75,7 @@ async fn the_demo_runs_without_pi() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(state, LifecycleState::InReview, "trace: {:#?}", sup.trace(&goal.id, None, 100).unwrap());
+    assert_eq!(state, LifecycleState::InReview, "trace: {:#?}", trace());
     assert!(sup.goal(&goal.id).unwrap().criteria.iter().all(|c| c.verified.as_ref().is_some_and(|v| v.passed)));
 
     // Adding the project ran its tests on the base branch: they fail there

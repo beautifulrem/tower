@@ -191,9 +191,9 @@ test("commands: a scheduled goal is added, and switched off", async ({ page }) =
 });
 
 test("commands: the merge queue is checked for conflicts, and one of its goals verified again", async ({ page }) => {
-  const { fixtures } = await openTower(page, "operations", { enrich: enrichConsole });
+  await openTower(page, "operations", { enrich: enrichConsole });
   await button(page, "Check conflicts").click();
-  await expect.poll(() => calls(page, "check_merge_queue")).toEqual([{ projectId: fixtures.projects[0].id }]);
+  await expect.poll(() => calls(page, "check_merge_queue")).toEqual([{ projectId: null }]);
   await row(page, /#2 G-0003/).getByRole("button", { name: "Verify again" }).click();
   await expect.poll(() => calls(page, "reverify_merge_queue_entry")).toEqual([{ goalId: "G-0003" }]);
 });

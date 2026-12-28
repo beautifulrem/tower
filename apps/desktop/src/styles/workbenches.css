@@ -467,3 +467,14 @@
 }
 .dep-pick-btn:hover { border-color: var(--border-strong); color: var(--text-1); }
 .dep-pick-btn.active { border-color: var(--text-2); background: var(--bg-selected); color: var(--text-1); }
+
+.cron-preview { grid-column: 1 / -1; margin-top: -2px; }
+.schedule-edit-row:hover { background: transparent; }
+.schedule-edit-row td { background: var(--bg-app); padding: 12px 14px; }
+.schedule-edit-form { display: grid; gap: var(--sp-3); }
+.schedule-edit-grid { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(160px, 220px); gap: var(--sp-3); align-items: start; }
+.schedule-edit-crit { display: grid; grid-template-columns: 2.2em minmax(120px, 1fr) minmax(160px, 1.4fr) auto; gap: var(--sp-2); align-items: center; }
+.schedule-edit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
+@media (max-width: 860px) {
+  .schedule-edit-grid, .schedule-edit-crit { grid-template-columns: 1fr; }
+}

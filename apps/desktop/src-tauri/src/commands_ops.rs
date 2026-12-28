@@ -5,10 +5,10 @@
 use tauri::State;
 use tower_core::contract::AttachmentRef;
 use tower_core::view::{
-    CalibrationRow, EngineDescriptor, GoalSummary, HoldoutDraft, MemoryProposal, MergeQueueEntry, ProposalStatus,
-    ReviewView, SandboxPosture, ScheduledGoal, SnapshotPoint, StorageInventory,
+    CalibrationRow, EngineDescriptor, GoalSummary, HoldoutDraft, MemoryProposal, MergeQueueCheckResult,
+    MergeQueueEntry, ProposalStatus, ReviewView, SandboxPosture, ScheduledGoal, SnapshotPoint, StorageInventory,
 };
-use tower_supervisor::{Error, NewScheduledGoalInput, Supervisor};
+use tower_supervisor::{Error, NewScheduledGoalInput, Supervisor, UpdateScheduledGoalInput};
 
 type Sup<'a> = State<'a, Supervisor>;
 type Res<T> = Result<T, Error>;
@@ -87,6 +87,11 @@ pub(crate) fn create_scheduled_goal(sup: Sup<'_>, input: NewScheduledGoalInput) 
 }
 
 #[tauri::command]
+pub(crate) fn update_scheduled_goal(sup: Sup<'_>, id: String, input: UpdateScheduledGoalInput) -> Res<ScheduledGoal> {
+    sup.update_scheduled_goal(&id, input)
+}
+
+#[tauri::command]
 pub(crate) fn toggle_scheduled_goal(sup: Sup<'_>, id: String, enabled: bool) -> Res<ScheduledGoal> {
     sup.toggle_scheduled_goal(&id, enabled)
 }
@@ -128,8 +133,8 @@ pub(crate) fn remove_from_merge_queue(sup: Sup<'_>, goal_id: String) -> Res<()> 
 }
 
 #[tauri::command]
-pub(crate) async fn check_merge_queue(sup: Sup<'_>, project_id: String) -> Res<Vec<MergeQueueEntry>> {
-    sup.check_merge_queue(&project_id).await
+pub(crate) async fn check_merge_queue(sup: Sup<'_>, project_id: Option<String>) -> Res<MergeQueueCheckResult> {
+    sup.check_merge_queue(project_id.as_deref()).await
 }
 
 #[tauri::command]

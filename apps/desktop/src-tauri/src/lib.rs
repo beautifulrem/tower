@@ -612,6 +612,7 @@ pub fn run() {
             commands_ops::calibration_rows,
             commands_ops::scheduled_goals,
             commands_ops::create_scheduled_goal,
+            commands_ops::update_scheduled_goal,
             commands_ops::toggle_scheduled_goal,
             commands_ops::delete_scheduled_goal,
             commands_ops::run_scheduled_goal_now,

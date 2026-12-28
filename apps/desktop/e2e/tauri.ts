@@ -308,6 +308,10 @@ export async function openTower(
             return a.filename ?? "holdout/boundary.test.js";
           case "check_for_updates":
             return F.updateCheck ?? { configured: false, available: false, current_version: "0.1.0", latest_version: null, notes: null, error: null };
+          case "check_merge_queue":
+            return F.mergeCheckResult ?? { entries: F.mergeQueue ?? [], checked_projects: 1, errors: [] };
+          case "update_scheduled_goal":
+            return (F.scheduledGoals ?? []).find((s: { id: string }) => s.id === a.id) ?? null;
           case "plugin:event|listen":
             // Kept so a test can push a live update the way the supervisor does (`__towerEmit`).
             listeners.set(++seq, a);
@@ -318,7 +322,6 @@ export async function openTower(
           case "answer":
           case "answer_assumption":
           case "check_integration":
-          case "check_merge_queue":
           case "check_project":
           case "create_goal":
           case "create_scheduled_goal":

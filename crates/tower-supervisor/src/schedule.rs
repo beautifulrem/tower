@@ -11,9 +11,9 @@ use std::time::Duration;
 use tower_core::contract::Autonomy;
 use tower_core::view::{GoalSummary, ScheduledGoal};
 use tower_core::{Lang, Millis, tr};
-use tower_store::NewScheduledGoal;
+use tower_store::{NewScheduledGoal, UpdateScheduledGoal};
 
-use crate::api::{NewGoalInput, NewScheduledGoalInput};
+use crate::api::{NewGoalInput, NewScheduledGoalInput, UpdateScheduledGoalInput};
 use crate::{Inner, Result, Supervisor, invalid};
 
 /// Parsed standard 5-field cron expression (`minute hour dom month dow`, UTC).
@@ -270,6 +270,31 @@ impl Supervisor {
         })
     }
 
+    pub fn update_scheduled_goal(&self, id: &str, input: UpdateScheduledGoalInput) -> Result<ScheduledGoal> {
+        let lang = self.inner.lang();
+        if input.title.trim().is_empty() {
+            return Err(invalid(tr!(lang, "定时目标标题不能为空", "Scheduled goal title cannot be empty")));
+        }
+        let cron = validate_cron(&input.cron_expr, lang)?;
+        if !input.contract_template.is_ratifiable() {
+            return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
+        }
+        let existing = self.inner.store(|s| s.scheduled_goal(id))?;
+        let next = existing.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
+        self.inner.store(|s| {
+            s.update_scheduled_goal(
+                id,
+                UpdateScheduledGoal {
+                    title: input.title,
+                    cron_expr: input.cron_expr,
+                    contract_template: input.contract_template,
+                    unattended_strict: input.unattended_strict,
+                    next_run_at: next,
+                },
+            )
+        })
+    }
+
     pub fn toggle_scheduled_goal(&self, id: &str, enabled: bool) -> Result<ScheduledGoal> {
         let sch = self.inner.store(|s| s.scheduled_goal(id))?;
         let next = if enabled {
@@ -499,5 +524,107 @@ pub(crate) mod tests {
 
         let checkpoint = sup.inner.store(|s| s.schedule_checkpoint(&sch.id)).unwrap();
         assert_eq!(checkpoint.as_deref(), Some("cron:42"), "the scheduler's slot stays claimed");
+    }
+
+    #[tokio::test]
+    async fn update_scheduled_goal_validates_recomputes_next_run_and_keeps_strict_enforcement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, pid) = supervisor(&tmp).await;
+        let contract = tower_core::contract::Contract::quick("Audit deps", Some("true".into()), Lang::En);
+        let created = sup
+            .create_scheduled_goal(NewScheduledGoalInput {
+                project_id: pid.clone(),
+                title: "Nightly audit".into(),
+                cron_expr: "0 2 * * 1-5".into(),
+                contract_template: contract.clone(),
+                enabled: true,
+                unattended_strict: true,
+            })
+            .unwrap();
+        sup.inner.store(|s| s.record_schedule_run(&created.id, 12_345, created.next_run_at, "G-0001")).unwrap();
+
+        // Rejects empty title, invalid cron, and unratifiable contract template.
+        assert!(
+            sup.update_scheduled_goal(
+                &created.id,
+                UpdateScheduledGoalInput {
+                    title: "   ".into(),
+                    cron_expr: "0 3 * * *".into(),
+                    contract_template: contract.clone(),
+                    unattended_strict: true,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            sup.update_scheduled_goal(
+                &created.id,
+                UpdateScheduledGoalInput {
+                    title: "Updated".into(),
+                    cron_expr: "not a cron".into(),
+                    contract_template: contract.clone(),
+                    unattended_strict: true,
+                },
+            )
+            .is_err()
+        );
+        let mut bad_contract = contract.clone();
+        bad_contract.intent.clear();
+        assert!(
+            sup.update_scheduled_goal(
+                &created.id,
+                UpdateScheduledGoalInput {
+                    title: "Updated".into(),
+                    cron_expr: "0 3 * * *".into(),
+                    contract_template: bad_contract,
+                    unattended_strict: true,
+                },
+            )
+            .is_err()
+        );
+
+        // Valid update on enabled schedule recomputes next_run_at and preserves history/id/enabled.
+        let mut strict_contract = tower_core::contract::Contract::quick("Deep audit", Some("true".into()), Lang::En);
+        strict_contract.autonomy = Autonomy::Autonomous;
+        let updated = sup
+            .update_scheduled_goal(
+                &created.id,
+                UpdateScheduledGoalInput {
+                    title: "Daily audit".into(),
+                    cron_expr: "15 4 * * *".into(),
+                    contract_template: strict_contract,
+                    unattended_strict: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert!(updated.enabled);
+        assert_eq!(updated.last_run_at, Some(12_345));
+        assert_eq!(updated.last_goal_id.as_deref(), Some("G-0001"));
+        assert_eq!(updated.title, "Daily audit");
+        assert_eq!(updated.cron_expr, "15 4 * * *");
+        assert_eq!(updated.contract_template.intent, "Deep audit");
+        let next = updated.next_run_at.expect("enabled schedule recomputes next_run_at");
+        let dt = utc_from_unix_minute(next / 60_000);
+        assert_eq!((dt.hour, dt.minute), (4, 15));
+        // Unattended strict still forces Cautious autonomy even if template specifies Autonomous.
+        assert_eq!(scheduled_input(&updated, true).contract.autonomy, Autonomy::Cautious);
+
+        // Disabled schedule keeps next_run_at as None after edit.
+        sup.toggle_scheduled_goal(&created.id, false).unwrap();
+        let disabled = sup
+            .update_scheduled_goal(
+                &created.id,
+                UpdateScheduledGoalInput {
+                    title: "Paused audit".into(),
+                    cron_expr: "0 6 * * *".into(),
+                    contract_template: contract,
+                    unattended_strict: false,
+                },
+            )
+            .unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.next_run_at, None);
+        assert!(!disabled.unattended_strict);
     }
 }

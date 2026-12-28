@@ -32,7 +32,7 @@ pub use inbox::NewInboxItem;
 pub use learning::{CALIBRATION_MIN_SAMPLES, CalibrationFactInput, NewMemoryProposal};
 pub use projects::{NewProject, ProjectPatch};
 pub use read_pool::{ReadPool, ReadStore};
-pub use schedule::NewScheduledGoal;
+pub use schedule::{NewScheduledGoal, UpdateScheduledGoal};
 
 #[derive(Debug, Error)]
 pub enum StoreError {

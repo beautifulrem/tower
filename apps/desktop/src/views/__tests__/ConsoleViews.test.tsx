@@ -159,29 +159,52 @@ const apiMock = {
   calibrationRows: vi.fn(async () => mockCalibration),
   scheduledGoals: vi.fn(async () => mockSchedules),
   createScheduledGoal: vi.fn(async () => mockSchedules[0]),
+  updateScheduledGoal: vi.fn(async () => mockSchedules[0]),
   toggleScheduledGoal: vi.fn(async () => mockSchedules[0]),
   deleteScheduledGoal: vi.fn(async () => {}),
   runScheduledGoalNow: vi.fn(async () => ({})),
+  validateContract: vi.fn(async () => [] as { field: string; message: string; level: "error" | "warning" }[]),
   mergeQueue: vi.fn(async () => mockQueue),
   enqueueMerge: vi.fn(async () => mockQueue[0]),
   reorderMergeQueue: vi.fn(async () => mockQueue),
   removeFromMergeQueue: vi.fn(async () => {}),
-  checkMergeQueue: vi.fn(async () => mockQueue),
+  checkMergeQueue: vi.fn(async () => ({
+    entries: mockQueue,
+    checked_projects: 1,
+    errors: [] as { project_id: string; project_name: string; error: string }[],
+  })),
   reverifyMergeQueueEntry: vi.fn(async () => {}),
   storageInventory: vi.fn(async () => mockStorage),
   reclaimStorage: vi.fn(async () => 180 * 1024 * 1024),
 };
+
+const toastMock = vi.fn();
+const popupChoiceMock = vi.fn(async () => null as string | null);
+const goalsMock = vi.hoisted(() => ({
+  list: [] as { id: string; project_id: string; state: string; title: string }[],
+  projects: [
+    { id: "p1", name: "shop", root: "/tmp/shop", base_branch: "main", test_command: "pnpm test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false },
+  ] as { id: string; name: string; root: string; base_branch: string; test_command: string | null; local_files: string[]; holdout_files: string[]; memory: string; setup_command: string; loopback_open: boolean }[],
+}));
 
 vi.mock("../../lib/api", async () => {
   const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
   return { ...actual, api: { ...actual.api, ...apiMock } };
 });
 
+vi.mock("../../lib/native", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/native")>();
+  return {
+    ...actual,
+    popupChoice: () => popupChoiceMock(),
+  };
+});
+
 vi.mock("../../lib/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({
+  const [state, setState] = createStore({
     settings: { language: "en" },
-    projects: [{ id: "p1", name: "shop", root: "/tmp/shop", base_branch: "main", test_command: "pnpm test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false }],
+    projects: goalsMock.projects,
     goals: {},
     inbox: [],
     pendingProposals: 2,
@@ -192,9 +215,10 @@ vi.mock("../../lib/store", async () => {
   });
   return {
     state,
-    toast: vi.fn(),
+    setState,
+    toast: (...args: unknown[]) => toastMock(...args),
     act: async <T,>(fn: () => Promise<T>) => fn(),
-    goalList: () => [],
+    goalList: () => goalsMock.list,
     refreshConsoleMeta: vi.fn(async () => {}),
   };
 });
@@ -329,5 +353,93 @@ describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () =>
     const { container } = render(() => <Operations />);
     await screen.findByText("No schedules");
     expect(container.querySelector(".console-sec")!.querySelector(".console-sec-head")!.textContent).toContain("Cron (UTC)");
+  });
+
+  it("keeps Cron (UTC) visible when schedules exist and previews cron live during creation", async () => {
+    const { container } = render(() => <Operations />);
+    await screen.findByText("Nightly dependency audit");
+    const head = container.querySelector(".console-sec .console-sec-head")!;
+    expect(head.textContent).toContain("Cron (UTC)");
+    const preview = container.querySelector(".schedule-form .cron-preview")!;
+    expect(preview.textContent).toBe("Weekdays 02:00");
+
+    const cronInput = screen.getByLabelText("Cron (UTC)");
+    fireEvent.input(cronInput, { target: { value: "0 2 * * 1,3" } });
+    expect(preview.textContent).toBe("Custom UTC schedule");
+
+    fireEvent.input(cronInput, { target: { value: "bad cron" } });
+    expect(preview.textContent).toContain("5-field UTC cron");
+  });
+
+  it("checks all projects under All projects, surfaces partial failures accurately, and filters Enqueue strip by project", async () => {
+    const storeMod = await import("../../lib/store") as unknown as { setState: (k: string, v: unknown) => void };
+    const p2 = { id: "p2", name: "api", root: "/tmp/api", base_branch: "main", test_command: "cargo test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false };
+    storeMod.setState("projects", [goalsMock.projects[0], p2]);
+    goalsMock.list = [
+      { id: "G-0010", project_id: "p1", state: "accepted", title: "Shop goal" },
+      { id: "G-0011", project_id: "p2", state: "accepted", title: "API goal" },
+    ];
+    try {
+      apiMock.checkMergeQueue.mockResolvedValueOnce({
+        entries: mockQueue,
+        checked_projects: 1,
+        errors: [{ project_id: "p2", project_name: "api", error: "missing repo" }],
+      });
+      render(() => <Operations />);
+      await screen.findByText("+ G-0010");
+      expect(screen.getByText("+ G-0011")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Check conflicts" }));
+      await vi.waitFor(() => expect(apiMock.checkMergeQueue).toHaveBeenCalledWith(null));
+      await vi.waitFor(() =>
+        expect(toastMock).toHaveBeenCalledWith("warning", expect.stringContaining("api: missing repo")),
+      );
+
+      // Filtering to p1 limits Enqueue strip to p1 goals only.
+      popupChoiceMock.mockResolvedValueOnce("p1");
+      fireEvent.click(screen.getByRole("button", { name: /All projects/i }));
+      await vi.waitFor(() => expect(screen.queryByText("+ G-0011")).toBeNull());
+      expect(screen.getByText("+ G-0010")).toBeTruthy();
+    } finally {
+      goalsMock.list = [];
+      storeMod.setState("projects", [goalsMock.projects[0]]);
+    }
+  });
+
+  it("edits a schedule inline, validates contract template via api.validateContract, and saves via api.updateScheduledGoal", async () => {
+    render(() => <Operations />);
+    await screen.findByText("Nightly dependency audit");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const editForm = await screen.findByRole("button", { name: "Save" });
+    expect(editForm).toBeTruthy();
+
+    // Clearing intent triggers contract validation error and blocks Save.
+    apiMock.validateContract.mockResolvedValueOnce([{ field: "intent", message: "Intent is required", level: "error" }]);
+    const intentBox = screen.getByDisplayValue("Audit deps");
+    fireEvent.input(intentBox, { target: { value: "" } });
+    await screen.findByText("Intent is required");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Restoring valid intent and updating title/cron saves via updateScheduledGoal.
+    apiMock.validateContract.mockResolvedValue([]);
+    fireEvent.input(intentBox, { target: { value: "Deep dependency audit" } });
+    fireEvent.input(screen.getByDisplayValue("Nightly dependency audit"), { target: { value: "Daily audit" } });
+    const cronInputs = screen.getAllByDisplayValue("0 2 * * 1-5");
+    fireEvent.input(cronInputs[cronInputs.length - 1], { target: { value: "15 4 * * *" } });
+    await vi.waitFor(() => expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() =>
+      expect(apiMock.updateScheduledGoal).toHaveBeenCalledWith(
+        "sc-1",
+        expect.objectContaining({
+          title: "Daily audit",
+          cron_expr: "15 4 * * *",
+          unattended_strict: true,
+          contract_template: expect.objectContaining({ intent: "Deep dependency audit" }),
+        }),
+      ),
+    );
   });
 });

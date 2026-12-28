@@ -61,7 +61,10 @@ use tower_git::{Git, GitError};
 use tower_pi::EngineError;
 use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError};
 
-pub use api::{NewGoalInput, NewScheduledGoalInput, NullSink, OpenTarget, ReviewComment, ToastLevel, UiSink, UiUpdate};
+pub use api::{
+    NewGoalInput, NewScheduledGoalInput, NullSink, OpenTarget, ReviewComment, ToastLevel, UiSink, UiUpdate,
+    UpdateScheduledGoalInput,
+};
 pub(crate) use inner::Inner;
 pub use paths::Paths;
 use shell_env::ShellEnv;

@@ -17,6 +17,7 @@ jobs:
   # What needs no Mac runs on Linux: GitHub gives an account five macOS jobs at a time, and the jobs below take them all.
   fast:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -48,6 +49,7 @@ jobs:
   rust:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.
     runs-on: macos-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -108,8 +110,12 @@ jobs:
           # Five at a time on the runner's three cores: many tests spend their time waiting for a process.
           cargo nextest run --workspace --no-fail-fast --test-threads 5 --partition slice:${{ matrix.part }}/2
           # The TypeScript bindings are generated from the Rust types: they
-          # must be committed as generated.
-          git diff --exit-code -- apps/desktop/src/gen
+          # must be committed as generated (`git diff` alone misses untracked files).
+          if [ -n "$(git status --porcelain -- apps/desktop/src/gen)" ]; then
+            echo "apps/desktop/src/gen changed when the tests regenerated it; commit it" >&2
+            git status --short -- apps/desktop/src/gen
+            exit 1
+          fi
 
       - name: What the sandbox refused, if the tests failed
         if: failure()
@@ -134,6 +140,7 @@ jobs:
   # Shared out over three runners: together the parts are every test, once (apps/desktop/e2e/shards.ts).
   interface:
     runs-on: macos-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -189,6 +196,7 @@ jobs:
     needs: [fast, rust, interface]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Every job passed
         env:

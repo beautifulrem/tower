@@ -40,19 +40,19 @@ Both build a universal (Apple silicon + Intel) `.dmg`. A stable release is signe
 
 1. Move the `[Unreleased]` section of `CHANGELOG.md` under a new `## [x.y.z] — YYYY-MM-DD` heading; bump `version` in `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/package.json` and the workspace `Cargo.toml` (the three must agree, or nightly builds stop). From that commit on, nightlies are prereleases of x.y.(z+1).
 2. `pnpm check` must pass locally; CI must be green on `main`.
-3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-4. When the workflow finishes, open the draft release, check the notes and the `.dmg` (install it on a clean account: it should open without a Gatekeeper warning when signed), then publish.
-5. The cask: with `HOMEBREW_TAP_TOKEN` the workflow sets `version` and `sha256` itself. It does so while the release is still a draft, so the cask's download link works only once you publish. Without the token, set them by hand (`shasum -a 256 Tower_X.Y.Z_universal.dmg`).
+3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. A `preflight` job validates `vX.Y.Z` syntax and exact version equality across `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/package.json`, and `Cargo.toml` before dependency install or the macOS build starts.
+4. When the workflow finishes, open the draft release, check the notes and the `.dmg` (install it on a clean account: it should open without a Gatekeeper warning when signed), then publish. The draft release includes `SHA256SUMS` alongside the `.dmg`, and the workflow records a GitHub SLSA build provenance attestation for the universal `.dmg`. Users and maintainers can verify a downloaded installer with:
+   - Checksum: `shasum -a 256 -c SHA256SUMS`
+   - Provenance: `gh attestation verify Tower_X.Y.Z_universal.dmg --repo beautifulrem/tower`
+5. The cask: `homebrew-cask` runs only after a non-draft, non-prerelease `vX.Y.Z` release is published (never on drafts, nightly prereleases, or unsigned builds). With `HOMEBREW_TAP_TOKEN`, it confirms the release is signed, downloads `SHA256SUMS`, verifies the live `.dmg` download URL returns HTTP 200, and updates `Casks/tower.rb` in `beautifulrem/homebrew-tower` from `packaging/homebrew/tower.rb`. Without the token, set `version` and `sha256` by hand (`shasum -a 256 Tower_X.Y.Z_universal.dmg`).
 
 ## Known gaps in the release workflow
 
 These need a change to `.github/workflows/release.yml` or the repository settings:
 
 - **Notarization.** It is unproven: no release has been signed yet. On the first one, check `xcrun stapler validate` and `spctl -a -vv` on the `.dmg`'s app.
-- **The cask.** It is bumped while the release is a draft, and for unsigned builds too.
-- **Versions.** Nothing checks that the tag matches the version in `tauri.conf.json`, `Cargo.toml` and `package.json`.
 - **Tags.** Any tag can start a release: no ruleset limits tags to commits on `main` that passed CI.
-- **Actions.** `release.yml` references them by major tag rather than pinned to a commit SHA (`nightly.yml` pins them).
+- **Actions.** `release.yml` still references some existing build actions by major tag rather than pinned to a commit SHA (`nightly.yml` and the newly added integrity steps pin them).
 - **Signing credentials and build scripts.** `release.yml` gives the Apple secrets to the step that runs `tauri build`, and so to every build script and Vite plugin. A tag push is a maintainer's act, but the signing should still move to a step that runs none of that code; that step is also what signed nightlies would need.
 - **Unsigned notice.** The stable release's notes say to right-click Tower.app and choose Open, which macOS 15 and later no longer allow for an app that is not notarized; `nightly.yml` says Open Anyway, and signs ad hoc.
 - **Nightly updates.** There is no nightly update channel: `releases/latest/download/latest.json` skips prereleases, and nightlies carry no update key.

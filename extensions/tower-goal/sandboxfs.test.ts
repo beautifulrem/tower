@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -217,5 +217,51 @@ test("the inline helper takes a path holding U+2028 or U+2029 whole", { skip: !H
 	} finally {
 		ops.close();
 		if (configured !== undefined) process.env.TOWER_FS_HELPER = configured;
+	}
+});
+
+test("inline helper writeAtomic refuses dangling symlinks, live symlinks, and FIFOs while preserving atomic regular writes", async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-fs-symlink-")));
+	const ws = join(root, "ws");
+	mkdirSync(ws);
+	const shim = join(root, "passthrough-sandbox.sh");
+	writeFileSync(shim, '#!/bin/sh\nshift 2\nexec "$@"\n');
+	chmodSync(shim, 0o755);
+
+	const configured = process.env.TOWER_FS_HELPER;
+	delete process.env.TOWER_FS_HELPER;
+	const ops = sandboxedOperations(join(root, "unused.sb"), { sandboxBin: shim, requestTimeoutMs: 5000 });
+	try {
+		// Regular file write succeeds atomically with no leftover temp files.
+		const regular = join(ws, "regular.txt");
+		await ops.write.writeFile(regular, "first");
+		assert.equal(readFileSync(regular, "utf8"), "first");
+		await ops.write.writeFile(regular, "second");
+		assert.equal(readFileSync(regular, "utf8"), "second");
+		assert.ok(!readdirSync(ws).some((n) => n.startsWith(".tower-fs-tmp-")));
+
+		// Dangling symlink is refused and does not create the target.
+		const danglingTarget = join(root, "dangling-canary.txt");
+		const danglingLink = join(ws, "dangling-link");
+		symlinkSync(danglingTarget, danglingLink);
+		await assert.rejects(ops.write.writeFile(danglingLink, "nope"), /symbolic link/);
+		assert.equal(existsSync(danglingTarget), false);
+
+		// Live symlink to a regular file is refused and does not modify the target.
+		const liveTarget = join(root, "live-target.txt");
+		writeFileSync(liveTarget, "original");
+		const liveLink = join(ws, "live-link");
+		symlinkSync(liveTarget, liveLink);
+		await assert.rejects(ops.write.writeFile(liveLink, "mutated"), /symbolic link/);
+		assert.equal(readFileSync(liveTarget, "utf8"), "original");
+
+		// FIFO write is refused without blocking.
+		const fifo = join(ws, "write-pipe");
+		execFileSync("mkfifo", [fifo]);
+		await assert.rejects(ops.write.writeFile(fifo, "blocked"), /not a regular file/);
+	} finally {
+		ops.close();
+		if (configured !== undefined) process.env.TOWER_FS_HELPER = configured;
+		rmSync(root, { recursive: true, force: true });
 	}
 });

@@ -8,8 +8,8 @@
 //! Security & reliability properties:
 //! - Strict 16 MiB file cap (`MAX_FILE_BYTES`) enforced on both reads and writes.
 //! - Atomic writes via sibling temporary file + `rename` (with cleanup on any
-//!   failure), falling back to direct write for existing symlinks so kernel
-//!   symlink-target checks remain intact.
+//!   failure), refusing writes through symlinks (live or dangling) and
+//!   non-regular files.
 //! - `access` opens the file and attempts a 1-byte read so `file-read-data`
 //!   denials are genuinely exercised even on 0-byte files.
 //! - Bounded input line reading prevents memory exhaustion on malformed lines.
@@ -259,29 +259,31 @@ fn op_write(req: &FsRequest) -> FsResponse {
     }
 }
 
-/// Writes `bytes` atomically via a sibling temporary file + `rename`, keeping
-/// existing symlink targets checked directly by the OS sandbox.
+/// Writes `bytes` atomically via a sibling temporary file + `rename`, refusing
+/// to write through symlinks (live or dangling) or non-regular files.
 fn write_atomic_safe(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // If the target is an existing symlink, write directly so the kernel checks
-    // write permission on the symlink's resolved target (matching `cat > path`).
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        // Not through a link to a FIFO, which would block like a read.
-        if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
-            return Err(io::Error::other("not a regular file"));
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(ErrorKind::InvalidInput, "refusing to write through symbolic link"));
+            }
+            if !meta.file_type().is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            Some(meta)
         }
-        return std::fs::write(path, bytes);
-    }
-    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-        return std::fs::write(path, bytes);
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
     };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path: PathBuf = parent.join(format!(".tower-fs-tmp-{}-{seq}", std::process::id()));
     let write_res = (|| -> io::Result<()> {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp_path)?;
         f.write_all(bytes)?;
         f.flush()?;
-        if let Ok(existing) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp_path, existing.permissions());
+        if let Some(meta) = existing {
+            let _ = std::fs::set_permissions(&tmp_path, meta.permissions());
         }
         std::fs::rename(&tmp_path, path)?;
         Ok(())
@@ -521,6 +523,63 @@ mod tests {
             assert!(!resp.ok, "{op:?} on a FIFO must fail");
             assert!(resp.error.as_deref().unwrap_or_default().contains("not a regular file"), "{resp:?}");
         }
+    }
+
+    #[test]
+    fn write_refuses_dangling_and_live_symlinks_and_fifos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ws = root.join("ws");
+        std::fs::create_dir(&ws).unwrap();
+
+        // Dangling symlink must be rejected without creating the target.
+        let dangling_target = root.join("outside-canary.txt");
+        let dangling_link = ws.join("dangling");
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link).unwrap();
+        let resp = handle_request(&FsRequest {
+            id: 1,
+            op: FsOp::Write,
+            path: dangling_link.display().to_string(),
+            content: Some("canary".into()),
+            data_b64: None,
+        });
+        assert!(!resp.ok, "write through dangling symlink must fail: {resp:?}");
+        assert!(resp.error.as_deref().unwrap_or_default().contains("symbolic link"), "{resp:?}");
+        assert!(!dangling_target.exists(), "dangling symlink target must not be created");
+
+        // Live symlink to an existing file must be rejected without mutating the target.
+        let live_target = root.join("live-target.txt");
+        std::fs::write(&live_target, "original").unwrap();
+        let live_link = ws.join("live");
+        std::os::unix::fs::symlink(&live_target, &live_link).unwrap();
+        let resp = handle_request(&FsRequest {
+            id: 2,
+            op: FsOp::Write,
+            path: live_link.display().to_string(),
+            content: Some("mutated".into()),
+            data_b64: None,
+        });
+        assert!(!resp.ok, "write through live symlink must fail: {resp:?}");
+        assert!(resp.error.as_deref().unwrap_or_default().contains("symbolic link"), "{resp:?}");
+        assert_eq!(std::fs::read_to_string(&live_target).unwrap(), "original");
+
+        // Writing to a FIFO must be rejected without blocking.
+        let fifo = ws.join("write-pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let req = FsRequest {
+            id: 3,
+            op: FsOp::Write,
+            path: fifo.display().to_string(),
+            content: Some("nope".into()),
+            data_b64: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(handle_request(&req));
+        });
+        let resp = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("answered without blocking");
+        assert!(!resp.ok, "write to FIFO must fail: {resp:?}");
+        assert!(resp.error.as_deref().unwrap_or_default().contains("not a regular file"), "{resp:?}");
     }
 
     #[test]

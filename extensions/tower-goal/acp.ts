@@ -24,7 +24,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -44,6 +44,7 @@ import {
 	isAllow,
 	langOf,
 	loadContract,
+	resolveThroughLinks,
 	sandboxed,
 	scrubEnv,
 } from "./policy.ts";
@@ -114,14 +115,7 @@ function allowedReadRoots(): string[] {
 }
 
 function absolute(raw: string): string {
-	const p = isAbsolute(raw) ? raw : resolve(WORKSPACE, raw);
-	let existing = p;
-	const rest: string[] = [];
-	while (!existsSync(existing) && dirname(existing) !== existing) {
-		rest.unshift(existing.slice(dirname(existing).length + 1));
-		existing = dirname(existing);
-	}
-	return [realOrSelf(existing), ...rest].join("/");
+	return resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
 }
 
 /** A request to the bridge over the socket, answered by `id`. */
@@ -194,8 +188,23 @@ async function mcpServer() {
 			await ops.write.mkdir(dirname(p));
 			await ops.write.writeFile(p, content);
 		} else {
+			let st: ReturnType<typeof lstatSync> | null = null;
+			try {
+				st = lstatSync(p);
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+			}
+			if (st) {
+				if (st.isSymbolicLink()) throw Object.assign(new Error("refusing to write through symbolic link"), { code: "ELOOP" });
+				if (!st.isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTREG" });
+			}
 			mkdirSync(dirname(p), { recursive: true });
-			writeFileSync(p, content);
+			const fd = openSync(p, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0));
+			try {
+				writeFileSync(fd, content);
+			} finally {
+				closeSync(fd);
+			}
 		}
 	};
 	/** The approval's answer: none when no one answered (the question was closed, or its time ran out). */

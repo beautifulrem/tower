@@ -141,14 +141,19 @@ export function liveDetail(g: GoalSummary, lingering = false, large = false): Li
 const fitDetail = (detail: HTMLElement) =>
   refit(detail, () => {
     const time = detail.querySelectorAll(".live-elapsed, .live-elapsed-sep");
-    time.forEach((el) => el.classList.remove("sr-only"));
-    if (detail.scrollWidth > detail.clientWidth + 0.5) time.forEach((el) => el.classList.add("sr-only"));
+    if (time.length) {
+      for (const el of time) if (el.classList.contains("sr-only")) el.classList.remove("sr-only");
+      if (detail.scrollWidth > detail.clientWidth + 0.5) for (const el of time) el.classList.add("sr-only");
+    }
     const seal = detail.querySelector<HTMLElement>(".seal");
     if (!seal) return;
     const word = seal.querySelector<HTMLElement>(".seal-word");
+    if (!seal.classList.contains("sr-only") && !word?.classList.contains("sr-only") && detail.scrollWidth <= detail.clientWidth + 0.5) return;
     for (const step of [0, 1, 2]) {
-      word?.classList.toggle("sr-only", step > 0);
-      seal.classList.toggle("sr-only", step > 1);
+      const hideWord = step > 0;
+      const hideSeal = step > 1;
+      if (word && word.classList.contains("sr-only") !== hideWord) word.classList.toggle("sr-only", hideWord);
+      if (seal.classList.contains("sr-only") !== hideSeal) seal.classList.toggle("sr-only", hideSeal);
       if (detail.scrollWidth <= detail.clientWidth + 0.5) break;
     }
   });

@@ -84,6 +84,7 @@ jobs:
     outputs:
       dmg_sha256: ${{ steps.sign.outputs.sha256 }}
       signed: ${{ steps.sign.outputs.signed }}
+      notarized: ${{ steps.sign.outputs.notarized }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
@@ -91,13 +92,93 @@ jobs:
         with:
           name: release-app
           path: unsigned
-      - name: Extract Tower.app
+      - name: Validate and extract Tower.app
         run: |
-          tar -xf unsigned/Tower.app.tar
-          if [ ! -d "Tower.app" ]; then
+          set -euo pipefail
+          extract_dir="$RUNNER_TEMP/extracted-app"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+
+          python3 - unsigned/Tower.app.tar <<'PY'
+          import posixpath
+          import sys
+          import tarfile
+
+          archive_path = sys.argv[1]
+          with tarfile.open(archive_path, "r:*") as tf:
+              members = tf.getmembers()
+              if not members:
+                  raise SystemExit("Archive is empty")
+
+              symlink_paths = set()
+              parsed = []
+              for m in members:
+                  raw_name = m.name
+                  if not raw_name or "\x00" in raw_name or raw_name.startswith("/"):
+                      raise SystemExit(f"Unsafe archive entry path: {raw_name!r}")
+                  norm_name = raw_name.rstrip("/")
+                  if not norm_name:
+                      raise SystemExit(f"Unsafe empty archive entry path: {raw_name!r}")
+                  parts = norm_name.split("/")
+                  if any(p in ("", ".", "..") for p in parts):
+                      raise SystemExit(f"Path traversal or invalid segment in archive entry: {raw_name!r}")
+                  if parts[0] != "Tower.app":
+                      raise SystemExit(f"Archive entry outside Tower.app: {raw_name!r}")
+                  if len(parts) == 1 and not m.isdir():
+                      raise SystemExit(f"Root Tower.app entry must be a directory: {raw_name!r}")
+                  if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                      raise SystemExit(f"Disallowed special file type in archive: {raw_name!r} (type={m.type!r})")
+                  if m.issym():
+                      symlink_paths.add(norm_name)
+                  parsed.append((m, norm_name, parts))
+
+              for m, norm_name, parts in parsed:
+                  for i in range(1, len(parts)):
+                      ancestor = "/".join(parts[:i])
+                      if ancestor in symlink_paths:
+                          raise SystemExit(f"Archive entry traverses symlink ancestor {ancestor!r}: {m.name!r}")
+
+                  if m.issym():
+                      linkname = m.linkname
+                      if not linkname or "\x00" in linkname or linkname.startswith("/"):
+                          raise SystemExit(f"Unsafe symlink target in archive: {m.name!r} -> {linkname!r}")
+                      resolved = posixpath.normpath(posixpath.join(posixpath.dirname(norm_name), linkname))
+                      if resolved != "Tower.app" and not resolved.startswith("Tower.app/"):
+                          raise SystemExit(f"Symlink escapes Tower.app: {m.name!r} -> {linkname!r} (resolved={resolved!r})")
+                  elif m.islnk():
+                      linkname = m.linkname.rstrip("/")
+                      if not linkname or "\x00" in linkname or linkname.startswith("/"):
+                          raise SystemExit(f"Unsafe hardlink target in archive: {m.name!r} -> {m.linkname!r}")
+                      link_parts = linkname.split("/")
+                      if any(p in ("", ".", "..") for p in link_parts) or link_parts[0] != "Tower.app":
+                          raise SystemExit(f"Hardlink escapes Tower.app: {m.name!r} -> {m.linkname!r}")
+                      if linkname in symlink_paths:
+                          raise SystemExit(f"Hardlink targets symlink in archive: {m.name!r} -> {m.linkname!r}")
+                      for i in range(1, len(link_parts)):
+                          ancestor = "/".join(link_parts[:i])
+                          if ancestor in symlink_paths:
+                              raise SystemExit(f"Hardlink target traverses symlink ancestor {ancestor!r}: {m.name!r} -> {m.linkname!r}")
+          PY
+
+          tar -xf unsigned/Tower.app.tar -C "$extract_dir"
+          if [ ! -d "$extract_dir/Tower.app" ] || [ -L "$extract_dir/Tower.app" ]; then
             echo "Tower.app missing from release-app artifact" >&2
             exit 1
           fi
+
+          python3 - "$extract_dir/Tower.app" <<'PY'
+          import os
+          import sys
+
+          app_root = os.path.realpath(sys.argv[1])
+          for dirpath, dirnames, filenames in os.walk(app_root, followlinks=False):
+              for name in dirnames + filenames:
+                  full = os.path.join(dirpath, name)
+                  if os.path.islink(full):
+                      resolved = os.path.realpath(full)
+                      if resolved != app_root and not resolved.startswith(app_root + os.sep):
+                          raise SystemExit(f"Extracted symlink escapes Tower.app: {full!r} -> {resolved!r}")
+          PY
       # Signing and Apple notarization run when Apple secrets exist (RELEASING.md);
       # otherwise falls back to ad-hoc signing so Apple silicon Macs can open it.
       - name: Sign, notarize, and package universal DMG
@@ -115,17 +196,22 @@ jobs:
           keychain_path=""
           cert_path=""
           api_key_tmp=""
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          app_path="$RUNNER_TEMP/extracted-app/Tower.app"
           cleanup() {
             if [ -n "$keychain_path" ] && [ -f "$keychain_path" ]; then
               security delete-keychain "$keychain_path" || true
             fi
             [ -n "$cert_path" ] && rm -f "$cert_path" || true
             [ -n "$api_key_tmp" ] && rm -f "$api_key_tmp" || true
+            rm -rf "$dmg_stage" || true
           }
           trap cleanup EXIT
 
           mkdir -p dist
           dmg="dist/Tower_${VERSION}_universal.dmg"
+          signed="false"
+          notarized="false"
 
           if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
             keychain_path="$RUNNER_TEMP/tower-signing.keychain-db"
@@ -142,15 +228,16 @@ jobs:
             security list-keychains -d user -s "$keychain_path" login.keychain-db
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
 
-            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" Tower.app
-            codesign --verify --deep --strict Tower.app
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_path"
+            codesign --verify --deep --strict "$app_path"
 
-            rm -rf dmg-stage && mkdir -p dmg-stage
-            cp -R Tower.app dmg-stage/Tower.app
-            ln -s /Applications dmg-stage/Applications
-            hdiutil create -volname "Tower" -srcfolder dmg-stage -ov -format UDZO "$dmg"
+            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
+            cp -R "$app_path" "$dmg_stage/Tower.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
 
             codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+            signed="true"
 
             if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ]; then
               key_file=""
@@ -175,28 +262,29 @@ jobs:
                   --wait
                 xcrun stapler staple "$dmg"
                 xcrun stapler validate "$dmg"
-                xcrun stapler staple Tower.app
-                xcrun stapler validate Tower.app
+                xcrun stapler staple "$app_path"
+                xcrun stapler validate "$app_path"
+                notarized="true"
               else
                 echo "::warning::APPLE_API_KEY and APPLE_API_ISSUER are set but APPLE_API_KEY_PATH is empty; skipping notarization."
               fi
+            else
+              echo "::warning::APPLE_API_KEY or APPLE_API_ISSUER is not set; skipping notarization."
             fi
-
-            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             # Signed ad hoc: an Apple silicon Mac reports an app with no
             # signature at all as damaged, with no way to open it.
-            codesign --force --deep --sign - Tower.app
-            codesign --verify --deep --strict Tower.app
+            codesign --force --deep --sign - "$app_path"
+            codesign --verify --deep --strict "$app_path"
 
-            rm -rf dmg-stage && mkdir -p dmg-stage
-            cp -R Tower.app dmg-stage/Tower.app
-            ln -s /Applications dmg-stage/Applications
-            hdiutil create -volname "Tower" -srcfolder dmg-stage -ov -format UDZO "$dmg"
-
-            echo "signed=false" >> "$GITHUB_OUTPUT"
+            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
+            cp -R "$app_path" "$dmg_stage/Tower.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
           fi
 
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
           sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
           echo "Universal DMG SHA256: $sha"
@@ -212,8 +300,16 @@ jobs:
             exit 0
           fi
 
-          tar -czf dist/Tower.app.tar.gz Tower.app
-          npx --yes @tauri-apps/cli@2.12.6 signer sign dist/Tower.app.tar.gz
+          dist_dir="$(pwd)/dist"
+          tar -C "$RUNNER_TEMP/extracted-app" -czf "$dist_dir/Tower.app.tar.gz" Tower.app
+
+          signer_dir="$RUNNER_TEMP/signer-workdir"
+          rm -rf "$signer_dir"
+          mkdir -p "$signer_dir"
+          (
+            cd "$signer_dir"
+            NPM_CONFIG_USERCONFIG=/dev/null npx --yes @tauri-apps/cli@2.12.6 signer sign "$dist_dir/Tower.app.tar.gz"
+          )
 
           python3 - <<'PY'
           import datetime
@@ -259,6 +355,7 @@ jobs:
     env:
       VERSION: ${{ needs.build.outputs.version }}
       SIGNED: ${{ needs.sign-and-package.outputs.signed }}
+      NOTARIZED: ${{ needs.sign-and-package.outputs.notarized }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -277,6 +374,8 @@ jobs:
           tag="v$VERSION"
           if [ "$SIGNED" != "true" ]; then
             printf '\n\n> This build is not signed or notarized: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
+          elif [ "$NOTARIZED" != "true" ]; then
+            printf '\n\n> This build is code-signed but not notarized by Apple: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
           fi
           if [ "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; then
             gh release delete "$tag" --yes

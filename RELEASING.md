@@ -30,7 +30,7 @@ Both build a universal (Apple silicon + Intel) `.dmg`. A stable release is signe
    | `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
    | `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH`, `APPLE_TEAM_ID` | An App Store Connect API key for notarization. The workflow passes these through as they are; it does not write a key file on the runner, and it does not pass `APPLE_ID` / `APPLE_PASSWORD`. Confirm notarization on the first signed release (see below) |
    | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The update-signing key pair's private half (`pnpm tauri signer generate`) |
-   | `TOWER_UPDATER_PUBKEY` | Its public half. It is compiled into the app (`src-tauri/src/updater.rs`); the workflow also writes it into the generated `tauri.updater.json` |
+   | `TOWER_UPDATER_PUBKEY` | Its public half. It is compiled into the app (`src-tauri/src/updater.rs`) during the `build` job |
    | `HOMEBREW_TAP_TOKEN` | Optional: a token that may push to the tap repository |
 
    Without the Apple secrets the release is unsigned and its notes say so. Without both update-signing secrets the app never checks for updates. Nightly builds use none of these secrets.
@@ -53,6 +53,6 @@ These need a change to `.github/workflows/release.yml` or the repository setting
 - **Versions.** Nothing checks that the tag matches the version in `tauri.conf.json`, `Cargo.toml` and `package.json`.
 - **Tags.** Any tag can start a release: no ruleset limits tags to commits on `main` that passed CI.
 - **Actions.** `release.yml` references them by major tag rather than pinned to a commit SHA (`nightly.yml` pins them).
-- **Signing credentials and build scripts.** `release.yml` gives the Apple secrets to the step that runs `tauri build`, and so to every build script and Vite plugin. A tag push is a maintainer's act, but the signing should still move to a step that runs none of that code; that step is also what signed nightlies would need.
+- **Signing credentials and build scripts.** `release.yml` isolates compilation (`build`, read-only token, only the public `TOWER_UPDATER_PUBKEY`), signing and packaging (`sign-and-package`, `permissions: {}`, no repository checkout or build scripts), and draft release creation (`publish`, `contents: write`, no signing secrets or repository code). Nightly builds remain ad-hoc signed; signed nightlies would need a similar isolated signing job.
 - **Unsigned notice.** The stable release's notes say to right-click Tower.app and choose Open, which macOS 15 and later no longer allow for an app that is not notarized; `nightly.yml` says Open Anyway, and signs ad hoc.
 - **Nightly updates.** There is no nightly update channel: `releases/latest/download/latest.json` skips prereleases, and nightlies carry no update key.

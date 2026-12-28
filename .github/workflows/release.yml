@@ -4,20 +4,29 @@ on:
   push:
     tags: ["v*"]
 
+permissions: {}
+
 jobs:
-  macos:
+  # Compiles the universal app without private signing secrets or write tokens.
+  build:
     runs-on: macos-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      dmg_sha256: ${{ steps.checksum.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Release metadata
         id: meta
         run: |
           version="${GITHUB_REF_NAME#v}"
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ "$GITHUB_REF_NAME" != v* ]] || [[ ! "$version" =~ $semver_re ]]; then
+            echo "::error::Invalid release tag '$GITHUB_REF_NAME': expected v<semver> matching $semver_re" >&2
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Rust toolchain and both macOS targets
         run: |
@@ -31,45 +40,69 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Release notes from CHANGELOG.md
-        id: notes
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
-          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
-            printf '\n\n> This build is not signed or notarized: on first launch, right-click Tower.app and choose Open.\n' >> notes.md
-          fi
-          { echo "body<<NOTES"; cat notes.md; echo "NOTES"; } >> "$GITHUB_OUTPUT"
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      - name: Prepare updater bundle args
-        id: updater
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TOWER_UPDATER_PUBKEY" ]; then
-            cat > apps/desktop/src-tauri/tauri.updater.json <<EOF
-          {
-            "bundle": { "createUpdaterArtifacts": true },
-            "plugins": {
-              "updater": {
-                "pubkey": "$TOWER_UPDATER_PUBKEY",
-                "endpoints": ["https://github.com/beautifulrem/tower/releases/latest/download/latest.json"]
-              }
-            }
-          }
-          EOF
-            echo 'args=--target universal-apple-darwin --config src-tauri/tauri.updater.json' >> "$GITHUB_OUTPUT"
-            echo 'include_json=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'args=--target universal-apple-darwin' >> "$GITHUB_OUTPUT"
-            echo 'include_json=false' >> "$GITHUB_OUTPUT"
-          fi
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+      - name: Build unsigned universal Tower.app
+        # Only the non-secret Ed25519 public key is passed here so updater.rs
+        # can embed it via option_env!("TOWER_UPDATER_PUBKEY").
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TOWER_UPDATER_PUBKEY: ${{ secrets.TOWER_UPDATER_PUBKEY }}
-      # Signing, Apple notarization, and Tauri Ed25519 updater manifests
-      # (`latest.json` + `.sig`) run automatically when secrets exist (RELEASING.md).
-      - uses: tauri-apps/tauri-action@v1
+        run: |
+          pnpm --dir apps/desktop tauri build --target universal-apple-darwin --bundles app
+      - name: Archive unsigned Tower.app
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/Tower.app
+          if [ ! -d "$app" ]; then
+            echo "Tower.app bundle was not produced at $app" >&2
+            exit 1
+          fi
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          lipo -archs "$app/Contents/MacOS/$exe"
+          mkdir -p unsigned
+          tar -C target/universal-apple-darwin/release/bundle/macos -cf unsigned/Tower.app.tar Tower.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-app
+          path: unsigned/Tower.app.tar
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          retention-days: 3
+          if-no-files-found: error
+
+  # Isolated signing and packaging job: no repository checkout, no build scripts,
+  # and no GitHub token permissions.
+  sign-and-package:
+    needs: build
+    runs-on: macos-latest
+    permissions: {}
+    outputs:
+      dmg_sha256: ${{ steps.sign.outputs.sha256 }}
+      signed: ${{ steps.sign.outputs.signed }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-app
+          path: unsigned
+      - name: Extract Tower.app
+        run: |
+          tar -xf unsigned/Tower.app.tar
+          if [ ! -d "Tower.app" ]; then
+            echo "Tower.app missing from release-app artifact" >&2
+            exit 1
+          fi
+      # Signing and Apple notarization run when Apple secrets exist (RELEASING.md);
+      # otherwise falls back to ad-hoc signing so Apple silicon Macs can open it.
+      - name: Sign, notarize, and package universal DMG
+        id: sign
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -77,31 +110,188 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          TOWER_UPDATER_PUBKEY: ${{ secrets.TOWER_UPDATER_PUBKEY }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Tower ${{ github.ref_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          includeUpdaterJson: ${{ steps.updater.outputs.include_json == 'true' }}
-          args: ${{ steps.updater.outputs.args }}
-      - name: Compute universal DMG SHA256
-        id: checksum
         run: |
-          dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
-          if [ -n "$dmg" ]; then
-            sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
-            echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-            echo "Universal DMG SHA256: $sha"
+          set -euo pipefail
+          keychain_path=""
+          cert_path=""
+          api_key_tmp=""
+          cleanup() {
+            if [ -n "$keychain_path" ] && [ -f "$keychain_path" ]; then
+              security delete-keychain "$keychain_path" || true
+            fi
+            [ -n "$cert_path" ] && rm -f "$cert_path" || true
+            [ -n "$api_key_tmp" ] && rm -f "$api_key_tmp" || true
+          }
+          trap cleanup EXIT
+
+          mkdir -p dist
+          dmg="dist/Tower_${VERSION}_universal.dmg"
+
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            keychain_path="$RUNNER_TEMP/tower-signing.keychain-db"
+            keychain_pass=$(openssl rand -hex 24)
+            cert_path="$RUNNER_TEMP/certificate.p12"
+
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert_path"
+            chmod 600 "$cert_path"
+
+            security create-keychain -p "$keychain_pass" "$keychain_path"
+            security set-keychain-settings -lut 21600 "$keychain_path"
+            security unlock-keychain -p "$keychain_pass" "$keychain_path"
+            security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+            security list-keychains -d user -s "$keychain_path" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" Tower.app
+            codesign --verify --deep --strict Tower.app
+
+            rm -rf dmg-stage && mkdir -p dmg-stage
+            cp -R Tower.app dmg-stage/Tower.app
+            ln -s /Applications dmg-stage/Applications
+            hdiutil create -volname "Tower" -srcfolder dmg-stage -ov -format UDZO "$dmg"
+
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+
+            if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ]; then
+              key_file=""
+              if [ -n "$APPLE_API_KEY_PATH" ] && [ -f "$APPLE_API_KEY_PATH" ]; then
+                key_file="$APPLE_API_KEY_PATH"
+              elif [ -n "$APPLE_API_KEY_PATH" ]; then
+                api_key_tmp="$RUNNER_TEMP/AuthKey.p8"
+                if printf '%s' "$APPLE_API_KEY_PATH" | grep -q "BEGIN PRIVATE KEY"; then
+                  printf '%s\n' "$APPLE_API_KEY_PATH" > "$api_key_tmp"
+                else
+                  printf '%s' "$APPLE_API_KEY_PATH" | base64 --decode > "$api_key_tmp"
+                fi
+                chmod 600 "$api_key_tmp"
+                key_file="$api_key_tmp"
+              fi
+
+              if [ -n "$key_file" ]; then
+                xcrun notarytool submit "$dmg" \
+                  --key "$key_file" \
+                  --key-id "$APPLE_API_KEY" \
+                  --issuer "$APPLE_API_ISSUER" \
+                  --wait
+                xcrun stapler staple "$dmg"
+                xcrun stapler validate "$dmg"
+                xcrun stapler staple Tower.app
+                xcrun stapler validate Tower.app
+              else
+                echo "::warning::APPLE_API_KEY and APPLE_API_ISSUER are set but APPLE_API_KEY_PATH is empty; skipping notarization."
+              fi
+            fi
+
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            # Signed ad hoc: an Apple silicon Mac reports an app with no
+            # signature at all as damaged, with no way to open it.
+            codesign --force --deep --sign - Tower.app
+            codesign --verify --deep --strict Tower.app
+
+            rm -rf dmg-stage && mkdir -p dmg-stage
+            cp -R Tower.app dmg-stage/Tower.app
+            ln -s /Applications dmg-stage/Applications
+            hdiutil create -volname "Tower" -srcfolder dmg-stage -ov -format UDZO "$dmg"
+
+            echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  homebrew-cask:
-    needs: macos
+          sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "Universal DMG SHA256: $sha"
+      - name: Sign updater archive and generate latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Skipping updater artifacts: TAURI_SIGNING_PRIVATE_KEY is not configured."
+            exit 0
+          fi
+
+          tar -czf dist/Tower.app.tar.gz Tower.app
+          npx --yes @tauri-apps/cli@2.12.6 signer sign dist/Tower.app.tar.gz
+
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          repo_url = os.environ["REPO_URL"]
+          sig = Path("dist/Tower.app.tar.gz.sig").read_text(encoding="utf-8").strip()
+          if not sig:
+              raise SystemExit("Updater signature file is empty")
+
+          url = f"{repo_url}/releases/download/v{version}/Tower.app.tar.gz"
+          manifest = {
+              "version": version,
+              "notes": f"Tower v{version}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "darwin-aarch64": {"signature": sig, "url": url},
+                  "darwin-x86_64": {"signature": sig, "url": url},
+              },
+          }
+          Path("dist/latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
+
+  # Isolated publish job: holds contents: write with no signing secrets and no
+  # repository checkout or code execution.
+  publish:
+    needs: [build, sign-and-package]
     runs-on: ubuntu-latest
-    if: ${{ needs.macos.outputs.dmg_sha256 != '' }}
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ needs.build.outputs.version }}
+      dmg_sha256: ${{ needs.sign-and-package.outputs.dmg_sha256 }}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      SIGNED: ${{ needs.sign-and-package.outputs.signed }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: notes
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if [ "$SIGNED" != "true" ]; then
+            printf '\n\n> This build is not signed or notarized: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
+          fi
+          if [ "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
+          gh release create "$tag" --draft \
+            --title "Tower $tag" \
+            --notes-file notes/notes.md \
+            dist/*
+
+  homebrew-cask:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: ${{ needs.publish.outputs.dmg_sha256 != '' }}
     steps:
       - name: Check Homebrew tap token
         id: tap-auth
@@ -116,6 +306,8 @@ jobs:
           fi
       - uses: actions/checkout@v7
         if: steps.tap-auth.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
       - name: Checkout Homebrew Tap
         if: steps.tap-auth.outputs.enabled == 'true'
         uses: actions/checkout@v7
@@ -125,19 +317,73 @@ jobs:
           path: tap
       - name: Bump Casks/tower.rb
         if: steps.tap-auth.outputs.enabled == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.publish.outputs.version }}
+          DMG_SHA256: ${{ needs.publish.outputs.dmg_sha256 }}
         run: |
-          version="${{ needs.macos.outputs.version }}"
-          sha="${{ needs.macos.outputs.dmg_sha256 }}"
+          set -euo pipefail
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          sha_re='^[0-9a-f]{64}$'
+          if [[ ! "$RELEASE_VERSION" =~ $semver_re ]]; then
+            echo "::error::Invalid RELEASE_VERSION: '$RELEASE_VERSION'" >&2
+            exit 1
+          fi
+          if [[ ! "$DMG_SHA256" =~ $sha_re ]]; then
+            echo "::error::Invalid DMG_SHA256: '$DMG_SHA256'" >&2
+            exit 1
+          fi
+
           mkdir -p tap/Casks
-          sed \
-            -e "s/^  version \".*\"/  version \"$version\"/" \
-            -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
-            packaging/homebrew/tower.rb > tap/Casks/tower.rb
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["RELEASE_VERSION"]
+          sha256 = os.environ["DMG_SHA256"]
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Invalid RELEASE_VERSION: {version!r}")
+          if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+              raise SystemExit(f"Invalid DMG_SHA256: {sha256!r}")
+
+          template_path = Path("packaging/homebrew/tower.rb")
+          target_path = Path("tap/Casks/tower.rb")
+          content = template_path.read_text(encoding="utf-8")
+
+          version_line = f'  version "{version}"'
+          sha_line = f'  sha256 "{sha256}"'
+
+          updated, version_count = re.subn(
+              r'^  version "[^"]*"$',
+              lambda _m: version_line,
+              content,
+              flags=re.MULTILINE,
+          )
+          updated, sha_count = re.subn(
+              r'^  sha256 "[^"]*"$',
+              lambda _m: sha_line,
+              updated,
+              flags=re.MULTILINE,
+          )
+
+          if version_count != 1:
+              raise SystemExit(f"Expected 1 version line in {template_path}, matched {version_count}")
+          if sha_count != 1:
+              raise SystemExit(f"Expected 1 sha256 line in {template_path}, matched {sha_count}")
+          if f"{version_line}\n" not in updated or f"{sha_line}\n" not in updated:
+              raise SystemExit("Failed to apply version and sha256 updates")
+          if updated == content:
+              raise SystemExit("Cask template was not modified by update")
+
+          target_path.write_text(updated, encoding="utf-8")
+          PY
+
           cd tap
           git config user.name "tower-release-bot"
           git config user.email "release-bot@tower.dev"
           if ! git diff --quiet Casks/tower.rb; then
             git add Casks/tower.rb
-            git commit -m "tower $version"
+            git commit -m "tower $RELEASE_VERSION"
             git push origin HEAD
           fi

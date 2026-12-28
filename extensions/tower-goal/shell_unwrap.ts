@@ -97,8 +97,8 @@ const WRAPPERS: Record<string, Wrapper> = {
  * wrapper cannot run the `eval`, `source` or `.` builtins.)
  */
 const GUARDED = new Set(["git", "rm", "gh", "sudo", "doas", "su", "npm", "pnpm", "yarn", "cargo", "gem", "twine", ...SHELL_RUNNERS]);
-/** What runs another command or a script it is given: the wrappers, `command`, `find` and `watch`. */
-const CARRIERS = new Set([...Object.keys(WRAPPERS), "command", "find", "watch"]);
+/** What runs another command or a script it is given: the wrappers, `command`, `find`, `fd`, `rg` and `watch`. */
+const CARRIERS = new Set([...Object.keys(WRAPPERS), "command", "find", "fd", "fdfind", "rg", "watch"]);
 
 /** An unquoted glob or brace expansion, in a word's unquoted parts. */
 const GLOB = /[*?]|\[.*\]|\{[^}]*(,|\.\.)[^}]*\}/;
@@ -290,6 +290,89 @@ function findActions(tail: WordToken[]): string[] {
 	return out;
 }
 
+/** Whether `fd`/`fdfind` args contain any execution flag before `--`. */
+export function hasFdExecFlag(args: string[]): boolean {
+	for (const a of args) {
+		if (a === "--") break;
+		if (a === "-x" || a === "-X" || a === "--exec" || a === "--exec-batch" || a.startsWith("--exec=") || a.startsWith("--exec-batch=")) return true;
+		if (a.startsWith("-") && !a.startsWith("--") && /[xX]/.test(a.slice(1))) return true;
+	}
+	return false;
+}
+
+/** Whether `rg` args pass `--pre` or `--pre=...` before `--`. */
+export function hasRgPreFlag(args: string[]): boolean {
+	for (const a of args) {
+		if (a === "--") break;
+		if (a === "--pre" || a.startsWith("--pre=")) return true;
+	}
+	return false;
+}
+
+/** The commands `fd`/`fdfind` runs (`-x`, `-X`, `--exec`, `--exec-batch`, clustered `-Hx`, `--exec=CMD`), up to `;` or end. */
+function fdActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean } {
+	const scripts: string[] = [];
+	let dynamic = false;
+	for (let i = 0; i < tail.length; i++) {
+		const v = tail[i].value;
+		if (v === "--") break;
+		let attached: string | null = null;
+		if (v === "-x" || v === "-X" || v === "--exec" || v === "--exec-batch") {
+			attached = "";
+		} else if (v.startsWith("--exec=")) {
+			attached = v.slice("--exec=".length);
+		} else if (v.startsWith("--exec-batch=")) {
+			attached = v.slice("--exec-batch=".length);
+		} else if (v.startsWith("-") && !v.startsWith("--")) {
+			const xIdx = v.slice(1).search(/[xX]/);
+			if (xIdx >= 0) attached = v.slice(2 + xIdx);
+		}
+		if (attached === null) continue;
+		if (attached.length > 0 && tail[i].hasDynamic) dynamic = true;
+		let end = i + 1;
+		while (end < tail.length && tail[end].value !== ";") end++;
+		const parts = [attached, ...tail.slice(i + 1, end).map((w) => w.raw)].filter((s) => s.length > 0);
+		if (parts.length > 0) scripts.push(parts.join(" "));
+		i = end;
+	}
+	return { scripts, dynamic };
+}
+
+function isDynamicPreprocessor(pre: string): boolean {
+	const base = basenameOf(pre);
+	return (
+		SHELL_RUNNERS.has(base) ||
+		pre.startsWith("./") ||
+		pre.startsWith("../") ||
+		/\.(?:sh|bash|zsh|py|rb|pl|js|ts|mjs|cjs)$/i.test(pre)
+	);
+}
+
+/** The preprocessor command `rg --pre` / `--pre=CMD` runs on each matched file. */
+function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean } {
+	const scripts: string[] = [];
+	let dynamic = false;
+	for (let i = 0; i < tail.length; i++) {
+		const v = tail[i].value;
+		if (v === "--") break;
+		if (v === "--pre") {
+			const next = tail[i + 1];
+			if (!next) {
+				dynamic = true;
+				break;
+			}
+			if (next.hasDynamic || isDynamicPreprocessor(next.value)) dynamic = true;
+			if (next.raw.length > 0) scripts.push(next.raw);
+			i++;
+		} else if (v.startsWith("--pre=")) {
+			const pre = v.slice("--pre=".length);
+			if (tail[i].hasDynamic || isDynamicPreprocessor(pre)) dynamic = true;
+			if (pre.length > 0) scripts.push(pre);
+		}
+	}
+	return { scripts, dynamic };
+}
+
 /**
  * The command these words run, after its wrappers; and, when there are
  * wrappers, `candidates`: each other position where some reading of their
@@ -453,8 +536,18 @@ function unwrapOne(
 	} else if (name === "deno" && args[0] === "eval") {
 		inlineScript = true;
 	}
-	// What `find` runs for each file is a command of its own.
+	// What `find`, `fd`/`fdfind`, and `rg --pre` run for each file is a command of its own.
 	if (name === "find") nestedScripts.push(...findActions(tail));
+	if (name === "fd" || name === "fdfind") {
+		const res = fdActions(tail);
+		nestedScripts.push(...res.scripts);
+		if (res.dynamic) dynamicScript = true;
+	}
+	if (name === "rg") {
+		const res = rgActions(tail);
+		nestedScripts.push(...res.scripts);
+		if (res.dynamic) dynamicScript = true;
+	}
 	// Input from a file or a here-document is not what a pipe feeds it
 	// (`/dev/stdin` is); from a process substitution it is only known when it runs.
 	for (const r of redirects) {
@@ -479,4 +572,179 @@ function unwrapOne(
 		nestedDepth: depth,
 	};
 	return { cmd, path, replace };
+}
+
+interface ToolFlagSpec {
+	valueFlags: Set<string>;
+	boolFlags: Set<string>;
+}
+
+const spec = (values: string[], bools: string[]): ToolFlagSpec => ({
+	valueFlags: new Set(values),
+	boolFlags: new Set(bools),
+});
+
+const PIP_FLAGS = spec(
+	["--cache-dir", "--proxy", "--retries", "--timeout", "--exists-action", "--trusted-host", "--cert", "--client-cert", "--log", "--python", "-C", "--config-settings", "--keyring-provider", "--use-feature", "--use-deprecated"],
+	["-h", "--help", "-V", "--version", "-v", "--verbose", "-q", "--quiet", "--debug", "--isolated", "--require-virtualenv", "--no-input", "--no-cache-dir", "--disable-pip-version-check", "--no-color", "--no-python-version-warning"],
+);
+
+const TOOL_FLAGS: Record<string, ToolFlagSpec> = {
+	gh: spec(["-R", "--repo", "--hostname"], ["-h", "--help", "--version"]),
+	npm: spec(
+		["-C", "--prefix", "--workspace", "-w", "--userconfig", "--cache", "--registry", "--loglevel", "--location", "--tag", "--scope", "--otp", "--access"],
+		["-h", "--help", "-v", "--version", "-s", "--silent", "-q", "--quiet", "-d", "--dd", "--ddd", "--verbose", "--workspaces", "--ws", "--if-present", "--no-audit", "--no-fund", "--json", "--offline", "--prefer-offline", "--prefer-online", "--dry-run", "-g", "--global", "-D", "--save-dev", "-P", "--save-prod", "-O", "--save-optional", "-E", "--save-exact", "--no-save", "--legacy-peer-deps", "--force", "-f", "--ignore-scripts"],
+	),
+	pnpm: spec(
+		["-C", "--dir", "--filter", "-F", "--workspace-concurrency", "--store-dir", "--cache-dir", "--config", "--loglevel", "--reporter", "--registry", "--prefix", "--tag", "--otp", "--access"],
+		["-h", "--help", "-v", "--version", "-r", "--recursive", "-w", "--workspace-root", "-s", "--silent", "--if-present", "--stream", "--parallel", "--offline", "--prefer-offline", "--frozen-lockfile", "--no-frozen-lockfile", "--ignore-scripts", "--prod", "-P", "--dev", "-D", "--optional", "-O", "--save-exact", "-E", "--global", "-g", "--force", "-f", "--aggregate-output", "--color", "--no-color"],
+	),
+	yarn: spec(
+		["--cwd", "--cache-folder", "--modules-folder", "--global-folder", "--registry", "--network-timeout", "--network-concurrency", "--mutex", "--mode"],
+		["-h", "--help", "-v", "--version", "-s", "--silent", "--verbose", "--json", "--offline", "--prefer-offline", "--frozen-lockfile", "--immutable", "--ignore-scripts", "--ignore-engines", "--non-interactive", "--no-progress", "--production", "--prod", "-D", "--dev", "-E", "--exact", "-W", "--ignore-workspace-root-check", "--force"],
+	),
+	bun: spec(
+		["--cwd", "-c", "--config", "--env-file", "--bunfile", "--define", "--loader", "--main-fields", "--extension-order", "--tsconfig-override", "--preload", "-r", "--registry", "--backend"],
+		["-h", "--help", "-v", "--version", "--revision", "--silent", "--verbose", "--watch", "--hot", "--smol", "--bun", "-b", "--frozen-lockfile", "--production", "--no-save", "-d", "-D", "--dev", "--optional", "--exact", "-E", "-g", "--global", "--force", "-f"],
+	),
+	cargo: spec(
+		["-C", "--manifest-path", "--target-dir", "--target", "--color", "--config", "-Z", "--explain", "--profile", "--features", "-F", "--package", "-p", "--jobs", "-j", "--message-format", "--lockfile-path"],
+		["-h", "--help", "-V", "--version", "-v", "-vv", "--verbose", "-q", "--quiet", "--frozen", "--locked", "--offline", "--release", "-r", "--all-targets", "--all-features", "--no-default-features", "--workspace", "--all", "--lib", "--bins", "--tests", "--benches", "--examples", "--doc", "--check"],
+	),
+	gem: spec(
+		["--config-file", "--source", "-s", "--platform", "--install-dir", "-i", "--bindir", "-n"],
+		["-h", "--help", "-v", "--version", "-V", "--verbose", "-q", "--quiet", "--silent", "--debug", "--backtrace", "--no-verbose"],
+	),
+	twine: spec(
+		["--config-file", "--repository", "-r", "--repository-url", "--cert", "--client-cert", "-u", "--username", "-p", "--password"],
+		["-h", "--help", "--version", "--no-color", "--verbose", "--non-interactive"],
+	),
+	pip: PIP_FLAGS,
+	pip3: PIP_FLAGS,
+	uv: spec(
+		["--directory", "--project", "--cache-dir", "--config-file", "--color", "--python-preference", "--python-fetch", "--allow-insecure-host", "--preview-features"],
+		["-h", "--help", "-V", "--version", "-q", "--quiet", "-v", "--verbose", "-n", "--no-cache", "--no-config", "--no-progress", "--offline", "--no-offline", "--preview", "--native-tls", "--managed-python", "--no-managed-python", "--no-python-downloads"],
+	),
+	poetry: spec(
+		["-C", "--directory", "-P", "--project"],
+		["-h", "--help", "-V", "--version", "-q", "--quiet", "-v", "-vv", "-vvv", "--verbose", "--ansi", "--no-ansi", "-n", "--no-interaction", "--no-plugins", "--no-cache"],
+	),
+	go: spec(["-C"], ["-h", "--help"]),
+};
+
+/**
+ * Parses leading flags for a guarded tool and extracts up to `maxSubcommands`
+ * positional subcommand tokens. Fails closed (`unknownFlag: true`) if an
+ * unrecognized flag or truncated value flag precedes a subcommand.
+ */
+export function parseToolSubcommands(
+	tool: string,
+	args: string[],
+	maxSubcommands = 1,
+): { subcommands: string[]; rest: string[]; unknownFlag: boolean } {
+	const flags = TOOL_FLAGS[tool];
+	if (!flags) return { subcommands: [], rest: args, unknownFlag: true };
+	const subcommands: string[] = [];
+	let i = 0;
+	while (i < args.length) {
+		const a = args[i];
+		if (a === "--") {
+			i++;
+			while (i < args.length && subcommands.length < maxSubcommands) {
+				subcommands.push(args[i++]);
+			}
+			return { subcommands, rest: args.slice(i), unknownFlag: false };
+		}
+		if (a.startsWith("--")) {
+			const eq = a.indexOf("=");
+			if (eq >= 0) {
+				const name = a.slice(0, eq);
+				if (!flags.valueFlags.has(name) && !flags.boolFlags.has(name)) {
+					return { subcommands, rest: args.slice(i), unknownFlag: true };
+				}
+				i++;
+				continue;
+			}
+			if (flags.valueFlags.has(a)) {
+				if (i + 1 >= args.length) return { subcommands, rest: [], unknownFlag: true };
+				i += 2;
+				continue;
+			}
+			if (flags.boolFlags.has(a)) {
+				i++;
+				continue;
+			}
+			return { subcommands, rest: args.slice(i), unknownFlag: true };
+		}
+		if (a.startsWith("-") && a.length > 1) {
+			if (flags.valueFlags.has(a)) {
+				if (i + 1 >= args.length) return { subcommands, rest: [], unknownFlag: true };
+				i += 2;
+				continue;
+			}
+			if (flags.boolFlags.has(a)) {
+				i++;
+				continue;
+			}
+			let step = 1;
+			for (let c = 1; c < a.length; c++) {
+				const ch = `-${a[c]}`;
+				if (flags.valueFlags.has(ch)) {
+					if (c + 1 < a.length) {
+						step = 1;
+					} else {
+						if (i + 1 >= args.length) return { subcommands, rest: [], unknownFlag: true };
+						step = 2;
+					}
+					break;
+				}
+				if (!flags.boolFlags.has(ch)) {
+					return { subcommands, rest: args.slice(i), unknownFlag: true };
+				}
+			}
+			i += step;
+			continue;
+		}
+		subcommands.push(a);
+		i++;
+		if (subcommands.length >= maxSubcommands) {
+			return { subcommands, rest: args.slice(i), unknownFlag: false };
+		}
+	}
+	return { subcommands, rest: [], unknownFlag: false };
+}
+
+/**
+ * Whether `args` (after a package-manager `install`/`add` subcommand) contains
+ * at least one positional package argument, skipping known value/boolean flags.
+ */
+export function hasToolPositionalArg(tool: string, args: string[]): boolean {
+	const flags = TOOL_FLAGS[tool];
+	for (let i = 0; i < args.length; ) {
+		const a = args[i];
+		if (a === "--") return i + 1 < args.length;
+		if (a.startsWith("--")) {
+			const eq = a.indexOf("=");
+			if (eq >= 0) { i++; continue; }
+			if (flags?.valueFlags.has(a)) { i += 2; continue; }
+			i++;
+			continue;
+		}
+		if (a.startsWith("-") && a.length > 1) {
+			if (flags?.valueFlags.has(a)) { i += 2; continue; }
+			if (flags?.boolFlags.has(a)) { i++; continue; }
+			let step = 1;
+			for (let c = 1; c < a.length; c++) {
+				const ch = `-${a[c]}`;
+				if (flags?.valueFlags.has(ch)) {
+					step = c + 1 < a.length ? 1 : 2;
+					break;
+				}
+			}
+			i += step;
+			continue;
+		}
+		return true;
+	}
+	return false;
 }

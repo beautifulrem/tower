@@ -164,14 +164,14 @@ for (const w of [1440, 1100])
     await expect(fold.getByText("Engine", { exact: true })).toBeVisible();
   });
 
-// Review 9, R9-P3-05: amending a contract, the folded clause hid what had been set away from the defaults — a thinking
-// level, an escalation model, ports on this Mac, an open loopback. The line names each of them, whole, as it names the
-// engine; a setting at its default stays off it.
+// Review 9, R9-P3-05: amending a contract, the engine clause summary names every setting that has been set away from
+// the defaults — a thinking level, an escalation model, ports on this Mac, an open loopback — and opens expanded by
+// default so amendments expose engine, sandbox, network, and autonomy settings immediately.
 for (const [lang, said] of [
   ["en", ["Thinking level high", "Escalates to anthropic/claude-opus-4", "Ports 5432, 6379", "Loopback open"]],
   ["zh-CN", ["思考强度 high", "升级到 anthropic/claude-opus-4", "端口 5432, 6379", "本机回环已放开"]],
 ] as const)
-  test(`amending a contract, the folded engine clause names every setting that is not the default (${lang})`, async ({ page }) => {
+  test(`amending a contract, the engine clause opens expanded and its summary names every setting that is not the default (${lang})`, async ({ page }) => {
     await openTower(page, "goal/G-0001", {
       lang,
       enrich: (F) => {
@@ -180,9 +180,10 @@ for (const [lang, said] of [
     });
     await settled(page, "goal/G-0001");
     await page.keyboard.press("Shift+E");
-    const summary = page.locator(".editor details.clause-fold summary.clause-summary");
+    const fold = page.locator(".editor details.clause-fold");
+    const summary = fold.locator("summary.clause-summary");
     await expect(summary).toBeVisible();
-    await expect(page.locator(".editor details.clause-fold")).not.toHaveAttribute("open");
+    await expect(fold).toHaveAttribute("open", "");
     const items = await summary.locator(".clause-summary-items > span").evaluateAll((els) => els.map((e) => ({ text: e.textContent!.replace(/\s+/g, " ").trim(), lines: e.getClientRects().length })));
     for (const s of said) expect(items.map((i) => i.text)).toContain(s);
     for (const i of items) expect(i.lines, `"${i.text}" whole`).toBe(1);

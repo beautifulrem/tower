@@ -295,8 +295,6 @@ export async function openTower(
             return null;
           case "storage_inventory":
             return F.storageInventory ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] };
-          case "list_snapshots":
-            return F[`snapshots-${a.id}`] ?? [];
           case "compare_snapshots":
             if (F.compareError) throw F.compareError;
             return F[`review-${a.id}`] ?? null;

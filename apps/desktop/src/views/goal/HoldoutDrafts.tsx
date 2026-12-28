@@ -2,8 +2,9 @@
 import { For, Show, createSignal, onMount } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
-import { Button, IconButton } from "../../components/ui";
+import { Button, IconButton, Loading } from "../../components/ui";
 import { api, errorText } from "../../lib/api";
+import { useLatestLoad } from "../../lib/async";
 import { t } from "../../lib/i18n";
 import { toast } from "../../lib/store";
 import type { HoldoutDraft } from "../../gen/HoldoutDraft";
@@ -16,17 +17,18 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
   // Only what the supervisor proposed: on failure, no stand-in draft a click could ratify into the held-out tests.
   // What to say when there is no draft: why (the error), or that none came back.
   const [none, setNone] = createSignal<string | null>(null);
-  const load = async () => {
-    try {
-      const res = await api.generateHoldoutDrafts(props.projectId, props.intent);
+  const loader = useLatestLoad(() => api.generateHoldoutDrafts(props.projectId, props.intent), {
+    onStart: () => setNone(null),
+    onSuccess: (res) => {
       setDrafts(res ?? []);
       setNone(res?.length ? null : t("contract.holdoutNone"));
-    } catch (e) {
+    },
+    onError: (e) => {
       setDrafts([]);
       setNone(errorText(e));
-    }
-  };
-  onMount(() => void load());
+    },
+  });
+  onMount(() => void loader.load());
 
   const patch = (id: string, p: Partial<HoldoutDraft>) => setDrafts((l) => l.map((d) => (d.id === id ? { ...d, ...p } : d)));
   const ratify = async (d: HoldoutDraft) => {
@@ -47,10 +49,13 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
       <div class="row">
         <span class="unit-claim-tag">{t("contract.holdoutDraftTag")}</span>
         <span class="grow" />
-        <Button size="s" variant="ghost" onClick={() => void load()}>{t("contract.regenerate")}</Button>
+        <Button size="s" variant="ghost" busy={loader.loading()} onClick={() => void loader.load()}>{t("contract.regenerate")}</Button>
         <IconButton type="button" icon="cross" size={24} label={t("common.close")} onClick={props.onClose} />
       </div>
-      <Show when={none()}>{(why) => <span class="meta t3">{why()}</span>}</Show>
+      <Show when={loader.loading()}>
+        <Loading text={t("contract.holdoutLoading")} />
+      </Show>
+      <Show when={!loader.loading() && none()}>{(why) => <span class="meta t3">{why()}</span>}</Show>
       <For each={drafts()}>
         {(d) => {
           const ok = () => !!ratified()[d.id];

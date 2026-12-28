@@ -287,6 +287,7 @@ export const enLater: DictLater = {
     holdoutDraftTag: "┆ Draft claim, inactive until you approve it",
     holdoutRatifiedStamp: "You approved, hidden",
     holdoutRatify: "Approve into holdout/",
+    holdoutLoading: "Generating holdout drafts…",
     holdoutNone: "No drafts came back. Try Regenerate.",
     scopeBlock: "Scope fence & limits",
     scopeHint: "One path pattern per line (such as src/**). Writing outside the fence needs your approval; in review, changes outside it come first.",

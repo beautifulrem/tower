@@ -21,6 +21,7 @@ import type { QuietHours } from "../gen/QuietHours";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import type { Settings as SettingsT } from "../gen/Settings";
 import { api, errorText } from "../lib/api";
+import { useStatusStamp } from "../lib/async";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
 import { engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
@@ -50,19 +51,14 @@ const MEMORY_MAX = 800;
 
 /** "Saved at 21:03", shown for five seconds after a write. */
 function useSavedStamp() {
-  const [at, setAt] = createSignal<number | null>(null);
-  let timer: number | undefined;
-  const mark = () => {
-    setAt(Date.now());
-    clearTimeout(timer);
-    timer = window.setTimeout(() => setAt(null), 5000);
+  const stamp = useStatusStamp({ class: "saved-stamp num" });
+  return {
+    mark: () => {
+      const ts = Date.now();
+      stamp.show(() => t("settings.savedAt", { time: clock(ts) }));
+    },
+    Stamp: stamp.Stamp,
   };
-  const Stamp = () => (
-    <Show when={at()}>
-      <span class="saved-stamp num">{t("settings.savedAt", { time: clock(at()!) })}</span>
-    </Show>
-  );
-  return { mark, Stamp };
 }
 
 /** A segmented control: one selected ground, 22px tabs — the review's scope switch, reused. */
@@ -88,7 +84,8 @@ export function Settings() {
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
   const [updateInfo, setUpdateInfo] = createSignal<UpdateCheckResult | null>(null);
   const [installing, setInstalling] = createSignal(false);
-  const saved = useSavedStamp();
+  const engineSaved = useSavedStamp();
+  const memorySaved = useSavedStamp();
   const [loadFailed, setLoadFailed] = createSignal<unknown>(null);
   const load = () => (setLoadFailed(null), api.settings().then((v) => (setS(v), (last = JSON.stringify(s()))), setLoadFailed));
   onMount(load);
@@ -118,7 +115,7 @@ export function Settings() {
 
   let last = "";
   /** Writes the form when a field is left; no-op when nothing changed. */
-  const commit = async (): Promise<boolean> => {
+  const commit = async (stamp?: ReturnType<typeof useSavedStamp>): Promise<boolean> => {
     const form = s();
     if (!form) return false;
     // Quiet mode and muted goals are set from the title bar and the palette, not this form: the form's copy of them
@@ -136,7 +133,7 @@ export function Settings() {
     const prev = last;
     last = now;
     if ((await act(() => api.saveSettings(v))) === undefined) return ((last = prev), false);
-    saved.mark();
+    stamp?.mark();
     await refreshEnvironment();
     // The supervisor may have filled in what we left blank (a generated pairing token).
     const fresh = state.settings;
@@ -153,7 +150,7 @@ export function Settings() {
     patch({ language });
     const current = state.settings ?? (await api.settings());
     const ok = await act(() => api.saveSettings({ ...current, language }));
-    if (ok !== undefined) saved.mark();
+    if (ok !== undefined) engineSaved.mark();
     await refreshEnvironment();
     patch({ language: state.settings?.language ?? language });
   };
@@ -166,7 +163,7 @@ export function Settings() {
   const patch = (p: Partial<SettingsT>) => setS((cur) => (cur ? { ...cur, ...p } : cur));
   const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
-    return commit();
+    return commit(engineSaved);
   };
   const quietLabel = () => (quietNow() ? t("quiet.until", { time: clock(quietUntil()!) }) : t("quiet.on"));
 
@@ -283,9 +280,9 @@ export function Settings() {
       </section>
 
       <Show when={s()} fallback={<Failed error={loadFailed()} onRetry={() => void load()} pending={<Loading text={t("settings.loading")} />} />}>
-        <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit()}>
+        <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit(engineSaved)}>
           <ClauseHead title={t("settings.engineDefaults")}>
-            <saved.Stamp />
+            <engineSaved.Stamp />
           </ClauseHead>
           <div class="settings-form">
             <Field label={t("settings.language")} hint={t("settings.languageHint")}>
@@ -360,8 +357,10 @@ export function Settings() {
           </div>
         </section>
 
-        <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit()}>
-          <ClauseHead title={t("settings.memory")} />
+        <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit(memorySaved)}>
+          <ClauseHead title={t("settings.memory")}>
+            <memorySaved.Stamp />
+          </ClauseHead>
           <p class="field-hint" id="memory-hint" style={{ "margin-bottom": "8px" }}>
             {t("settings.memoryHint")}
           </p>
@@ -448,9 +447,15 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     (on) => (on ? api.remoteInfo().catch(() => null) : Promise.resolve(null)),
   );
   const [busy, setBusy] = createSignal(false);
+  const saved = useSavedStamp();
+  const save = async () => {
+    const ok = await props.commit();
+    if (ok) saved.mark();
+    return ok;
+  };
   const toggle = async (on: boolean) => {
     props.patch({ remote_enabled: on });
-    await props.commit();
+    await save();
     await refetch();
   };
   const reset = async () => {
@@ -471,8 +476,10 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
   const kindOf = (i: number) => info()?.kinds?.[i] ?? "lan";
   const lan = () => (info()?.kinds ?? []).some((k) => k !== "tailscale");
   return (
-    <section class="settings-block" id={SETTINGS_CLAUSES[4].id} onFocusOut={() => void props.commit().then((saved) => saved && refetch())}>
-      <ClauseHead title={t("settings.phone")} />
+    <section class="settings-block" id={SETTINGS_CLAUSES[4].id} onFocusOut={() => void save().then((ok) => ok && refetch())}>
+      <ClauseHead title={t("settings.phone")}>
+        <saved.Stamp />
+      </ClauseHead>
       <p class="field-hint" style={{ "margin-bottom": "12px" }}>
         {t("settings.phoneHint")}
       </p>
@@ -506,7 +513,7 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
           disabled={!props.s.remote_enabled}
           onChange={(v) => {
             props.patch({ remote_local_network: v });
-            void props.commit().then(() => refetch());
+            void save().then(() => refetch());
           }}
           label={t("settings.phoneLocalNetwork")}
           hint={t("settings.phoneLocalNetworkHint")}
@@ -596,12 +603,18 @@ export const DEFAULT_QUIET_HOURS: QuietHours = { start: 22 * 60, end: 8 * 60 };
 function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: () => Promise<boolean>; quietLabel: string }) {
   const [status, setStatus] = createSignal<PushStatus | null | undefined>(undefined);
   const [sending, setSending] = createSignal(false);
+  const saved = useSavedStamp();
+  const save = async () => {
+    const ok = await props.commit();
+    if (ok) saved.mark();
+    return ok;
+  };
   const readStatus = async () => setStatus(await api.pushStatus().catch(() => null));
   onMount(() => void readStatus());
   const hours = () => props.s.quiet_hours;
   const setHours = (q: QuietHours | null) => {
     props.patch({ quiet_hours: q });
-    void props.commit();
+    void save();
   };
   const setEdge = (edge: "start" | "end", value: string) => {
     const minute = parseHhmm(value);
@@ -614,7 +627,7 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
   const testPush = async () => {
     setSending(true);
     // The URL in the field may not be saved yet: commit first, so the test sends where the field points.
-    await props.commit();
+    await save();
     try {
       await api.testPush();
       toast("success", t("settings.pushTestSent"));
@@ -625,8 +638,10 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
     setSending(false);
   };
   return (
-    <section class="settings-block" id={SETTINGS_CLAUSES[5].id} onFocusOut={() => void props.commit()}>
-      <ClauseHead title={t("settings.attention")} />
+    <section class="settings-block" id={SETTINGS_CLAUSES[5].id} onFocusOut={() => void save()}>
+      <ClauseHead title={t("settings.attention")}>
+        <saved.Stamp />
+      </ClauseHead>
       <div class="settings-form">
         <Field label={t("quiet.menuTitle")} hint={t("quiet.hint")}>
           <button type="button" class="select" aria-haspopup="menu" aria-label={`${t("quiet.menuTitle")}: ${props.quietLabel}`} onClick={() => void pickQuiet()}>
@@ -657,7 +672,7 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
         <Field label={t("settings.pushUrl")} hint={t("settings.pushUrlHint")}>
           <input class="mono" value={props.s.push_url} onInput={(e) => props.patch({ push_url: e.currentTarget.value })} placeholder={t("common.eg", { x: "https://ntfy.example.net/tower" })} spellcheck={false} />
         </Field>
-        <Toggle checked={props.s.push_ready} onChange={(v) => (props.patch({ push_ready: v }), void props.commit())} label={t("settings.pushReady")} hint={t("settings.pushReadyHint")} />
+        <Toggle checked={props.s.push_ready} onChange={(v) => (props.patch({ push_ready: v }), void save())} label={t("settings.pushReady")} hint={t("settings.pushReadyHint")} />
         {/* The test and the last outcome share a line: a failure is a fact with its time and the supervisor's sentence, never a silent one. */}
         <div class="form-row row push-test">
           <Button size="s" busy={sending()} disabled={!props.s.push_url.trim()} onClick={() => void testPush()}>

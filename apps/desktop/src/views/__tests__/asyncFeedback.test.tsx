@@ -1,0 +1,445 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { invoke } from "@tauri-apps/api/core";
+import { createRoot } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const baseSettings = vi.hoisted(() => ({
+  pi_path: "",
+  default_model: "",
+  default_thinking: "",
+  max_concurrent: 3,
+  load_user_extensions: false,
+  extra_extensions: [] as string[],
+  user_memory: "",
+  editor: "",
+  language: "en",
+  quiet_until: null,
+  muted_goals: [] as string[],
+  engine: "pi",
+  claude_acp_command: "",
+  remote_enabled: true,
+  remote_port: 7317,
+  remote_token: "",
+  remote_local_network: false,
+  push_url: "",
+  quiet_hours: null,
+  push_ready: false,
+  default_escalation_model: "",
+  default_escalation_after_reworks: 2,
+  default_sandbox_tier: "default",
+  flaky_rerun: false,
+}));
+
+const toastMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../lib/store", async () => {
+  const { createStore } = await import("solid-js/store");
+  const [state] = createStore({
+    settings: structuredClone(baseSettings),
+    projects: [],
+    goals: {},
+    engines: [],
+    inbox: [],
+    snoozed: [],
+    now: 0,
+  });
+  return {
+    state,
+    toast: toastMock,
+    act: async <T,>(fn: () => Promise<T>) => {
+      try {
+        return await fn();
+      } catch (e) {
+        toastMock("error", String(e));
+        return undefined;
+      }
+    },
+    goalList: () => [],
+    refreshProjects: async () => {},
+    refreshEnvironment: async () => {},
+    onTrace: () => () => {},
+    setGoalMuted: () => {},
+    quietNow: () => false,
+    quietUntil: () => null,
+  };
+});
+
+vi.stubGlobal(
+  "IntersectionObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+const { useLatestLoad, useSingleFlight, useStatusStamp } = await import("../../lib/async");
+const { Settings } = await import("../Settings");
+const { HoldoutDrafts } = await import("../goal/HoldoutDrafts");
+const { SteerBox } = await import("../goal/SteerBox");
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 6) {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+}
+
+beforeEach(() => {
+  toastMock.mockClear();
+  vi.mocked(invoke).mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("shared async primitives", () => {
+  it("useSingleFlight ignores overlapping calls while busy and recovers after settlement", async () => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const fn = vi.fn<() => Promise<string>>().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    let dispose!: () => void;
+    const action = createRoot((d) => {
+      dispose = d;
+      return useSingleFlight(fn);
+    });
+
+    expect(action.busy()).toBe(false);
+    const p1 = action.run();
+    expect(action.busy()).toBe(true);
+    const ignored = await action.run();
+    expect(ignored).toBeUndefined();
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    first.resolve("ok");
+    await expect(p1).resolves.toBe("ok");
+    expect(action.busy()).toBe(false);
+
+    const p2 = action.run();
+    expect(action.busy()).toBe(true);
+    dispose();
+    second.resolve("after-dispose");
+    await expect(p2).resolves.toBe("after-dispose");
+  });
+
+  it("useLatestLoad drops stale overlapping responses and ignores post-unmount completions", async () => {
+    const req1 = deferred<string>();
+    const req2 = deferred<string>();
+    const req3 = deferred<string>();
+    const fetcher = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(req1.promise)
+      .mockReturnValueOnce(req2.promise)
+      .mockReturnValueOnce(req3.promise);
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+
+    let dispose!: () => void;
+    const loader = createRoot((d) => {
+      dispose = d;
+      return useLatestLoad(fetcher, { onSuccess, onError });
+    });
+
+    const p1 = loader.load();
+    const p2 = loader.load();
+    expect(loader.loading()).toBe(true);
+
+    // Latest request settles first; stale request resolves later and must be ignored.
+    req2.resolve("fresh");
+    await p2;
+    expect(loader.loading()).toBe(false);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenLastCalledWith("fresh");
+
+    req1.resolve("stale");
+    await p1;
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+
+    // Unmounting while a request is active drops its completion.
+    const p3 = loader.load();
+    expect(loader.loading()).toBe(true);
+    dispose();
+    req3.reject(new Error("late failure"));
+    await p3;
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("useStatusStamp renders role=status, resets timer on repeat updates, and clears on cleanup", () => {
+    vi.useFakeTimers();
+    let stamp!: ReturnType<typeof useStatusStamp>;
+    const { unmount } = render(() => {
+      stamp = useStatusStamp({ duration: 5000, class: "saved-stamp" });
+      return <stamp.Stamp />;
+    });
+
+    stamp.show("First");
+    expect(screen.getByRole("status").textContent).toBe("First");
+
+    vi.advanceTimersByTime(3000);
+    stamp.show("Second");
+    expect(screen.getByRole("status").textContent).toBe("Second");
+
+    // 3s after second update -> still visible because the 5s timer was reset.
+    vi.advanceTimersByTime(3000);
+    expect(screen.getByRole("status").textContent).toBe("Second");
+
+    vi.advanceTimersByTime(2000);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Unmounting while a timer is active leaves zero pending timers and ignores late show().
+    stamp.show("Before unmount");
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    stamp.show("After unmount");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("Settings section-scoped save stamps", () => {
+  const clauseIds = ["set-engine", "set-memory", "set-phone", "set-attention"] as const;
+
+  function mockSettingsApi(opts: { failSave?: boolean } = {}) {
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "settings") return structuredClone(baseSettings);
+      if (cmd === "save_settings") {
+        if (opts.failSave) throw "disk full";
+        return null;
+      }
+      if (cmd === "models") return [];
+      if (cmd === "remote_info") return { links: [], kinds: [], qr_svg: "", tailscale: false, problem: null };
+      if (cmd === "push_status") return null;
+      return null;
+    }) as typeof invoke);
+  }
+
+  it.each([
+    {
+      name: "Engine and defaults",
+      clauseId: "set-engine",
+      edit: () => {
+        const input = screen.getByLabelText(/^Editor command/) as HTMLInputElement;
+        fireEvent.input(input, { target: { value: "zed" } });
+        fireEvent.focusOut(input);
+      },
+    },
+    {
+      name: "Your memory",
+      clauseId: "set-memory",
+      edit: () => {
+        const box = screen.getByLabelText("Your memory") as HTMLTextAreaElement;
+        fireEvent.input(box, { target: { value: "Run tests before finishing" } });
+        fireEvent.focusOut(box);
+      },
+    },
+    {
+      name: "Phone",
+      clauseId: "set-phone",
+      edit: () => {
+        const port = screen.getByLabelText("Port") as HTMLInputElement;
+        fireEvent.input(port, { target: { value: "7400" } });
+        fireEvent.focusOut(port);
+      },
+    },
+    {
+      name: "Notifications and pushes",
+      clauseId: "set-attention",
+      edit: () => {
+        const pushUrl = screen.getByLabelText(/^Push to/) as HTMLInputElement;
+        fireEvent.input(pushUrl, { target: { value: "https://ntfy.example.net/tower" } });
+        fireEvent.focusOut(pushUrl);
+      },
+    },
+  ])("shows Saved at HH:MM with role=status only in $name and clears it after 5s", async ({ clauseId, edit }) => {
+    vi.useFakeTimers();
+    mockSettingsApi();
+    const { container } = render(() => <Settings />);
+    await flushMicrotasks();
+
+    edit();
+    await flushMicrotasks();
+
+    for (const id of clauseIds) {
+      const head = container.querySelector(`#${id} .clause-head`)!;
+      const stamp = head.querySelector<HTMLElement>('.saved-stamp[role="status"]');
+      if (id === clauseId) {
+        expect(stamp, `${id} should display its local saved stamp`).not.toBeNull();
+        expect(stamp!.textContent).toMatch(/^Saved at \d{2}:\d{2}$/);
+      } else {
+        expect(stamp, `${id} should not display a saved stamp`).toBeNull();
+      }
+    }
+
+    vi.advanceTimersByTime(5000);
+    expect(container.querySelector(`#${clauseId} .clause-head .saved-stamp`)).toBeNull();
+  });
+
+  it("surfaces act() error toast and shows no stamp when save fails, and cleans up timers on unmount", async () => {
+    vi.useFakeTimers();
+    mockSettingsApi({ failSave: true });
+    const { container, unmount } = render(() => <Settings />);
+    await flushMicrotasks();
+
+    const box = screen.getByLabelText("Your memory") as HTMLTextAreaElement;
+    fireEvent.input(box, { target: { value: "Prefer explicit returns" } });
+    fireEvent.focusOut(box);
+    await flushMicrotasks();
+
+    expect(toastMock).toHaveBeenCalledWith("error", expect.stringContaining("disk full"));
+    expect(container.querySelector('#set-memory .clause-head .saved-stamp')).toBeNull();
+    unmount();
+
+    // Now verify timer cleanup on unmount after a successful save.
+    mockSettingsApi({ failSave: false });
+    const second = render(() => <Settings />);
+    await flushMicrotasks();
+    const box2 = screen.getByLabelText("Your memory") as HTMLTextAreaElement;
+    fireEvent.input(box2, { target: { value: "Keep diffs small" } });
+    fireEvent.focusOut(box2);
+    await flushMicrotasks();
+    expect(second.container.querySelector('#set-memory .clause-head .saved-stamp[role="status"]')).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(1);
+    second.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("HoldoutDrafts loading and concurrency guards", () => {
+  it("shows Tower static Loading indicator, sets busy/disabled on Regenerate, and handles unmount safely", async () => {
+    const first = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const second = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const third = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    let call = 0;
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd !== "generate_holdout_drafts") return null;
+      call += 1;
+      if (call === 1) return first.promise;
+      if (call === 2) return second.promise;
+      return third.promise;
+    }) as typeof invoke);
+
+    const { unmount } = render(() => <HoldoutDrafts projectId="p1" intent="Fix total" onClose={() => {}} />);
+
+    // Initial load immediately renders non-animated Loading indicator and marks Regenerate busy + disabled.
+    const regen = screen.getByRole("button", { name: "Regenerate drafts" }) as HTMLButtonElement;
+    expect(regen.disabled).toBe(true);
+    expect(regen.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("status").textContent).toContain("Generating holdout drafts…");
+
+    first.resolve([{ id: "d1", filename: "holdout/first.test.ts", rationale: "First rationale", code: "test('1', () => {});" }]);
+    await waitFor(() => expect(regen.disabled).toBe(false));
+    expect(regen.getAttribute("aria-busy")).toBe("false");
+    expect(screen.queryByText("Generating holdout drafts…")).toBeNull();
+    expect(screen.getByDisplayValue("holdout/first.test.ts")).toBeTruthy();
+
+    // Clicking Regenerate re-enters loading/busy state and replaces drafts when resolved.
+    fireEvent.click(regen);
+    expect(regen.disabled).toBe(true);
+    expect(regen.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("status").textContent).toContain("Generating holdout drafts…");
+
+    second.resolve([{ id: "d2", filename: "holdout/second.test.ts", rationale: "Second rationale", code: "test('2', () => {});" }]);
+    await waitFor(() => expect(screen.getByDisplayValue("holdout/second.test.ts")).toBeTruthy());
+    expect(regen.disabled).toBe(false);
+
+    // Unmounting while a regenerate request is in flight ignores the late resolution cleanly.
+    fireEvent.click(regen);
+    expect(regen.disabled).toBe(true);
+    unmount();
+    third.resolve([{ id: "d3", filename: "holdout/late.test.ts", rationale: "Late", code: "" }]);
+    await flushMicrotasks();
+  });
+});
+
+describe("SteerBox single-flight guard and receipt timer cleanup", () => {
+  it("blocks duplicate Cmd+Enter and button submissions while in flight, and re-enables after settlement", async () => {
+    vi.useFakeTimers();
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const calls: unknown[] = [];
+    vi.mocked(invoke).mockImplementation((async (cmd: string, args: unknown) => {
+      if (cmd !== "steer") return null;
+      calls.push(args);
+      return calls.length === 1 ? first.promise : second.promise;
+    }) as typeof invoke);
+
+    render(() => <SteerBox id="G-1" running />);
+    const ta = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const btn = screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement;
+
+    fireEvent.input(ta, { target: { value: "Check edge cases" } });
+    fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
+    // Rapid second shortcut and button click while first call is pending must be ignored.
+    fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
+    fireEvent.click(btn);
+
+    expect(calls).toHaveLength(1);
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+
+    first.resolve("queued");
+    await flushMicrotasks();
+
+    expect(btn.getAttribute("aria-busy")).toBe("false");
+    expect(ta.value).toBe("");
+    expect(screen.getByRole("status").textContent).toContain("after the current step");
+
+    // Second submission resets the 5s receipt timer and works after settlement.
+    vi.advanceTimersByTime(3000);
+    fireEvent.input(ta, { target: { value: "Second steer" } });
+    expect(btn.disabled).toBe(false);
+    fireEvent.click(btn);
+    expect(calls).toHaveLength(2);
+    second.resolve("queued");
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(3000);
+    expect(screen.getByRole("status")).toBeTruthy();
+    vi.advanceTimersByTime(2000);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps input editable on error and cleans up receipt timer on unmount", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<string>();
+    let attempt = 0;
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd !== "steer") return null;
+      attempt += 1;
+      if (attempt === 1) throw "supervisor busy";
+      return pending.promise;
+    }) as typeof invoke);
+
+    const { unmount } = render(() => <SteerBox id="G-1" running={false} />);
+    const ta = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const btn = screen.getByRole("button", { name: /Queue/ }) as HTMLButtonElement;
+
+    fireEvent.input(ta, { target: { value: "Preserve this directive" } });
+    fireEvent.click(btn);
+    await flushMicrotasks();
+
+    expect(toastMock).toHaveBeenCalledWith("error", expect.stringContaining("supervisor busy"));
+    expect(ta.disabled).toBe(false);
+    expect(ta.value).toBe("Preserve this directive");
+    expect(btn.disabled).toBe(false);
+    expect(btn.getAttribute("aria-busy")).toBe("false");
+
+    // Retry and unmount while pending: late resolution must not schedule a dangling timer.
+    fireEvent.click(btn);
+    expect(btn.disabled).toBe(true);
+    unmount();
+    pending.resolve("queued_for_next_run");
+    await flushMicrotasks();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

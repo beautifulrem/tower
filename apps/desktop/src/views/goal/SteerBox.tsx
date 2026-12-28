@@ -7,6 +7,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { Icon } from "../../components/Glyph";
 import { Button, IconButton } from "../../components/ui";
 import { api, errorText } from "../../lib/api";
+import { useSingleFlight, useStatusStamp } from "../../lib/async";
 import { matchText } from "../../lib/fuzzy";
 import { locale, t } from "../../lib/i18n";
 import { ime } from "../../lib/keys";
@@ -81,7 +82,7 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
   const [mode, setMode] = createSignal<SteerMode>(props.running ? "now" : "queue");
   const [atts, setAtts] = createSignal<PreviewedAttachment[]>([]);
   const [drag, setDrag] = createSignal(false);
-  const [receipt, setReceipt] = createSignal<string | null>(null);
+  const receipt = useStatusStamp({ class: "meta saved-stamp" });
   const [wsFiles, setWsFiles] = createSignal<string[]>([]);
   const [at, setAt] = createSignal<{ start: number; query: string } | null>(null);
   const [sel, setSel] = createSignal(0);
@@ -110,7 +111,7 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
 
   const addImgs = (files: File[]) => void collectImages(files, props.id, (ref) => setAtts((p) => [...p, ref]));
 
-  const send = async (override?: SteerMode) => {
+  const send = useSingleFlight(async (override?: SteerMode) => {
     const q = (override ?? mode()) === "queue";
     const body = `${text().trim()}${atts().length ? `\n${atts().map((a) => `[attachment: ${a.path}]`).join("\n")}` : ""}`.trim();
     if (!body) return;
@@ -119,10 +120,9 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
       setText("");
       setAtts([]);
       setAt(null);
-      setReceipt(r === "queued_for_next_run" || q ? t("goal.queuedNextRun") : t("goal.delivered", { what: r === "queued" ? t("goal.afterCurrentStep") : r }));
-      setTimeout(() => setReceipt(null), 5000);
+      receipt.show(r === "queued_for_next_run" || q ? t("goal.queuedNextRun") : t("goal.delivered", { what: r === "queued" ? t("goal.afterCurrentStep") : r }));
     }
-  };
+  });
 
   return (
     <div
@@ -178,11 +178,14 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
               if (e.key === "Enter" || e.key === "Tab") return (e.preventDefault(), pick(h[sel()]));
               if (e.key === "Escape") return (e.stopPropagation(), setAt(null));
             }
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") (e.preventDefault(), void send(e.altKey ? "queue" : mode()));
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              if (!send.busy()) void send.run(e.altKey ? "queue" : mode());
+            }
           }}
         />
-        <Show when={receipt()}><span class="meta saved-stamp" role="status">{receipt()}</span></Show>
-        <Button size="s" disabled={!text().trim() && !atts().length} onClick={() => void send()} kbd={mode() === "queue" ? "alt+mod+enter" : "mod+enter"}>
+        <receipt.Stamp />
+        <Button size="s" busy={send.busy()} disabled={!text().trim() && !atts().length} onClick={() => void send.run()} kbd={mode() === "queue" ? "alt+mod+enter" : "mod+enter"}>
           {mode() === "queue" ? t("goal.steerQueueBtn") : t("common.send")}
         </Button>
       </div>

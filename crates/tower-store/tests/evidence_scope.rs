@@ -215,9 +215,58 @@ fn a_run_started_after_the_verification_makes_its_passes_stale() {
     let (mut s, id, _) = goal();
     verified(&mut s, &id, "aaa", 1, false, &[]);
     assert_eq!(s.summary(&id).unwrap().progress.verified, 1);
+    assert_eq!(s.summary(&id).unwrap().verified_pin.as_deref(), Some("aaa"));
 
     s.append(&id, ev(json!({"kind": "run_started", "run_no": 2, "purpose": "request_changes"}))).unwrap();
-    assert_eq!(s.summary(&id).unwrap().progress.verified, 0, "the agent is changing what was verified");
+    let summary = s.summary(&id).unwrap();
+    assert_eq!(summary.progress.verified, 0, "the agent is changing what was verified");
+    assert_eq!(summary.verified_pin, None, "verified_pin cleared on run_started");
+    let rec = s.goal(&id).unwrap();
+    assert_eq!((rec.verified_pin, rec.verified_version, rec.verified_inputs), (None, None, None));
     let d = s.detail(&id).unwrap();
     assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+}
+
+/// Replay A1: starting a new verification on already-verified snapshot P1 clears persisted verification columns
+/// so reopening the Store never reports P1 as verified while all criteria are stale.
+#[test]
+fn verify_started_clears_verified_pin_across_store_reopen() {
+    use tower_core::lifecycle::Transition;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("tower.db");
+    let mut s = Store::open(&db).unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    let id = s.create_goal(NewGoal { project_id: p.id, title: "checkout".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    s.transition(&id, Transition::Ratify, None, "").unwrap();
+    s.transition(&id, Transition::RunStarted, None, "").unwrap();
+    s.transition(&id, Transition::Submitted, None, "").unwrap();
+    s.transition(&id, Transition::VerifyStarted, None, "").unwrap();
+    verified(&mut s, &id, "p1", 1, false, &[]);
+    s.transition(&id, Transition::VerifyPassed, None, "").unwrap();
+    assert_eq!(s.summary(&id).unwrap().verified_pin.as_deref(), Some("p1"));
+    assert_eq!(s.summary(&id).unwrap().progress.verified, 1);
+
+    // Re-verification starts on P1 and is interrupted before VerifyFinished.
+    s.append(&id, ev(json!({"kind": "verify_started", "pin": "p1", "contract_version": 1}))).unwrap();
+    drop(s);
+
+    // Reopen Store from disk.
+    let s = Store::open(&db).unwrap();
+    let summary = s.summary(&id).unwrap();
+    assert_eq!(summary.verified_pin, None, "verified_pin must be cleared on VerifyStarted");
+    assert_eq!(summary.progress.verified, 0, "no criteria verified while re-verification is in flight");
+    let rec = s.goal(&id).unwrap();
+    assert_eq!((rec.verified_pin, rec.verified_version, rec.verified_inputs), (None, None, None));
+    let detail = s.detail(&id).unwrap();
+    assert!(detail.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", detail.criteria[0].verified);
 }

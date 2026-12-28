@@ -284,10 +284,20 @@ impl Store {
         if p.verified > 0 && p.not_evidence.is_none() && q.any() {
             p.qualified = Some(q);
         }
-        let mut stmt = self.conn.prepare_cached("SELECT criterion, passed FROM observations WHERE goal_id = ?1")?;
-        for row in stmt.query_map([&rec.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-            let (c, passed) = row?;
-            if passed && machine.contains(&c.as_str()) {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT criterion, passed, pin, contract_version, superseded FROM observations WHERE goal_id = ?1",
+        )?;
+        for row in stmt.query_map([&rec.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<u32>>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })? {
+            let (c, passed, pin, version, superseded) = row?;
+            if passed && machine.contains(&c.as_str()) && rec.observation_counts(pin.as_deref(), version, superseded) {
                 p.observed += 1;
             }
         }

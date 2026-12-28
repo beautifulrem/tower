@@ -99,6 +99,12 @@ impl GoalRecord {
             && !superseded
     }
 
+    /// Whether an agent-environment observation counts now: not superseded, of the contract as it is, and bound to
+    /// the current snapshot (or still unpinned while the producing run has not been pinned yet) (ADR-242).
+    pub(crate) fn observation_counts(&self, pin: Option<&str>, version: Option<u32>, superseded: bool) -> bool {
+        !superseded && self.of_this_contract(version) && pin.is_none_or(|p| self.pin.as_deref() == Some(p))
+    }
+
     /// The snapshot verified for the contract and the verification inputs as they are now: none once the contract
     /// was amended (ADR-242) or the project's setup, held-out patterns or held-out tests changed (F-092) since.
     pub fn verified_now(&self) -> Option<&str> {
@@ -459,15 +465,25 @@ impl Store {
         Ok(canary)
     }
 
-    /// What was last seen of each criterion's command in the agent's environment.
-    fn observations(&self, id: &str) -> Result<HashMap<String, ObservationView>> {
+    /// What was last seen of each criterion's command in the agent's environment for the active scope (ADR-242).
+    fn observations(&self, rec: &GoalRecord) -> Result<HashMap<String, ObservationView>> {
         let mut observed = HashMap::new();
-        let mut stmt = self.conn.prepare("SELECT criterion, passed, at FROM observations WHERE goal_id = ?1")?;
-        for row in stmt
-            .query_map([id], |r| Ok((r.get::<_, String>(0)?, ObservationView { passed: r.get(1)?, at: r.get(2)? })))?
-        {
-            let (c, v) = row?;
-            observed.insert(c, v);
+        let mut stmt = self.conn.prepare(
+            "SELECT criterion, passed, at, pin, contract_version, superseded FROM observations WHERE goal_id = ?1",
+        )?;
+        for row in stmt.query_map([&rec.id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ObservationView { passed: r.get(1)?, at: r.get(2)? },
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<u32>>(4)?,
+                r.get::<_, bool>(5)?,
+            ))
+        })? {
+            let (c, v, pin, version, superseded) = row?;
+            if rec.observation_counts(pin.as_deref(), version, superseded) {
+                observed.insert(c, v);
+            }
         }
         Ok(observed)
     }
@@ -521,7 +537,7 @@ impl Store {
         let looks = self.looks(&rec)?;
         let original = self.original_results(&rec)?;
         let canary = self.canary_results(&rec)?;
-        let observed = self.observations(id)?;
+        let observed = self.observations(&rec)?;
         // Loopback opened for a criterion's command, and why.
         let opened = self.loopback_opened(id)?;
         let checks = self.human_checks(&rec)?;

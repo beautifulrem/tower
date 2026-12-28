@@ -38,6 +38,10 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                  WHERE id = ?1",
                 params![goal_id, serde_json::to_string(contract)?, contract.version],
             )?;
+            tx.execute(
+                "UPDATE observations SET superseded = 1 WHERE goal_id = ?1 AND contract_version IS NOT ?2",
+                params![goal_id, contract.version],
+            )?;
             tx.execute("DELETE FROM goal_dependencies WHERE goal_id = ?1", [goal_id])?;
             for dep in contract.depends_on.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && *s != goal_id) {
                 tx.execute(
@@ -97,6 +101,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             )?;
             // The agent is changing what was verified; the pin moves only at the next snapshot (F-014).
             tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
+            tx.execute("UPDATE observations SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
         EventKind::RunEnded { run_no, outcome, ran_ms, .. } => {
             tx.execute(
@@ -154,6 +159,20 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             tx.execute(
                 "UPDATE goals SET pin = ?2, diffstat = ?3 WHERE id = ?1",
                 params![goal_id, pin, serde_json::to_string(&stat)?],
+            )?;
+            // Observations bound to another snapshot or from another run (including legacy rows without a run_no)
+            // are superseded when the snapshot moves; unpinned observations from the current run bind to it.
+            tx.execute(
+                "UPDATE observations SET superseded = 1
+                 WHERE goal_id = ?1 AND superseded = 0
+                   AND ((pin IS NOT NULL AND pin != ?2) OR run_no IS NOT (SELECT run_no FROM goals WHERE id = ?1))",
+                params![goal_id, pin],
+            )?;
+            tx.execute(
+                "UPDATE observations SET pin = ?2
+                 WHERE goal_id = ?1 AND superseded = 0 AND pin IS NULL
+                   AND run_no = (SELECT run_no FROM goals WHERE id = ?1)",
+                params![goal_id, pin],
             )?;
         }
         EventKind::CriterionResult {
@@ -258,9 +277,21 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
         }
         EventKind::Observed { criterion, passed } => {
             tx.execute(
-                "INSERT OR REPLACE INTO observations (goal_id, criterion, passed, at) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO observations
+                    (goal_id, criterion, passed, at, pin, contract_version, run_no, superseded)
+                 SELECT ?1, ?2, ?3, ?4,
+                    CASE WHEN EXISTS(
+                        SELECT 1 FROM runs r WHERE r.goal_id = g.id AND r.run_no = g.run_no AND r.ended_at IS NULL
+                    ) THEN NULL ELSE g.pin END,
+                    json_extract(g.contract, '$.version'),
+                    g.run_no,
+                    0
+                 FROM goals g WHERE g.id = ?1",
                 params![goal_id, criterion, passed, at],
             )?;
+        }
+        EventKind::HumanEdited { .. } | EventKind::RolledBack { .. } => {
+            tx.execute("UPDATE observations SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
         EventKind::HumanCheck { criterion, checked, pin, contract_version } => {
             tx.execute(

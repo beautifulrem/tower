@@ -221,3 +221,107 @@ fn a_run_started_after_the_verification_makes_its_passes_stale() {
     let d = s.detail(&id).unwrap();
     assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
 }
+
+/// A disk-backed goal that completed run 1 with an observed pass on C1 and was verified on snapshot `p1` at contract
+/// version 1 (in review). Returning the `TempDir` and path lets tests reopen the store to simulate a restart.
+fn observed_and_verified_on_disk() -> (tempfile::TempDir, std::path::PathBuf, Store, String, Contract) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tower.db");
+    let mut s = Store::open(&path).unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let mut c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    c.criteria.push(Criterion { id: "H1".into(), title: "the page looks right".into(), kind: CriterionKind::Human });
+    let id = s.create_goal(NewGoal { project_id: p.id, title: "checkout".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 1, "purpose": "start", "start_pin": "p0"}))).unwrap();
+    s.append(&id, ev(json!({"kind": "observed", "criterion": "C1", "passed": true}))).unwrap();
+    // Active during the run before the submission is pinned.
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 1);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+
+    s.append(&id, ev(json!({"kind": "submitted", "summary": "done"}))).unwrap();
+    s.append(&id, ev(json!({"kind": "run_ended", "run_no": 1, "outcome": "submitted", "end_pin": "p1"}))).unwrap();
+    // Verification pins the submission snapshot `p1` produced by run 1; run 1's observation binds to `p1`.
+    verified(&mut s, &id, "p1", 1, false, &[]);
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 1);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+    (dir, path, s, id, c)
+}
+
+/// An observation produced in run 1 stays active after run 1's submission is pinned, across a restart, and across a
+/// re-verification of the same snapshot, until a new snapshot, edit, rollback, amendment, or run supersedes it.
+#[test]
+fn an_observation_survives_its_own_submission_pin_and_restart_until_superseded() {
+    let (_dir, path, mut s, id, _) = observed_and_verified_on_disk();
+    // Re-verifying the same snapshot `p1` does not supersede run 1's observation.
+    pinned(&mut s, &id, "p1");
+    drop(s);
+
+    let mut reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 1);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+
+    // A new snapshot `p2` outside the run that produced the observation supersedes it.
+    pinned(&mut reopened, &id, "p2");
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}
+
+/// Scenario B (human edit + restart): editing the workspace supersedes prior observations and persists across restart.
+#[test]
+fn human_edit_supersedes_observations_across_restart() {
+    let (_dir, path, mut s, id, _) = observed_and_verified_on_disk();
+    s.append(&id, ev(json!({"kind": "human_edited", "files": ["src/checkout.ts"]}))).unwrap();
+    pinned(&mut s, &id, "p2");
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}
+
+/// Scenario C (rollback + restart): rolling back supersedes prior observations and persists across restart.
+#[test]
+fn rollback_supersedes_observations_across_restart() {
+    let (_dir, path, mut s, id, _) = observed_and_verified_on_disk();
+    pinned(&mut s, &id, "p0");
+    s.append(&id, ev(json!({"kind": "rolled_back", "run_no": 1, "saved": "p1"}))).unwrap();
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}
+
+/// Scenario D (contract amendment + restart): amending the contract supersedes prior observations across restart.
+#[test]
+fn contract_amendment_supersedes_observations_across_restart() {
+    let (_dir, path, mut s, id, mut c) = observed_and_verified_on_disk();
+    c.version = 2;
+    c.criteria[0].kind = CriterionKind::Exec { command: "pnpm test -- --runInBand".into(), timeout_secs: 600 };
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}
+
+/// Scenario E (new run started + restart): starting a new run supersedes prior observations across restart.
+#[test]
+fn new_run_supersedes_observations_across_restart() {
+    let (_dir, path, mut s, id, _) = observed_and_verified_on_disk();
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 2, "purpose": "rework", "start_pin": "p1"}))).unwrap();
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}

@@ -469,6 +469,13 @@
 .dep-pick-btn.active { border-color: var(--text-2); background: var(--bg-selected); color: var(--text-1); }
 
 .cron-preview { grid-column: 1 / -1; margin-top: -2px; }
+/* Scheduled Goals: let the last-run goal link wrap under the next-run clock and keep row actions compact and wrappable
+   so the table stays well inside its frame at 1024-1040px (including wider macOS CoreText metrics) without breaking short labels. */
+.data-table td.ops-next { white-space: normal; }
+.ops-next-cell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.ops-next-cell > * { white-space: nowrap; }
+.data-table td.ops-actions { white-space: normal; padding-left: 8px; }
+.ops-sched-actions { flex-wrap: wrap; gap: 4px; }
 .schedule-edit-row:hover { background: transparent; }
 .schedule-edit-row td { background: var(--bg-app); padding: 12px 14px; }
 .schedule-edit-form { display: grid; gap: var(--sp-3); }

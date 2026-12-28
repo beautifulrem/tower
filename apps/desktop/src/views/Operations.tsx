@@ -226,12 +226,14 @@ export function Operations() {
                     <code class="code-val" classList={{ t3: !!cronWords(s.cron_expr) }}>{s.cron_expr}</code>
                   </td>
                   <td class="meta t2">{t(s.unattended_strict ? "ops.unattendedStrict" : "contract.standard")}</td>
-                  <td class="meta t2">
-                    {s.next_run_at ? dayClock(s.next_run_at) : "—"}
-                    <button type="button" class="link-quiet code-val ml-8" hidden={!s.last_goal_id} onClick={() => s.last_goal_id && go({ name: "goal", id: s.last_goal_id })}>{s.last_goal_id}</button>
+                  <td class="meta t2 ops-next">
+                    <div class="ops-next-cell">
+                      <span>{s.next_run_at ? dayClock(s.next_run_at) : "—"}</span>
+                      <button type="button" class="link-quiet code-val" hidden={!s.last_goal_id} onClick={() => s.last_goal_id && go({ name: "goal", id: s.last_goal_id })}>{s.last_goal_id}</button>
+                    </div>
                   </td>
-                  <td class="col-r">
-                    <div class="row row-end">
+                  <td class="col-r ops-actions">
+                    <div class="row row-end ops-sched-actions">
                       <Toggle checked={s.enabled} onChange={(v) => void run(() => api.toggleScheduledGoal(s.id, v), rfSched)} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
                       <SmBtn onClick={() => openEdit(s)}>{edit()?.id === s.id ? t("common.close") : t("common.edit")}</SmBtn>
                       <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void once(s.id, () => runNow(s.id))}>{t("ops.runNow")}</SmBtn>

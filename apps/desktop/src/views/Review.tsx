@@ -13,7 +13,7 @@ import { Button, Empty, Failed, IconButton, Kbd, Loading, settled } from "../com
 import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
 import type { ReviewView } from "../gen/ReviewView";
-import { api, errorText } from "../lib/api";
+import { api, errorText } from "../data/api";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
 import { count, short } from "../lib/format";
@@ -24,7 +24,7 @@ import { ask } from "../lib/native";
 import { back, go, goProjectSetting } from "../lib/nav";
 import { advanceQueue, queuePosition } from "../lib/reviewQueue";
 import { type Draft, type Layout, type ReviewState, fileHash, loadReviewState, persist } from "../lib/reviewState";
-import { act, onTrace, state, toast } from "../lib/store";
+import { act, onTrace, state, toast } from "../data/store";
 import { applySuggestion } from "../lib/suggest";
 import { FileDiff } from "./review/FileDiff";
 import { fitStats } from "./review/fitStats";
@@ -94,6 +94,8 @@ export function Review(props: { id: string }) {
     if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
   });
   onCleanup(off);
+  // Updates were lost, any of the above among them.
+  createEffect(on(() => state.lost, () => (resetTexts(true), void refetchDetail(), void refetchView()), { defer: true }));
 
   const wideQuery = matchMedia("(min-width: 1280px)");
   const [wide, setWide] = createSignal(wideQuery.matches);

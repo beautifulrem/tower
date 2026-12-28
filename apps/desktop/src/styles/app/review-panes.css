@@ -120,6 +120,9 @@
   left: 50%;
   transform: translateX(-50%);
 }
+.diff-split .hunk-head .undo-hunk:hover:not(:disabled) {
+  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg-inset);
+}
 /* An accepted hunk: your reading mark, in your register — the solid 2px rule of a human stamp down the header
    row that now stands for the folded hunk, and the button's check in text-1. Nothing green: nothing was verified,
    and nothing in the workspace changed. */
@@ -195,7 +198,7 @@
    Review: file tree, in-place editing, suggestions
    ====================================================================== */
 
-/* The tree stands on the sidebar ground, where text-3 falls to 4.44:1 in the light theme: everything written small here is text-2. */
+/* The tree stands on the sidebar ground: everything written small here is text-2. */
 .tree-head {
   display: flex;
   align-items: center;

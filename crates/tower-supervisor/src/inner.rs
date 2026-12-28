@@ -14,7 +14,7 @@ use tower_store::{NewInboxItem, ReadPool, Store, StoreError};
 use tower_verify::Cancel;
 
 use crate::Result;
-use crate::api::{ToastLevel, UiSink, UiUpdate};
+use crate::api::{Envelope, ToastLevel, UiSink, UiUpdate};
 use crate::paths::{self, Paths};
 use crate::run::Run;
 use crate::shell_env::ShellEnv;
@@ -28,6 +28,8 @@ pub(crate) struct Inner {
     /// never wait behind single-writer event appends (`docs/18` P1.3).
     pub(crate) read_pool: Option<ReadPool>,
     pub sink: Arc<dyn UiSink>,
+    /// The number of the latest update sent to the interface.
+    pub(crate) rev: Mutex<u64>,
     /// Where Tower's background work runs. What a caller without a runtime can reach (the desktop app's main thread:
     /// saving settings, checking a project) starts its work here, never on the caller's own.
     pub runtime: tokio::runtime::Handle,
@@ -118,38 +120,44 @@ impl Inner {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(goal.to_string());
     }
 
+    /// The one way out to the interface. `read` makes the update, if there is one to send, under the lock that numbers
+    /// it: the numbers are in the order of the sending, and a later one never carries an earlier reading.
+    pub(crate) fn emit(&self, read: impl FnOnce() -> Option<UiUpdate>) {
+        let mut rev = self.rev.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(update) = read() else { return };
+        *rev += 1;
+        self.sink.emit(Envelope { rev: *rev, update });
+    }
+
     pub(crate) fn emit_goal_now(&self, goal: &str) {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).remove(goal);
-        if let Ok(g) = self.read_store(|s| s.summary(goal)) {
-            self.sink.emit(UiUpdate::Goal { goal: g });
-        }
+        self.emit(|| Some(UiUpdate::Goal { goal: self.read_store(|s| s.summary(goal)).ok()? }));
         self.remote.notify();
     }
 
     pub(crate) fn emit_projects(&self) {
-        if let Ok(projects) = self.read_store(|s| s.projects()) {
-            self.sink.emit(UiUpdate::Projects { projects });
-        }
+        self.emit(|| Some(UiUpdate::Projects { projects: self.read_store(|s| s.projects()).ok()? }));
     }
 
     pub(crate) fn emit_inbox(&self) {
-        if let Ok((items, snoozed)) = self.read_store(|s| Ok((s.open_inbox_items()?, s.snoozed_inbox_items()?))) {
-            self.sink.emit(UiUpdate::Inbox { items, snoozed });
-        }
+        self.emit(|| {
+            let read = self.read_store(|s| Ok((s.open_inbox_items()?, s.snoozed_inbox_items()?)));
+            read.ok().map(|(items, snoozed)| UiUpdate::Inbox { items, snoozed })
+        });
         self.remote.notify();
     }
 
     /// A transient message about one goal.
     pub(crate) fn toast(&self, goal: &str, level: ToastLevel, text: impl Into<String>) {
-        self.sink.emit(UiUpdate::Toast { level, text: text.into(), goal_id: Some(goal.into()) });
+        self.emit(|| Some(UiUpdate::Toast { level, text: text.into(), goal_id: Some(goal.into()) }));
     }
 
     /// Sends pending trace entries in one update.
     pub(crate) fn flush_traces(&self) {
-        let entries = std::mem::take(&mut *self.traces.lock().unwrap_or_else(PoisonError::into_inner));
-        if !entries.is_empty() {
-            self.sink.emit(UiUpdate::Traces { entries });
-        }
+        self.emit(|| {
+            let entries = std::mem::take(&mut *self.traces.lock().unwrap_or_else(PoisonError::into_inner));
+            (!entries.is_empty()).then_some(UiUpdate::Traces { entries })
+        });
     }
 
     pub(crate) fn flush_dirty(&self) {
@@ -157,9 +165,7 @@ impl Inner {
         let ids: Vec<String> = self.dirty.lock().unwrap_or_else(PoisonError::into_inner).drain().collect();
         let changed = !ids.is_empty();
         for id in ids {
-            if let Ok(g) = self.read_store(|s| s.summary(&id)) {
-                self.sink.emit(UiUpdate::Goal { goal: g });
-            }
+            self.emit(|| Some(UiUpdate::Goal { goal: self.read_store(|s| s.summary(&id)).ok()? }));
         }
         if changed {
             self.remote.notify();
@@ -600,5 +606,66 @@ mod push_tests {
         assert!(push_url_allowed("http://127.0.0.1:8080/t"));
         assert!(push_url_allowed("http://127.1.2.3/t"));
         assert!(push_url_allowed("http://box.tail1234.ts.net:80/t"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What was sent, in order. It takes its time over each, as a window does: another thread may come in between.
+    #[derive(Default)]
+    struct Sent(Mutex<Vec<Envelope>>);
+
+    impl UiSink for Sent {
+        fn emit(&self, envelope: Envelope) {
+            std::thread::yield_now();
+            self.0.lock().unwrap().push(envelope);
+        }
+    }
+
+    /// Four threads send at once, and one of them changes the goal all of them send. The numbers are 1, 2, 3… in the
+    /// order of the sending, and a later one never carries an earlier reading of the goal.
+    #[tokio::test]
+    async fn every_update_carries_the_next_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Sent::default());
+        let (sup, project_id) = crate::schedule::tests::supervisor_with(&tmp, sink.clone()).await;
+        let contract = tower_core::contract::Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id, title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                for n in 1..=200 {
+                    inner.append(&goal, EventKind::CostUpdated { total_usd: f64::from(n), unmeasured: None }).unwrap();
+                    inner.emit_goal_now(&goal);
+                }
+            });
+            for _ in 0..3 {
+                threads.spawn(|| {
+                    for _ in 0..200 {
+                        inner.emit_goal_now(&goal);
+                        inner.toast(&goal, ToastLevel::Info, "x");
+                    }
+                });
+            }
+        });
+
+        let before = sink.0.lock().unwrap().len() as u64;
+        let snapshot = sup.snapshot().unwrap();
+        let sent = sink.0.lock().unwrap();
+        let revs: Vec<u64> = sent.iter().map(|e| e.rev).collect();
+        assert_eq!(revs, (1..=sent.len() as u64).collect::<Vec<_>>());
+        let spent = sent.iter().filter_map(|e| match &e.update {
+            UiUpdate::Goal { goal } => Some(goal.cost_usd),
+            _ => None,
+        });
+        assert!(spent.is_sorted(), "a later number carried an earlier reading");
+        assert!(
+            (before..=sent.len() as u64).contains(&snapshot.rev),
+            "a snapshot has the latest number: {}",
+            snapshot.rev
+        );
     }
 }

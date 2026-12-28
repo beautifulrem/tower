@@ -383,6 +383,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn supervisor(tmp: &tempfile::TempDir) -> (Supervisor, String) {
+        supervisor_with(tmp, Arc::new(crate::NullSink)).await
+    }
+
+    /// One whose updates the test sees.
+    pub(crate) async fn supervisor_with(tmp: &tempfile::TempDir, sink: Arc<dyn crate::UiSink>) -> (Supervisor, String) {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(repo.join("README.md"), "hello\n").unwrap();
@@ -403,7 +408,7 @@ pub(crate) mod tests {
                 env: Some(env),
                 demo_engine: None,
             },
-            Arc::new(crate::NullSink),
+            sink,
         )
         .await
         .unwrap();

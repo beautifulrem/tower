@@ -187,8 +187,8 @@ const goalsMock = vi.hoisted(() => ({
   ] as { id: string; name: string; root: string; base_branch: string; test_command: string | null; local_files: string[]; holdout_files: string[]; memory: string; setup_command: string; loopback_open: boolean }[],
 }));
 
-vi.mock("../../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
+vi.mock("../../data/api", async () => {
+  const actual = await vi.importActual<typeof import("../../data/api")>("../../data/api");
   return { ...actual, api: { ...actual.api, ...apiMock } };
 });
 
@@ -200,7 +200,7 @@ vi.mock("../../lib/native", async (importOriginal) => {
   };
 });
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en" },
@@ -211,7 +211,6 @@ vi.mock("../../lib/store", async () => {
     activeSchedules: 1,
     mergeConflicts: 1,
     sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] },
-    now: Date.now(),
   });
   return {
     state,
@@ -372,7 +371,7 @@ describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () =>
   });
 
   it("checks all projects under All projects, surfaces partial failures accurately, and filters Enqueue strip by project", async () => {
-    const storeMod = await import("../../lib/store") as unknown as { setState: (k: string, v: unknown) => void };
+    const storeMod = await import("../../data/store") as unknown as { setState: (k: string, v: unknown) => void };
     const p2 = { id: "p2", name: "api", root: "/tmp/api", base_branch: "main", test_command: "cargo test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false };
     storeMod.setState("projects", [goalsMock.projects[0], p2]);
     goalsMock.list = [

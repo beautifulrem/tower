@@ -34,10 +34,8 @@ describe("what you typed and did not send", () => {
     });
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       switch (cmd) {
-        case "goals":
-        case "inbox":
-        case "projects":
-        case "snoozed_inbox":
+        case "snapshot":
+          return { rev: 0, goals: [], inbox: [], snoozed: [], projects: [] };
         case "engines":
           return [];
         case "environment":
@@ -50,7 +48,9 @@ describe("what you typed and did not send", () => {
     });
     const { init, drafts } = await import("../store");
     await init();
-    const update = (items: InboxItem[], snoozed: InboxItem[] = []) => handlers["tower://update"]({ payload: { type: "inbox", items, snoozed } });
+    let rev = 0;
+    const update = (items: InboxItem[], snoozed: InboxItem[] = []) =>
+      handlers["tower://update"]({ payload: { rev: ++rev, update: { type: "inbox", items, snoozed } } });
     const q = "Percentage or fixed amount?";
 
     update([item("I-1", q)]);

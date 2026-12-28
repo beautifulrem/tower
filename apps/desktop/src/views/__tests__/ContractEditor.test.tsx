@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({
     settings: { language: "en", engine: "pi", default_model: "", default_thinking: "" },
@@ -38,7 +38,6 @@ vi.mock("../../lib/store", async () => {
     },
     inbox: [],
     engines: [],
-    now: Date.now(),
   });
   return {
     state,
@@ -61,7 +60,7 @@ const look = {
   title: "The checkout page still looks right",
   kind: { type: "look", start: "npm run dev", url: "http://localhost:3000/checkout", timeout_secs: 60, steps: ["click #buy", "type #qty 2"] },
 };
-vi.mock("../../lib/api", async () => {
+vi.mock("../../data/api", async () => {
   const { invoke } = await import("@tauri-apps/api/core");
   return {
     api: {
@@ -343,7 +342,7 @@ describe("synthetic holdout drafts", () => {
   });
 
   it("does not stamp a draft ratified when writing it failed", async () => {
-    const { toast } = await import("../../lib/store");
+    const { toast } = await import("../../data/store");
     draft.holdout = "ratifyFails";
     try {
       render(() => <ContractEditor projectId="p1" />);

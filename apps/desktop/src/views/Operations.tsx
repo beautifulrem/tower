@@ -2,7 +2,7 @@
  * Operations console (docs/18 P1.3, P2.2, P2.3, docs/19 §19.5):
  * Single-layer Scheduled Goals, tabular Merge Queue, and Storage & Sandbox ledger.
  */
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { For, Index, Show, createMemo, createResource, createSignal } from "solid-js";
 
 import { ALL, DataTable, MeterCell, ProjectFilter, SecHead, SmBtn, inPlace } from "../components/Console";
 import { Icon, LifecycleGlyph, NoticeMark } from "../components/Glyph";
@@ -12,7 +12,7 @@ import type { ContractIssue } from "../gen/ContractIssue";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { StorageInventory } from "../gen/StorageInventory";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
 import { cronPreview, cronWords } from "../lib/cron";
@@ -20,7 +20,7 @@ import { t } from "../lib/i18n";
 import { stateLabel, statusWord } from "../lib/labels";
 import { ask, toldFirst } from "../lib/native";
 import { go } from "../lib/nav";
-import { act, goalList, refreshConsoleMeta, state, toast } from "../lib/store";
+import { act, goalList, refreshConsoleMeta, state, toast } from "../data/store";
 import { blankContract } from "./ContractEditor";
 
 const ZERO_P = { verified: 0, observed: 0, machine: 0, human: 0, human_done: 0 };
@@ -36,13 +36,8 @@ export function Operations() {
   const [newCron, setNewCron] = createSignal("0 2 * * 1-5");
   const [busy, setBusy] = createSignal(false);
 
-  const [editingId, setEditingId] = createSignal<string | null>(null);
-  const [editTitle, setEditTitle] = createSignal("");
-  const [editCron, setEditCron] = createSignal("");
-  const [editStrict, setEditStrict] = createSignal(true);
-  const [editContract, setEditContract] = createSignal<Contract | null>(null);
-  const [editIssues, setEditIssues] = createSignal<ContractIssue[]>([]);
-  const [editBusy, setEditBusy] = createSignal(false);
+  const [edit, setEdit] = createSignal<{ id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
+  const [editErrors, setEditErrors] = createSignal<ContractIssue[]>([]);
   let valSeq = 0;
 
   // A failed read shows as a failure with Retry in its section, not as an empty list.
@@ -69,7 +64,7 @@ export function Operations() {
   const remove = (s: ScheduledGoal) =>
     once(s.id, async () => {
       if (await ask(t("ops.deleteConfirm", { title: s.title }), { ok: t("ops.deleteSchedule"), cancel: t("common.cancel"), kind: "warning" })) {
-        if (editingId() === s.id) setEditingId(null);
+        if (edit()?.id === s.id) setEdit(null);
         await run(() => api.deleteScheduledGoal(s.id), rfSched);
       }
     });
@@ -80,62 +75,63 @@ export function Operations() {
     return goalList().filter((g) => g.state === "accepted" && !q.has(g.id) && (proj === ALL || g.project_id === proj));
   });
 
-  const newCronPreview = createMemo(() => cronPreview(newCron()));
-  const editCronPreview = createMemo(() => cronPreview(editCron()));
-  const editErrors = createMemo(() => editIssues().filter((i) => i.level === "error"));
+  const newCronPreview = () => cronPreview(newCron());
+  const editCronPreview = () => { const d = edit(); return d ? cronPreview(d.cron) : null; };
+  const editBadCron = () => editCronPreview()?.kind === "invalid";
 
   const validateDraft = async (contract: Contract) => {
     const seq = ++valSeq;
-    const issues = await api.validateContract(contract).catch(() => [] as ContractIssue[]);
-    if (seq === valSeq) setEditIssues(issues);
-    return issues;
+    const errs = (await api.validateContract(contract).catch(() => [] as ContractIssue[])).filter((i) => i.level === "error");
+    if (seq === valSeq) setEditErrors(errs);
+    return errs;
   };
 
+  const setE = (patch: Partial<NonNullable<ReturnType<typeof edit>>>) => setEdit((d) => (d ? { ...d, ...patch } : d));
   const patchContract = (fn: (c: Contract) => Contract) => {
-    const cur = editContract();
+    const cur = edit();
     if (!cur) return;
-    const next = fn(cur);
-    setEditContract(next);
-    void validateDraft(next);
+    const contract = fn(cur.contract);
+    setEdit({ ...cur, contract });
+    void validateDraft(contract);
   };
 
   const openEdit = (s: ScheduledGoal) => {
-    if (editingId() === s.id) {
-      setEditingId(null);
-      return;
-    }
-    const clone = JSON.parse(JSON.stringify(s.contract_template)) as Contract;
-    setEditingId(s.id);
-    setEditTitle(s.title);
-    setEditCron(s.cron_expr);
-    setEditStrict(s.unattended_strict);
-    setEditContract(clone);
-    setEditIssues([]);
-    void validateDraft(clone);
+    if (edit()?.id === s.id) return setEdit(null);
+    const contract = JSON.parse(JSON.stringify(s.contract_template)) as Contract;
+    setEdit({ id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
+    setEditErrors([]);
+    void validateDraft(contract);
   };
 
-  const addEditCriterion = () =>
+  const setC = (k: "intent" | "done_when", v: string) => patchContract((x) => ({ ...x, [k]: v }));
+  const setCrit = (i: number, key?: "title" | "command", val = "") =>
     patchContract((c) => {
-      let id = `C${c.criteria.length + 1}`;
-      while (c.criteria.some((x) => x.id === id)) id = `C${Number(id.slice(1)) + 1}`;
-      return { ...c, criteria: [...c.criteria, { id, title: "", kind: { type: "exec", command: "", timeout_secs: 600 } }] };
+      if (i < 0) {
+        let n = c.criteria.length + 1;
+        while (c.criteria.some((x) => x.id === `C${n}`)) n++;
+        return { ...c, criteria: [...c.criteria, { id: `C${n}`, title: "", kind: { type: "exec", command: "", timeout_secs: 600 } }] };
+      }
+      return {
+        ...c,
+        criteria: key
+          ? c.criteria.map((it, j) =>
+              j !== i ? it : key === "command" && it.kind.type === "exec" ? { ...it, kind: { ...it.kind, command: val } } : { ...it, title: val },
+            )
+          : c.criteria.filter((_, j) => j !== i),
+      };
     });
 
-  const saveEdit = async (e: Event, id: string) => {
+  const saveEdit = async (e: Event) => {
     e.preventDefault();
-    const contract = editContract(), title = editTitle().trim(), cron = editCron().trim();
-    if (!contract || !title || !cron || editCronPreview()?.kind === "invalid" || editBusy()) return;
-    setEditBusy(true);
+    const d = edit(), title = d?.title.trim(), cron = d?.cron.trim();
+    if (!d || !title || !cron || editBadCron() || busy()) return;
+    setBusy(true);
     try {
-      const issues = await validateDraft(contract);
-      if (issues.some((i) => i.level === "error")) return;
-      const ok = await act(
-        () => api.updateScheduledGoal(id, { title, cron_expr: cron, contract_template: contract, unattended_strict: editStrict() }),
-        t("ops.scheduleSaved"),
-      );
-      if (ok) (setEditingId(null), void rfSched(), void refreshConsoleMeta());
+      if (!(await validateDraft(d.contract)).length && (await act(() => api.updateScheduledGoal(d.id, { title, cron_expr: cron, contract_template: d.contract, unattended_strict: d.strict }), t("common.save")))) {
+        (setEdit(null), void rfSched(), void refreshConsoleMeta());
+      }
     } finally {
-      setEditBusy(false);
+      setBusy(false);
     }
   };
 
@@ -153,22 +149,13 @@ export function Operations() {
     const pid = mqProj() === ALL ? null : mqProj();
     const res = await act(() => api.checkMergeQueue(pid));
     if (!res) return;
-    void rfQueue();
-    void refreshConsoleMeta();
-    if (res.errors.length > 0) {
-      const detail = res.errors.map((e) => `${e.project_name}: ${e.error}`).join("; ");
-      toast(
-        res.checked_projects > 0 ? "warning" : "error",
-        res.checked_projects > 0
-          ? t("ops.checkPartial", { ok: res.checked_projects, failed: res.errors.length, detail })
-          : t("ops.checkFailed", { failed: res.errors.length, detail }),
-      );
-    } else if (res.checked_projects === 0) {
-      toast("info", t("ops.checkNone"));
-    } else if (pid === null) {
-      toast("success", t("ops.checkedProjects", { n: res.checked_projects }));
+    (void rfQueue(), void refreshConsoleMeta());
+    const { checked_projects: ok, errors } = res;
+    if (errors.length) {
+      const detail = errors.map((e) => `${e.project_name}: ${e.error}`).join("; ");
+      toast(ok ? "warning" : "error", ok ? `${t("chrome.checked")} (${ok}); ${detail}` : detail);
     } else {
-      toast("success", t("chrome.checked"));
+      toast(ok ? "success" : "info", !ok ? t("ops.mergeQueueEmpty") : pid ? t("chrome.checked") : `${t("chrome.checked")} (${ok})`);
     }
   };
 
@@ -213,13 +200,9 @@ export function Operations() {
               <input aria-label={t("ops.schedulesTitle")} placeholder={t("ops.schedulePlaceholder")} value={newTitle()} onInput={(e) => setNewTitle(e.currentTarget.value)} />
               <input class="mono" aria-label={t("ops.cronUtc")} placeholder="0 2 * * 1-5" value={newCron()} onInput={(e) => setNewCron(e.currentTarget.value)} />
               <SmBtn type="submit" variant="primary" disabled={busy() || !newTitle().trim() || !newCron().trim() || newCronPreview()?.kind === "invalid"}>{t("ops.addSchedule")}</SmBtn>
-              <Show when={newCronPreview()}>
-                {(p) => (
-                  <span class="cron-preview meta" classList={{ "field-error": p().kind === "invalid", t2: p().kind === "words", t3: p().kind === "custom" }}>
-                    {p().text}
-                  </span>
-                )}
-              </Show>
+              <span class={`cron-preview meta ${newCronPreview()?.kind === "invalid" ? "field-error" : newCronPreview()?.kind === "words" ? "t2" : "t3"}`} hidden={!newCronPreview()}>
+                {newCronPreview()?.text}
+              </span>
             </form>
           </Show>
           <DataTable
@@ -250,59 +233,52 @@ export function Operations() {
                   <td class="col-r">
                     <div class="row row-end">
                       <Toggle checked={s.enabled} onChange={(v) => void run(() => api.toggleScheduledGoal(s.id, v), rfSched)} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
-                      <SmBtn onClick={() => openEdit(s)}>{editingId() === s.id ? t("common.close") : t("common.edit")}</SmBtn>
+                      <SmBtn onClick={() => openEdit(s)}>{edit()?.id === s.id ? t("common.close") : t("common.edit")}</SmBtn>
                       <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void once(s.id, () => runNow(s.id))}>{t("ops.runNow")}</SmBtn>
                       <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void remove(s)}>{t("common.delete")}</SmBtn>
                     </div>
                   </td>
                 </tr>
-                <Show when={editingId() === s.id && editContract()}>
-                  {(c) => (
+                <Show when={edit()?.id === s.id ? edit() : null}>
+                  {(d) => (
                     <tr class="schedule-edit-row">
                       <td colSpan={5}>
-                        <form class="schedule-edit-form" onSubmit={(e) => void saveEdit(e, s.id)}>
+                        <form class="schedule-edit-form" onSubmit={(e) => void saveEdit(e)}>
                           <div class="schedule-edit-grid">
-                            <Field label={t("contract.title")}>
-                              <input value={editTitle()} onInput={(e) => setEditTitle(e.currentTarget.value)} />
-                            </Field>
-                            <Field label={t("ops.cronUtc")} error={editCronPreview()?.kind === "invalid" ? editCronPreview()!.text : null}>
-                              <input class="mono" value={editCron()} onInput={(e) => setEditCron(e.currentTarget.value)} />
-                              <Show when={editCronPreview() && editCronPreview()!.kind !== "invalid"}>
-                                <span class="field-hint">{editCronPreview()!.text}</span>
-                              </Show>
+                            <Field label={t("contract.title")}><input value={d().title} onInput={(e) => setE({ title: e.currentTarget.value })} /></Field>
+                            <Field label={t("ops.cronUtc")} error={editBadCron() ? editCronPreview()!.text : null} hint={!editBadCron() ? editCronPreview()?.text : undefined}>
+                              <input class="mono" value={d().cron} onInput={(e) => setE({ cron: e.currentTarget.value })} />
                             </Field>
                           </div>
-                          <Toggle checked={editStrict()} onChange={setEditStrict} label={t("ops.unattendedStrict")} hint={t("ops.unattendedStrictHint")} />
-                          <Field label={t("contract.intent")} error={editIssues().find((i) => i.field === "intent" && i.level === "error")?.message ?? null}>
-                            <textarea rows={2} value={c().intent} onInput={(e) => patchContract((x) => ({ ...x, intent: e.currentTarget.value }))} />
+                          <Toggle checked={d().strict} onChange={(strict) => setE({ strict })} label={t("ops.unattendedStrict")} />
+                          <Field label={t("contract.intent")}>
+                            <textarea rows={2} value={d().contract.intent} onInput={(e) => setC("intent", e.currentTarget.value)} />
                           </Field>
                           <Field label={t("contract.doneWhen")}>
-                            <input value={c().done_when} onInput={(e) => patchContract((x) => ({ ...x, done_when: e.currentTarget.value }))} />
+                            <input value={d().contract.done_when} onInput={(e) => setC("done_when", e.currentTarget.value)} />
                           </Field>
                           <div class="field">
                             <div class="row row-g6">
                               <span class="field-label">{t("contract.criteriaBlock")}</span>
-                              <SmBtn onClick={addEditCriterion}>+ {t("contract.addCommand")}</SmBtn>
+                              <SmBtn onClick={() => setCrit(-1)}>+ {t("contract.addCommand")}</SmBtn>
                             </div>
-                            <For each={c().criteria}>
+                            <Index each={d().contract.criteria}>
                               {(cr, i) => (
                                 <div class="schedule-edit-crit">
-                                  <span class="num meta t3">{cr.id}</span>
-                                  <input aria-label={`${cr.id} ${t("contract.criterionTitle")}`} value={cr.title} placeholder={t("contract.criterionTitle")} onInput={(e) => patchContract((x) => ({ ...x, criteria: x.criteria.map((it, j) => (j === i() ? { ...it, title: e.currentTarget.value } : it)) }))} />
-                                  <Show when={cr.kind.type === "exec"} fallback={<span class="meta t3">{cr.kind.type}</span>}>
-                                    <input class="mono" aria-label={`${cr.id} ${t("contract.addCommand")}`} value={(cr.kind as { command: string }).command} placeholder={t("common.eg", { x: "pnpm test" })} onInput={(e) => patchContract((x) => ({ ...x, criteria: x.criteria.map((it, j) => (j === i() && it.kind.type === "exec" ? { ...it, kind: { ...it.kind, command: e.currentTarget.value } } : it)) }))} />
+                                  <span class="num meta t3">{cr().id}</span>
+                                  <input value={cr().title} placeholder={t("contract.criterionTitle")} onInput={(e) => setCrit(i, "title", e.currentTarget.value)} />
+                                  <Show when={cr().kind.type === "exec"} fallback={<span class="meta t3">{cr().kind.type}</span>}>
+                                    <input class="mono" value={(cr().kind as { command: string }).command} onInput={(e) => setCrit(i, "command", e.currentTarget.value)} />
                                   </Show>
-                                  <SmBtn onClick={() => patchContract((x) => ({ ...x, criteria: x.criteria.filter((_, j) => j !== i()) }))}>{t("common.remove")}</SmBtn>
+                                  <SmBtn onClick={() => setCrit(i)}>{t("common.remove")}</SmBtn>
                                 </div>
                               )}
-                            </For>
-                            <For each={editErrors().filter((i) => i.field !== "intent")}>
-                              {(err) => <p class="field-error">{err.message}</p>}
-                            </For>
+                            </Index>
+                            <p class="field-error" hidden={!editErrors().length}>{editErrors().map((e) => e.message).join("; ")}</p>
                           </div>
-                          <div class="schedule-edit-foot">
-                            <SmBtn onClick={() => setEditingId(null)}>{t("common.cancel")}</SmBtn>
-                            <SmBtn type="submit" variant="primary" disabled={editBusy() || !editTitle().trim() || !editCron().trim() || editCronPreview()?.kind === "invalid" || editErrors().length > 0}>{t("common.save")}</SmBtn>
+                          <div class="row row-end">
+                            <SmBtn onClick={() => setEdit(null)}>{t("common.cancel")}</SmBtn>
+                            <SmBtn type="submit" variant="primary" disabled={busy() || !d().title.trim() || !d().cron.trim() || editBadCron() || editErrors().length > 0}>{t("common.save")}</SmBtn>
                           </div>
                         </form>
                       </td>

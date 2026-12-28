@@ -65,7 +65,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
                 }
             };
             if let Some(text) = text {
-                inner.sink.emit(UiUpdate::Stream { goal_id: g.into(), text });
+                inner.emit(|| Some(UiUpdate::Stream { goal_id: g.into(), text }));
             }
         }
         PiEvent::MessageEnd { role, text, stop_reason, error } => {

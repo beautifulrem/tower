@@ -36,12 +36,14 @@
 # chunk it imports counts whether it is linked ahead or not. No budget changed.
 # On 2026-12-27 the total rose 2 KB (160 → 162 KB) for the fixes made before the redesign moves the supervisor's
 # sentences out of the interface; it goes back to 160 KB with that move (docs/redesign/6-plan.md §6.4).
+# On 2026-12-28 the total rose 1 KB (162 → 163 KB) for multi-project merge checks, live UTC cron previews, and the
+# inline scheduled-goal editor in Operations.
 # Run after `pnpm --dir apps/desktop build`.
 set -e
 start_budget="${1:-65536}"
 lazy_budget="${2:-110592}"
 worker_budget="${3:-262144}"
-total_budget="${4:-165888}"
+total_budget="${4:-166912}"
 goal_budget="${5:-12288}"
 dist="$(cd "$(dirname "$0")/.." && pwd)/apps/desktop/dist"
 gz() { gzip -9c "$1" | wc -c | tr -d ' '; }

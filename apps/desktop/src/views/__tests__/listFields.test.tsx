@@ -7,7 +7,7 @@ const settings = vi.hoisted(() => ({
   engine: "pi", claude_acp_command: "", remote_enabled: false, remote_port: 0, remote_token: "", remote_local_network: false, push_url: "", quiet_hours: null, push_ready: false,
   default_escalation_model: "", default_escalation_after_reworks: 2, default_sandbox_tier: "default", flaky_rerun: false,
 }));
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({ settings, projects: [{ id: "p1", name: "shop", root: "/x", test_command: "pnpm test", base_branch: "main", local_files: [], holdout_files: [] }], goals: {}, engines: [], inbox: [], snoozed: [], now: 0 });
   const none = () => {};

@@ -20,7 +20,7 @@ import { BaseTestsNotice } from "../components/TestCheck";
 import { Button, Empty, Kbd, Select } from "../components/ui";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { type Box, play, snapshot } from "../lib/flip";
 import { ime, useKeys } from "../lib/keys";
 import { clock } from "../lib/format";
@@ -29,7 +29,7 @@ import { type Group, groupLabel, groupOf, isBlocking, modeLabel, pauseLabel, sta
 import { linger } from "../lib/linger";
 import { spaceMs } from "../lib/motion";
 import { go, lastGoal } from "../lib/nav";
-import { act, goalList, state } from "../lib/store";
+import { act, goalList, state } from "../data/store";
 
 // The first-run screen and Space quick-peek drawer load only on demand, keeping start-up JS lean.
 const loadShell = () => import("./Learning");

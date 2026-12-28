@@ -18,10 +18,10 @@ import { Claim, CriteriaBar } from "../components/Honesty";
 import { Button, Wordmark } from "../components/ui";
 import type { EnvIssue } from "../gen/EnvIssue";
 import type { LifecycleState } from "../gen/LifecycleState";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { effectiveEngine, engineLabel, envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
-import { refreshEnvironment, state, toast } from "../lib/store";
+import { refreshEnvironment, state, toast } from "../data/store";
 
 /**
  * A check row. Tower's own self-tests are facts, not verifier verdicts, so a

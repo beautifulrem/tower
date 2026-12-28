@@ -8,11 +8,11 @@ import { Match, Show, Switch } from "solid-js";
 
 import { Button, IconButton } from "../../components/ui";
 import type { GoalDetail } from "../../gen/GoalDetail";
-import { api } from "../../lib/api";
+import { api } from "../../data/api";
 import { t } from "../../lib/i18n";
 import { ask, popupActions, toldFirst } from "../../lib/native";
 import { go } from "../../lib/nav";
-import { act, setGoalMuted, state, toast } from "../../lib/store";
+import { act, setGoalMuted, state, toast } from "../../data/store";
 
 /**
  * One primary action for the current state, at most two secondary ones, and

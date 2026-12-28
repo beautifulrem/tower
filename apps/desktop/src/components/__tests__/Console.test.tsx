@@ -111,8 +111,8 @@ const mockGoalDetail = {
   escalated_model: "claude-opus-4",
 } as unknown as GoalDetail;
 
-vi.mock("../../lib/api", async () => {
-  const actual = await vi.importActual<typeof import("../../lib/api")>("../../lib/api");
+vi.mock("../../data/api", async () => {
+  const actual = await vi.importActual<typeof import("../../data/api")>("../../data/api");
   return {
     ...actual,
     api: {
@@ -125,7 +125,7 @@ vi.mock("../../lib/api", async () => {
   };
 });
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const g1 = mockGoalDetail.summary as GoalSummary;
   const gBlocked: GoalSummary = {
@@ -160,7 +160,6 @@ vi.mock("../../lib/store", async () => {
     remoteProblem: null,
     sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] },
     engines: [{ id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" }],
-    now: Date.now(),
   });
   return {
     state,
@@ -228,7 +227,7 @@ describe("TelemetryStrip", () => {
   });
 
   it("says the sandbox is off in ink with the uncoloured hint mark, never the amber ! (review 15: S0 is no decision of yours)", async () => {
-    const set = ((await import("../../lib/store")) as unknown as { __setState: (k: string, v: unknown) => void }).__setState;
+    const set = ((await import("../../data/store")) as unknown as { __setState: (k: string, v: unknown) => void }).__setState;
     set("env", { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [{ kind: "no_sandbox", blocking: false, text: "", fix: null }] });
     set("sandboxPosture", null);
     try {
@@ -244,7 +243,7 @@ describe("TelemetryStrip", () => {
   });
 
   it("says unseen errors with the mark family's red ×, not a red dot (review 14: the title bar mixed the two)", async () => {
-    const set = ((await import("../../lib/store")) as unknown as { __setState: (k: string, v: number) => void }).__setState;
+    const set = ((await import("../../data/store")) as unknown as { __setState: (k: string, v: number) => void }).__setState;
     set("unseenActivity", 2);
     try {
       const { container } = render(() => <TelemetryStrip />);

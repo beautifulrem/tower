@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 const settings = vi.hoisted(() => ({ language: "en" }));
-vi.mock("../store", () => ({ state: { settings } }));
+vi.mock("../../data/store", () => ({ state: { settings } }));
 
 // The setup file loaded i18n on the real store; a fresh copy reads the language from this one.
 vi.resetModules();

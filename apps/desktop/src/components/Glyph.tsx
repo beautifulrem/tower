@@ -23,7 +23,7 @@ import type { LifecycleState } from "../gen/LifecycleState";
 import { t } from "../lib/i18n";
 import { caveatList, caveats, notEvidence } from "../lib/discounted";
 import { machineVerified, moving } from "../lib/labels";
-import { state } from "../lib/store";
+import { now } from "../data/clock";
 
 type Tone = "neutral" | "active" | "verified" | "faint";
 
@@ -93,7 +93,7 @@ export function LifecycleGlyph(props: { goal: Pick<GoalSummary, "state" | "progr
   // `moving`); elsewhere (the sidebar, a list, a history), and while it waits on you or has gone quiet, the arc holds
   // still at the top right, as under reduced motion.
   const arc = () => <path d="M5 1a4 4 0 0 1 4 4" />;
-  const turns = () => !!props.turn && "mode" in props.goal && moving(props.goal as GoalSummary, state.now);
+  const turns = () => !!props.turn && "mode" in props.goal && moving(props.goal as GoalSummary, now());
   return (
     <Switch>
       <Match when={discounted()}>

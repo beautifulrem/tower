@@ -9,7 +9,7 @@ import { Index, type JSX, Show, createEffect } from "solid-js";
 
 import type { CriterionView } from "../gen/CriterionView";
 import type { Progress } from "../gen/Progress";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { discountedIn, discountedN, firstAsk } from "../lib/discounted";
 import { t } from "../lib/i18n";
 

@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 
 // One goal running, its last event a given number of seconds ago (set per test through `quietFor`).
 let quietFor = 0;
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], pulse: {}, now: Date.now() });
+  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], pulse: {} });
   return {
     state,
     toast: vi.fn(),
@@ -14,6 +14,9 @@ vi.mock("../../lib/store", async () => {
     livenessOf: () => ({ at: Date.now() - quietFor * 1000, tool: null }),
   };
 });
+
+// Read at this moment, not at the clock's last tick.
+vi.mock("../../data/clock", () => ({ now: () => Date.now() }));
 
 const { Heartbeat } = await import("../Chrome");
 

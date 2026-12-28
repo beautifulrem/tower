@@ -20,14 +20,14 @@ import type { PushStatus } from "../gen/PushStatus";
 import type { QuietHours } from "../gen/QuietHours";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import type { Settings as SettingsT } from "../gen/Settings";
-import { api, errorText } from "../lib/api";
+import { api, errorText } from "../data/api";
 import { useStatusStamp } from "../lib/async";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
 import { engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
-import { act, quietNow, quietUntil, refreshEnvironment, refreshProjects, state, toast } from "../lib/store";
+import { act, quietNow, quietUntil, refreshEnvironment, refreshProjects, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
 

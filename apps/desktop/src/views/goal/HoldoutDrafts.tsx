@@ -3,10 +3,10 @@ import { For, Show, createSignal, onMount } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import { Button, IconButton, Loading } from "../../components/ui";
-import { api, errorText } from "../../lib/api";
+import { api, errorText } from "../../data/api";
 import { useLatestLoad } from "../../lib/async";
 import { t } from "../../lib/i18n";
-import { toast } from "../../lib/store";
+import { toast } from "../../data/store";
 import type { HoldoutDraft } from "../../gen/HoldoutDraft";
 
 export function HoldoutDrafts(props: { projectId: string; intent: string; onClose: () => void }) {

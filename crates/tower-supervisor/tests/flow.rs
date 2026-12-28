@@ -17,7 +17,7 @@ use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{Config, Envelope, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
 
 use common::{config, git, new_repo, start, temp_root};
 use ports::free_port;
@@ -26,8 +26,8 @@ use ports::free_port;
 struct Collect(Mutex<Vec<UiUpdate>>);
 
 impl UiSink for Collect {
-    fn emit(&self, u: UiUpdate) {
-        self.0.lock().unwrap().push(u);
+    fn emit(&self, e: Envelope) {
+        self.0.lock().unwrap().push(e.update);
     }
 }
 

@@ -57,6 +57,11 @@ describe.each(["dark", "light"] as const)("%s", (name) => {
     for (const bg of ["--amber-bg", "--red-bg"]) expect(least(token("--ink-2"), [token(bg)]), bg).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("a changed line and a changed word are tinted enough to be seen", () => {
+    const strength = ["--add", "--del", "--add-w", "--del-w"].map((v) => token(v)[3]);
+    expect(strength).toEqual({ dark: [0.1, 0.11, 0.22, 0.26], light: [0.12, 0.09, 0.19, 0.16] }[name]);
+  });
+
   it("code reads on a changed line and on a changed word", () => {
     const [lines, words] = [["--add", "--del"], ["--add-w", "--del-w"]].map((tints) => tints.map((v) => over(token(v), token("--sheet"))));
     // A word's tint lies over its line's.
@@ -81,8 +86,15 @@ describe.each(["dark", "light"] as const)("%s", (name) => {
   });
 });
 
-it("a comment in a changed word takes the darker ink", () => {
-  expect(read("src/styles/app/review.css")).toMatch(/\.w-add,\n\.w-del \{\n {2}--code-token-comment: var\(--ink-2\);/);
+it("the diff lies on the sheet, and a comment in a changed word takes the darker ink", () => {
+  const review = read("src/styles/app/review.css");
+  expect(review).toMatch(/\n\.file \{[^}]*background: var\(--bg-app\);/);
+  expect(review).toMatch(/\.w-add,\n\.w-del \{\n {2}--code-token-comment: var\(--ink-2\);/);
+});
+
+it("the keycaps on tinted rows take --ink-2", () => {
+  const rule = /([^}]*)\{\n {2}color: var\(--text-2\);\n\}/.exec(read("src/styles/app/controls.css").split("takes text-3 under 4.5:1. */")[1])![1];
+  for (const row of [".side-row:is(:hover, .active)", ".palette-item.selected", ".run-row-back:focus-visible", ".btn-ghost:hover"]) expect(rule).toContain(`${row} .kbd`);
 });
 
 it("the window is the sheet's colour before the page is there", () => {

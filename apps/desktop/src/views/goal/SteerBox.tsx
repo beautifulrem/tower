@@ -6,12 +6,12 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import { Button, IconButton } from "../../components/ui";
-import { api, errorText } from "../../lib/api";
+import { api, errorText } from "../../data/api";
 import { useSingleFlight, useStatusStamp } from "../../lib/async";
 import { matchText } from "../../lib/fuzzy";
 import { locale, t } from "../../lib/i18n";
 import { ime } from "../../lib/keys";
-import { act, toast } from "../../lib/store";
+import { act, toast } from "../../data/store";
 import type { PreviewedAttachment } from "./ext";
 
 /** What the supervisor takes (`save_attachment`): it judges each picture and words why it refuses one. */

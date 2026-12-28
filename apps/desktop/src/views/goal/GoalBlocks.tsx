@@ -13,13 +13,13 @@ import type { ClaimView } from "../../gen/ClaimView";
 import type { GoalDetail } from "../../gen/GoalDetail";
 import type { RunView } from "../../gen/RunView";
 import type { SentinelHit } from "../../gen/SentinelHit";
-import { api } from "../../lib/api";
+import { api } from "../../data/api";
 import { clock, count, duration, short } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { runOutcomeLabel, runPurposeLabel } from "../../lib/labels";
 import { ask } from "../../lib/native";
 import { go, goProjectSetting } from "../../lib/nav";
-import { act, toast } from "../../lib/store";
+import { act, toast } from "../../data/store";
 import { CriterionRow } from "./CriterionRow";
 
 /** The workspace can be edited by hand only while the agent is not in it. */

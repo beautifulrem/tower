@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ui = vi.hoisted(() => ({ stored: {} as Record<string, string>, fail: false, writes: [] as string[] }));
-vi.mock("../api", () => ({
+vi.mock("../../data/api", () => ({
   api: {
     uiState: async () => ui.stored,
     setUiState: async (_goal: string, key: string) => {

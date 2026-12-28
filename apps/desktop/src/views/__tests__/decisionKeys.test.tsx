@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem } from "../../gen/InboxItem";
 import { invoked } from "../../test/setup";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore, reconcile } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -12,7 +12,6 @@ vi.mock("../../lib/store", async () => {
     projects: [{ id: "p1", name: "shop", test_command: "pnpm test" }],
     inbox: [] as InboxItem[],
     snoozed: [] as InboxItem[],
-    now: Date.now(),
   });
   return {
     state,
@@ -27,7 +26,7 @@ vi.mock("../../lib/store", async () => {
 
 const { Inbox } = await import("../../views/Inbox");
 const { Overview } = await import("../../views/Overview");
-const { __inbox } = (await import("../../lib/store")) as unknown as { __inbox: (items: InboxItem[]) => void };
+const { __inbox } = (await import("../../data/store")) as unknown as { __inbox: (items: InboxItem[]) => void };
 const nav = await import("../../lib/nav");
 
 const item = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({

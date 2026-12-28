@@ -6,12 +6,12 @@ const goal = (over: object = {}) => ({
   id: "G-1", title: "Goal", state: "in_review", verified_pin: null, progress: { verified: 0, observed: 0, machine: 2, human: 0, human_done: 0 }, needs_you: 0,
   run_no: 1, rework_cycles: 0, max_rework: 3, updated_at: 0, cost_usd: 0, budget: { soft_usd: 1, hard_usd: 2, soft_hours: 1, hard_hours: 2 }, overlaps: [], diffstat: null, ...over,
 });
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({ settings: { language: "en", muted_goals: [] }, goals: {} as Record<string, unknown>, projects: [], engines: [], inbox: [], snoozed: [], now: 0 });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), onTrace: () => () => {}, refreshProjects: async () => {}, goalList: () => [], __goal: (g: { id: string }) => setState("goals", g.id, g) };
 });
-const { __goal } = (await import("../../lib/store")) as unknown as { __goal: (g: object) => void };
+const { __goal } = (await import("../../data/store")) as unknown as { __goal: (g: object) => void };
 const { LifecycleGlyph } = await import("../Glyph");
 const { PeekDrawer } = await import("../PeekDrawer");
 const { Trace } = await import("../Trace");

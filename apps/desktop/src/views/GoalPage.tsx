@@ -13,7 +13,7 @@ import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { LiveLine } from "../components/Live";
 import { PrLine } from "../components/Pr";
 import { Button, Empty, Failed, Loading, Section, settled } from "../components/ui";
-import { api, errorText } from "../lib/api";
+import { api, errorText } from "../data/api";
 import { clock } from "../lib/format";
 import { t, withLater } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
@@ -21,7 +21,8 @@ import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, pauseLabel, ra
 import { linger } from "../lib/linger";
 import { useMenu } from "../lib/menu";
 import { go } from "../lib/nav";
-import { act, onTrace, state, toast } from "../lib/store";
+import { now } from "../data/clock";
+import { act, onTrace, state, toast } from "../data/store";
 import { ContractRail } from "./goal/ContractRail";
 import { GoalActions } from "./goal/GoalActions";
 import { GoalBlocks, HighSentinels } from "./goal/GoalBlocks";
@@ -50,7 +51,7 @@ export function GoalPage(props: { id: string }) {
   const off = onTrace(props.id, (e) => {
     if (!DETAIL_IRRELEVANT.has(e.event.kind)) soon();
   });
-  createEffect(on(() => summary()?.state, soon, { defer: true }));
+  createEffect(on(() => [summary()?.state, state.lost], soon, { defer: true }));
   onCleanup(() => {
     off();
     clearTimeout(timer);
@@ -97,7 +98,7 @@ export function GoalPage(props: { id: string }) {
   );
 
   const showStateWord = (g: GoalSummary) => !["running", "verifying", "claimed"].includes(g.state) && !(g.state === "in_review" && g.verified_pin);
-  const overWall = (g: GoalSummary) => ranMs(g, state.now) > g.budget.wall_minutes * 60_000;
+  const overWall = (g: GoalSummary) => ranMs(g, now()) > g.budget.wall_minutes * 60_000;
 
   const knownFiles = createMemo(() => {
     const out = new Set<string>();

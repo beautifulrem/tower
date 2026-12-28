@@ -4,11 +4,11 @@
  * in. They live apart from the welcome view so that view can load on first
  * run only and the start-up bundle stays small.
  */
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { installHint } from "../lib/labels";
 import { go } from "../lib/nav";
-import { act, refreshProjects, state, toast } from "../lib/store";
+import { act, refreshProjects, state, toast } from "../data/store";
 import { Button } from "./ui";
 
 /**

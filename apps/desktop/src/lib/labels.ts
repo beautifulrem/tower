@@ -12,7 +12,7 @@ import type { EngineTrustTier } from "../gen/EngineTrustTier";
 import { caveats, notEvidence } from "./discounted";
 import { usd } from "./format";
 import { t } from "./i18n";
-import { livenessOf, state } from "./store";
+import { livenessOf, state } from "../data/store";
 
 export const stateLabel = (s: LifecycleState): string => t(`state.${s}`);
 

@@ -32,7 +32,7 @@ const baseSettings = vi.hoisted(() => ({
 
 const toastMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({
     settings: structuredClone(baseSettings),

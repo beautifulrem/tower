@@ -244,7 +244,6 @@ export const enLater: DictLater = {
     escalationOff: "Off",
     sandboxBackend: "Sandbox tier",
     sandboxBackendHint: "Every run uses the OS kernel sandbox.",
-    sandboxAuto: "OS default (Seatbelt)",
     flakyRerun: "Retry failed criteria once (flaky check)",
     flakyRerunHint: "Marks pass-on-rerun as Flaky; it counts only if the base passed.",
   },

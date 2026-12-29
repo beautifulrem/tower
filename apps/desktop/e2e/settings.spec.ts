@@ -153,3 +153,37 @@ test("a field saved after New pairing link keeps the new token, never puts back 
   const last = (await saves()).at(-1)![1].settings;
   expect(last.remote_token).toMatch(/^fresh-/);
 });
+
+test("a reopened form follows a late save and keeps the field being typed", async ({ page }) => {
+  await openTower(page, "settings");
+  const memory = page.getByLabel("Your memory", { exact: true });
+  await memory.fill("keep typing");
+  await page.evaluate(() => {
+    const w = window as any;
+    const settings = { ...w.__towerFixtures.settings, editor: "zed" };
+    w.__towerEmit("tower://update", { type: "settings", settings });
+  });
+  await expect(page.getByLabel("Editor command")).toHaveValue("zed");
+  await expect(memory).toHaveValue("keep typing");
+  await memory.blur();
+  const saves = async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings");
+  await expect.poll(saves).toHaveLength(1);
+  expect((await saves())[0][1]).toMatchObject({ settings: { editor: "zed", user_memory: "keep typing" } });
+});
+
+test("the engine gauge waits for the new engine's own check", async ({ page }) => {
+  await openTower(page, "settings");
+  await expect(page.locator('.env-gauge[data-key="pi"]')).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    const settings = { ...w.__towerFixtures.settings, engine: "claude-code" };
+    w.__towerEmit("tower://update", { type: "settings", settings });
+  });
+  await expect(page.locator(".env-gauge")).toHaveCount(0);
+  await page.evaluate(() => {
+    const w = window as any, desk = w.__towerFixtures.desk;
+    const env = { ...desk.env, engine: "claude-code", issues: [{ kind: "claude_missing", blocking: true, text: "", fix: null }] };
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...desk, env } });
+  });
+  await expect(page.locator('.env-gauge[data-key="claude-code"]')).toHaveAttribute("data-mark", "danger");
+});

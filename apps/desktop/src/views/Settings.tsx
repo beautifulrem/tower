@@ -6,7 +6,7 @@
  * the contract. Every field saves when you leave it and the clause says so —
  * no Save button.
  */
-import { For, Match, Show, Switch, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 
 import { pickQuiet } from "../components/Chrome";
 import { GitIdentityForm } from "../components/GitIdentity";
@@ -25,7 +25,6 @@ import { locale, t } from "../lib/i18n";
 import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
-import { unwrap } from "../data/solid";
 import { act, quietNow, quietUntil, resetRemoteToken, saveSettings, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
@@ -81,7 +80,9 @@ function Segmented<T extends string>(props: { value: T; options: { value: T; lab
 }
 
 export function Settings() {
-  const [s, setS] = createSignal<SettingsT>({ ...unwrap(state.settings!) });
+  // A save from the previous visit can land while we type. Overlay only our edits.
+  const [edits, setEdits] = createSignal<Partial<SettingsT>>({});
+  const s = createMemo(() => ({ ...state.settings!, ...edits() }));
   const [models] = createResource(() => api.models().catch(() => null));
   const [theme, setTheme] = createSignal<ThemeChoice>(themeChoice());
   const [size, setSize] = createSignal<SizeChoice>(sizeChoice());
@@ -92,6 +93,8 @@ export function Settings() {
   // Leaving by a key straight after typing: WebKit sends no focusout for a field that is removed, so save on the way out.
   onCleanup(() => void commit());
   const engine = () => s().engine || "pi";
+  // A background reading can still belong to the previous engine.
+  const env = () => (state.desk.env?.engine || "pi") === engine() ? state.desk.env : null;
   const engineDesc = () => state.desk.engines.find((d) => d.id === engine());
   const trustTier = () => engineTrustTier(engine());
   const modelOptions = () => [
@@ -112,38 +115,30 @@ export function Settings() {
     setInstalling(false);
   };
 
-  let last = JSON.stringify(s());
-  /** Writes the form when a field is left; no-op when nothing changed. */
+  let sending: Partial<SettingsT> | undefined;
   const commit = async (): Promise<boolean> => {
-    const form = s();
-    // Quiet mode and muted goals are set from the title bar and the palette, not this form: the form's copy of them
-    // is from when the page opened, so the live values go with the save.
-    // `null` is a value here (quiet mode turned off), so it is taken as is, not replaced by the form's stale copy.
-    // So is the pairing token, which the form never edits: New pairing link replaces it, and the form's copy would
-    // put back the token you just revoked.
-    const live = state.settings!;
-    const v = { ...form, quiet_until: live.quiet_until, muted_goals: live.muted_goals, remote_token: live.remote_token };
-    // Only the form's own edits count: the page left as it opened writes nothing.
-    const now = JSON.stringify(form);
-    if (now === last) return false;
-    // Taken at once, so a focusout and the page closing don't send it twice; only a save that went through stays the
-    // baseline: after a failure, leaving the field again retries it.
-    const prev = last;
-    last = now;
-    const kept = await saveSettings(v);
-    if (!kept) return ((last = prev), false);
+    const form = edits();
+    // A focusout and page cleanup can submit the same edits. Failed saves remain retryable.
+    if (form === sending || !Object.keys(form).length) return false;
+    sending = form;
+    const kept = await saveSettings(form);
+    if (sending === form) {
+      sending = undefined;
+      if (kept) setEdits((cur) => {
+        const next = { ...cur };
+        for (const key of Object.keys(form) as (keyof SettingsT)[]) {
+          if (next[key] === form[key]) delete next[key];
+        }
+        return next;
+      });
+    }
+    if (!kept) return false;
     saved.mark();
     return true;
   };
-  /**
-   * The language applies at once: only the language is saved (other unsaved
-   * edits stay in the form), and the settings that come back re-render the
-   * interface in the new language.
-   */
+  /** Apply the language at once, leaving unrelated typing in the form. */
   const setLanguage = async (language: string) => {
-    patch({ language });
-    if (await saveSettings({ ...state.settings!, language })) saved.mark();
-    else if (s().language === language) patch({ language: state.settings!.language });
+    if (await saveSettings({ language })) saved.mark();
   };
   const [rechecking, setRechecking] = createSignal(false);
   const recheck = async () => {
@@ -151,7 +146,7 @@ export function Settings() {
     await act(api.environment);
     setRechecking(false);
   };
-  const patch = (p: Partial<SettingsT>) => setS((cur) => ({ ...cur, ...p }));
+  const patch = (p: Partial<SettingsT>) => setEdits((cur) => ({ ...cur, ...p }));
   const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
     return commit();
@@ -190,11 +185,11 @@ export function Settings() {
         </Show>
         {/* The title bar's gauge cluster, brought down to the page: one line of readings — name, mark, value — and every problem
             spelled out under it in its check row, with its fix. The engine's path and the data folder are the quiet line between. */}
-        <Show when={!state.desk.env}>
+        <Show when={!env()}>
           <Loading text={t("settings.testCheckRunning")} />
         </Show>
         <div class="env-gauges" role="list" aria-label={t("settings.environment")}>
-          <For each={envGauges(state.desk.env, state.settings?.engine)}>
+          <For each={envGauges(env(), engine())}>
             {(g) => (
               <span class="gauge env-gauge" role="listitem" data-key={g.key} data-mark={g.mark} title={g.title}>
                 <span class="env-gauge-name">{g.label}</span>
@@ -220,14 +215,14 @@ export function Settings() {
           </For>
         </div>
         <p class="meta env-paths">
-          <Show when={state.desk.env?.pi_path && engine() === "pi"}>
+          <Show when={env()?.pi_path && engine() === "pi"}>
             <span class="t3">Pi</span>
-            <span class="code-val t2 break">{state.desk.env!.pi_path}</span>
+            <span class="code-val t2 break">{env()!.pi_path}</span>
           </Show>
           <span class="t3">{t("settings.dataDir")}</span>
-          <span class="code-val t2 break">{state.desk.env?.data_dir}</span>
+          <span class="code-val t2 break">{env()?.data_dir}</span>
         </p>
-        <For each={state.desk.env?.issues ?? []}>
+        <For each={env()?.issues ?? []}>
           {(i) => (
             <div class="check-row">
               <span class="check-mark">
@@ -235,7 +230,7 @@ export function Settings() {
                   <DangerMark />
                 </Show>
               </span>
-              <span class="grow meta t1">{envIssueLabel(i, state.desk.env)}</span>
+              <span class="grow meta t1">{envIssueLabel(i, env())}</span>
               {/* A missing git identity is set here, in two fields, for every repository or one of them; the command stays beside them for a terminal. */}
               <Show when={i.kind === "git_identity_missing"}>
                 <div class="check-action">

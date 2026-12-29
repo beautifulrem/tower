@@ -188,18 +188,25 @@ function applySettings(rev: number, settings: Settings) {
   setState("settings", reconcile(settings));
 }
 
-async function writeSettings(write: () => Promise<[number, Settings]>) {
-  const receipt = await act(write);
-  if (!receipt) return;
-  applySettings(...receipt);
-  return receipt[1];
+// The backend saves the whole object. Build each write only after its predecessor
+// has updated the store, including across page changes and pairing resets.
+let writing: Promise<unknown> = Promise.resolve();
+function writeSettings(write: () => Promise<[number, Settings]>) {
+  const saved = writing.then(async () => {
+    const receipt = await act(write);
+    if (!receipt) return;
+    applySettings(...receipt);
+    return receipt[1];
+  });
+  writing = saved.catch(() => {});
+  return saved;
 }
 
-export const saveSettings = (settings: Settings) => writeSettings(() => api.saveSettings(settings));
+export const saveSettings = (patch: Partial<Settings> | (() => Partial<Settings>)) =>
+  writeSettings(() => api.saveSettings({ ...state.settings!, ...(typeof patch === "function" ? patch() : patch) }));
 export const resetRemoteToken = () => writeSettings(api.resetRemoteToken);
 
-/** Saves a partial change to the settings (quiet hours, muted goals). */
-export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings({ ...state.settings!, ...patch }));
+export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings(patch));
 
 const MINUTE = 60_000;
 const DAY_MINUTES = 24 * 60;
@@ -241,9 +248,10 @@ export function quietNow(): boolean {
 
 /** Mutes or unmutes one goal's notifications. */
 export async function setGoalMuted(id: string, muted: boolean): Promise<boolean> {
-  const list = state.settings?.muted_goals ?? [];
-  const next = muted ? [...new Set([...list, id])] : list.filter((g) => g !== id);
-  return patchSettings({ muted_goals: next });
+  return !!(await saveSettings(() => {
+    const list = state.settings?.muted_goals ?? [];
+    return { muted_goals: muted ? [...new Set([...list, id])] : list.filter((g) => g !== id) };
+  }));
 }
 
 /**

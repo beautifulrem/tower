@@ -11,7 +11,7 @@ import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
 import { emptySnapshot } from "../../test/snapshot";
 import { api } from "../api";
-import { clearActivity, init, onTrace, patchSettings, resetRemoteToken, saveSettings, state } from "../store";
+import { clearActivity, init, onTrace, patchSettings, resetRemoteToken, saveSettings, setGoalMuted, state } from "../store";
 
 // Every update carries the next number, and a snapshot the number of the latest one it holds. The store follows the
 // numbers: one missing means something was lost on the way, and the whole replica is read again.
@@ -94,6 +94,36 @@ describe("numbered updates", () => {
       expect(state.settings?.quiet_until).toBe(15000);
       deliver(3, { type: "settings", settings: changed });
       expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("composes concurrent patches against the last save, even before its event", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "zed" };
+    const changed = { ...first, user_memory: "note" };
+    let finish!: () => void;
+    const held = new Promise<[number, typeof first]>((resolve) => (finish = () => resolve([from + 2, first])));
+    const save = vi.spyOn(api, "saveSettings").mockReturnValueOnce(held).mockResolvedValueOnce([from + 3, changed]);
+    try {
+      const a = patchSettings({ editor: "zed" });
+      const b = patchSettings({ user_memory: "note" });
+      finish();
+      expect(await Promise.all([a, b])).toEqual([true, true]);
+      expect(save.mock.calls[1][0]).toEqual(changed);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("keeps both goals when muting two in one turn", async () => {
+    await load(at(1, {}));
+    let rev = from + 1;
+    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (settings) => [++rev, settings]);
+    try {
+      await Promise.all([setGoalMuted("G-1", true), setGoalMuted("G-2", true)]);
+      expect(state.settings?.muted_goals).toEqual(["G-1", "G-2"]);
     } finally {
       save.mockRestore();
     }

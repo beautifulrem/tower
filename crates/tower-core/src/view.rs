@@ -780,6 +780,8 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct EnvironmentStatus {
+    #[serde(default = "default_engine")]
+    pub engine: String,
     pub pi_path: Option<String>,
     pub pi_version: Option<String>,
     pub git_version: Option<String>,

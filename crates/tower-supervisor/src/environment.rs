@@ -80,7 +80,13 @@ fn read_version(mut cmd: Command, limit: Duration) -> Option<String> {
         }
     }
     let mut bytes = Vec::new();
-    if out.take(4097).read_to_end(&mut bytes).ok()? > 4096 {
+    // A wrapper may leave a descendant holding stdout. Keep the bytes already available.
+    if let Err(e) = out.take(4097).read_to_end(&mut bytes)
+        && e.kind() != std::io::ErrorKind::WouldBlock
+    {
+        return None;
+    }
+    if bytes.is_empty() || bytes.len() > 4096 {
         return None;
     }
     Some(String::from_utf8_lossy(&bytes).trim().to_string())
@@ -231,6 +237,7 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     }
     let problems = issues.iter().map(|i| i.text.clone()).collect();
     EnvironmentStatus {
+        engine,
         pi_path: pi.map(|p| p.display().to_string()),
         pi_version,
         git_version,
@@ -278,6 +285,7 @@ mod tests {
         assert_eq!(probe("exec sleep 30"), None);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(probe("printf '1.4.0\n'"), Some("1.4.0".into()));
+        assert_eq!(probe("sleep 1 & printf '1.4.0\n'"), Some("1.4.0".into()));
         assert_eq!(probe("printf '1.4.0'; exit 1"), None);
     }
 }

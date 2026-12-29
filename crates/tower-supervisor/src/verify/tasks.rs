@@ -137,7 +137,7 @@ pub(super) fn forget(
 
 /// A verification asked for while the last one wound down: the agent's
 /// (a submit) runs if the goal is still claimed; yours also when the last
-/// one left it paused or in review.
+/// one left it paused, in review, or accepted.
 pub(super) fn run_again_if_asked(inner: &Arc<Inner>, goal: &str) {
     let Some(asked) = inner.verify_again.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(goal) else {
         return;
@@ -145,7 +145,7 @@ pub(super) fn run_again_if_asked(inner: &Arc<Inner>, goal: &str) {
     let state = inner.store(|s| s.goal(goal)).map(|g| g.state);
     let runs = match state {
         Ok(LifecycleState::Claimed) => true,
-        Ok(LifecycleState::Paused | LifecycleState::InReview) => asked,
+        Ok(LifecycleState::Paused | LifecycleState::InReview | LifecycleState::Accepted) => asked,
         _ => false,
     };
     if runs {

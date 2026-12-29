@@ -840,4 +840,141 @@ mod tests {
         sup.stop_verification("G-0042").await;
         assert!(started.elapsed() >= std::time::Duration::from_millis(350), "returned after {:?}", started.elapsed());
     }
+
+    #[tokio::test]
+    async fn queued_merge_queue_retest_for_accepted_goal_restarts_after_finishing_verify() {
+        use tower_core::contract::Contract;
+        use tower_core::view::MergeQueueStatus;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+        let contract = Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+
+        let project = inner.store(|s| s.project(&project_id)).unwrap();
+        let repo = Path::new(&project.root);
+        let ws = inner.paths.workspace(&goal);
+        let base_commit = inner.git.prepare_workspace(repo, &project.base_branch, &ws, &goal).unwrap();
+        std::fs::write(ws.join("note.txt"), "accepted work\n").unwrap();
+        let snap = inner.git.snapshot(&ws, &base_commit).unwrap();
+        let (branch, commit) = inner.git.seal(repo, &ws, &base_commit, &snap.pin, "tower/retest-goal", "x").unwrap();
+
+        inner.append(&goal, EventKind::WorkspacePrepared { workspace: ws.display().to_string(), base_commit }).unwrap();
+        let steps = [Transition::Ratify, Transition::RunStarted, Transition::Submitted, Transition::VerifyStarted];
+        for step in steps {
+            inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+        inner
+            .append(
+                &goal,
+                EventKind::Pinned {
+                    pin: snap.pin.clone(),
+                    files: snap.stat.files,
+                    additions: snap.stat.additions,
+                    deletions: snap.stat.deletions,
+                },
+            )
+            .unwrap();
+        inner.append(&goal, EventKind::VerifyStarted { pin: snap.pin.clone(), contract_version: Some(1) }).unwrap();
+        inner
+            .append(
+                &goal,
+                EventKind::VerifyFinished {
+                    pin: snap.pin.clone(),
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(1),
+                    tree: None,
+                    inputs: None,
+                },
+            )
+            .unwrap();
+        inner.store(|s| s.transition(&goal, Transition::VerifyPassed, None, "")).unwrap();
+        inner.store(|s| s.transition(&goal, Transition::Accept, None, "")).unwrap();
+        inner.append(&goal, EventKind::BranchWritten { branch, commit }).unwrap();
+        sup.enqueue_merge(&goal).await.unwrap();
+
+        let status = || inner.store(|s| s.merge_queue_entry(&goal)).unwrap().status;
+        let count_verify_events = || {
+            let events = inner.store(|s| s.events_since(&goal, 0)).unwrap();
+            let started = events.iter().filter(|e| matches!(e.event, EventKind::VerifyStarted { .. })).count();
+            let finished = events.iter().filter(|e| matches!(e.event, EventKind::VerifyFinished { .. })).count();
+            (started, finished)
+        };
+        assert_eq!(count_verify_events(), (1, 1));
+
+        // Simulate a prior verification still registered in `inner.verifications` when reverify is requested.
+        let finishing = Cancel::default();
+        inner.verifications().insert(goal.clone(), finishing.clone());
+        sup.reverify_merge_queue_entry(&goal).await.unwrap();
+        assert_eq!(status(), MergeQueueStatus::Retesting);
+
+        // Simulate the prior verification finishing: forget it, run queued retest, then run after_verification.
+        forget(&inner.verifications, &goal, &finishing);
+        run_again_if_asked(inner, &goal);
+        assert!(
+            inner.verifications().get(&goal).is_some_and(|c| !c.same(&finishing)),
+            "queued merge-queue retest should register a new verification"
+        );
+        crate::merge_queue::after_verification(inner, &goal, true).await;
+        assert_eq!(
+            status(),
+            MergeQueueStatus::Retesting,
+            "finishing verification must preserve Retesting while the queued retest runs"
+        );
+
+        // Wait for the spawned retest verification to complete.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let live_count = inner.live_verifications.lock().unwrap().get(&goal).copied().unwrap_or(0);
+            if live_count == 0 && !inner.verifications().contains_key(&goal) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "retest verification did not finish in time");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(count_verify_events(), (2, 2), "retest must record VerifyStarted and VerifyFinished");
+        assert_eq!(inner.store(|s| s.goal(&goal)).unwrap().state, LifecycleState::Accepted);
+        assert_eq!(status(), MergeQueueStatus::Ready, "retest settles merge queue entry after finishing");
+    }
+
+    #[tokio::test]
+    async fn unasked_queued_verification_does_not_restart_for_accepted_goal() {
+        use tower_core::contract::Contract;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+        let contract = Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id, title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+        let steps = [
+            Transition::Ratify,
+            Transition::RunStarted,
+            Transition::Submitted,
+            Transition::VerifyStarted,
+            Transition::VerifyPassed,
+            Transition::Accept,
+        ];
+        for step in steps {
+            inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+
+        let finishing = Cancel::default();
+        {
+            let mut v = inner.verifications();
+            v.insert(goal.clone(), finishing.clone());
+            start_held(inner, &mut v, goal.clone(), false);
+        }
+
+        forget(&inner.verifications, &goal, &finishing);
+        run_again_if_asked(inner, &goal);
+
+        assert!(!inner.verifications().contains_key(&goal), "unasked verification must not restart accepted goal");
+        assert!(!inner.verify_again.lock().unwrap().contains_key(&goal));
+        assert_eq!(inner.live_verifications.lock().unwrap().get(&goal).copied().unwrap_or(0), 0);
+    }
 }

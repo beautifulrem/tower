@@ -26,6 +26,8 @@ export interface Cell<T> {
 interface Options<T> {
   /** The name rows are told apart by, so one that did not change keeps its element. */
   id?: string;
+  /** Hold an already displayed answer when a run starts before its replacement arrives. */
+  freeze?: Accessor<boolean>;
   /** Instead, for what is too large to be watched line by line: the new answer, with what it shares with the old. */
   share?: (had: T, came: T) => T;
   /** The last answers, shown at once when the page opens again while the new one is on its way. */
@@ -73,9 +75,12 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
     if (way?.key === k) return void (way.again = true);
     const mine = (way = { key: k, again: false });
     const target = slot(k);
+    if (data() === undefined) timer = setTimeout(() => setWaited(true), 400);
     const back = (answer: () => void) => {
       if (way !== mine) return;
       way = undefined;
+      clearTimeout(timer);
+      if (target === shown && data() !== undefined && options.freeze?.()) return;
       if (mine.again) read(k);
       batch(answer);
     };
@@ -107,8 +112,7 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
           }
           clearTimeout(timer);
           setWaited(false);
-          if (k !== undefined) timer = setTimeout(() => setWaited(true), 400);
-          else (setStale(true), setError(undefined));
+          if (k === undefined) (setStale(true), setError(undefined));
         }
         asked = k;
         if (k !== undefined) read(k);

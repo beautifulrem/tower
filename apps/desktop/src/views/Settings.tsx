@@ -41,6 +41,20 @@ export const thinkingOptions = () =>
 export const engineOptions = () =>
   ["pi", "claude-code", "codex", "gemini-cli", "opencode"].map((value) => ({ value, label: engineLabel(value) }));
 
+/** Both editors can show the engine default and the escalation switch before the model list arrives. */
+export function useModelOptions(engine: () => string) {
+  const models = modelsCell();
+  const choices = createMemo(() => modelsFor(models.data() ?? [], engine()).map((m) => {
+    const value = `${m.provider}/${m.id}`;
+    return { value, label: engine() === "claude-code" ? m.name : value };
+  }));
+  return {
+    modelOptions: () => [{ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) }, ...choices()],
+    escalationOptions: () => [{ value: "", label: t("settings.escalationOff") }, ...choices()],
+    reload: models.reload,
+  };
+}
+
 const MEMORY_MAX = 800;
 
 /** "Saved at 21:03", shown for five seconds after a write. */
@@ -79,7 +93,6 @@ export function Settings() {
   // A save from the previous visit can land while we type. Overlay only our edits.
   const [edits, setEdits] = createSignal<Partial<SettingsT>>({});
   const s = createMemo(() => ({ ...state.settings!, ...edits() }));
-  const models = modelsCell();
   const [theme, setTheme] = createSignal<ThemeChoice>(themeChoice());
   const [size, setSize] = createSignal<SizeChoice>(sizeChoice());
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
@@ -93,11 +106,7 @@ export function Settings() {
   const env = () => (state.desk.env?.engine || "pi") === engine() ? state.desk.env : null;
   const engineDesc = () => state.desk.engines.find((d) => d.id === engine());
   const trustTier = () => engineTrustTier(engine());
-  const modelOptions = () => [
-    { value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) },
-    ...modelsFor(models.data() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` })),
-  ];
-  const escalationOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...modelOptions().slice(1)];
+  const { modelOptions, escalationOptions, reload } = useModelOptions(engine);
   const checkUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateInfo(
@@ -145,6 +154,7 @@ export function Settings() {
   const recheck = async () => {
     setRechecking(true);
     await act(api.environment);
+    reload();
     setRechecking(false);
   };
   const patch = (p: Partial<SettingsT>) => setEdits((cur) => ({ ...cur, ...p }));

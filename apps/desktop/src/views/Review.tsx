@@ -67,7 +67,8 @@ export function Review(props: { id: string }) {
     return sc === "compare" && f && to ? [f, to] : [null];
   };
   // What you read does not change under you while the goal runs: the changes are read again when it stops.
-  const rev = createMemo<string>((was) => (was && state.goals[props.id]?.state === "running" ? was : detailRev(props.id)));
+  const running = () => state.goals[props.id]?.state === "running";
+  const rev = createMemo<string>((was) => (was && running() ? was : detailRev(props.id)));
   const changes = cell(
     () => (persisted() ? keyOf(props.id, ...ends()) : undefined),
     rev,
@@ -75,7 +76,7 @@ export function Review(props: { id: string }) {
       const [id, from, to] = key.split("\n");
       return to ? api.compareSnapshots(id, from, to) : api.review(id, from || null);
     },
-    { share: shareFiles, kept: held },
+    { share: shareFiles, kept: held, freeze: running },
   );
   const view = changes.data;
 
@@ -557,7 +558,10 @@ export function Review(props: { id: string }) {
       </header>
 
       <Show when={view() || changes.error()} fallback={<div class="page-loading"><Show when={changes.late()}><Loading text={t("review.loading")} /></Show></div>}>
-        <Show when={view()}><Failed inline title={t("review.loadFailed")} error={changes.error()} onRetry={changes.reload} other={toAll()} /></Show>
+        <Show when={view()}>
+          <Failed inline title={t("review.loadFailed")} error={changes.error()} onRetry={changes.reload} other={toAll()} />
+          <Failed inline error={details.error()} onRetry={details.reload} />
+        </Show>
         <Show
           when={view()}
           fallback={

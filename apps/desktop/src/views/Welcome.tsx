@@ -139,6 +139,7 @@ export function Welcome() {
   const recheck = async () => {
     setCopied(false);
     await act(api.environment);
+    models.reload();
   };
   const copyFix = (cmd: string) => {
     void navigator.clipboard.writeText(cmd);

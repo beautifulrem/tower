@@ -258,6 +258,7 @@ export async function openTower(
           case "snapshot":
             return Object.fromEntries(Object.keys(F.snapshot).map((part) => [part, F[part]]));
           case "goal":
+            if (F.goalError) throw F.goalError;
             // As the store answers for an id it has no row for.
             if (!F[`goal-${a.id}`]) throw `goal ${a.id} not found`;
             return F[`goal-${a.id}`];

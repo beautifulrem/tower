@@ -22,13 +22,14 @@ import { ConsistencyBadge } from "./Honesty";
 import { CriteriaBar } from "./HonestyCore";
 import { LiveLine, liveDetail } from "./Live";
 import { TrustPill } from "./ProvenanceFrame";
-import { Button, trapTab } from "./ui";
+import { Button, Failed, trapTab } from "./ui";
 
 const pct = (v: number, m: number) => (m > 0 ? Math.min(100, (v / m) * 100) : 0);
 
 export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
   const g = (): GoalSummary | undefined => state.goals[props.goalId];
-  const detail = goalCell(() => props.goalId).data;
+  const details = goalCell(() => props.goalId);
+  const detail = details.data;
   let panel!: HTMLDivElement;
   const focusPanel = () => panel?.focus({ preventScroll: true });
   onMount(focusPanel);
@@ -115,6 +116,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
               </header>
 
               <div class="peek-body">
+                <Failed inline error={details.error()} onRetry={details.reload} />
                 <section class="peek-band">
                   <h3 class="peek-band-head">{t("peek.l1")}</h3>
                   <LiveLine goal={s() as GoalSummary} large />

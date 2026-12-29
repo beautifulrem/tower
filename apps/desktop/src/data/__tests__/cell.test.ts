@@ -44,6 +44,38 @@ describe("a cell", () => {
     expect(asked).toHaveLength(2);
   });
 
+  it("cancels a fast read's loading timeout on success and failure", async () => {
+    const { c, asked } = setup("G-1");
+    expect(vi.getTimerCount()).toBe(1);
+    await asked[0].fail();
+    expect(vi.getTimerCount()).toBe(0);
+    c.reload();
+    expect(vi.getTimerCount()).toBe(1);
+    await asked[1].answer(rows(1));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("holds the displayed range during a run even if a refresh started earlier", async () => {
+    const [running, setRunning] = createSignal(true);
+    const { c, setRev, setKey, asked } = setup("G-1", { freeze: running });
+    await asked[0].answer(rows(1));
+    expect(c.data()).toEqual(rows(1));
+    setRunning(false);
+    setRev(2);
+    setRunning(true);
+    await asked[1].answer(rows(2));
+    expect(c.data()).toEqual(rows(1));
+    setRunning(false);
+    setRev(3);
+    await asked[2].answer(rows(3));
+    expect(c.data()).toEqual(rows(3));
+    expect(c.stale()).toBe(false);
+    setRunning(true);
+    setKey(keyOf("G-1", "other"));
+    await asked[3].answer(rows(4));
+    expect(c.data()).toEqual(rows(4));
+  });
+
   it("drops the answer to a key it no longer asks for", async () => {
     const { c, setKey, asked } = setup("G-1");
     setKey("G-2");

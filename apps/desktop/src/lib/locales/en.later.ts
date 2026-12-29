@@ -771,6 +771,7 @@ export const enLater: DictLater = {
     moveUp: "Move up",
     moveDown: "Move down",
     schedulesTitle: "Scheduled goals",
+    scheduleTitle: "Title",
     schedulesNote: "One-way doors pause",
     schedulePlaceholder: "Nightly audit",
     cronUtc: "Cron (UTC)",

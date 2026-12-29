@@ -36,9 +36,9 @@ export function Operations() {
   const [newCron, setNewCron] = createSignal("0 2 * * 1-5");
   const [busy, setBusy] = createSignal(false);
 
-  const [edit, setEdit] = createSignal<{ id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
+  const [edit, setEdit] = createSignal<{ tok: number; id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
   const [editErrors, setEditErrors] = createSignal<ContractIssue[]>([]);
-  let valSeq = 0;
+  let valSeq = 0, editSeq = 0;
 
   // A failed read shows as a failure with Retry in its section, not as an empty list.
   const schedList = () => settled(schedules) ?? [];
@@ -98,7 +98,7 @@ export function Operations() {
   const openEdit = (s: ScheduledGoal) => {
     if (edit()?.id === s.id) return setEdit(null);
     const contract = JSON.parse(JSON.stringify(s.contract_template)) as Contract;
-    setEdit({ id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
+    setEdit({ tok: ++editSeq, id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
     setEditErrors([]);
     void validateDraft(contract);
   };
@@ -128,7 +128,8 @@ export function Operations() {
     setBusy(true);
     try {
       if (!(await validateDraft(d.contract)).length && (await act(() => api.updateScheduledGoal(d.id, { title, cron_expr: cron, contract_template: d.contract, unattended_strict: d.strict }), t("common.save")))) {
-        (setEdit(null), void rfSched(), void refreshConsoleMeta());
+        if (edit()?.tok === d.tok) setEdit(null);
+        (void rfSched(), void refreshConsoleMeta());
       }
     } finally {
       setBusy(false);
@@ -247,7 +248,7 @@ export function Operations() {
                       <td colSpan={5}>
                         <form class="schedule-edit-form" onSubmit={(e) => void saveEdit(e)}>
                           <div class="schedule-edit-grid">
-                            <Field label={t("contract.title")}><input value={d().title} onInput={(e) => setE({ title: e.currentTarget.value })} /></Field>
+                            <Field label={t("ops.scheduleTitle")}><input value={d().title} onInput={(e) => setE({ title: e.currentTarget.value })} /></Field>
                             <Field label={t("ops.cronUtc")} error={editBadCron() ? editCronPreview()!.text : null} hint={!editBadCron() ? editCronPreview()?.text : undefined}>
                               <input class="mono" value={d().cron} onInput={(e) => setE({ cron: e.currentTarget.value })} />
                             </Field>

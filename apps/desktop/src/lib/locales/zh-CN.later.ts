@@ -765,6 +765,7 @@ export const zhLater = {
     moveUp: "上移",
     moveDown: "下移",
     schedulesTitle: "定时目标",
+    scheduleTitle: "标题",
     schedulesNote: "单向门一律暂停",
     schedulePlaceholder: "每晚依赖巡检",
     cronUtc: "Cron（UTC）",

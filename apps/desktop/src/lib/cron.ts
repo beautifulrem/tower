@@ -27,14 +27,16 @@ export function cronWords(expr: string): string | null {
 }
 
 const LO = [0, 0, 1, 1, 0], HI = [59, 23, 31, 12, 7];
+const u = (s: string) => /^\+?\d+$/.test(s);
+const okStep = (s: string) => u(s) && ((n) => n > 0n && n <= (1n << 64n) - 1n)(BigInt(s[0] === "+" ? s.slice(1) : s));
 
 const okField = (raw: string, lo: number, hi: number) =>
   raw.split(",").every((s) => {
     const [r, st, x] = s.trim().split("/");
-    if (x !== undefined || (st !== undefined && (!num(st) || !+st))) return false;
+    if (x !== undefined || (st !== undefined && !okStep(st))) return false;
     if (r === "*") return true;
     const [a, b, y] = r.split("-");
-    return y === undefined && num(a) && +a >= lo && (b === undefined ? +a <= hi : num(b) && +b <= hi && +a <= +b);
+    return y === undefined && u(a) && +a >= lo && (b === undefined ? +a <= hi : u(b) && +b <= hi && +a <= +b);
   });
 
 export type CronPreview = { kind: "words" | "custom" | "invalid"; text: string };

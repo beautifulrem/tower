@@ -441,4 +441,55 @@ describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () =>
       ),
     );
   });
+
+  it("uses required Title label, preserves criterion input identity while typing, and only closes the saving editor session", async () => {
+    const schedA: ScheduledGoal = {
+      ...mockSchedules[0],
+      id: "sc-a",
+      title: "Schedule A",
+      contract_template: {
+        ...mockSchedules[0].contract_template,
+        criteria: [{ id: "C1", title: "Tests", kind: { type: "exec", command: "pnpm test", timeout_secs: 600 } }],
+      },
+    };
+    const schedB: ScheduledGoal = { ...mockSchedules[0], id: "sc-b", title: "Schedule B", unattended_strict: false };
+    apiMock.scheduledGoals.mockResolvedValue([schedA, schedB]);
+    try {
+      render(() => <Operations />);
+      await screen.findByText("Schedule A");
+
+      const editBtns = screen.getAllByRole("button", { name: "Edit" });
+      fireEvent.click(editBtns[0]);
+      await screen.findByRole("button", { name: "Save" });
+
+      // Required title label (not "Title (optional)").
+      expect(screen.getByLabelText("Title")).toBeTruthy();
+      expect(screen.queryByLabelText("Title (optional)")).toBeNull();
+
+      // Typing into criterion title and command preserves DOM input identity.
+      const critTitle = screen.getByDisplayValue("Tests");
+      const critCmd = screen.getByDisplayValue("pnpm test");
+      fireEvent.input(critTitle, { target: { value: "Tests pass" } });
+      fireEvent.input(critCmd, { target: { value: "pnpm test --run" } });
+      expect(screen.getByDisplayValue("Tests pass")).toBe(critTitle);
+      expect(screen.getByDisplayValue("pnpm test --run")).toBe(critCmd);
+
+      // Pending save for A must not close B's editor session when A finishes.
+      let finishSave!: (v: ScheduledGoal) => void;
+      apiMock.updateScheduledGoal.mockImplementationOnce(() => new Promise((r) => (finishSave = r)));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(apiMock.updateScheduledGoal).toHaveBeenCalledTimes(1));
+
+      // Switch to Schedule B while A's save is still in flight.
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByDisplayValue("Schedule B")).toBeTruthy();
+
+      finishSave(schedA);
+      await new Promise((r) => setTimeout(r, 15));
+      // Schedule B's editor remains open with its draft intact.
+      expect(screen.getByDisplayValue("Schedule B")).toBeTruthy();
+    } finally {
+      apiMock.scheduledGoals.mockResolvedValue(mockSchedules);
+    }
+  });
 });

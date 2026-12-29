@@ -201,20 +201,23 @@ async fn poll_due_schedules(inner: &Arc<Inner>) -> Result<()> {
             // This slot was claimed before and the schedule never moved on
             // (Tower stopped mid-launch, or recording the run failed): skip
             // the slot, never run it twice, but keep the schedule alive.
-            if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, next)) {
+            if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, &sch.cron_expr, sch.next_run_at, next)) {
                 tracing::warn!(schedule = %sch.id, error = %e, "could not move a schedule past a claimed slot");
             }
             continue;
         }
         match instantiate_scheduled_goal(&sup, &sch).await {
             Ok(goal) => {
-                if let Err(e) = inner.store(|s| s.record_schedule_run(&sch.id, now, next, &goal.id)) {
+                if let Err(e) = inner
+                    .store(|s| s.record_schedule_run(&sch.id, now, &sch.cron_expr, sch.next_run_at, next, &goal.id))
+                {
                     tracing::warn!(schedule = %sch.id, goal = %goal.id, error = %e, "could not record a scheduled run");
                 }
             }
             Err(e) => {
                 tracing::warn!(schedule = %sch.id, error = %e, "failed to launch scheduled goal");
-                if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, next)) {
+                if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, &sch.cron_expr, sch.next_run_at, next))
+                {
                     tracing::warn!(schedule = %sch.id, error = %e, "could not move a schedule past a failed launch");
                 }
             }
@@ -279,9 +282,9 @@ impl Supervisor {
         if !input.contract_template.is_ratifiable() {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
-        let existing = self.inner.store(|s| s.scheduled_goal(id))?;
-        let next = existing.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
         self.inner.store(|s| {
+            let existing = s.scheduled_goal(id)?;
+            let next = existing.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
             s.update_scheduled_goal(
                 id,
                 UpdateScheduledGoal {
@@ -326,7 +329,8 @@ impl Supervisor {
                 "This scheduled goal was just run; try again in a minute"
             )));
         }
-        let next = CronSchedule::parse(&sch.cron_expr).ok().and_then(|c| c.next_after(now));
+        let next =
+            sch.enabled.then(|| CronSchedule::parse(&sch.cron_expr).ok().and_then(|c| c.next_after(now))).flatten();
         let draft = match self.create_goal(scheduled_input(&sch, false)).await {
             Ok(goal) => goal,
             Err(e) => {
@@ -340,7 +344,9 @@ impl Supervisor {
             }
         };
         // From here a goal exists, started or not: the minute stays claimed, so a retry makes no second one.
-        if let Err(e) = self.inner.store(|s| s.record_schedule_run(id, now, next, &draft.id)) {
+        if let Err(e) =
+            self.inner.store(|s| s.record_schedule_run(id, now, &sch.cron_expr, sch.next_run_at, next, &draft.id))
+        {
             tracing::warn!(schedule = %id, goal = %draft.id, error = %e, "could not record a manual scheduled run");
         }
         let ratified = self.ratify(&draft.id).await;
@@ -546,7 +552,18 @@ pub(crate) mod tests {
                 unattended_strict: true,
             })
             .unwrap();
-        sup.inner.store(|s| s.record_schedule_run(&created.id, 12_345, created.next_run_at, "G-0001")).unwrap();
+        sup.inner
+            .store(|s| {
+                s.record_schedule_run(
+                    &created.id,
+                    12_345,
+                    &created.cron_expr,
+                    created.next_run_at,
+                    created.next_run_at,
+                    "G-0001",
+                )
+            })
+            .unwrap();
 
         // Rejects empty title, invalid cron, and unratifiable contract template.
         assert!(

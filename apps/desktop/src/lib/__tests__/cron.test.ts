@@ -27,7 +27,9 @@ describe("a schedule in words", () => {
     expect(cronPreview("0 2 * * 1-5")).toEqual({ kind: "words", text: "Weekdays 02:00" });
     expect(cronPreview("0 2 * * 1,3")).toEqual({ kind: "custom", text: "Custom UTC schedule" });
     expect(cronPreview("0 */2 * * *")).toEqual({ kind: "custom", text: "Custom UTC schedule" });
-    for (const bad of ["bad cron", "0 2 * *", "61 * * * *", "99 99 * * *", "*/0 * * * *", "0 2 * * 5-2"]) {
+    expect(cronPreview("*/+2 * * * *")).toEqual({ kind: "custom", text: "Custom UTC schedule" });
+    expect(cronPreview("*/18446744073709551615 * * * *")).toEqual({ kind: "words", text: "Every 18446744073709551615 minutes" });
+    for (const bad of ["bad cron", "0 2 * *", "61 * * * *", "99 99 * * *", "*/0 * * * *", "0 2 * * 5-2", "*/18446744073709551616 * * * *"]) {
       expect(cronPreview(bad)?.kind, bad).toBe("invalid");
     }
   });

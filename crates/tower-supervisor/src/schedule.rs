@@ -249,54 +249,85 @@ async fn poll_due_schedules(inner: &Arc<Inner>) -> Result<()> {
     let schedules = inner.read_store(|s| s.scheduled_goals())?;
     let sup = Supervisor { inner: inner.clone() };
     for sch in schedules {
-        if !sch.enabled {
-            continue;
-        }
-        let Ok(parsed) = CronSchedule::parse(&sch.cron_expr) else { continue };
-        let due = sch.next_run_at.is_some_and(|next| now >= next);
-        if !due {
-            continue;
-        }
-        // Idempotent checkpoint keyed by the scheduled minute so crash/restart
-        // never triggers duplicate unattended runs (`pi-durable` pattern).
-        let slot_min = sch.next_run_at.unwrap_or(now).div_euclid(60_000);
-        let checkpoint = format!("cron:{slot_min}");
-        let claimed = match inner.store(|s| s.claim_schedule_checkpoint(&sch.id, &checkpoint)) {
-            Ok(claimed) => claimed,
-            Err(e) => {
-                // Still due: the next round tries again; the other schedules do not wait for it (F-061).
-                tracing::warn!(schedule = %sch.id, error = %e, "could not claim a scheduled slot");
-                continue;
-            }
+        poll_due_schedule_snapshot(inner, &sup, sch, now).await;
+    }
+    Ok(())
+}
+
+async fn poll_due_schedule_snapshot(inner: &Arc<Inner>, sup: &Supervisor, sch: ScheduledGoal, now: Millis) {
+    if !sch.enabled {
+        return;
+    }
+    let Some(due_at) = sch.next_run_at.filter(|&next| now >= next) else {
+        return;
+    };
+    let Ok(mut parsed) = CronSchedule::parse(&sch.cron_expr) else {
+        return;
+    };
+    // Idempotent checkpoint keyed by the scheduled minute so crash/restart
+    // never triggers duplicate unattended runs (`pi-durable` pattern).
+    let slot_min = due_at.div_euclid(60_000);
+    let checkpoint = format!("cron:{slot_min}");
+    // Reload and revalidate inside the same store closure as the checkpoint claim
+    // so an edit, disable, deletion, or manual run after the snapshot cannot launch
+    // an obsolete occurrence, while a title/contract-only edit that preserved the
+    // due slot still fires with the updated row.
+    let claimed_row = match inner.store(|s| {
+        let current = match s.scheduled_goal(&sch.id) {
+            Ok(c) => c,
+            Err(tower_store::StoreError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
         };
-        let next = parsed.next_after(now);
-        if !claimed {
-            // This slot was claimed before and the schedule never moved on
-            // (Tower stopped mid-launch, or recording the run failed): skip
-            // the slot, never run it twice, but keep the schedule alive.
-            if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, &sch.cron_expr, sch.next_run_at, next)) {
-                tracing::warn!(schedule = %sch.id, error = %e, "could not move a schedule past a claimed slot");
-            }
-            continue;
+        if !current.enabled || current.next_run_at != Some(due_at) {
+            return Ok(None);
         }
-        match instantiate_scheduled_goal(&sup, &sch).await {
-            Ok(goal) => {
-                if let Err(e) = inner
-                    .store(|s| s.record_schedule_run(&sch.id, now, &sch.cron_expr, sch.next_run_at, next, &goal.id))
-                {
-                    tracing::warn!(schedule = %sch.id, goal = %goal.id, error = %e, "could not record a scheduled run");
-                }
+        let claimed = s.claim_schedule_checkpoint(&current.id, &checkpoint)?;
+        Ok(Some((current, claimed)))
+    }) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return,
+        Err(e) => {
+            // Still due: the next round tries again; the other schedules do not wait for it (F-061).
+            tracing::warn!(schedule = %sch.id, error = %e, "could not claim a scheduled slot");
+            return;
+        }
+    };
+    let (current, claimed) = claimed_row;
+    if current.cron_expr != sch.cron_expr {
+        let Ok(reparsed) = CronSchedule::parse(&current.cron_expr) else {
+            return;
+        };
+        parsed = reparsed;
+    }
+    let next = parsed.next_after(now);
+    if !claimed {
+        // This slot was claimed before and the schedule never moved on
+        // (Tower stopped mid-launch, or recording the run failed): skip
+        // the slot, never run it twice, but keep the schedule alive.
+        if let Err(e) =
+            inner.store(|s| s.set_schedule_next_run(&current.id, &current.cron_expr, current.next_run_at, next))
+        {
+            tracing::warn!(schedule = %current.id, error = %e, "could not move a schedule past a claimed slot");
+        }
+        return;
+    }
+    match instantiate_scheduled_goal(sup, &current).await {
+        Ok(goal) => {
+            if let Err(e) = inner.store(|s| {
+                s.record_schedule_run(&current.id, now, &current.cron_expr, current.next_run_at, next, &goal.id)
+            }) {
+                tracing::warn!(schedule = %current.id, goal = %goal.id, error = %e, "could not record a scheduled run");
             }
-            Err(e) => {
-                tracing::warn!(schedule = %sch.id, error = %e, "failed to launch scheduled goal");
-                if let Err(e) = inner.store(|s| s.set_schedule_next_run(&sch.id, &sch.cron_expr, sch.next_run_at, next))
-                {
-                    tracing::warn!(schedule = %sch.id, error = %e, "could not move a schedule past a failed launch");
-                }
+        }
+        Err(e) => {
+            tracing::warn!(schedule = %current.id, error = %e, "failed to launch scheduled goal");
+            if let Err(e) =
+                inner.store(|s| s.set_schedule_next_run(&current.id, &current.cron_expr, current.next_run_at, next))
+            {
+                tracing::warn!(schedule = %current.id, error = %e, "could not move a schedule past a failed launch");
             }
         }
     }
-    Ok(())
 }
 
 async fn instantiate_scheduled_goal(sup: &Supervisor, sch: &ScheduledGoal) -> Result<GoalSummary> {
@@ -424,12 +455,16 @@ impl Supervisor {
     /// checkpoint makes a second press in the same minute (a double click,
     /// the phone and the desktop together) create no second goal.
     pub async fn run_scheduled_goal_now(&self, id: &str) -> Result<GoalSummary> {
-        let sch = self.inner.store(|s| s.scheduled_goal(id))?;
         let now = tower_store::system_now();
         let checkpoint = format!("manual:{}", now.div_euclid(60_000));
-        // The checkpoint this claim replaces, read under the same lock.
-        let (previous, claimed) =
-            self.inner.store(|s| Ok((s.schedule_checkpoint(id)?, s.claim_schedule_checkpoint(id, &checkpoint)?)))?;
+        // Read the current schedule and claim the manual checkpoint under the same lock
+        // so the launched contract and expected deadline match the claimed state.
+        let (sch, previous, claimed) = self.inner.store(|s| {
+            let sch = s.scheduled_goal(id)?;
+            let previous = s.schedule_checkpoint(id)?;
+            let claimed = s.claim_schedule_checkpoint(id, &checkpoint)?;
+            Ok((sch, previous, claimed))
+        })?;
         if !claimed {
             return Err(invalid(tr!(
                 self.inner.lang(),
@@ -925,5 +960,81 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(renamed.next_run_at, Some(due_at));
+    }
+
+    #[tokio::test]
+    async fn poller_revalidates_schedule_atomically_before_claiming_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, pid) = supervisor(&tmp).await;
+        let now = tower_store::system_now();
+        let due_at = now - 60_000;
+
+        // 1. Edit after snapshot changes cron/contract and moves deadline into the future:
+        // poller must neither claim the old slot nor launch the cached contract.
+        let edited_sch = every_minute(&sup, &pid, Some(due_at));
+        let edited_snapshot = sup.inner.read_store(|s| s.scheduled_goal(&edited_sch.id)).unwrap();
+        let new_contract = tower_core::contract::Contract::quick("Updated contract", Some("true".into()), Lang::En);
+        let edited = sup
+            .update_scheduled_goal(
+                &edited_sch.id,
+                UpdateScheduledGoalInput {
+                    title: "Rescheduled".into(),
+                    cron_expr: "0 2 * * *".into(),
+                    contract_template: new_contract.clone(),
+                    unattended_strict: true,
+                },
+            )
+            .unwrap();
+        poll_due_schedule_snapshot(&sup.inner, &sup, edited_snapshot, now).await;
+        assert!(sup.inner.read_store(|s| s.summaries()).unwrap().is_empty());
+        assert_eq!(sup.inner.read_store(|s| s.schedule_checkpoint(&edited_sch.id)).unwrap(), None);
+        assert_eq!(sup.inner.read_store(|s| s.scheduled_goal(&edited_sch.id)).unwrap().next_run_at, edited.next_run_at);
+
+        // 2. Manual run after snapshot advances next_run_at: poller must not double-launch
+        // the already-consumed occurrence even though manual:<min> != cron:<slot>.
+        let manual_sch = every_minute(&sup, &pid, Some(due_at));
+        let manual_snapshot = sup.inner.read_store(|s| s.scheduled_goal(&manual_sch.id)).unwrap();
+        let manual_goal = sup.run_scheduled_goal_now(&manual_sch.id).await.unwrap();
+        let cp_after_manual = sup.inner.read_store(|s| s.schedule_checkpoint(&manual_sch.id)).unwrap();
+        poll_due_schedule_snapshot(&sup.inner, &sup, manual_snapshot, now).await;
+        let goals = sup.inner.read_store(|s| s.summaries()).unwrap();
+        assert_eq!(goals.len(), 1, "manual run must not be duplicated by stale poller snapshot");
+        assert_eq!(goals[0].id, manual_goal.id);
+        assert_eq!(
+            sup.inner.read_store(|s| s.schedule_checkpoint(&manual_sch.id)).unwrap(),
+            cp_after_manual,
+            "stale poller must not overwrite manual checkpoint with cron:<slot>"
+        );
+
+        // 3. Title/contract-only edit after snapshot preserves the due slot: poller still
+        // fires the occurrence, using the updated title and contract from the current row.
+        let title_sch = every_minute(&sup, &pid, Some(due_at));
+        let title_snapshot = sup.inner.read_store(|s| s.scheduled_goal(&title_sch.id)).unwrap();
+        sup.update_scheduled_goal(
+            &title_sch.id,
+            UpdateScheduledGoalInput {
+                title: "Fresh title".into(),
+                cron_expr: "* * * * *".into(),
+                contract_template: new_contract,
+                unattended_strict: true,
+            },
+        )
+        .unwrap();
+        poll_due_schedule_snapshot(&sup.inner, &sup, title_snapshot, now).await;
+        let goals = sup.inner.read_store(|s| s.summaries()).unwrap();
+        assert_eq!(goals.len(), 2);
+        let launched = goals.iter().find(|g| g.id != manual_goal.id).expect("due schedule launched");
+        assert_eq!(launched.title, "Fresh title");
+        let after_title = sup.inner.read_store(|s| s.scheduled_goal(&title_sch.id)).unwrap();
+        assert_eq!(after_title.last_goal_id.as_deref(), Some(launched.id.as_str()));
+        assert!(after_title.next_run_at.is_some_and(|n| n > now));
+
+        // 4. Disabled after snapshot: poller must not claim or launch.
+        let disabled_sch = every_minute(&sup, &pid, Some(due_at));
+        let disabled_snapshot = sup.inner.read_store(|s| s.scheduled_goal(&disabled_sch.id)).unwrap();
+        sup.toggle_scheduled_goal(&disabled_sch.id, false).unwrap();
+        poll_due_schedule_snapshot(&sup.inner, &sup, disabled_snapshot, now).await;
+        assert_eq!(sup.inner.read_store(|s| s.summaries()).unwrap().len(), 2);
+        assert_eq!(sup.inner.read_store(|s| s.schedule_checkpoint(&disabled_sch.id)).unwrap(), None);
     }
 }

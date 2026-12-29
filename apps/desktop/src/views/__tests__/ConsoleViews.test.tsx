@@ -488,6 +488,16 @@ describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () =>
       await new Promise((r) => setTimeout(r, 15));
       // Schedule B's editor remains open with its draft intact.
       expect(screen.getByDisplayValue("Schedule B")).toBeTruthy();
+
+      // Editing a field while Save is pending keeps the editor open and preserves the newer edit.
+      let finishSaveB!: (v: ScheduledGoal) => void;
+      apiMock.updateScheduledGoal.mockImplementationOnce(() => new Promise((r) => (finishSaveB = r)));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(apiMock.updateScheduledGoal).toHaveBeenCalledTimes(2));
+      fireEvent.input(screen.getByDisplayValue("Schedule B"), { target: { value: "Schedule B v2" } });
+      finishSaveB(schedB);
+      await new Promise((r) => setTimeout(r, 15));
+      expect(screen.getByDisplayValue("Schedule B v2")).toBeTruthy();
     } finally {
       apiMock.scheduledGoals.mockResolvedValue(mockSchedules);
     }

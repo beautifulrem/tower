@@ -117,7 +117,10 @@ fn parse_field<const N: usize>(
             if idx < N {
                 table[idx] = true;
             }
-            cur += step;
+            let Some(next) = cur.checked_add(step) else {
+                break;
+            };
+            cur = next;
         }
     }
     if !table.iter().any(|&b| b) {
@@ -648,5 +651,13 @@ pub(crate) mod tests {
         assert!(!disabled.enabled);
         assert_eq!(disabled.next_run_at, None);
         assert!(!disabled.unattended_strict);
+    }
+
+    #[test]
+    fn cron_step_addition_does_not_overflow() {
+        let sched = CronSchedule::parse(&format!("1/{} * * * *", usize::MAX)).unwrap();
+        assert!(sched.minutes[1]);
+        assert!(!sched.minutes[0]);
+        assert_eq!(sched.minutes.iter().filter(|&&b| b).count(), 1);
     }
 }

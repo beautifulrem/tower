@@ -36,9 +36,9 @@ export function Operations() {
   const [newCron, setNewCron] = createSignal("0 2 * * 1-5");
   const [busy, setBusy] = createSignal(false);
 
-  const [edit, setEdit] = createSignal<{ tok: number; id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
+  const [edit, setEdit] = createSignal<{ id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
   const [editErrors, setEditErrors] = createSignal<ContractIssue[]>([]);
-  let valSeq = 0, editSeq = 0;
+  let valSeq = 0;
 
   // A failed read shows as a failure with Retry in its section, not as an empty list.
   const schedList = () => settled(schedules) ?? [];
@@ -98,7 +98,7 @@ export function Operations() {
   const openEdit = (s: ScheduledGoal) => {
     if (edit()?.id === s.id) return setEdit(null);
     const contract = JSON.parse(JSON.stringify(s.contract_template)) as Contract;
-    setEdit({ tok: ++editSeq, id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
+    setEdit({ id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
     setEditErrors([]);
     void validateDraft(contract);
   };
@@ -128,7 +128,7 @@ export function Operations() {
     setBusy(true);
     try {
       if (!(await validateDraft(d.contract)).length && (await act(() => api.updateScheduledGoal(d.id, { title, cron_expr: cron, contract_template: d.contract, unattended_strict: d.strict }), t("common.save")))) {
-        if (edit()?.tok === d.tok) setEdit(null);
+        if (edit() === d) setEdit(null);
         (void rfSched(), void refreshConsoleMeta());
       }
     } finally {

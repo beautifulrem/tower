@@ -25,8 +25,8 @@ impl Supervisor {
     /// Saves settings. A language change applies to everything created from
     /// now on and to everything derived on read; the shell rebuilds its menu.
     ///
-    /// Returns them as they were stored: a pairing token may have been filled in.
-    pub fn save_settings(&self, settings: Settings) -> Result<Settings> {
+    /// Returns the same numbered settings reading that was sent to open screens.
+    pub fn save_settings(&self, mut settings: Settings) -> Result<(u64, Settings)> {
         // Errors speak the language being chosen, so switching reads right.
         let lang = settings.lang();
         if settings.max_concurrent == 0 || settings.max_concurrent > 10 {
@@ -46,21 +46,33 @@ impl Supervisor {
                 return Err(invalid(tr!(lang, "找不到扩展文件：{path}", "Extension file not found: {path}")));
             }
         }
-        let before = self.inner.settings();
-        let mut settings = settings;
-        if settings.remote_enabled && settings.remote_token.is_empty() {
-            settings.remote_token = remote::new_token();
-        }
-        self.inner.store(|s| s.save_settings(&settings))?;
+        self.change_settings(move |before| {
+            // An ordinary form may have been open since before the last pairing reset.
+            settings.remote_token.clone_from(&before.remote_token);
+            if settings.remote_enabled && settings.remote_token.is_empty() {
+                settings.remote_token = remote::new_token();
+            }
+            settings
+        })
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&Settings) -> Settings) -> Result<(u64, Settings)> {
+        // Merge the fields owned by the supervisor under the same writer lock as the save.
+        let (before, settings) = self.inner.store(|s| {
+            let before = s.settings()?;
+            let settings = change(&before);
+            s.save_settings(&settings)?;
+            Ok((before, settings))
+        })?;
         self.inner.forget_models();
-        self.inner.emit_settings();
+        let receipt = self.inner.emit_settings();
         if remote_fields(&before) != remote_fields(&settings) {
             // Saved either way; Settings shows why the page is not served.
             let _ = self.apply_remote();
         }
         // Read-time text (card titles and Tower's own choices, goal labels)
         // is re-sent so open screens switch language without a reload.
-        if before.lang() != lang {
+        if before.lang() != settings.lang() {
             self.inner.say_push();
             self.inner.emit_inbox();
             for goal in self.goals().unwrap_or_default() {
@@ -70,7 +82,7 @@ impl Supervisor {
         let inner = self.inner.clone();
         self.inner.runtime.spawn(async move { run::schedule(&inner).await });
         self.look_again();
-        Ok(settings)
+        Ok(receipt)
     }
 
     /// Looks at the environment again, in the background: what changed is sent.
@@ -233,9 +245,8 @@ impl Supervisor {
     }
 
     /// A new pairing secret: phones paired before must pair again.
-    pub fn reset_remote_token(&self) -> Result<Settings> {
-        let s = self.inner.settings();
-        self.save_settings(Settings { remote_token: remote::new_token(), ..s })
+    pub fn reset_remote_token(&self) -> Result<(u64, Settings)> {
+        self.change_settings(|current| Settings { remote_token: remote::new_token(), ..current.clone() })
     }
 }
 

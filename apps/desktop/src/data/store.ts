@@ -179,8 +179,24 @@ export async function act<T>(fn: () => Promise<T>, success?: string): Promise<T 
   }
 }
 
-/** Only a numbered update or snapshot changes the replica. A save reply can trail a later edit. */
-export const saveSettings = (settings: Settings) => act(() => api.saveSettings(settings));
+// The receipt and the event carry the same reading. Either one can arrive first. A receipt
+// advances only settings, so an unrelated event still in transit is never skipped.
+let settingsRev = -1;
+function applySettings(rev: number, settings: Settings) {
+  if (rev <= settingsRev) return;
+  settingsRev = rev;
+  setState("settings", reconcile(settings));
+}
+
+async function writeSettings(write: () => Promise<[number, Settings]>) {
+  const receipt = await act(write);
+  if (!receipt) return;
+  applySettings(...receipt);
+  return receipt[1];
+}
+
+export const saveSettings = (settings: Settings) => writeSettings(() => api.saveSettings(settings));
+export const resetRemoteToken = () => writeSettings(api.resetRemoteToken);
 
 /** Saves a partial change to the settings (quiet hours, muted goals). */
 export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings({ ...state.settings!, ...patch }));
@@ -275,7 +291,7 @@ function take(e: Envelope) {
 function accept(e: Envelope) {
   if (e.rev <= last) return;
   last = e.rev;
-  if (e.rev > base || !held.has(e.update.type)) apply(e.update);
+  if (e.rev > base || !held.has(e.update.type)) apply(e.update, e.rev);
 }
 
 /** Puts a snapshot in, then what waited for it. */
@@ -289,7 +305,7 @@ function put(s: Snapshot) {
   batch(() => {
     apply({ type: "inbox", items: s.inbox, snoozed: s.snoozed });
     apply({ type: "projects", projects: s.projects });
-    apply({ type: "settings", settings: s.settings });
+    applySettings(s.rev, s.settings);
     apply({ type: "desk", desk: s.desk });
     apply({ type: "counts", counts: s.counts });
     setState("goals", reconcile(Object.fromEntries(s.goals.map((g) => [g.id, g]))));
@@ -310,7 +326,7 @@ async function resync() {
   setTimeout(resync, RETRY_MS);
 }
 
-function apply(u: UiUpdate) {
+function apply(u: UiUpdate, rev = base) {
   switch (u.type) {
     case "goal":
       setState("goals", u.goal.id, reconcile(u.goal));
@@ -325,7 +341,7 @@ function apply(u: UiUpdate) {
       setState("projects", reconcile(u.projects, { key: "id" }));
       break;
     case "settings":
-      setState("settings", reconcile(u.settings));
+      applySettings(rev, u.settings);
       break;
     case "desk":
       setState("desk", reconcile(u.desk));

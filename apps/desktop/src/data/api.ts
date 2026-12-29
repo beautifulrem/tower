@@ -71,7 +71,7 @@ export const api = {
   fileText: (id: string, path: string, old: boolean, pin: string | null, edit: boolean) =>
     invoke<string | null>("file_text", { id, path, old, pin, edit }),
 
-  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  saveSettings: (settings: Settings) => invoke<[number, Settings]>("save_settings", { settings }),
   /** Opens Terminal running Pi, where `/login` connects a model account. */
   openPiLogin: () => invoke<void>("open_pi_login"),
   /** Re-runs the project's test command on its base branch. */
@@ -124,7 +124,7 @@ export const api = {
   /** How to open the phone page: links (Tailscale first), a QR code, whether the transport is encrypted. */
   remoteInfo: () => invoke<RemoteInfo>("remote_info"),
   /** A new pairing token: every phone has to pair again. */
-  resetRemoteToken: () => invoke<Settings>("reset_remote_token"),
+  resetRemoteToken: () => invoke<[number, Settings]>("reset_remote_token"),
   testPush: () => invoke<void>("test_push"),
   setGitIdentity: (name: string, email: string, projectId?: string) =>
     invoke<void>("set_git_identity", { name, email, projectId: projectId ?? null }),

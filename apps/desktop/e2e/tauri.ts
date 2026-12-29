@@ -220,7 +220,11 @@ export async function openTower(
       };
       // What is stored or found goes out as an update too, after the command's own answer, as with the supervisor.
       const send = (update: unknown) => setTimeout(() => (window as any).__towerEmit("tower://update", update));
-      const keep = (settings: unknown) => (send({ type: "settings", settings }), (F.settings = settings));
+      const keep = (settings: unknown) => {
+        F.settings = settings;
+        (window as any).__towerEmit("tower://update", { type: "settings", settings });
+        return [F.rev, settings];
+      };
       const sendDesk = (change: object) => send({ type: "desk", desk: Object.assign(F.desk, change) });
       async function answer(cmd: string, a: any): Promise<unknown> {
         switch (cmd) {
@@ -230,7 +234,7 @@ export async function openTower(
             sendDesk({});
             return F.desk.env;
           case "save_settings":
-            return keep(a.settings);
+            return keep({ ...a.settings, remote_token: F.settings.remote_token });
           case "snapshot":
             return Object.fromEntries(Object.keys(F.snapshot).map((part) => [part, F[part]]));
           case "goal":

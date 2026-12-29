@@ -1,7 +1,12 @@
 //! The environment check shown on the welcome screen and in Settings:
 //! typed issues with a fix, so the interface never parses sentences.
 
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tower_core::ops::{EngineHealth, SandboxPosture};
 use tower_core::tr;
@@ -52,11 +57,41 @@ fn sandbox_posture() -> SandboxPosture {
     SandboxPosture { backend_name: "None (path-only)".into(), warnings: vec![why.into()] }
 }
 
+/// A broken executable must not hold the desk check lock indefinitely. A version fits in a
+/// single small write. After the child exits, read only what it wrote, even if a child of its
+/// own still holds stdout open.
+fn read_version(mut cmd: Command, limit: Duration) -> Option<String> {
+    let (out, writer) = UnixStream::pair().ok()?;
+    out.set_nonblocking(true).ok()?;
+    let mut child =
+        cmd.arg("--version").stdin(Stdio::null()).stdout(OwnedFd::from(writer)).stderr(Stdio::null()).spawn().ok()?;
+    drop(cmd);
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    if out.take(4097).read_to_end(&mut bytes).ok()? > 4096 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
 pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let pi = inner.pi_program();
     let pi_version = pi.as_ref().and_then(|p| {
-        let out = std::process::Command::new(p).arg("--version").env_clear().envs(inner.env.pairs()).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let mut cmd = Command::new(p);
+        cmd.env_clear().envs(inner.env.pairs());
+        read_version(cmd, Duration::from_secs(5))
     });
     let git_version = inner.git.version().ok();
     let lang = inner.lang();
@@ -225,5 +260,24 @@ pub(crate) fn usable(inner: &Inner, program: &str) -> bool {
                 .is_ok_and(|s| s.success())
         }
         Some(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_version_probe_does_not_block_the_next_check() {
+        let probe = |script: &str| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            read_version(cmd, Duration::from_millis(500))
+        };
+        let started = Instant::now();
+        assert_eq!(probe("exec sleep 30"), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(probe("printf '1.4.0\n'"), Some("1.4.0".into()));
+        assert_eq!(probe("printf '1.4.0'; exit 1"), None);
     }
 }

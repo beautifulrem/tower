@@ -14,7 +14,7 @@ import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
 import type { ReviewView } from "../gen/ReviewView";
 import { api, errorText } from "../data/api";
-import { DETAIL_IRRELEVANT, DETAIL_RELOAD_DEBOUNCE_MS } from "../lib/detailReload";
+import { DETAIL_IRRELEVANT, createDetailReloader } from "../lib/detailReload";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
 import { count, short } from "../lib/format";
@@ -90,23 +90,19 @@ export function Review(props: { id: string }) {
     }),
   );
   const g = () => state.goals[props.id];
-  let detailTimer: number | undefined;
-  const reloadDetailSoon = () => {
-    clearTimeout(detailTimer);
-    detailTimer = window.setTimeout(() => void refetchDetail(), DETAIL_RELOAD_DEBOUNCE_MS);
-  };
+  const detailReload = createDetailReloader(() => void refetchDetail());
   const off = onTrace(props.id, (e) => {
-    if (!DETAIL_IRRELEVANT.has(e.event.kind)) reloadDetailSoon();
+    if (!DETAIL_IRRELEVANT.has(e.event.kind)) detailReload.schedule();
     if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
   });
   onCleanup(() => {
     off();
-    clearTimeout(detailTimer);
+    detailReload.cancel();
   });
-  createEffect(on(() => [g()?.state, g()?.verified_pin], reloadDetailSoon, { defer: true }));
+  createEffect(on(() => [g()?.state, g()?.verified_pin], detailReload.schedule, { defer: true }));
   // Updates were lost, any of the above among them.
   createEffect(on(() => state.lost, () => {
-    clearTimeout(detailTimer);
+    detailReload.cancel();
     resetTexts(true);
     void refetchDetail();
     void refetchView();

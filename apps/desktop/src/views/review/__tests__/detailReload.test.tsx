@@ -213,6 +213,24 @@ describe("Review detail reload denylist and goal state watch", () => {
     expect(listeners.get("G-1")?.size ?? 0).toBe(0);
   });
 
+  it("refreshes detail during sustained streams of events arriving faster than the reload window", async () => {
+    await openReview();
+
+    for (let i = 0; i < 20; i++) {
+      emitTrace("criterion_result");
+      await vi.advanceTimersByTimeAsync(500);
+    }
+
+    const callsDuringStream = callsFor("goal");
+    expect(callsDuringStream).toBeGreaterThan(1);
+    expect(callsDuringStream).toBeLessThan(20);
+    expect(callsFor("review")).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(DETAIL_RELOAD_DEBOUNCE_MS);
+    expect(callsFor("goal")).toBeGreaterThanOrEqual(callsDuringStream);
+    expect(callsFor("review")).toBe(0);
+  });
+
   it("still reloads both detail and view on state.lost recovery without duplicate detail fetch", async () => {
     await openReview();
 
@@ -224,6 +242,12 @@ describe("Review detail reload denylist and goal state watch", () => {
 
     await vi.advanceTimersByTimeAsync(DETAIL_RELOAD_DEBOUNCE_MS * 2);
     expect(callsFor("goal")).toBe(1);
+    expect(callsFor("review")).toBe(1);
+
+    // Subsequent events after state.lost still schedule detail reloads.
+    emitTrace("criterion_result");
+    await vi.advanceTimersByTimeAsync(DETAIL_RELOAD_DEBOUNCE_MS);
+    expect(callsFor("goal")).toBe(2);
     expect(callsFor("review")).toBe(1);
   });
 });

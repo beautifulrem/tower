@@ -695,6 +695,7 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		"fd {-x,echo,hi}",
 		"rg {--pre,./tool} foo",
 		"rg -* foo src",
+		'rg "a\\\\"* input',
 	]) {
 		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject dynamic option arg: ${cmd}`);
 	}
@@ -702,11 +703,14 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 	// Plain read-only fd/rg searches, attached/separate/quoted single-word option values, and flags or dynamic operands after `--` remain allowed.
 	for (const cmd of [
 		"fd '*.ts'",
+		'fd "a\\".*"',
 		"fd -H -e ts src",
 		"fd -etxt . src",
 		"fd -Hetxt . src",
 		"fd -e -x . src",
+		'fd -e "a\\".*" . src',
 		'fd -e "$EXT" . src',
+		'fd -e "a\\"$EXT" . src',
 		'fd --extension "$EXT" . src',
 		"fdfind '*.ts'",
 		'fdfind -e "$EXT" . src',
@@ -715,11 +719,14 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		'fd -- "$PAT"',
 		'fdfind -- "$PAT"',
 		"rg foo src",
+		'rg "a\\".*" input',
 		"rg -n --hidden foo src",
 		"rg -e --pre=sh README.md",
 		"rg -ne --pre=sh README.md",
 		"rg --regexp --pre=sh README.md",
+		'rg -e "a\\".*" input',
 		'rg -e "$PAT" src',
+		'rg -e "a\\"$PAT" input',
 		'rg --regexp "$PAT" src',
 		"rg -- --pre file.txt",
 		"rg -- --pre=sudo file.txt",

@@ -102,7 +102,7 @@ const CARRIERS = new Set([...Object.keys(WRAPPERS), "command", "find", "fd", "fd
 
 /** An unquoted glob or brace expansion, in a word's unquoted parts. */
 const GLOB = /[*?]|\[.*\]|\{[^}]*(,|\.\.)[^}]*\}/;
-const unquoted = (raw: string) => raw.replace(/\\.|'[^']*'|"[^"]*"/g, "");
+const unquoted = (raw: string) => raw.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, "");
 
 /**
  * A word that stays one word when it runs: literal with no glob or brace,
@@ -114,7 +114,7 @@ function oneWord(w: WordToken | undefined): boolean {
 	if (!w) return true;
 	if (GLOB.test(unquoted(w.raw))) return false;
 	if (!w.hasDynamic) return true;
-	return /^[\w=.:/+-]*"[^"]*"$/.test(w.raw) && !/\$@|\$\{@|\[@\]|\$\{!/.test(w.raw);
+	return /^[\w=.:/+-]*"(?:\\.|[^"\\])*"$/.test(w.raw) && !/\$@|\$\{@|\[@\]|\$\{!/.test(w.raw);
 }
 
 interface Option {

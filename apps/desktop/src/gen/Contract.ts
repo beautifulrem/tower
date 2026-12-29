@@ -67,12 +67,11 @@ loopback_open: boolean,
  */
 engine: string, 
 /**
- * Optional stronger `provider/model` used automatically once failed
- * reworks reach `escalation_after_reworks` (`docs/18` P1.2).
+ * Stronger `provider/model` for rework. Empty follows both settings unless switching is off.
  */
 escalation_model: string, 
 /**
- * Number of failed rework cycles before switching to `escalation_model`.
+ * Zero disables switching. Older contracts default to two.
  */
 escalation_after_reworks: number, 
 /**

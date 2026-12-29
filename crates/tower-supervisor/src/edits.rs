@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tower_core::review::{HunkIndices, attach_unit_claim_summaries, build_units, classify_hunk_noise};
+use tower_core::review::{HunkIndices, UnitFacts, attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
-use tower_core::view::{DiffLine, DiffStat, LineKind, ReviewView, SnapshotPoint};
+use tower_core::view::{DiffFile, DiffLine, DiffStat, FileStatus, Hunk, LineKind, ReviewView, SnapshotPoint};
 use tower_core::{EventKind, Lang, LifecycleState, tr};
 use tower_store::GoalRecord;
 
@@ -377,7 +377,7 @@ pub(crate) async fn review_range(
     let from = from_rev.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| base.clone());
     let (git, lang) = (inner.git.clone(), inner.lang());
     let (ws2, from2, pin2) = (ws.clone(), from.clone(), target_pin.clone());
-    let mut files = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (mut files, mut facts) = tokio::task::spawn_blocking(move || -> Result<_> {
         let ws = Path::new(&ws2);
         // Another range in its place would be read as the one you asked for.
         if let Some(gone) = [&from2, &pin2].into_iter().find(|rev| git.ws_resolve(ws, rev).is_err()) {
@@ -388,7 +388,9 @@ pub(crate) async fn review_range(
                 "{gone} is gone, so nothing can be compared with it"
             )));
         }
-        Ok(git.diff_revs(ws, &from2, &pin2)?)
+        let files = git.diff_revs(ws, &from2, &pin2)?;
+        let facts = review_facts(&files, |rev, path| git.ws_file_at(ws, rev, path), &from2, &pin2);
+        Ok((files, facts))
     })
     .await
     .map_err(|e| invalid(e.to_string()))??;
@@ -398,82 +400,11 @@ pub(crate) async fn review_range(
         additions: files.iter().map(|f| f.additions).sum(),
         deletions: files.iter().map(|f| f.deletions).sum(),
     };
-    // What the text shows, then what the syntax tree knows of the languages `tower-ast` reads.
-    let ast_git = inner.git.clone();
-    let (ast_ws, ast_from, ast_pin) = (ws.clone(), from.clone(), target_pin.clone());
-    type HunkLineSpan = (Option<(usize, usize)>, Option<(usize, usize)>);
-    let ast_files: Vec<(String, Vec<HunkLineSpan>)> = files
-        .iter()
-        .filter(|f| !f.binary && tower_ast::Language::from_path(&f.path).is_some() && !f.hunks.is_empty())
-        .map(|f| {
-            let spans = f
-                .hunks
-                .iter()
-                .map(|h| {
-                    let changed = |kind: LineKind, no: fn(&DiffLine) -> Option<u32>| {
-                        let mut lines = h.lines.iter().filter(|l| l.kind == kind).filter_map(no).map(|n| n as usize);
-                        let first = lines.next()?;
-                        Some((first, lines.next_back().unwrap_or(first)))
-                    };
-                    (changed(LineKind::Del, |l| l.old_no), changed(LineKind::Add, |l| l.new_no))
-                })
-                .collect();
-            (f.path.clone(), spans)
-        })
-        .collect();
-    let tree = tokio::task::spawn_blocking(move || {
-        let ws_p = Path::new(&ast_ws);
-        let (mut m, mut f) = (HunkIndices::new(), HunkIndices::new());
-        for (path, hunk_spans) in ast_files {
-            let Some(lang) = tower_ast::Language::from_path(&path) else { continue };
-            let (Some(old_src), Some(new_src)) =
-                (ast_git.ws_file_at(ws_p, &ast_from, &path), ast_git.ws_file_at(ws_p, &ast_pin, &path))
-            else {
-                continue;
-            };
-            if old_src.len() > 256 * 1024 || new_src.len() > 256 * 1024 {
-                continue;
-            }
-            let summary = tower_ast::semantic_moved_hunks(&old_src, &new_src, lang);
-            let mut m_idx = Vec::new();
-            let mut f_idx = Vec::new();
-            for (idx, (old_r, new_r)) in hunk_spans.into_iter().enumerate() {
-                let (is_moved, is_fmt) = summary.classify_hunk(old_r, new_r);
-                if is_moved {
-                    m_idx.push(idx);
-                }
-                if is_fmt {
-                    f_idx.push(idx);
-                }
-            }
-            if !m_idx.is_empty() {
-                m.insert(path.clone(), m_idx);
-            }
-            if !f_idx.is_empty() {
-                f.insert(path, f_idx);
-            }
-        }
-        (m, f)
-    })
-    .await
-    .unwrap_or_default();
-    let (moved_hunks, formatting_hunks) = with_tree(classify_hunk_noise(&files), tree);
-    let mut units = build_units(&files, Some(&rec.contract.scope), inner.lang());
-    let hits = inner.read_store(|s| s.sentinel_hits(id))?;
-    for u in &mut units {
-        for h in &hits {
-            let named = h.detail.lines().any(|l| u.files.iter().any(|f| l.starts_with(&format!("{f}:"))));
-            if named && !u.risk_reasons.contains(&h.title) {
-                let weight = if h.sentinel == "special_cases_test_inputs" { h.severity.clamp(1, 3) } else { 3 };
-                u.risk = u.risk.max(weight);
-                u.risk_reasons.insert(0, h.title.clone());
-            }
-        }
-    }
+    facts.findings = inner.read_store(|s| s.sentinel_hits(id))?;
+    let mut units = build_units(&files, Some(&rec.contract.scope), &facts, lang);
     if let Ok(detail) = inner.read_store(|s| s.detail(id)) {
         attach_unit_claim_summaries(&mut units, &detail.claims);
     }
-    units.sort_by(|a, b| b.risk.cmp(&a.risk).then(b.lines.cmp(&a.lines)));
     let snapshots = list_snapshots(inner, id).await.unwrap_or_default();
     for line in files.iter_mut().flat_map(|f| &mut f.hunks).flat_map(|h| &mut h.lines) {
         line.text = shown_line(&line.text, inner.lang());
@@ -487,9 +418,46 @@ pub(crate) async fn review_range(
         units,
         files,
         snapshots,
-        moved_hunks,
-        formatting_hunks,
+        moved_hunks: facts.moved,
+        formatting_hunks: facts.formatting,
     })
+}
+
+/// Read names from the reviewed version even when there is no old file to compare.
+fn review_facts(files: &[DiffFile], read: impl Fn(&str, &str) -> Option<String>, from: &str, pin: &str) -> UnitFacts {
+    const LIMIT: usize = 256 * 1024;
+    let mut facts = UnitFacts::default();
+    for file in files.iter().filter(|f| !f.binary) {
+        let path = &file.path;
+        let Some(lang) = tower_ast::Language::from_path(path) else { continue };
+        let rev = if file.status == FileStatus::Deleted { from } else { pin };
+        let Some(src) = read(rev, path).filter(|s| s.len() <= LIMIT) else { continue };
+        facts.names.insert(path.clone(), tower_ast::top_level_names(lang, &src));
+        if file.hunks.is_empty() || !matches!(file.status, FileStatus::Modified | FileStatus::Renamed) {
+            continue;
+        }
+        let Some(old) = read(from, file.old_path.as_deref().unwrap_or(path)).filter(|s| s.len() <= LIMIT) else {
+            continue;
+        };
+        let summary = tower_ast::semantic_moved_hunks(&old, &src, lang);
+        for (i, hunk) in file.hunks.iter().enumerate() {
+            let removed = changed(hunk, LineKind::Del, |l| l.old_no);
+            let added = changed(hunk, LineKind::Add, |l| l.new_no);
+            match summary.classify_hunk(removed, added) {
+                (true, _) => facts.moved.entry(path.clone()).or_default().push(i),
+                (_, true) => facts.formatting.entry(path.clone()).or_default().push(i),
+                _ => {}
+            }
+        }
+    }
+    (facts.moved, facts.formatting) = with_tree(classify_hunk_noise(files), (facts.moved, facts.formatting));
+    facts
+}
+
+fn changed(hunk: &Hunk, kind: LineKind, no: fn(&DiffLine) -> Option<u32>) -> Option<(usize, usize)> {
+    let mut lines = hunk.lines.iter().filter(|l| l.kind == kind).filter_map(no).map(|n| n as usize);
+    let first = lines.next()?;
+    Some((first, lines.next_back().unwrap_or(first)))
 }
 
 /// The noise the text shows and the noise the syntax tree finds, each `(moved, formatting)`, as one. In a language the
@@ -510,6 +478,37 @@ fn with_tree(text: (HunkIndices, HunkIndices), tree: (HunkIndices, HunkIndices))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_reads_the_selected_snapshot_including_new_files() {
+        let added = |path: &str| DiffFile {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Added,
+            binary: false,
+            additions: 1,
+            deletions: 0,
+            hunks: vec![],
+        };
+        let files = [added("a.ts"), added("b.ts"), added("z.ts"), added("other.txt")];
+        let facts = review_facts(
+            &files,
+            |rev, path| {
+                assert_eq!(rev, "after");
+                Some(match path {
+                    "a.ts" => "import { price } from './z'; price();".into(),
+                    "b.ts" => format!("export function large() {{}}{}", " ".repeat(256 * 1024)),
+                    "z.ts" => "export function price() {}".into(),
+                    _ => panic!("unsupported file"),
+                })
+            },
+            "before",
+            "after",
+        );
+        assert!(!facts.names.contains_key("b.ts"));
+        let units = build_units(&files, None, &facts, Lang::En);
+        assert_eq!(units[0].files, ["z.ts", "a.ts", "b.ts", "other.txt"]);
+    }
 
     #[test]
     fn the_tree_has_the_last_word() {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::Millis;
-use crate::contract::{AttachmentRef, Budget, Contract, Criterion, SandboxTier};
+use crate::contract::{AttachmentRef, Budget, Contract, ContractIssue, Criterion, SandboxTier};
 use crate::event::{EventKind, Source};
 use crate::honesty::{ClaimKind, Consistency, Progress};
 use crate::i18n::Lang;
@@ -65,6 +65,14 @@ pub struct TestCheck {
     pub duration_ms: i64,
     pub output_tail: String,
     pub at: Millis,
+}
+
+/// A read-only look at a proposed contract. Only errors block approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BeforeStart {
+    pub errors: Vec<ContractIssue>,
+    pub notes: Vec<String>,
 }
 
 /// One line telling you the goal is alive and what kind of thing it is doing.
@@ -515,18 +523,41 @@ pub struct DiffFile {
     pub hunks: Vec<Hunk>,
 }
 
-/// A slice of the diff sized for one sitting (≤ 300 changed lines), ordered by
-/// risk (`docs/04` §4.6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RiskReason {
+    pub file: String,
+    /// A finding already has its own wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub class: Option<crate::i18n::Risk>,
+    pub label: String,
+    pub risk: u8,
+}
+
+/// Changed lines counted once each, excluding context.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FoldedLines {
+    pub deleted: u32,
+    pub lockfile: u32,
+    pub moved: u32,
+    pub formatting: u32,
+}
+
+/// A group of whole files from one directory, identified by the first path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ReviewUnit {
     pub id: String,
     pub title: String,
     pub files: Vec<String>,
     pub lines: u32,
+    pub to_read: u32,
+    pub folded: FoldedLines,
     /// 0 (low) to 3 (high).
     pub risk: u8,
-    pub risk_reasons: Vec<String>,
+    pub risk_reasons: Vec<RiskReason>,
     /// One-line rationale derived strictly from agent `log` claims touching this unit.
     /// Always rendered as a Claim ("Agent claims"), never a Fact.
     #[serde(default, skip_serializing_if = "Option::is_none")]

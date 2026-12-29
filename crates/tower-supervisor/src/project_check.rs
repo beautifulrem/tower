@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tower_core::tr;
-use tower_core::view::{HoldoutDraft, TestCheck};
+use tower_core::contract::{Contract, CriterionKind};
+use tower_core::view::{HoldoutDraft, ProjectView, TestCheck};
+use tower_core::{Lang, tr};
 use tower_git::Git;
 use tower_store::ProjectPatch;
 use tower_verify::{Cancel, RunSpec};
@@ -17,6 +18,79 @@ use crate::{Inner, Result, Supervisor, invalid, run, verify};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const TEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Reads only the checkout and the recorded project check. A result belongs to one command and one commit.
+pub(crate) fn before_start(
+    git: &Git,
+    project: &ProjectView,
+    day: Option<&str>,
+    contract: &Contract,
+    lang: Lang,
+    notes: &mut Vec<String>,
+) {
+    let root = Path::new(&project.root);
+    let branch = &project.base_branch;
+    let base = git.resolve(root, branch).ok();
+    let check = project.test_check.as_ref().filter(|c| project.test_command.as_ref() == Some(&c.command));
+    for criterion in contract.machine_criteria() {
+        let CriterionKind::Exec { command, .. } = &criterion.kind else { continue };
+        let id = &criterion.id;
+        let Some(check) = check.filter(|c| c.command == *command) else {
+            notes.push(tr!(lang, "{id} 在 {branch} 上没有跑过。", "{id} was not run on {branch}."));
+            continue;
+        };
+        notes.push(recorded_result(id, branch, base.as_deref(), check, day, lang));
+    }
+    match git.uncommitted_files(root) {
+        Ok(0) => {}
+        Ok(1) => notes.push(tr!(
+            lang,
+            "有 1 个文件还没提交，Agent 看不到它。",
+            "1 file is uncommitted. The agent cannot see it."
+        )),
+        Ok(n) => notes.push(tr!(
+            lang,
+            "有 {n} 个文件还没提交，Agent 看不到它们。",
+            "{n} files are uncommitted. The agent cannot see them."
+        )),
+        Err(_) => notes.push(tr!(lang, "没能查到有几个文件还没提交。", "Could not count uncommitted files.")),
+    }
+}
+
+fn recorded_result(
+    id: &str,
+    branch: &str,
+    base: Option<&str>,
+    check: &TestCheck,
+    day: Option<&str>,
+    lang: Lang,
+) -> String {
+    let pin: String = check.base.chars().take(7).collect();
+    let day = day.unwrap_or_else(|| lang.pick("日期未知", "date unknown"));
+    let result = match (base, check.passed, check.env_error) {
+        (None, _, _) => tr!(
+            lang,
+            "没能查到 {branch} 的提交，无法判断 {id}。",
+            "Could not read the commit on {branch} to check {id}."
+        ),
+        (Some(current), _, _) if current != check.base => {
+            tr!(lang, "{id} 在 {branch} 的当前提交上没有跑过。", "{id} was not run on the current commit of {branch}.")
+        }
+        (_, _, true) => tr!(
+            lang,
+            "{id} 在 {branch} 上跑不起来：准备命令或测试命令没能运行。",
+            "{id} could not run on {branch}. Setup or the test command could not finish."
+        ),
+        (_, None, _) => tr!(lang, "{id} 在 {branch} 上还没有结果。", "{id} has no result yet on {branch}."),
+        (_, Some(true), _) => tr!(
+            lang,
+            "{id} 在 {branch} 上已经通过，单靠它证明不了这次做成了。",
+            "{id} already passes on {branch}. Alone it cannot prove the change worked."
+        ),
+        (_, Some(false), _) => tr!(lang, "{id} 在 {branch} 上没有通过。", "{id} failed on {branch}."),
+    };
+    tr!(lang, "{result}（{day}，{pin}）", "{result} ({day}, {pin})")
+}
 
 /// Starts the check in the background; the project view updates when it ends.
 pub(crate) fn spawn(inner: Arc<Inner>, project_id: String) {

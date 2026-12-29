@@ -7,7 +7,7 @@
 | 层 | 选择 | 理由 |
 |---|---|---|
 | 桌面外壳 | Tauri 2（Rust） | 安装包与内存比 Electron 小一个数量级；后端逻辑可以全部用 Rust 写 |
-| 界面 | SolidJS + TypeScript + Vite | 细粒度响应，没有虚拟 DOM；启动时加载的 JS 约 55 KB（gzip，含一种界面语言的前一半；另一种只在切换时加载；两种语言的词典只带各自的文字，键表单独一份，由构建插件 `apps/desktop/plugins/localeKeys.ts` 生成，开发、单元测试与构建同样经过它），目标页和只有后续视图才用的文字在首帧之后加载，评审、设置、学习、运维、合同编辑器、快速速览与命令面板按需加载，语法高亮在 Worker 中；CI 检查各自的预算，另有目标页和全部界面 JS 合计的预算，把代码移出启动包也藏不住增长（`tools/bundle-budget.sh`：启动包 64 KB，目标页 12 KB，合计 162 KB；目前合计 160 KB、目标页 11 KB） |
+| 界面 | SolidJS + TypeScript + Vite | 细粒度响应，没有虚拟 DOM；启动时加载的 JS 约 55 KB（gzip，含一种界面语言的前一半；另一种只在切换时加载；两种语言的词典只带各自的文字，键表单独一份，由构建插件 `apps/desktop/plugins/localeKeys.ts` 生成，开发、单元测试与构建同样经过它），目标页和只有后续视图才用的文字在首帧之后加载，评审、设置、学习、运维、合同编辑器、快速速览与命令面板按需加载，语法高亮在 Worker 中；CI 检查各自的预算，另有目标页和全部界面 JS 合计的预算，把代码移出启动包也藏不住增长（`tools/bundle-budget.sh`：启动包 64 KB，目标页 12 KB，合计 162 KB；目前合计 161 KB、目标页 11 KB） |
 | 状态 | SQLite（rusqlite，WAL + 并发读池） | 单文件、单写者 + 只读连接池；事件与投影在同一事务中写入 |
 | AST 分析 | `crates/tower-ast`（tree-sitter） | 覆盖 Rust / JS / TS / Python / Bash：内联测试块识别、断言/特判/分支结构分析、评审语义移动块折叠 |
 | 视觉证据 | `look` 标准：验证器先确认端口空闲（被占则以环境问题暂停，写明是哪个程序），再在沙箱中启动应用，等本机地址可访问、并确认回应它的监听都在这次验证自己的沙箱里之后，用本机的 Chromium 类浏览器无头截图（桌面 + 窄屏视口并采集 CDP 控制台错误），基线与 Agent 快照各一张，评审时由你判断。浏览器在默认拒绝的配置下运行，只能访问应用自己的进程在监听的端口；它对 `/dev` 的读权限与 Agent 的配置共用 `DEV_READ`（逐个字面路径），没有任何 tty / pty 规则 | 需要 Chrome、Chromium、Edge、Brave 或 Arc；只截本机地址 |
@@ -24,7 +24,7 @@ crates/tower-core        领域模型（纯逻辑，无 I/O）
   honesty.rs             诚实语法：Fact / Observation / Claim / Human，说法与事实的一致性判定
   event.rs               事件日志的词汇
   sentinel/exits.rs      程序代码里结束进程的调用：只是提示，把关的是“测试是否真的运行了”
-  review.rs              评审单元：≤300 行、按风险排序
+  review.rs              评审单元：约 200 行要读的改动，整文件分组，按风险排序
   briefing.rs            重入简报的取舍
   view.rs                给界面的读模型（ts-rs 导出 TypeScript 类型）
 crates/tower-ast         tree-sitter AST 分析：多语言内联测试定位、断言/分支哨兵、语义移动块识别

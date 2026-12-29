@@ -25,7 +25,7 @@ export function UnitItem(props: { u: ReviewUnit; active: boolean; viewed: boolea
       classList={{ active: props.active }}
       aria-current={props.active ? "true" : undefined}
       onClick={props.onClick}
-      title={props.u.risk_reasons.join("\n") || props.u.title}
+      title={props.u.risk_reasons.map((r) => r.label).join("\n") || props.u.title}
     >
       <span class="unit-name">
         {props.u.title}
@@ -47,7 +47,7 @@ export function UnitItem(props: { u: ReviewUnit; active: boolean; viewed: boolea
       </span>
       {/* Why a unit is risky is said on it, not only in its tooltip: what to read first, and what for. */}
       <Show when={props.u.risk >= 2 && props.u.risk_reasons[0]}>
-        <span class="unit-why">{props.u.risk_reasons[0]}</span>
+        <span class="unit-why">{props.u.risk_reasons[0].label}</span>
       </Show>
     </button>
   );

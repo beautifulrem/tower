@@ -1,8 +1,9 @@
 //! Lightweight tree-sitter AST analysis for Tower.
 //!
-//! Covers three independent jobs with zero `unsafe_code`:
+//! Covers four independent jobs with zero `unsafe_code`:
 //! - Rust inline test region extraction, restoration and `#[cfg(test)]` cheat detection;
 //! - Bypass-around-bug detection (preserved buggy expression behind an early-return or lookup guard);
+//! - Top-level names for review order;
 //! - Semantic moved-block and formatting-only hunk detection for review noise reduction.
 
 #![forbid(unsafe_code)]
@@ -12,12 +13,14 @@ use tree_sitter::{Node, Parser, Tree};
 
 pub mod bypass;
 pub mod moved;
+mod names;
 pub mod rust_tests;
 
 pub use bypass::{
     BypassEvidence, BypassKind, detect_bypass_around_bug, detect_bypass_with_tables, top_level_table_names,
 };
 pub use moved::{FormattingHunk, MovedBlock, SemanticDiffSummary, semantic_moved_hunks};
+pub use names::top_level_names;
 pub use rust_tests::{
     RustCheatKind, RustTestCheat, detect_rust_test_branch_cheat, restore_rust_test_regions, rust_test_spans,
 };
@@ -154,6 +157,55 @@ fn is_separator(children: &[Node<'_>], idx: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_lists_the_names_it_defines_and_uses() {
+        for (lang, src) in [
+            (Language::Rust, "pub fn entry() { fn local() {} helper(); local(); }"),
+            (Language::JavaScript, "export function entry() { const local = helper(); return local; }"),
+            (Language::TypeScript, "export const entry = () => { const local = helper(); return local; };"),
+            (Language::Python, "def entry():\n    def local(): pass\n    helper()\n    local()\n"),
+            (Language::Bash, "entry() { nested() { :; }; helper; nested; }"),
+        ] {
+            let (defines, uses) = top_level_names(lang, src);
+            assert_eq!(defines, ["entry".to_owned()].into(), "{lang:?}");
+            assert!(uses.contains("helper"), "{lang:?}: {uses:?}");
+            assert!(
+                !uses.contains("entry") && !uses.contains("local") && !uses.contains("nested"),
+                "{lang:?}: {uses:?}"
+            );
+        }
+        let (defines, uses) = top_level_names(
+            Language::Tsx,
+            "export const A = 1, B = 2; export function Page(p: Props) { return <Card value={p.x} />; }",
+        );
+        assert_eq!(defines, ["A".into(), "B".into(), "Page".into()].into());
+        assert_eq!(uses, ["Card".into(), "Props".into()].into());
+        let (defines, uses) =
+            top_level_names(Language::Python, "@decorate\ndef run(value):\n    return helper(value)\nLIMIT = 3\n");
+        assert_eq!(defines, ["LIMIT".into(), "run".into()].into());
+        assert_eq!(uses, ["decorate".into(), "helper".into()].into());
+    }
+
+    #[test]
+    fn patterns_bind_names_only_in_their_scope() {
+        let (defines, uses) = top_level_names(
+            Language::JavaScript,
+            "export const {price, count: n, nested: [item]} = data;
+             export function use({local}) { return local(item); }",
+        );
+        assert_eq!(defines, ["price".into(), "n".into(), "item".into(), "use".into()].into());
+        assert_eq!(uses, ["data".into()].into());
+    }
+
+    #[test]
+    fn a_parameter_in_another_method_does_not_hide_a_use() {
+        let (_, uses) = top_level_names(
+            Language::TypeScript,
+            "export class Consumer { ignore(price: number) {} run() { return price(); } }",
+        );
+        assert_eq!(uses, ["price".into()].into());
+    }
 
     #[test]
     fn infers_supported_languages_from_paths() {

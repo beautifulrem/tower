@@ -273,6 +273,8 @@ export async function openTower(
             return F.models ?? [];
           case "validate_contract":
             return [];
+          case "before_start":
+            return F.beforeStart ?? { errors: [], notes: [] };
           case "memory_proposals":
             return (F.memoryProposals ?? []).filter((p: any) => !a.status || p.status === a.status);
           case "calibration_rows":

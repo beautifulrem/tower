@@ -249,7 +249,7 @@ fn extract_block_name(node: Node<'_>, src: &str) -> Option<String> {
     None
 }
 
-fn is_block_kind(kind: &str, lang: Language) -> bool {
+pub(crate) fn is_block_kind(kind: &str, lang: Language) -> bool {
     match lang {
         Language::Rust => matches!(
             kind,

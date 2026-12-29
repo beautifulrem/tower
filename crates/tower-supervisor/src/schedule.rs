@@ -219,6 +219,7 @@ async fn poll_due_schedules(inner: &Arc<Inner>) -> Result<()> {
                 }
             }
         }
+        inner.recount();
     }
     Ok(())
 }
@@ -257,7 +258,7 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
         let next = input.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
-        self.inner.store(|s| {
+        let created = self.inner.store(|s| {
             s.create_scheduled_goal(NewScheduledGoal {
                 project_id: input.project_id,
                 title: input.title,
@@ -267,7 +268,9 @@ impl Supervisor {
                 next_run_at: next,
                 unattended_strict: input.unattended_strict,
             })
-        })
+        })?;
+        self.inner.recount();
+        Ok(created)
     }
 
     pub fn toggle_scheduled_goal(&self, id: &str, enabled: bool) -> Result<ScheduledGoal> {
@@ -277,11 +280,15 @@ impl Supervisor {
         } else {
             None
         };
-        self.inner.store(|s| s.set_scheduled_goal_enabled(id, enabled, next))
+        let toggled = self.inner.store(|s| s.set_scheduled_goal_enabled(id, enabled, next))?;
+        self.inner.recount();
+        Ok(toggled)
     }
 
     pub fn delete_scheduled_goal(&self, id: &str) -> Result<()> {
-        self.inner.store(|s| s.delete_scheduled_goal(id))
+        self.inner.store(|s| s.delete_scheduled_goal(id))?;
+        self.inner.recount();
+        Ok(())
     }
 
     /// Manually triggers a scheduled goal immediately. A `manual:<minute>`
@@ -318,6 +325,7 @@ impl Supervisor {
         if let Err(e) = self.inner.store(|s| s.record_schedule_run(id, now, next, &draft.id)) {
             tracing::warn!(schedule = %id, goal = %draft.id, error = %e, "could not record a manual scheduled run");
         }
+        self.inner.recount();
         let ratified = self.ratify(&draft.id).await;
         self.inner.emit_goal_now(&draft.id);
         if let Err(e) = ratified {
@@ -372,7 +380,7 @@ pub(crate) mod tests {
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         // A ratified goal starts a run: on the scripted engine, never a real one.
         let env = crate::shell_env::ShellEnv::from_pairs([
-            ("PATH".to_string(), std::env::var("PATH").unwrap()),
+            ("PATH".to_string(), format!("{}:{}", tmp.path().join("bin").display(), std::env::var("PATH").unwrap())),
             ("HOME".to_string(), home.display().to_string()),
             ("PI_FAKE_SCENARIO".to_string(), "pass".to_string()),
         ]);

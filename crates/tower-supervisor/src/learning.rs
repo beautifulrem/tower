@@ -62,7 +62,9 @@ pub(crate) fn record_calibration(inner: &Inner, goal_id: &str) -> Result<()> {
             reported_blocked,
             cost_usd: rec.cost_usd,
         })
-    })
+    })?;
+    inner.recount();
+    Ok(())
 }
 
 /// Mines candidate `MemoryProposal`s when an accepted goal experienced rework
@@ -97,6 +99,7 @@ pub(crate) fn mine_proposals_on_accept(inner: &Arc<Inner>, goal_id: &str) -> Res
             return Ok(());
         }
         let saved = inner.store(|s| s.create_memory_proposal(proposal))?;
+        inner.recount();
         let _ = inner.append(
             goal_id,
             EventKind::MemoryProposed {
@@ -278,6 +281,8 @@ impl Supervisor {
             })
         })?;
         self.inner.emit_projects();
+        self.inner.emit_settings();
+        self.inner.recount();
         if let Some(gid) = approved.goal_id.as_deref() {
             let _ =
                 self.inner.append(gid, EventKind::MemoryRatified { proposal_id: approved.id.clone(), approved: true });
@@ -288,6 +293,7 @@ impl Supervisor {
     /// Rejects a pending memory proposal so it never enters memory.
     pub fn reject_proposal(&self, id: &str, _reason: Option<&str>) -> Result<()> {
         let rejected = self.inner.store(|s| s.resolve_memory_proposal(id, ProposalStatus::Rejected, None))?;
+        self.inner.recount();
         if let Some(gid) = rejected.goal_id.as_deref() {
             let _ = self.inner.append(gid, EventKind::MemoryRatified { proposal_id: rejected.id, approved: false });
         }
@@ -572,7 +578,6 @@ mod tests {
         assert!(sup.reclaim_storage(vec![g.id.clone()]).await.is_err());
 
         // 5. Engine descriptors and sandbox posture return structured data.
-        assert_eq!(sup.engines().len(), 5);
-        assert!(!sup.sandbox_posture().backend_name.is_empty());
+        assert_eq!(crate::acp_adapter::inspect_engines(&sup.inner, tower_core::ops::EngineHealth::Ok).len(), 5);
     }
 }

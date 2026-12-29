@@ -1,12 +1,11 @@
 //! Tauri commands for review timeline diffs, multimodal attachments, learning
-//! loop, scheduled goals, merge queue, storage inventory, engine/sandbox posture,
-//! and human-ratified holdout drafts (1:1 over `Supervisor`).
+//! loop, scheduled goals, merge queue, storage inventory and human-ratified holdout drafts (1:1 over `Supervisor`).
 
 use tauri::State;
 use tower_core::contract::AttachmentRef;
 use tower_core::view::{
-    CalibrationRow, EngineDescriptor, GoalSummary, HoldoutDraft, MemoryProposal, MergeQueueEntry, ProposalStatus,
-    ReviewView, SandboxPosture, ScheduledGoal, StorageInventory,
+    CalibrationRow, GoalSummary, HoldoutDraft, MemoryProposal, MergeQueueEntry, ProposalStatus, ReviewView,
+    ScheduledGoal, StorageInventory,
 };
 use tower_supervisor::{Error, NewScheduledGoalInput, Supervisor};
 
@@ -127,7 +126,7 @@ pub(crate) async fn reverify_merge_queue_entry(sup: Sup<'_>, goal_id: String) ->
     sup.reverify_merge_queue_entry(&goal_id).await
 }
 
-// ---- storage, posture & synthetic holdout drafts ----------------------------
+// ---- storage & synthetic holdout drafts -------------------------------------
 
 #[tauri::command]
 pub(crate) async fn storage_inventory(sup: Sup<'_>) -> Res<StorageInventory> {
@@ -137,16 +136,6 @@ pub(crate) async fn storage_inventory(sup: Sup<'_>) -> Res<StorageInventory> {
 #[tauri::command]
 pub(crate) async fn reclaim_storage(sup: Sup<'_>, goal_ids: Vec<String>) -> Res<u64> {
     sup.reclaim_storage(goal_ids).await
-}
-
-#[tauri::command]
-pub(crate) fn engines(sup: Sup<'_>) -> Vec<EngineDescriptor> {
-    sup.engines()
-}
-
-#[tauri::command]
-pub(crate) fn sandbox_posture(sup: Sup<'_>) -> SandboxPosture {
-    sup.sandbox_posture()
 }
 
 #[tauri::command]

@@ -8,7 +8,7 @@ import { Show } from "solid-js";
 
 import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
-import { engineLabel, hasIssue, isBlocking, moving, spent } from "../lib/labels";
+import { engineHealth, engineLabel, hasIssue, isBlocking, moving, spent } from "../lib/labels";
 import { openActivity } from "../lib/layers";
 import { go } from "../lib/nav";
 import { now } from "../data/clock";
@@ -24,16 +24,11 @@ export function TelemetryStrip() {
   const max = () => state.settings?.max_concurrent ?? 3;
   const blocking = () => state.inbox.filter(isBlocking).length;
   const engine = () => state.settings?.engine || "pi";
-  const engineOk = () => {
-    const e = engine();
-    if (e === "claude-code") return !hasIssue(state.env, "claude_missing");
-    if (e === "pi") return !!state.env?.pi_version;
-    return state.engines.find((d) => d.id === e)?.available ?? true;
-  };
-  const noSandbox = () => hasIssue(state.env, "no_sandbox");
-  const sandboxWarn = () => noSandbox() || (state.sandboxPosture?.warnings.length ?? 0) > 0;
+  const engineDown = () => ["missing", "too_old", "no_models"].includes(engineHealth(engine()) ?? "unknown");
+  const noSandbox = () => hasIssue(state.desk.env, "no_sandbox");
+  const sandboxWarn = () => noSandbox() || (state.desk.sandbox?.warnings.length ?? 0) > 0;
   const sandboxLabel = () => {
-    const raw = state.sandboxPosture?.backend_name;
+    const raw = state.desk.sandbox?.backend_name;
     if (raw) return raw.replace(/^macOS\s+Seatbelt\s*\(S2\)$/i, "Seatbelt S2");
     return noSandbox() ? t("chrome.sandboxOff") : t("chrome.sandboxOn");
   };
@@ -44,8 +39,8 @@ export function TelemetryStrip() {
       return { title: `${t("chrome.engine")}: Claude Code, ${cmd}`, label: "Claude Code" };
     }
     if (e === "pi") {
-      const v = state.env?.pi_version ?? "";
-      return { title: `${t("chrome.engine")}: Pi ${v}, ${state.env?.pi_path ?? ""}`, label: "Pi" };
+      const v = state.desk.env?.pi_version ?? "";
+      return { title: `${t("chrome.engine")}: Pi ${v}, ${state.desk.env?.pi_path ?? ""}`, label: "Pi" };
     }
     const lbl = engineLabel(e);
     return { title: `${t("chrome.engine")}: ${lbl}`, label: lbl };
@@ -79,19 +74,21 @@ export function TelemetryStrip() {
       </Show>
       <Heartbeat running={running()} />
       <span class="gauge" title={t("chrome.spent", { usd: total() })}>{total()}</span>
-      <button
-        class="gauge gauge-sandbox link-plain"
-        classList={{ warn: sandboxWarn() }}
-        onClick={() => go({ name: "operations" })}
-        title={t("chrome.sandboxTitle")}
-      >
-        {/* S0 is a real risk but no decision of yours (docs/12 §12.6.6): ink words and the uncoloured hint mark. The amber
-            ! is for the S0 grant card, the one place it asks you (review 15). */}
-        <Show when={sandboxWarn()}>
-          <NoticeMark />
-        </Show>
-        <span>{sandboxLabel()}</span>
-      </button>
+      <Show when={state.desk.env}>
+        <button
+          class="gauge gauge-sandbox link-plain"
+          classList={{ warn: sandboxWarn() }}
+          onClick={() => go({ name: "operations" })}
+          title={t("chrome.sandboxTitle")}
+        >
+          {/* S0 is a real risk but no decision of yours (docs/12 §12.6.6): ink words and the uncoloured hint mark. The amber
+              ! is for the S0 grant card, the one place it asks you (review 15). */}
+          <Show when={sandboxWarn()}>
+            <NoticeMark />
+          </Show>
+          <span>{sandboxLabel()}</span>
+        </button>
+      </Show>
       <button
         class="gauge gauge-quiet link-plain"
         onClick={() => void pickQuiet()}
@@ -102,7 +99,7 @@ export function TelemetryStrip() {
         <Icon name="bell" size={12} />
         <Show when={quietNow()}>{t("quiet.until", { time: clock(quietUntil()!) })}</Show>
       </button>
-      <Show when={state.remoteProblem}>
+      <Show when={state.desk.phone}>
         {(p) => (
           <button class="gauge gauge-down gauge-phone link-plain" onClick={() => go({ name: "settings" })} title={p()}>
             <NeedsYouMark />
@@ -110,13 +107,13 @@ export function TelemetryStrip() {
           </button>
         )}
       </Show>
-      <Show when={state.settings?.remote_enabled && !state.remoteProblem}>
+      <Show when={state.settings?.remote_enabled && !state.desk.phone}>
         <button class="gauge gauge-phone-ok link-plain" onClick={() => go({ name: "settings" })} title={t("chrome.phoneOn")} aria-label={t("chrome.phoneOn")}>
           <Icon name="network" size={12} />
         </button>
       </Show>
       <Show
-        when={engineOk()}
+        when={!engineDown()}
         fallback={
           <button class="gauge gauge-down link-plain" onClick={() => go({ name: "settings" })}>
             <DangerMark />

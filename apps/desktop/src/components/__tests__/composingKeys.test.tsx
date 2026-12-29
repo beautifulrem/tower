@@ -15,7 +15,7 @@ vi.mock("../../data/store", async () => {
     projects: [{ id: "p1", name: "shop", test_command: "pnpm test" }],
     inbox: [],
     snoozed: [],
-    env: { issues: [] },
+    desk: { env: { issues: [] }, engines: [] },
   });
   return { state, drafts: {}, toast: vi.fn(), goalList: () => [], patchSettings: vi.fn(), quietNow: () => false, act: async <T,>(fn: () => Promise<T>) => fn() };
 });

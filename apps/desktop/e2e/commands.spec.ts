@@ -173,6 +173,7 @@ test("commands: the palette checks whether accepted goals are merged", async ({ 
   await openTower(page, "overview");
   await expect(page.getByRole("textbox", { name: /^Quick-start/ })).toBeVisible();
   await page.keyboard.press("Meta+k");
+  await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
   await page.keyboard.type("accepted goals are merged");
   await page.getByRole("option", { name: "Check whether accepted goals are merged" }).click();
   await expect.poll(async () => (await calls(page, "check_integration")).length).toBe(1);

@@ -66,6 +66,7 @@ function Highlight(props: { text: string; positions?: number[] }) {
 export function CommandPalette() {
   const [q, setQ] = createSignal("");
   const [sel, setSel] = createSignal(0);
+  const isQuiet = createMemo(quietNow);
 
   const commands = createMemo<Command[]>(() => {
     const base: Command[] = [
@@ -77,7 +78,7 @@ export function CommandPalette() {
       { id: "settings", title: t("chrome.openSettings"), hint: "mod+,", icon: "sliders", run: () => go({ name: "settings" }) },
       { id: "activity", title: t("keys.activity"), hint: "mod+shift+l", icon: "list", run: () => openActivity() },
       { id: "shortcuts", title: t("keys.title"), hint: "?", icon: "keyboard", run: () => openShortcuts() },
-      { id: "quiet", title: quietNow() ? t("quiet.off") : t("quiet.forHour"), icon: "bell", run: () => void (quietNow() ? patchSettings({ quiet_until: null }) : patchSettings({ quiet_until: Date.now() + HOUR })) },
+      { id: "quiet", title: isQuiet() ? t("quiet.off") : t("quiet.forHour"), icon: "bell", run: () => void (quietNow() ? patchSettings({ quiet_until: null }) : patchSettings({ quiet_until: Date.now() + HOUR })) },
       { id: "integration", title: t("chrome.checkIntegration"), icon: "harness", run: () => void act(api.checkIntegration, t("chrome.checked")) },
     ];
     const r = route();

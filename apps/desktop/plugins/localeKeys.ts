@@ -71,7 +71,10 @@ export function valuesOnly(code: string, shape: Shape, keysModule: string): stri
     if (ns.type !== "Property" || ns.value.type !== "ObjectExpression") throw new Error(`namespace ${nameOf(ns)} is not an object of words`);
     have.set(nameOf(ns), new Map(ns.value.properties!.map((p) => [nameOf(p), p])));
   }
-  const values: string[] = [];
+  // Plain words use a single string. Functions, empty values and words containing the
+  // separator stay as expressions in their original order, filling the empty positions.
+  const words: string[] = [];
+  const expressions: string[] = [];
   const want = new Set<string>();
   for (const [ns, keys] of shape) {
     for (const k of keys) {
@@ -79,20 +82,38 @@ export function valuesOnly(code: string, shape: Shape, keysModule: string): stri
       const p = have.get(ns)?.get(k);
       if (!p) throw new Error(`missing key ${ns}.${k}`);
       if (p.type !== "Property" || p.computed || p.kind !== "init") throw new Error(`${ns}.${k} is not a plain value`);
-      values.push(code.slice(p.value.start, p.value.end));
+      const value = p.value.value;
+      if (p.value.type === "Literal" && typeof value === "string" && value && !value.includes("|")) {
+        words.push(value);
+      } else {
+        words.push("");
+        expressions.push(code.slice(p.value.start, p.value.end));
+      }
     }
   }
   for (const [ns, keys] of have) for (const k of keys.keys()) if (!want.has(`${ns}.${k}`)) throw new Error(`extra key ${ns}.${k}`);
-  return `import { rebuild as __rebuild, shape as __shape } from ${JSON.stringify(keysModule)};\n${code.slice(0, obj.start)}__rebuild(__shape, [${values.join(",\n")}])${code.slice(obj.end)}`;
+  return `import { rebuild as __rebuild, shape as __shape } from ${JSON.stringify(keysModule)};\n${code.slice(0, obj.start)}__rebuild(__shape, ${JSON.stringify(words.join("|"))}, [${expressions.join(",\n")}])${code.slice(obj.end)}`;
 }
 
 /** The key module of a half: its key list, and (in the first half, re-exported by the second) the rebuild. */
 export function keysModuleSource(half: Half, shape: Shape): string {
+  // Store names in one table per half. Literal rows are the fallback for keys containing separators.
+  const rows = shape.map(([ns, keys]) => [ns, ...keys]);
+  const packed = rows.length && rows.every((row) => row.every((name) => !/[ |]/.test(name)))
+    ? rows.map((row) => row.join(" ")).join("|")
+    : rows;
   const rebuild =
     half === "now"
-      ? "export const rebuild = (s, v) => { let i = 0; return Object.fromEntries(s.map(([n, k]) => [n, Object.fromEntries(k.map((x) => [x, v[i++]]))])); };"
+      ? `export const rebuild = (s, words, expressions) => {
+          const rows = typeof s === "string" ? s.split("|").map(row => row.split(" ")) : s;
+          const v = words.split("|");
+          let i = 0, j = 0;
+          return Object.fromEntries(rows.map(([ns, ...keys]) => {
+            return [ns, Object.fromEntries(keys.map(k => [k, v[i++] || expressions[j++]]))];
+          }));
+        };`
       : `export { rebuild } from ${JSON.stringify(`${VIRTUAL}now`)};`;
-  return `export const shape = ${JSON.stringify(shape)};\n${rebuild}\n`;
+  return `export const shape = ${JSON.stringify(packed)};\n${rebuild}\n`;
 }
 
 /** `read`: a file's text (Node's `readFileSync(file, "utf8")`). */

@@ -1,44 +1,70 @@
 /** Human-Approved Synthetic Holdout Drafts (lazy-loaded out of ContractEditor). Strictly Claim until human ratifies. */
-import { For, Show, createSignal, onMount } from "solid-js";
+import { Index, Show, createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
-import { Button, IconButton } from "../../components/ui";
+import { Button, IconButton, Loading } from "../../components/ui";
 import { api, errorText } from "../../data/api";
+import { useLatestLoad } from "../../lib/async";
 import { t } from "../../lib/i18n";
 import { toast } from "../../data/store";
 import type { HoldoutDraft } from "../../gen/HoldoutDraft";
 
 export function HoldoutDrafts(props: { projectId: string; intent: string; onClose: () => void }) {
   const [drafts, setDrafts] = createSignal<HoldoutDraft[]>([]);
-  const [ratified, setRatified] = createSignal<Record<string, boolean>>({});
+  const [ratified, setRatified] = createSignal<HoldoutDraft[]>([]);
   const [busy, setBusy] = createSignal<string | null>(null);
+  let projectEpoch = 0;
+  onCleanup(() => {
+    projectEpoch += 1;
+  });
 
   // Only what the supervisor proposed: on failure, no stand-in draft a click could ratify into the held-out tests.
   // What to say when there is no draft: why (the error), or that none came back.
   const [none, setNone] = createSignal<string | null>(null);
-  const load = async () => {
-    try {
-      const res = await api.generateHoldoutDrafts(props.projectId, props.intent);
-      setDrafts(res ?? []);
-      setNone(res?.length ? null : t("contract.holdoutNone"));
-    } catch (e) {
-      setDrafts([]);
-      setNone(errorText(e));
-    }
-  };
-  onMount(() => void load());
+  const loader = useLatestLoad(
+    () => api.generateHoldoutDrafts(props.projectId, untrack(() => props.intent)),
+    {
+      onStart: () => setNone(null),
+      onSuccess: (res) => {
+        setDrafts(res ?? []);
+        setNone(res?.length ? null : t("contract.holdoutNone"));
+      },
+      onError: (e) => {
+        setDrafts([]);
+        setNone(errorText(e));
+      },
+    },
+  );
+  createEffect(
+    on(
+      () => props.projectId,
+      () => {
+        projectEpoch += 1;
+        setDrafts([]);
+        setRatified([]);
+        setBusy(null);
+        setNone(null);
+        void loader.load();
+      },
+    ),
+  );
 
   const patch = (id: string, p: Partial<HoldoutDraft>) => setDrafts((l) => l.map((d) => (d.id === id ? { ...d, ...p } : d)));
   const ratify = async (d: HoldoutDraft) => {
+    if (busy() !== null) return;
+    const pid = props.projectId;
+    const epoch = projectEpoch;
     setBusy(d.id);
     try {
-      const out = await api.ratifyHoldoutDraft(props.projectId, d.filename, d.code);
-      setRatified((m) => ({ ...m, [d.id]: true }));
+      const out = await api.ratifyHoldoutDraft(pid, d.filename, d.code);
+      if (epoch !== projectEpoch) return;
+      setRatified((list) => [...list, d]);
       toast("success", t("contract.holdoutRatified", { file: out || d.filename }));
     } catch (e) {
+      if (epoch !== projectEpoch) return;
       toast("error", errorText(e));
     } finally {
-      setBusy(null);
+      if (epoch === projectEpoch) setBusy(null);
     }
   };
 
@@ -47,28 +73,32 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
       <div class="row">
         <span class="unit-claim-tag">{t("contract.holdoutDraftTag")}</span>
         <span class="grow" />
-        <Button size="s" variant="ghost" onClick={() => void load()}>{t("contract.regenerate")}</Button>
+        <Button size="s" variant="ghost" busy={loader.loading()} onClick={() => void loader.load()}>{t("contract.regenerate")}</Button>
         <IconButton type="button" icon="cross" size={24} label={t("common.close")} onClick={props.onClose} />
       </div>
-      <Show when={none()}>{(why) => <span class="meta t3">{why()}</span>}</Show>
-      <For each={drafts()}>
-        {(d) => {
-          const ok = () => !!ratified()[d.id];
+      <Show when={loader.loading()}>
+        <Loading text={t("contract.holdoutLoading")} />
+      </Show>
+      <Show when={!loader.loading() && none()}>{(why) => <span class="meta t3">{why()}</span>}</Show>
+      <Index each={drafts()}>
+        {(d, i) => {
+          // A regenerated ID can name several approved files, each of which still exists on disk.
+          const ok = () => ratified().some((r) => r.id === d().id && r.filename === d().filename && r.code === d().code);
           return (
             <div class="holdout-draft" classList={{ ratified: ok() }}>
               <div class="row" style={{ gap: "8px" }}>
-                <input class="mono grow" aria-label={t("contract.holdoutFilename")} value={d.filename} disabled={ok()} onInput={(e) => patch(d.id, { filename: e.currentTarget.value })} />
+                <input class="mono grow" aria-label={t("contract.holdoutFilename")} value={d().filename} disabled={ok()} onInput={(e) => patch(d().id, { filename: e.currentTarget.value })} />
                 <Show when={!ok()} fallback={<span class="human-stamp meta"><Icon name="check" size={10} />{t("contract.holdoutRatifiedStamp")}</span>}>
-                  <Button size="s" variant="primary" busy={busy() === d.id} onClick={() => void ratify(d)}>{t("contract.holdoutRatify")}</Button>
-                  <IconButton type="button" icon="cross" size={24} label={t("common.remove")} onClick={() => setDrafts((l) => l.filter((x) => x.id !== d.id))} />
+                  <Button size="s" variant="primary" disabled={busy() !== null} busy={busy() === d().id} onClick={() => void ratify(d())}>{t("contract.holdoutRatify")}</Button>
+                  <IconButton type="button" icon="cross" size={24} label={t("common.remove")} onClick={() => setDrafts((l) => l.filter((_, n) => n !== i))} />
                 </Show>
               </div>
-              <span class="meta t3">{d.rationale}</span>
-              <textarea class="holdout-code" rows={3} spellcheck={false} disabled={ok()} aria-label={d.filename} value={d.code} onInput={(e) => patch(d.id, { code: e.currentTarget.value })} />
+              <span class="meta t3">{d().rationale}</span>
+              <textarea class="holdout-code" rows={3} spellcheck={false} disabled={ok()} aria-label={d().filename} value={d().code} onInput={(e) => patch(d().id, { code: e.currentTarget.value })} />
             </div>
           );
         }}
-      </For>
+      </Index>
     </div>
   );
 }

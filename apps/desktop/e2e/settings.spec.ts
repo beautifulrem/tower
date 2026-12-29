@@ -85,6 +85,7 @@ test("a field saved on the Settings page keeps the quiet mode the palette turned
   await openTower(page, "settings");
   await expect(page.getByRole("switch").first()).toBeVisible();
   await page.keyboard.press("Meta+k");
+  await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
   await page.keyboard.type("quiet");
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings").length).toBe(1);
@@ -124,6 +125,7 @@ test("a field saved on the Settings page keeps quiet mode off once the palette t
   const saves = async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings") as Array<[string, { settings: { quiet_until: number | null } }]>;
   await openTower(page, "overview");
   await page.keyboard.press("Meta+k");
+  await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
   await page.keyboard.type("quiet");
   await page.getByRole("option", { name: /Quiet for 1 hour/ }).click();
   await expect.poll(async () => (await saves()).length).toBe(1);
@@ -131,6 +133,7 @@ test("a field saved on the Settings page keeps quiet mode off once the palette t
   await page.keyboard.press("Meta+,");
   await expect(page.getByRole("switch").first()).toBeVisible();
   await page.keyboard.press("Meta+k");
+  await expect(page.getByRole("dialog").getByRole("combobox")).toBeFocused();
   await page.keyboard.type("notif");
   await page.getByRole("option", { name: /Notifications on/ }).click();
   await expect.poll(async () => (await saves()).length).toBe(2);

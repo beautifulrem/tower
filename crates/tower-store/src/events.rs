@@ -91,7 +91,8 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             )?;
             tx.execute(
                 "UPDATE goals SET run_no = ?2, run_started_at = ?3,
-                    rework_cycles = rework_cycles + CASE WHEN ?4 = 'rework' THEN 1 ELSE 0 END
+                    rework_cycles = rework_cycles + CASE WHEN ?4 = 'rework' THEN 1 ELSE 0 END,
+                    verified_pin = NULL, verified_version = NULL, verified_inputs = NULL
                  WHERE id = ?1",
                 params![goal_id, run_no, at, purpose],
             )?;
@@ -147,6 +148,11 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
         // verification that produced them, which `sentinel_hits` now leaves out (F-012). A run's start does the
         // same (below).
         EventKind::VerifyStarted { .. } => {
+            tx.execute(
+                "UPDATE goals SET verified_pin = NULL, verified_version = NULL, verified_inputs = NULL
+                 WHERE id = ?1",
+                [goal_id],
+            )?;
             tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
         EventKind::Pinned { pin, files, additions, deletions } => {

@@ -216,8 +216,17 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
 /// base commit, run start pins (`refs/tower/runs/<n>`), verified pin, saved
 /// snapshots, and the latest pin.
 pub(crate) async fn list_snapshots(inner: &Arc<Inner>, id: &str) -> Result<Vec<SnapshotPoint>> {
-    let rec = inner.read_store(|s| s.goal(id))?;
-    let detail = inner.read_store(|s| s.detail(id))?;
+    let (rec, detail, verified_at) = inner.read_store(|s| {
+        let rec = s.goal(id)?;
+        let detail = s.detail(id)?;
+        let verified_at = s.last_event(id, "verify_finished")?.and_then(|e| match e.event {
+            EventKind::VerifyFinished { pin, passed: true, .. } if rec.verified_now() == Some(pin.as_str()) => {
+                Some(e.at)
+            }
+            _ => None,
+        });
+        Ok((rec, detail, verified_at))
+    })?;
     let (Some(ws), Some(base)) = (rec.workspace.clone(), rec.base_commit.clone()) else {
         return Ok(Vec::new());
     };
@@ -248,8 +257,9 @@ pub(crate) async fn list_snapshots(inner: &Arc<Inner>, id: &str) -> Result<Vec<S
         }
         out.push(p);
     }
-    // Include verified pin explicitly if distinct from already-listed snapshots.
+    // Include verified pin explicitly only when the current snapshot is what passed verification.
     if let Some(vpin) = rec.verified_now()
+        && rec.pin.as_deref() == Some(vpin)
         && !out.iter().any(|p| p.kind == "verified" && p.rev == vpin)
     {
         out.push(SnapshotPoint {
@@ -257,7 +267,7 @@ pub(crate) async fn list_snapshots(inner: &Arc<Inner>, id: &str) -> Result<Vec<S
             kind: "verified".into(),
             label: format!("Verified @{}", short(vpin)),
             run_no: None,
-            at: Some(detail.summary.updated_at),
+            at: Some(verified_at.unwrap_or(detail.summary.updated_at)),
         });
     }
     // Ensure current pin appears at the end if not already represented as kind="pin".

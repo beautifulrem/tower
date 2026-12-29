@@ -575,3 +575,210 @@ async fn a_project_setup_the_contract_overrides_does_not_unverify() {
     assert_eq!(d.summary.progress.verified, 1, "{:?}", d.criteria[0].verified);
     h.sup.accept(&id).await.unwrap();
 }
+
+/// Seeds a real git workspace and SQLite store with a goal that reached verified `InReview` at snapshot `P1`,
+/// without requiring live OS-sandboxed verification (so synthetic replay tests run on both Linux and macOS).
+fn seed_verified_in_review_goal(root: &Path, repo: &Path) -> (String, String, i64) {
+    use tower_core::lifecycle::Transition;
+
+    let tower_dir = root.join("tower");
+    std::fs::create_dir_all(&tower_dir).unwrap();
+    let db = tower_dir.join("tower.db");
+    let mut s = tower_store::Store::open(&db).unwrap();
+    let p = s
+        .add_project(tower_store::NewProject {
+            name: "repo".into(),
+            root: repo.to_string_lossy().into_owned(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let c = contract(vec![exec("C1", "test -f done.txt")]);
+    let id = s
+        .create_goal(tower_store::NewGoal { project_id: p.id, title: "create a file".into(), contract: c.clone() })
+        .unwrap()
+        .id;
+    let ws = tower_dir.join("work").join(&id);
+    let git_cli = tower_git::Git::new("git", std::env::vars().collect());
+    let base = git_cli.prepare_workspace(repo, "main", &ws, &id).unwrap();
+    let start_snap = git_cli.snapshot(&ws, &base).unwrap();
+    git_cli.keep(&ws, "refs/tower/runs/1", &start_snap.pin).unwrap();
+
+    std::fs::write(ws.join("done.txt"), "ok\n").unwrap();
+    let p1_snap = git_cli.snapshot(&ws, &base).unwrap();
+    let p1 = p1_snap.pin.clone();
+    let inputs = tower_store::inputs::key("", "", &[], None);
+
+    s.append(&id, EventKind::ContractRatified { contract: c }).unwrap();
+    s.transition(&id, Transition::Ratify, None, "").unwrap();
+    s.append(&id, EventKind::WorkspacePrepared { workspace: ws.to_string_lossy().into_owned(), base_commit: base })
+        .unwrap();
+    s.transition(&id, Transition::RunStarted, None, "initial").unwrap();
+    s.append(&id, EventKind::RunStarted { run_no: 1, purpose: "initial".into(), start_pin: Some(start_snap.pin) })
+        .unwrap();
+    s.transition(&id, Transition::Submitted, None, "").unwrap();
+    s.transition(&id, Transition::VerifyStarted, None, "").unwrap();
+    s.append(
+        &id,
+        EventKind::Pinned {
+            pin: p1.clone(),
+            files: p1_snap.stat.files,
+            additions: p1_snap.stat.additions,
+            deletions: p1_snap.stat.deletions,
+        },
+    )
+    .unwrap();
+    s.append(&id, EventKind::VerifyStarted { pin: p1.clone(), contract_version: Some(1) }).unwrap();
+    s.append(
+        &id,
+        EventKind::CriterionResult {
+            criterion: "C1".into(),
+            pin: p1.clone(),
+            passed: true,
+            exit_code: Some(0),
+            duration_ms: 5,
+            output_tail: "ok".into(),
+            held_out: false,
+            held_out_proof: None,
+            contract_version: Some(1),
+            command: Some("test -f done.txt".into()),
+            flaky: None,
+            inputs: inputs.clone(),
+        },
+    )
+    .unwrap();
+    let vf = s
+        .append(
+            &id,
+            EventKind::VerifyFinished {
+                pin: p1.clone(),
+                passed: true,
+                env_error: false,
+                contract_version: Some(1),
+                tree: None,
+                inputs,
+            },
+        )
+        .unwrap();
+    s.transition(&id, Transition::VerifyPassed, None, "").unwrap();
+    (id, p1, vf.at)
+}
+
+/// Replay A2: once a rework run starts from verified snapshot P1 and Tower restarts before completion,
+/// the recovered goal must not present P1 as verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_started_clears_verified_pin_across_supervisor_restart() {
+    let (_tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let (id, p1, _) = seed_verified_in_review_goal(&root, &repo);
+
+    // Replay RunStarted(run_no=2, start_pin=P1) + StateChanged(InReview -> Running) as if interrupted mid-run.
+    {
+        let mut s = tower_store::Store::open(&root.join("tower").join("tower.db")).unwrap();
+        assert_eq!(s.summary(&id).unwrap().verified_pin.as_deref(), Some(p1.as_str()));
+        assert_eq!(s.summary(&id).unwrap().progress.verified, 1);
+
+        s.append(&id, EventKind::RunStarted { run_no: 2, purpose: "rework".into(), start_pin: Some(p1) }).unwrap();
+        s.append(
+            &id,
+            EventKind::StateChanged {
+                from: LifecycleState::InReview,
+                to: LifecycleState::Running,
+                reason: None,
+                note: "rework".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    // Restart Supervisor::start with "hold" so the recovered/resumed run stays in flight.
+    let sup = start_in(&root, "hold").await;
+    let d = sup.goal(&id).unwrap();
+    assert_eq!(d.summary.verified_pin, None, "verified_pin must stay cleared after restart");
+    assert_eq!(d.summary.progress.verified, 0, "no criteria verified after RunStarted + restart");
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+    sup.shutdown().await;
+}
+
+/// Replay A1 (supervisor level): an interrupted `VerifyStarted(P1)` on an `InReview` goal clears
+/// `verified_pin`, `verified_version`, and `verified_inputs`, so `accept()` is rejected after restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_started_clears_verified_pin_and_blocks_accept_across_restart() {
+    let (_tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let (id, p1, _) = seed_verified_in_review_goal(&root, &repo);
+
+    {
+        let mut s = tower_store::Store::open(&root.join("tower").join("tower.db")).unwrap();
+        s.append(&id, EventKind::VerifyStarted { pin: p1, contract_version: Some(1) }).unwrap();
+    }
+
+    let sup = start_in(&root, "pass").await;
+    let d = sup.goal(&id).unwrap();
+    assert_eq!(d.summary.verified_pin, None);
+    assert_eq!(d.summary.progress.verified, 0);
+    assert!(d.criteria[0].verified.as_ref().is_some_and(|v| v.stale), "{:?}", d.criteria[0].verified);
+    let err = sup.accept(&id).await.expect_err("accepting after interrupted VerifyStarted must fail");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    sup.shutdown().await;
+}
+
+/// Replay B/C/D: after verified snapshot P1 is replaced by P2 via human edit or rollback and Tower restarts,
+/// `list_snapshots` must not emit `kind == "verified"` carrying P2's `updated_at`.
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_timeline_omits_stale_verified_point_after_edit_or_rollback_and_restart() {
+    let (_tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let (id, p1, vf_at) = seed_verified_in_review_goal(&root, &repo);
+
+    let sup = start_in(&root, "pass").await;
+
+    // While P1 is current, kind == "verified" is emitted with VerifyFinished's timestamp.
+    let snaps_p1 = sup.list_snapshots(&id).await.unwrap();
+    let verified_pt = snaps_p1.iter().find(|p| p.kind == "verified").expect("verified point while P1 is current");
+    assert_eq!(verified_pt.rev, p1);
+    assert_eq!(verified_pt.at, Some(vf_at));
+
+    // Scenario B: human edits a file in review (P1 -> P2) and restarts Tower.
+    sup.write_file(&id, "done.txt", "edited by human\n").await.unwrap();
+    sup.shutdown().await;
+    drop(sup);
+
+    let sup = start_in(&root, "pass").await;
+    let d_edit = sup.goal(&id).unwrap();
+    let p2 = d_edit.pin.clone().expect("P2 after human edit");
+    assert_ne!(p2, p1, "edit produced a new snapshot P2");
+    assert_eq!(d_edit.summary.verified_pin, None, "P2 is not verified");
+    let snaps_edit = sup.list_snapshots(&id).await.unwrap();
+    assert!(
+        !snaps_edit.iter().any(|p| p.kind == "verified" && p.at == Some(d_edit.summary.updated_at)),
+        "list_snapshots must not emit kind=='verified' with P2 updated_at: {snaps_edit:?}"
+    );
+    assert!(
+        !snaps_edit.iter().any(|p| p.kind == "verified"),
+        "list_snapshots must not emit kind=='verified' after P2 replaces P1: {snaps_edit:?}"
+    );
+    assert!(snaps_edit.iter().any(|p| p.kind == "pin" && p.rev == p2), "Latest @P2 should be present: {snaps_edit:?}");
+
+    // Scenario C: rollback to run 1 start (creating a new unverified pin) and restart Tower.
+    sup.rollback(&id, 1).await.unwrap();
+    sup.shutdown().await;
+    drop(sup);
+
+    let sup = start_in(&root, "pass").await;
+    let d_rb = sup.goal(&id).unwrap();
+    assert_eq!(d_rb.summary.verified_pin, None, "rolled back snapshot is not verified");
+    let snaps_rb = sup.list_snapshots(&id).await.unwrap();
+    assert!(
+        !snaps_rb.iter().any(|p| p.kind == "verified" && p.at == Some(d_rb.summary.updated_at)),
+        "list_snapshots must not emit kind=='verified' with P2 updated_at after rollback: {snaps_rb:?}"
+    );
+    assert!(
+        !snaps_rb.iter().any(|p| p.kind == "verified"),
+        "list_snapshots must not emit kind=='verified' when current pin != verified_pin: {snaps_rb:?}"
+    );
+    sup.shutdown().await;
+}

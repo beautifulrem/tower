@@ -154,21 +154,41 @@ test("a field saved after New pairing link keeps the new token, never puts back 
   expect(last.remote_token).toMatch(/^fresh-/);
 });
 
+/** A save from the field being left may still be waiting on the supervisor. */
+async function holdSave(page: import("@playwright/test").Page, fails = false) {
+  await page.evaluate((fails) => {
+    const w = window as any, bridge = w.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const gate = new Promise<void>((resolve) => (w.releaseSave = resolve));
+    w.testTopics = [];
+    bridge.invoke = async (cmd: string, args: unknown) => {
+      if (cmd === "save_settings") {
+        await gate;
+        if (fails) throw "Could not save";
+      }
+      if (cmd === "test_push") w.testTopics.push(w.__towerFixtures.settings.push_url);
+      return invoke(cmd, args);
+    };
+  }, fails);
+  return () => page.evaluate(() => (window as any).releaseSave());
+}
+
 test("a reopened form follows a late save and keeps the field being typed", async ({ page }) => {
   await openTower(page, "settings");
+  const editor = page.getByLabel("Editor command");
+  await editor.fill("zed");
+  const release = await holdSave(page);
+  await page.keyboard.press("Meta+1");
+  await expect(page.locator(".view .overview")).toBeVisible();
+  await page.keyboard.press("Meta+,");
   const memory = page.getByLabel("Your memory", { exact: true });
   await memory.fill("keep typing");
-  await page.evaluate(() => {
-    const w = window as any;
-    const settings = { ...w.__towerFixtures.settings, editor: "zed" };
-    w.__towerEmit("tower://update", { type: "settings", settings });
-  });
-  await expect(page.getByLabel("Editor command")).toHaveValue("zed");
+  await release();
+  await expect(editor).toHaveValue("zed");
   await expect(memory).toHaveValue("keep typing");
   await memory.blur();
   const saves = async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings");
-  await expect.poll(saves).toHaveLength(1);
-  expect((await saves())[0][1]).toMatchObject({ settings: { editor: "zed", user_memory: "keep typing" } });
+  await expect.poll(saves).toHaveLength(2);
+  expect((await saves())[1][1]).toMatchObject({ settings: { editor: "zed", user_memory: "keep typing" } });
 });
 
 test("the engine gauge waits for the new engine's own check", async ({ page }) => {
@@ -194,23 +214,11 @@ for (const fails of [false, true]) {
     const topic = page.getByLabel("Push to (ntfy topic URL)");
     const send = page.getByRole("button", { name: "Send a test push" });
     await topic.fill("https://example.org/current");
-    await page.evaluate((fails) => {
-      const w = window as any, bridge = w.__TAURI_INTERNALS__, invoke = bridge.invoke;
-      const gate = new Promise<void>((resolve) => (w.releaseSave = resolve));
-      w.testTopics = [];
-      bridge.invoke = async (cmd: string, args: unknown) => {
-        if (cmd === "save_settings") {
-          await gate;
-          if (fails) throw "Could not save";
-        }
-        if (cmd === "test_push") w.testTopics.push(w.__towerFixtures.settings.push_url);
-        return invoke(cmd, args);
-      };
-    }, fails);
+    const release = await holdSave(page, fails);
     await topic.blur();
     await send.click();
     expect(await page.evaluate(() => (window as any).testTopics)).toEqual([]);
-    await page.evaluate(() => (window as any).releaseSave());
+    await release();
     await expect(send).toBeEnabled();
     expect(await page.evaluate(() => (window as any).testTopics)).toEqual(fails ? [] : ["https://example.org/current"]);
   });

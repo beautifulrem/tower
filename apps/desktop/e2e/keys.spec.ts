@@ -63,6 +63,7 @@ test("keys, where cards wait: K, ↓ and ↑ move, a digit answers, H puts aside
   await openTower(page, "inbox", { enrich: three });
   const article = (id: string) => page.getByRole("article", { name: new RegExp(`Question ${id}`) });
   await expect(article("a")).toBeVisible();
+  await expect(article("a")).toBeFocused();
   await press(page, "ArrowDown", "ArrowDown", "k");
   await expect(article("b")).toBeFocused();
   await press(page, "ArrowDown", "ArrowUp");

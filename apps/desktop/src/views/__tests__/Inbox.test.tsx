@@ -114,6 +114,7 @@ describe("Inbox", () => {
     try {
       render(() => <Inbox />);
       expect(document.querySelector('[data-decision="I-1"] .decision')?.classList.contains("focused")).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector('[data-decision="I-1"] .decision'));
       expect(scrollSpy).not.toHaveBeenCalled();
       // No 600ms swap-key lock on initial mount: Enter opens I-1's goal immediately.
       fireEvent.keyDown(document.body, { key: "Enter" });

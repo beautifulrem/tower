@@ -26,10 +26,10 @@ const SWAP_MS = 600;
 
 let lastCard: string | undefined;
 
-function focusCard(id: string) {
+function focusCard(id: string, scroll = true) {
   const el = document.querySelector<HTMLElement>(`[data-decision="${id}"] .decision`);
   el?.focus({ preventScroll: true });
-  el?.scrollIntoView({ block: "nearest" });
+  if (scroll) el?.scrollIntoView({ block: "nearest" });
 }
 
 export function Inbox() {
@@ -53,7 +53,8 @@ export function Inbox() {
   let place = restoredIdx >= 0 ? restoredIdx : 0;
   let swappedAt = 0;
   onMount(() => {
-    if (restored) focusCard(restored.id);
+    const card = restored ?? initialList[0];
+    if (card) focusCard(card.id, !!restored);
   });
   onCleanup(() => {
     lastCard = focus();

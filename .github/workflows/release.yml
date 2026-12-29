@@ -201,6 +201,9 @@ jobs:
       github.event.release.draft == false &&
       github.event.release.prerelease == false &&
       startsWith(github.event.release.tag_name, 'v')
+    concurrency:
+      group: homebrew-cask
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -362,14 +365,68 @@ jobs:
           SHA: ${{ steps.checksum.outputs.sha256 }}
         run: |
           mkdir -p tap/Casks
-          sed \
-            -e "s/^  version \".*\"/  version \"$VERSION\"/" \
-            -e "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" \
-            packaging/homebrew/tower.rb > tap/Casks/tower.rb
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          version = os.environ["VERSION"]
+          sha = os.environ["SHA"]
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              print(f"invalid release version: {version!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid release sha256: {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          def parse_semver(v: str) -> tuple[int, int, int]:
+              return tuple(int(part) for part in v.split("."))
+
+          cask_path = pathlib.Path("tap/Casks/tower.rb")
+          if cask_path.exists():
+              existing = cask_path.read_text(encoding="utf-8")
+              found = re.findall(r'^  version "([^"]+)"$', existing, flags=re.MULTILINE)
+              if len(found) != 1 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found[0]):
+                  print(
+                      f"Cannot parse existing version in {cask_path}: found {found!r}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              current_version = found[0]
+              if parse_semver(current_version) > parse_semver(version):
+                  print(
+                      f"Skipping Homebrew tap bump: {cask_path} already has newer version "
+                      f"{current_version} (> {version})."
+                  )
+                  sys.exit(0)
+
+          template = pathlib.Path("packaging/homebrew/tower.rb").read_text(encoding="utf-8")
+          updated, v_count = re.subn(
+              r'^  version "[^"]*"$',
+              f'  version "{version}"',
+              template,
+              flags=re.MULTILINE,
+          )
+          updated, s_count = re.subn(
+              r'^  sha256 "[^"]*"$',
+              f'  sha256 "{sha}"',
+              updated,
+              flags=re.MULTILINE,
+          )
+          if v_count != 1 or s_count != 1:
+              print(
+                  f"Unexpected template substitution counts in packaging/homebrew/tower.rb: "
+                  f"version={v_count}, sha256={s_count}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          cask_path.write_text(updated, encoding="utf-8")
+          PY
           cd tap
           git config user.name "tower-release-bot"
           git config user.email "release-bot@tower.dev"
-          if ! git diff --quiet Casks/tower.rb; then
+          cask_status=$(git status --porcelain -- Casks/tower.rb)
+          if [ -n "$cask_status" ]; then
             git add Casks/tower.rb
             git commit -m "tower $VERSION"
             git push origin HEAD

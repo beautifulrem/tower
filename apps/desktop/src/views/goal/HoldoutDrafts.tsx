@@ -11,7 +11,7 @@ import type { HoldoutDraft } from "../../gen/HoldoutDraft";
 
 export function HoldoutDrafts(props: { projectId: string; intent: string; onClose: () => void }) {
   const [drafts, setDrafts] = createSignal<HoldoutDraft[]>([]);
-  const [ratified, setRatified] = createSignal<Record<string, boolean>>({});
+  const [ratified, setRatified] = createSignal<Record<string, { filename: string; code: string }>>({});
   const [busy, setBusy] = createSignal<string | null>(null);
   let projectEpoch = 0;
   let alive = true;
@@ -59,7 +59,7 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
     try {
       const out = await api.ratifyHoldoutDraft(pid, d.filename, d.code);
       if (!alive || epoch !== projectEpoch) return;
-      setRatified((m) => ({ ...m, [d.id]: true }));
+      setRatified((m) => ({ ...m, [d.id]: { filename: d.filename, code: d.code } }));
       toast("success", t("contract.holdoutRatified", { file: out || d.filename }));
     } catch (e) {
       if (!alive || epoch !== projectEpoch) return;
@@ -83,7 +83,10 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
       <Show when={!loader.loading() && none()}>{(why) => <span class="meta t3">{why()}</span>}</Show>
       <For each={drafts()}>
         {(d) => {
-          const ok = () => !!ratified()[d.id];
+          const ok = () => {
+            const r = ratified()[d.id];
+            return r !== undefined && r.filename === d.filename && r.code === d.code;
+          };
           return (
             <div class="holdout-draft" classList={{ ratified: ok() }}>
               <div class="row" style={{ gap: "8px" }}>

@@ -460,6 +460,42 @@ describe("HoldoutDrafts loading and concurrency guards", () => {
     expect(toastMock).not.toHaveBeenCalled();
     expect(screen.queryByDisplayValue("holdout/from-b.test.ts")).toBeNull();
   });
+
+  it("retains ratified stamp for unchanged regenerated draft and unratifies changed code under the same ID", async () => {
+    let genCall = 0;
+    const v1 = { id: "same-id", filename: "holdout/calc.test.ts", rationale: "Check total", code: "test('v1', () => {});" };
+    const v2 = { id: "same-id", filename: "holdout/calc.test.ts", rationale: "Check total", code: "test('v2', () => {});" };
+
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "generate_holdout_drafts") {
+        genCall += 1;
+        return genCall <= 2 ? [v1] : [v2];
+      }
+      if (cmd === "ratify_holdout_draft") return v1.filename;
+      return null;
+    }) as typeof invoke);
+
+    render(() => <HoldoutDrafts projectId="p1" intent="Fix total" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByDisplayValue("holdout/calc.test.ts")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve into holdout/" }));
+    await waitFor(() => expect(screen.getByText("You approved, hidden")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Approve into holdout/" })).toBeNull();
+
+    // Regenerating identical content under the same ID keeps the ratified stamp.
+    const regen = screen.getByRole("button", { name: "Regenerate drafts" });
+    fireEvent.click(regen);
+    await waitFor(() => expect(genCall).toBe(2));
+    await waitFor(() => expect(screen.getByText("You approved, hidden")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Approve into holdout/" })).toBeNull();
+
+    // Regenerating changed code under the same ID clears the ratified state so the user can edit/ratify it.
+    fireEvent.click(regen);
+    await waitFor(() => expect(genCall).toBe(3));
+    await waitFor(() => expect(screen.getByDisplayValue("test('v2', () => {});")).toBeTruthy());
+    expect(screen.queryByText("You approved, hidden")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve into holdout/" })).toBeTruthy();
+  });
 });
 
 describe("SteerBox single-flight guard and receipt timer cleanup", () => {

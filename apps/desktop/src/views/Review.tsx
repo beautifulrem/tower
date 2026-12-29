@@ -21,7 +21,7 @@ import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { t } from "../lib/i18n";
 import { keyHint, useKeys } from "../lib/keys";
 import { ask } from "../lib/native";
-import { back, go, goProjectSetting } from "../lib/nav";
+import { exitReviewQueue, go, goProjectSetting } from "../lib/nav";
 import { advanceQueue, queuePosition } from "../lib/reviewQueue";
 import { type Draft, type Layout, type ReviewState, fileHash, loadReviewState, persist } from "../lib/reviewState";
 import { act, onTrace, state, toast } from "../data/store";
@@ -447,7 +447,7 @@ export function Review(props: { id: string }) {
       { key: "mod+p", run: () => setPathJump((o) => !o), inInputs: true, desc: () => t("review.pathPalette") },
       { key: "mod+shift+enter", run: () => setPanel("accept"), inInputs: true, desc: () => t("review.accept") },
       { key: "c", run: () => setPanel("changes"), desc: () => t("review.requestChanges"), when: () => units().length > 0 },
-      { key: "escape", run: () => (composer() ? setComposer(null) : editingPath() ? closeEditor() : back()) },
+      { key: "escape", run: () => (composer() ? setComposer(null) : editingPath() ? closeEditor() : exitReviewQueue()) },
     ],
     () => t("app.review", { id: props.id }),
   );
@@ -470,7 +470,7 @@ export function Review(props: { id: string }) {
     if (next) {
       toast("info", t("review.queueNext", { id: next }), { ttl: 2500 });
       go({ name: "review", id: next });
-    } else back();
+    } else exitReviewQueue();
   };
 
   const notes = createMemo<ReviewNote[]>(() => {
@@ -489,7 +489,7 @@ export function Review(props: { id: string }) {
   return (
     <div class="review">
       <header class="review-head" data-tauri-drag-region>
-        <IconButton icon="chevron-left" label={t("common.back")} onClick={back} />
+        <IconButton icon="chevron-left" label={t("common.back")} onClick={exitReviewQueue} />
         <div class="review-head-text" data-tauri-drag-region>
           <div class="row">
             <h1 class="review-title ellipsis" title={g()?.title}>{g()?.title}</h1>

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { exitReviewQueue, go, route } from "../nav";
 import { advanceQueue, clearQueue, queuePosition, reviewQueue, startQueue } from "../reviewQueue";
 
 describe("review queue", () => {
@@ -25,5 +26,31 @@ describe("review queue", () => {
   it("survives a reload through sessionStorage", () => {
     startQueue(["G-1", "G-2"]);
     expect(JSON.parse(sessionStorage.getItem("tower.reviewQueue")!)).toEqual(["G-1", "G-2"]);
+  });
+
+  it("clears reviewQueue and sessionStorage when exiting mid-queue via exitReviewQueue", () => {
+    go({ name: "inbox" });
+    startQueue(["G-1", "G-2", "G-3"]);
+    go({ name: "review", id: "G-1" });
+    expect(advanceQueue("G-1")).toBe("G-2");
+    go({ name: "review", id: "G-2" });
+
+    exitReviewQueue();
+
+    expect(route()).toEqual({ name: "inbox" });
+    expect(reviewQueue()).toEqual([]);
+    expect(JSON.parse(sessionStorage.getItem("tower.reviewQueue")!)).toEqual([]);
+  });
+
+  it("clears reviewQueue and sessionStorage when navigating from review to a top-level view via go", () => {
+    go({ name: "inbox" });
+    startQueue(["G-1", "G-2"]);
+    go({ name: "review", id: "G-1" });
+
+    go({ name: "overview" });
+
+    expect(route()).toEqual({ name: "overview" });
+    expect(reviewQueue()).toEqual([]);
+    expect(JSON.parse(sessionStorage.getItem("tower.reviewQueue")!)).toEqual([]);
   });
 });

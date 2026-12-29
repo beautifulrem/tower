@@ -12,7 +12,7 @@ import { api } from "./data/api";
 import { useKeys } from "./lib/keys";
 import { activityOpen, openActivity, openPalette, openShortcuts, paletteOpen, shortcutsOpen, toggleActivity, togglePalette, toggleShortcuts } from "./lib/layers";
 import { useMenu } from "./lib/menu";
-import { type Route, back, go, route } from "./lib/nav";
+import { type Route, back, exitReviewQueue, go, route } from "./lib/nav";
 import { nextGoal } from "./lib/nextItem";
 import { reviewEach } from "./lib/reviewQueue";
 import { t, withLater } from "./lib/i18n";
@@ -151,12 +151,14 @@ export function App() {
   // And the colours of the reviews waiting for you, while the window idles.
   prewarmReviews();
 
+  const goBack = () => (route().name === "review" ? exitReviewQueue() : back());
+
   useMenu({
     "nav:new": () => go({ name: "new" }),
     "nav:overview": () => go({ name: "overview" }),
     "nav:inbox": () => go({ name: "inbox" }),
     "nav:settings": () => go({ name: "settings" }),
-    "nav:back": back,
+    "nav:back": goBack,
     "app:palette": () => openPalette("keyboard"),
     "app:shortcuts": () => openShortcuts(),
     "app:activity": () => openActivity(),
@@ -177,8 +179,8 @@ export function App() {
       { key: "mod+3", run: () => go({ name: "learning" }), inInputs: true, desc: () => t("chrome.openLearning") },
       { key: "mod+4", run: () => go({ name: "operations" }), inInputs: true, desc: () => t("chrome.openOperations") },
       { key: "mod+,", run: () => go({ name: "settings" }), inInputs: true, desc: () => t("chrome.openSettings") },
-      { key: "escape", run: back, desc: () => t("keys.back"), hint: "escape / mod+[" },
-      { key: "mod+[", run: back, inInputs: true },
+      { key: "escape", run: goBack, desc: () => t("keys.back"), hint: "escape / mod+[" },
+      { key: "mod+[", run: goBack, inInputs: true },
       { key: "mod+k", run: togglePalette, inInputs: true, desc: () => t("chrome.search") },
       { key: "shift+r", run: reviewEach, desc: () => t("inbox.reviewAll") },
       { key: "?", run: toggleShortcuts, desc: () => t("keys.shortcuts") },

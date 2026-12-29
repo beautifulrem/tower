@@ -7,7 +7,7 @@
 import { createSignal } from "solid-js";
 
 import { isBlocking } from "./labels";
-import { go } from "./nav";
+import { go, onExitReviewQueue } from "./nav";
 import { state } from "../data/store";
 
 const KEY = "tower.reviewQueue";
@@ -60,6 +60,8 @@ export function advanceQueue(id: string): string | null {
 export function clearQueue() {
   write([]);
 }
+
+onExitReviewQueue(clearQueue);
 
 /** Every goal waiting for your review, in the inbox's order: one queue, whether it starts from the sidebar, the palette, the inbox or ⇧R. */
 export const toReviewIds = (): string[] => state.inbox.filter((i) => !isBlocking(i)).map((i) => i.goal_id);

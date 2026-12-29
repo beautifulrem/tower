@@ -48,14 +48,31 @@ function transition(from: Route, to: Route, apply: () => void) {
 
 /** The goal whose page or review was opened last: back on the board, its line is the one selected. */
 export let lastGoal: string | null = null;
+/** The inbox card focused or opened last: back in Needs-You, that exact card is restored even when cards share a goal_id. */
+export let lastInboxItemId: string | null = null;
+
+export function rememberInboxItem(id: string | null) {
+  lastInboxItemId = id;
+}
+
+let clearReviewQueue: (() => void) | null = null;
+
+/** Registers the review-queue clear hook without creating a circular import with `reviewQueue.ts`. */
+export function onExitReviewQueue(fn: (() => void) | null) {
+  clearReviewQueue = fn;
+}
 
 function place(r: Route) {
+  const prev = route();
   if ("id" in r) lastGoal = r.id;
   // Top-level destinations reset the stack; detail views push onto it.
-  if (r.name === "overview") setStack([r]);
-  else if (r.name === "inbox" || r.name === "learning" || r.name === "operations" || r.name === "settings")
+  if (r.name === "overview") {
+    setStack([r]);
+    if (prev.name === "review") clearReviewQueue?.();
+  } else if (r.name === "inbox" || r.name === "learning" || r.name === "operations" || r.name === "settings") {
     setStack([{ name: "overview" }, r]);
-  else setStack((s) => [...s, r].slice(-12));
+    if (prev.name === "review") clearReviewQueue?.();
+  } else setStack((s) => [...s, r].slice(-12));
 }
 
 /** Whether the view may be left now: true or false at once, or a question (unsaved work) answered later. */
@@ -112,6 +129,25 @@ export function back() {
   const s = stack();
   if (s.length <= 1 || held(back)) return;
   transition(s[s.length - 1], s[s.length - 2], () => setStack((st) => st.slice(0, -1)));
+}
+
+/** Exits any contiguous stack of review routes in one spatial transition and clears the review queue. */
+export function exitReviewQueue() {
+  const s = stack();
+  const cur = s[s.length - 1];
+  if (held(exitReviewQueue)) return;
+  let idx = s.length - 1;
+  while (idx >= 0 && s[idx].name === "review") idx--;
+  const target: Route = idx >= 0 ? s[idx] : { name: "overview" };
+  const nextStack = idx >= 0 ? s.slice(0, idx + 1) : [target];
+  if (JSON.stringify(cur) === JSON.stringify(target)) {
+    clearReviewQueue?.();
+    return;
+  }
+  transition(cur, target, () => {
+    setStack(nextStack);
+    clearReviewQueue?.();
+  });
 }
 
 export function canGoBack(): boolean {

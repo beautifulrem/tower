@@ -6,7 +6,7 @@
  * option asks for the key twice. A card put aside is not gone: the footer says
  * how many and when they come back, and opens to bring one back now.
  */
-import { For, type JSX, Show, createComputed, createMemo, createSignal } from "solid-js";
+import { For, type JSX, Show, createComputed, createMemo, createSignal, onMount } from "solid-js";
 
 import { DecisionCard, pressOption, snoozeMenu, unsnooze } from "../components/DecisionCard";
 import { Icon } from "../components/Glyph";
@@ -17,7 +17,7 @@ import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { isBlocking } from "../lib/labels";
 import { type Lingering, linger } from "../lib/linger";
-import { go } from "../lib/nav";
+import { go, lastGoal, lastInboxItemId, rememberInboxItem } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
 import { goalList, state } from "../data/store";
 
@@ -36,9 +36,21 @@ export function Inbox() {
   const shown = () => [...standing(shownBlocking), ...standing(shownReview)];
 
   // The keys' card is held by its id. When it goes, the one in its place takes over, and you have not read it yet.
-  const [focus, setFocus] = createSignal<string>();
-  let place = 0;
+  const initialList = shown();
+  const restored =
+    (lastInboxItemId ? initialList.find((x) => x.id === lastInboxItemId) : undefined) ??
+    (lastGoal ? initialList.find((x) => x.goal_id === lastGoal) : undefined);
+  const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
+  let place = restored ? initialList.findIndex((x) => x.id === restored.id) : 0;
   let swappedAt = 0;
+  const focusCard = (id: string) => {
+    setFocus(id);
+    rememberInboxItem(id);
+  };
+  onMount(() => {
+    if (!restored) return;
+    document.querySelector<HTMLElement>(`[data-decision="${restored.id}"] .decision`)?.scrollIntoView({ block: "nearest" });
+  });
   // Where the pointer was last seen. WebKit sends a resting pointer a move when the page scrolls under it, so the first
   // move after j, k or a change of the list only says where it is; one to another place points at a card.
   let pointer: string | undefined;
@@ -65,14 +77,14 @@ export function Inbox() {
     const it = list[Math.max(0, Math.min(list.findIndex((x) => x.id === focus()) + d, list.length - 1))];
     if (!it) return;
     pointer = undefined;
-    setFocus(it.id);
+    focusCard(it.id);
     const el = document.querySelector<HTMLElement>(`[data-decision="${it.id}"] .decision`);
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: "nearest" });
   };
   const point = (e: MouseEvent, id: string) => {
     const at = `${e.screenX},${e.screenY}`;
-    if (pointer !== undefined && at !== pointer) setFocus(id);
+    if (pointer !== undefined && at !== pointer) focusCard(id);
     pointer = at;
   };
 
@@ -82,12 +94,23 @@ export function Inbox() {
       { key: "k", run: () => move(-1) },
       { key: "arrowdown", run: () => move(1) },
       { key: "arrowup", run: () => move(-1) },
-      { key: "enter", run: () => keyed() && go({ name: "goal", id: keyed()!.goal_id }), desc: () => t("keys.open") },
+      {
+        key: "enter",
+        run: () => {
+          const it = keyed();
+          if (!it) return;
+          rememberInboxItem(it.id);
+          go({ name: "goal", id: it.goal_id });
+        },
+        desc: () => t("keys.open"),
+      },
       {
         key: "r",
         run: () => {
           const it = keyed();
-          if (it?.kind === "review_ready") go({ name: "review", id: it.goal_id });
+          if (it?.kind !== "review_ready") return;
+          rememberInboxItem(it.id);
+          go({ name: "review", id: it.goal_id });
         },
         desc: () => t("keys.reviewSelected"),
       },
@@ -109,7 +132,7 @@ export function Inbox() {
       </h2>
       <For each={props.shown.list()}>
         {(it) => (
-          <div class="decision-slot" classList={{ leaving: props.shown.leaving(it.id) }} data-decision={it.id} onMouseMove={(e) => point(e, it.id)} onFocusIn={() => setFocus(it.id)}>
+          <div class="decision-slot" classList={{ leaving: props.shown.leaving(it.id) }} data-decision={it.id} onMouseMove={(e) => point(e, it.id)} onFocusIn={() => focusCard(it.id)}>
             <DecisionCard item={it} focused={current()?.id === it.id} quiet />
           </div>
         )}

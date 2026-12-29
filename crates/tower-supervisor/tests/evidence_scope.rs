@@ -575,3 +575,108 @@ async fn a_project_setup_the_contract_overrides_does_not_unverify() {
     assert_eq!(d.summary.progress.verified, 1, "{:?}", d.criteria[0].verified);
     h.sup.accept(&id).await.unwrap();
 }
+
+/// ADR-242: a bash command starts under contract v1; while it is in progress, the human amends the contract to v2
+/// without changing the criterion's command. When the original command finishes, neither `GoalDetail` nor
+/// `GoalSummary` counts it as an observation for the amended contract.
+#[tokio::test(flavor = "multi_thread")]
+async fn amending_contract_while_command_is_in_progress_does_not_attribute_observation_to_v2() {
+    let h = harness("hold_bash").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+
+    // Wait until the v1 run has started the matching bash command.
+    let mut started = false;
+    for _ in 0..1200 {
+        started = h.sup.trace(&id, None, 200).unwrap().iter().any(
+            |e| matches!(&e.event, EventKind::ToolStarted { call_id, tool, .. } if call_id == "hb" && tool == "bash"),
+        );
+        if started {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(started, "bash command should be in progress");
+
+    // Amend the contract to v2 without changing C1's command.
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    assert_eq!(amended.version, 1);
+    amended.intent = "create done.txt and verify carefully".into();
+    h.sup.amend_contract(&id, amended).await.unwrap();
+    assert_eq!(h.sup.goal(&id).unwrap().contract.version, 2);
+
+    // Confirm the command has not finished or observed the release handshake before we release it.
+    let released_marker = h.root.join("home/released");
+    assert!(!released_marker.exists(), "fixture must not record release before test writes release file");
+    assert!(
+        !h.sup
+            .trace(&id, None, 200)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(&e.event, EventKind::ToolEnded { call_id, .. } if call_id == "hb")),
+        "bash command must still be in progress when the contract is amended"
+    );
+
+    // Release the in-progress bash command and wait for it to finish and reach the follow-up question
+    // (confirming the pump has processed ToolEnded and observe()).
+    std::fs::write(h.root.join("home/release"), b"go").unwrap();
+    let mut asked = None;
+    for _ in 0..1200 {
+        let ended = h.sup.trace(&id, None, 200).unwrap().iter().any(
+            |e| matches!(&e.event, EventKind::ToolEnded { call_id, is_error, .. } if call_id == "hb" && !is_error),
+        );
+        let q = h.sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::Question);
+        if ended && q.is_some() {
+            asked = q;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let asked = asked.expect("command finished and agent reached the follow-up question");
+    assert!(released_marker.exists(), "fixture must have observed the release handshake before ToolEnded");
+
+    // Neither detail nor summary should count the v1 command completion for v2.
+    let detail = h.sup.goal(&id).unwrap();
+    assert_eq!(detail.contract.version, 2);
+    assert_eq!(detail.summary.progress.observed, 0, "detail summary must not count v1 observation for v2");
+    assert_eq!(detail.criteria[0].observed, None, "detail criterion must not count v1 observation for v2");
+
+    let summary = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
+    assert_eq!(summary.progress.observed, 0, "goals summary must not count v1 observation for v2");
+
+    // Verify the trace proves the amendment landed while `hb` was in flight, and no Observed was labeled v2.
+    let trace = h.sup.trace(&id, None, 200).unwrap();
+    let seq_start = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ToolStarted { call_id, .. } if call_id == "hb"))
+        .expect("ToolStarted for hb")
+        .seq;
+    let seq_amend = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ContractRatified { contract } if contract.version == 2))
+        .expect("ContractRatified v2")
+        .seq;
+    let seq_end = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ToolEnded { call_id, is_error, .. } if call_id == "hb" && !is_error))
+        .expect("ToolEnded for hb")
+        .seq;
+    assert!(
+        seq_start < seq_amend && seq_amend < seq_end,
+        "expected ToolStarted ({seq_start}) < ContractRatified v2 ({seq_amend}) < ToolEnded ({seq_end})"
+    );
+    assert!(
+        !trace.iter().any(|e| matches!(&e.event, EventKind::Observed { contract_version: Some(2), .. })),
+        "no observation should be labeled with v2: {trace:#?}"
+    );
+
+    // Cleanly finish the run and verify detail/summary still do not count it after submission.
+    h.sup.answer(&asked.id, "a").await.unwrap();
+    wait_for(&h, &id, |g| matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)).await;
+    let detail_after = h.sup.goal(&id).unwrap();
+    assert_eq!(detail_after.summary.progress.observed, 0);
+    assert_eq!(detail_after.criteria[0].observed, None);
+    let summary_after = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
+    assert_eq!(summary_after.progress.observed, 0);
+
+    h.sup.shutdown().await;
+}

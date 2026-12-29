@@ -1286,7 +1286,7 @@ fn sqlite(db: &Path, sql: &str) -> String {
 }
 
 /// Cuts a database this Tower wrote back to schema 26, as the Tower before the second batch would have left it: the
-/// columns migrations 27 (WP6a) and 28 (WP8) add are dropped, and the event fields the second batch added (a run's
+/// columns migrations 27 (WP6a), 28 (WP8), and 29 add are dropped, and the event fields the second batch added (a run's
 /// time, the unmeasured mark, a verification's tree and inputs) are taken out of the log. Written by hand on purpose:
 /// it stands in for the older Tower, which this test cannot run.
 fn back_to_schema_26(db: &Path) {
@@ -1297,6 +1297,11 @@ fn back_to_schema_26(db: &Path) {
          ALTER TABLE goals DROP COLUMN verified_inputs;
          ALTER TABLE criterion_results DROP COLUMN inputs;
          ALTER TABLE projects DROP COLUMN held_out_digest;
+         ALTER TABLE observations DROP COLUMN pin;
+         ALTER TABLE observations DROP COLUMN contract_version;
+         ALTER TABLE observations DROP COLUMN run_no;
+         ALTER TABLE observations DROP COLUMN superseded;
+         ALTER TABLE runs DROP COLUMN end_pin;
          UPDATE events SET payload = json_remove(payload, '$.inputs', '$.tree', '$.ran_ms', '$.unmeasured')
           WHERE kind IN ('verify_finished', 'criterion_result', 'run_ended', 'cost_updated');
          PRAGMA user_version = 26;",
@@ -1308,7 +1313,7 @@ fn tower_branches(h: &Harness) -> usize {
 }
 
 /// The upgrade: a database at schema 26 holding a goal verified and in review, and one accepted and queued. This Tower
-/// opens it with a copy taken first (WP6b), migrates it through 27 and 28, and the goals behave as ADR-242's amendment
+/// opens it with a copy taken first (WP6b), migrates it through 27, 28, and 29, and the goals behave as ADR-242's amendment
 /// (WP8) says: the one in review counts as verified for no inputs, so accept asks for another verification, which then
 /// seals it; the accepted one keeps its record and its place in the queue, and "verify again" carries its acceptance
 /// with the inputs this Tower keys.
@@ -1338,7 +1343,7 @@ async fn a_database_from_before_the_second_batch_is_copied_then_migrated_and_its
     assert_eq!(sqlite(&copy, "PRAGMA user_version;"), "26", "the copy was taken before any migration ran");
     let copied: usize = sqlite(&copy, "SELECT COUNT(*) FROM events WHERE kind = 'verify_finished';").parse().unwrap();
     assert_eq!(copied, events_before, "with the whole log");
-    assert_eq!(sqlite(&db, "PRAGMA user_version;"), "28", "migrated through 27 and 28");
+    assert_eq!(sqlite(&db, "PRAGMA user_version;"), "29", "migrated through 27, 28, and 29");
 
     // The accepted goal keeps its record and its place.
     let a = summary(&h, &accepted);

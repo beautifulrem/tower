@@ -402,6 +402,17 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE criterion_results ADD COLUMN inputs TEXT;
     ALTER TABLE projects ADD COLUMN held_out_digest TEXT;
     "#,
+    // 29: agent observations keep the same scope as verifier results and human checks (ADR-242): the snapshot pin,
+    // contract version, run number, and whether a newer run, human edit, rollback, contract amendment, or snapshot
+    // has superseded them, and runs record their end_pin so later pins only bind matching observations. Rows written
+    // before have none of these and stay stale even on historically accepted goals.
+    r#"
+    ALTER TABLE observations ADD COLUMN pin TEXT;
+    ALTER TABLE observations ADD COLUMN contract_version INTEGER;
+    ALTER TABLE observations ADD COLUMN run_no INTEGER;
+    ALTER TABLE observations ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN end_pin TEXT;
+    "#,
 ];
 
 /// The schema an existing database is at, when a migration will run on it (`None`: a new database, one that is up
@@ -743,6 +754,92 @@ mod tests {
             assert_eq!(summary.progress.verified, u32::from(kept), "{state}");
             let v = s.detail("G-0001").unwrap().criteria[0].verified.clone().expect("the result is still shown");
             assert_eq!((v.passed, v.stale), (true, !kept), "{state}");
+        }
+    }
+
+    /// Migration 29: upgrading a schema-28 database with pre-existing `observations` rows preserves event logs and
+    /// treats legacy observations as stale, marking them `superseded = 1` on any new snapshot or contract amendment.
+    #[test]
+    fn legacy_observations_upgrade_cleanly_and_become_superseded_on_snapshot_or_amendment() {
+        for trigger in ["pinned", "contract_ratified"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_to(&mut conn, 28);
+            conn.execute_batch(
+                "UPDATE goals SET state = 'in_review', pause_reason = NULL, pin = 'p1' WHERE id = 'G-0001';
+                 INSERT INTO observations (goal_id, criterion, passed, at) VALUES ('G-0001', 'C1', 1, 3000);",
+            )
+            .unwrap();
+            let events_before: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)).unwrap();
+            drop(conn);
+
+            let mut s = Store::open(&path).unwrap();
+            let version: usize = s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize;
+            assert_eq!(version, MIGRATIONS.len());
+            assert_eq!(s.trace("G-0001", None, 100).unwrap().len() as i64, events_before, "event log preserved");
+            assert_eq!(s.summary("G-0001").unwrap().progress.observed, 0, "legacy row has no contract version");
+            assert!(s.detail("G-0001").unwrap().criteria[0].observed.is_none());
+
+            match trigger {
+                "pinned" => {
+                    s.append("G-0001", EventKind::Pinned { pin: "p2".into(), files: 1, additions: 1, deletions: 0 })
+                        .unwrap();
+                }
+                "contract_ratified" => {
+                    let mut c = s.goal("G-0001").unwrap().contract;
+                    c.version = 2;
+                    s.append("G-0001", EventKind::ContractRatified { contract: c }).unwrap();
+                }
+                _ => unreachable!(),
+            }
+
+            let superseded: i64 = s
+                .conn
+                .query_row(
+                    "SELECT superseded FROM observations WHERE goal_id = 'G-0001' AND criterion = 'C1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(superseded, 1, "legacy row marked superseded after {trigger}");
+            assert_eq!(s.summary("G-0001").unwrap().progress.observed, 0, "{trigger}");
+            assert!(s.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{trigger}");
+        }
+    }
+
+    /// Migration 29: a pre-migration accepted (or integrated) goal with `verified_pin` set and `verified_version`
+    /// unset still treats legacy unscoped observations as stale in both summary progress and detail, including after
+    /// reopening the database.
+    #[test]
+    fn pre_migration_accepted_goal_keeps_legacy_observations_stale_across_reopen() {
+        for state in ["accepted", "integrated"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_to(&mut conn, 28);
+            conn.execute_batch(&format!(
+                "UPDATE goals SET state = '{state}', pause_reason = NULL, pin = 'p1', verified_pin = 'p1',
+                    verified_version = NULL WHERE id = 'G-0001';
+                 INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+                    VALUES ('G-0001', 'C1', 'p1', 1, 0, 10, 'ok', 2500);
+                 INSERT INTO observations (goal_id, criterion, passed, at) VALUES ('G-0001', 'C1', 1, 3000);"
+            ))
+            .unwrap();
+            drop(conn);
+
+            let s = Store::open(&path).unwrap();
+            assert_eq!(s.summary("G-0001").unwrap().progress.verified, 1, "{state} keeps historical verified seal");
+            assert_eq!(s.summary("G-0001").unwrap().progress.observed, 0, "{state} legacy observation stays stale");
+            assert!(s.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{state}");
+            drop(s);
+
+            let reopened = Store::open(&path).unwrap();
+            assert_eq!(reopened.summary("G-0001").unwrap().progress.verified, 1, "{state} reopened verified");
+            assert_eq!(reopened.summary("G-0001").unwrap().progress.observed, 0, "{state} reopened observed");
+            assert!(reopened.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{state} reopened detail");
         }
     }
 

@@ -56,6 +56,11 @@ function useSavedStamp() {
 }
 
 type SavedStamp = ReturnType<typeof useSavedStamp>;
+interface SettingsForm {
+  s: SettingsT;
+  patch: (p: Partial<SettingsT>, stamp: SavedStamp) => void;
+  commit: () => Promise<boolean>;
+}
 
 /** A segmented control: one selected ground, 22px tabs — the review's scope switch, reused. */
 function Segmented<T extends string>(props: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; labelledBy: string }) {
@@ -99,7 +104,9 @@ export function Settings() {
   const recheck = useSingleFlight(() => act(api.environment));
 
   let sending: { form: Partial<SettingsT>; result: ReturnType<typeof saveSettings> } | undefined;
-  const commit = async (stamp?: SavedStamp): Promise<boolean> => {
+  // A different section may trigger a retry. Confirm only the fields actually sent.
+  const owner = new Map<string, SavedStamp>();
+  const commit = async (): Promise<boolean> => {
     const form = edits();
     // A focusout and page cleanup can submit the same edits. Failed saves remain retryable.
     if (!Object.keys(form).length) return false;
@@ -121,17 +128,20 @@ export function Settings() {
       });
     }
     if (!kept) return false;
-    stamp?.mark();
+    for (const key in form) owner.get(key)?.mark();
     return true;
   };
   /** Apply the language at once, leaving unrelated typing in the form. */
   const setLanguage = async (language: string) => {
     if (await saveSettings({ language })) engineSaved.mark();
   };
-  const patch = (p: Partial<SettingsT>) => setEdits((cur) => ({ ...cur, ...p }));
+  const patch = (p: Partial<SettingsT>, stamp = engineSaved) => {
+    for (const key in p) owner.set(key, stamp);
+    setEdits((cur) => ({ ...cur, ...p }));
+  };
   const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
-    return commit(engineSaved);
+    return commit();
   };
   const quietLabel = () => (quietNow() ? t("quiet.until", { time: clock(quietUntil()!) }) : t("quiet.on"));
 
@@ -250,7 +260,7 @@ export function Settings() {
         </Show>
       </section>
 
-      <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit(engineSaved)}>
+      <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit()}>
         <ClauseHead title={t("settings.engineDefaults")}>
           <engineSaved.Stamp />
         </ClauseHead>
@@ -327,14 +337,14 @@ export function Settings() {
         </div>
       </section>
 
-      <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit(memorySaved)}>
+      <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit()}>
         <ClauseHead title={t("settings.memory")}>
           <memorySaved.Stamp />
         </ClauseHead>
         <p class="field-hint" id="memory-hint" style={{ "margin-bottom": "8px" }}>
           {t("settings.memoryHint")}
         </p>
-        <textarea rows={4} aria-label={t("settings.memory")} aria-describedby="memory-hint" value={s().user_memory} onInput={(e) => patch({ user_memory: e.currentTarget.value })} placeholder={t("settings.memoryPlaceholder")} />
+        <textarea rows={4} aria-label={t("settings.memory")} aria-describedby="memory-hint" value={s().user_memory} onInput={(e) => patch({ user_memory: e.currentTarget.value }, memorySaved)} placeholder={t("settings.memoryPlaceholder")} />
         <span class="char-count num" classList={{ over: s().user_memory.length > MEMORY_MAX }} aria-live="polite">
           {s().user_memory.length} / {MEMORY_MAX}
         </span>
@@ -408,15 +418,16 @@ export function Settings() {
  * honest line about the transport: a plain LAN is readable by anyone on
  * it, Tailscale is not.
  */
-function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean> }) {
+function PhoneBlock(props: SettingsForm) {
   const [info, { refetch }] = createResource(
     () => props.s.remote_enabled && (state.desk.phone ?? true),
     () => api.remoteInfo().catch(() => null),
   );
   const saved = useSavedStamp();
-  const save = () => props.commit(saved);
+  const patch = (p: Partial<SettingsT>) => props.patch(p, saved);
+  const save = () => props.commit();
   const toggle = async (on: boolean) => {
-    props.patch({ remote_enabled: on });
+    patch({ remote_enabled: on });
     await save();
     await refetch();
   };
@@ -464,14 +475,14 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
             max="65535"
             value={props.s.remote_port}
             disabled={!props.s.remote_enabled}
-            onInput={(e) => props.patch({ remote_port: Number(e.currentTarget.value) || 7317 })}
+            onInput={(e) => patch({ remote_port: Number(e.currentTarget.value) || 7317 })}
           />
         </Field>
         <Toggle
           checked={props.s.remote_local_network}
           disabled={!props.s.remote_enabled}
           onChange={(v) => {
-            props.patch({ remote_local_network: v });
+            patch({ remote_local_network: v });
             void save().then(() => refetch());
           }}
           label={t("settings.phoneLocalNetwork")}
@@ -558,12 +569,13 @@ export const DEFAULT_QUIET_HOURS: QuietHours = { start: 22 * 60, end: 8 * 60 };
  * day), where pushes go, and what the last one did, so a push that fails
  * silently in the background has a line here.
  */
-function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean>; quietLabel: string }) {
+function AttentionBlock(props: SettingsForm & { quietLabel: string }) {
   const saved = useSavedStamp();
-  const save = () => props.commit(saved);
+  const patch = (p: Partial<SettingsT>) => props.patch(p, saved);
+  const save = () => props.commit();
   const hours = () => props.s.quiet_hours;
   const setHours = (q: QuietHours | null) => {
-    props.patch({ quiet_hours: q });
+    patch({ quiet_hours: q });
     void save();
   };
   const setEdge = (edge: "start" | "end", value: string) => {
@@ -588,7 +600,7 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
       </ClauseHead>
       <div class="settings-form">
         <Field label={t("quiet.menuTitle")} hint={t("quiet.hint")}>
-          <button type="button" class="select" aria-haspopup="menu" aria-label={`${t("quiet.menuTitle")}: ${props.quietLabel}`} onClick={() => void pickQuiet()}>
+          <button type="button" class="select" aria-haspopup="menu" aria-label={`${t("quiet.menuTitle")}: ${props.quietLabel}`} onClick={() => void pickQuiet(saved.mark)}>
             <span class="ellipsis grow">{props.quietLabel}</span>
             <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true">
               <path d="M1 3.5 L4 1 L7 3.5 M1 6.5 L4 9 L7 6.5" fill="none" stroke="currentColor" stroke-width="1.2" />
@@ -614,9 +626,9 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
         </Show>
         {/* Pushes go through ntfy; what leaves the machine is said in one line, with where to point it. */}
         <Field label={t("settings.pushUrl")} hint={t("settings.pushUrlHint")}>
-          <input class="mono" value={props.s.push_url} onInput={(e) => props.patch({ push_url: e.currentTarget.value })} placeholder={t("common.eg", { x: "https://ntfy.example.net/tower" })} spellcheck={false} />
+          <input class="mono" value={props.s.push_url} onInput={(e) => patch({ push_url: e.currentTarget.value })} placeholder={t("common.eg", { x: "https://ntfy.example.net/tower" })} spellcheck={false} />
         </Field>
-        <Toggle checked={props.s.push_ready} onChange={(v) => (props.patch({ push_ready: v }), void save())} label={t("settings.pushReady")} hint={t("settings.pushReadyHint")} />
+        <Toggle checked={props.s.push_ready} onChange={(v) => (patch({ push_ready: v }), void save())} label={t("settings.pushReady")} hint={t("settings.pushReadyHint")} />
         {/* The test and the last outcome share a line: a failure is a fact with its time and the supervisor's sentence, never a silent one. */}
         <div class="form-row row push-test">
           <Button size="s" busy={testPush.busy()} disabled={!props.s.push_url.trim()} onClick={testPush.run}>

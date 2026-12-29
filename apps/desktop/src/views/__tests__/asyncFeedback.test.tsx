@@ -60,10 +60,10 @@ vi.mock("../../data/store", async () => {
     act,
     saveSettings: async (patch: Partial<typeof baseSettings> | (() => Partial<typeof baseSettings>)) => {
       const next = { ...state.settings, ...(typeof patch === "function" ? patch() : patch) };
-      const res = await act(() => tauriInvoke("save_settings", { settings: next }));
-      if (res === undefined) return undefined;
-      setState("settings", next);
-      return next;
+      const res = await act(() => tauriInvoke<[number, typeof baseSettings]>("save_settings", { settings: next }));
+      if (!res) return;
+      setState("settings", res[1]);
+      return res[1];
     },
     pendingSettings: () => Promise.resolve(),
     resetRemoteToken: async () => undefined,
@@ -263,15 +263,14 @@ describe("Settings section-scoped save stamps", () => {
   const clauseIds = ["set-engine", "set-memory", "set-phone", "set-attention"] as const;
 
   function mockSettingsApi(opts: { failSave?: boolean } = {}) {
-    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
-      if (cmd === "settings") return structuredClone(baseSettings);
+    let rev = 0;
+    vi.mocked(invoke).mockImplementation((async (cmd: string, args?: { settings: typeof baseSettings }) => {
       if (cmd === "save_settings") {
         if (opts.failSave) throw "disk full";
-        return null;
+        return [++rev, args!.settings];
       }
       if (cmd === "models") return [];
       if (cmd === "remote_info") return { links: [], kinds: [], qr_svg: "", tailscale: false, problem: null };
-      if (cmd === "push_status") return null;
       return null;
     }) as typeof invoke);
   }
@@ -335,6 +334,37 @@ describe("Settings section-scoped save stamps", () => {
 
     vi.advanceTimersByTime(5000);
     expect(container.querySelector(`#${clauseId} .clause-head .saved-stamp`)).toBeNull();
+  });
+
+  it("marks the original section when another section retries its failed save", async () => {
+    vi.useFakeTimers();
+    mockSettingsApi({ failSave: true });
+    const { container } = render(() => <Settings />);
+    await flushMicrotasks();
+    const memory = screen.getByLabelText("Your memory");
+    fireEvent.input(memory, { target: { value: "Keep this note" } });
+    fireEvent.focusOut(memory);
+    await flushMicrotasks();
+    expect(container.querySelector(".saved-stamp")).toBeNull();
+
+    mockSettingsApi();
+    fireEvent.focusOut(screen.getByLabelText(/^Editor command/));
+    await flushMicrotasks();
+    expect(container.querySelector("#set-memory .saved-stamp")).not.toBeNull();
+    expect(container.querySelector("#set-engine .saved-stamp")).toBeNull();
+  });
+
+  it("does not confirm a write without a settings receipt", async () => {
+    vi.useFakeTimers();
+    mockSettingsApi();
+    const { container } = render(() => <Settings />);
+    await flushMicrotasks();
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    const memory = screen.getByLabelText("Your memory");
+    fireEvent.input(memory, { target: { value: "Need a receipt" } });
+    fireEvent.focusOut(memory);
+    await flushMicrotasks();
+    expect(container.querySelector(".saved-stamp")).toBeNull();
   });
 
   it("surfaces act() error toast and shows no stamp when save fails, and cleans up timers on unmount", async () => {

@@ -264,3 +264,18 @@ test("phone links refresh on a changed reading but not on unrelated edits", asyn
   await expect(page.locator(".phone-problem")).toHaveText("Phone page unavailable");
   expect(await reads()).toBe(before + 1);
 });
+
+test("the quiet menu confirms a timed change only after its save settles", async ({ page }) => {
+  await openTower(page, "settings");
+  const section = page.locator("#set-attention");
+  const stamp = section.locator(".saved-stamp");
+  const release = await holdSave(page);
+  await section.getByRole("button", { name: /^Notifications:/ }).click();
+  await expect.poll(() => page.evaluate(() => !!(window as any).__towerMenu?.["Quiet for 1 hour"])).toBe(true);
+  await page.evaluate(() => (window as any).__towerMenu["Quiet for 1 hour"].onmessage("click"));
+  await expect(stamp).toHaveCount(0);
+  await release();
+  await expect.poll(async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings")).toHaveLength(1);
+  await expect(stamp).toContainText("Saved at");
+  await expect(page.locator(".saved-stamp")).toHaveCount(1);
+});

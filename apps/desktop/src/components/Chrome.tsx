@@ -16,7 +16,10 @@ import { IconButton } from "./ui";
 const HOUR = 3_600_000;
 
 /** Quiet hours: one hour, until tomorrow 9:00, or off. Shared by the gauge menu and Settings. */
-export async function pickQuiet() {
+export async function pickQuiet(saved?: () => void) {
+  const change = async (quiet_until: number | null) => {
+    if (await patchSettings({ quiet_until })) saved?.();
+  };
   const tomorrow9 = () => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
@@ -24,9 +27,9 @@ export async function pickQuiet() {
     return d.getTime();
   };
   await popupActions([
-    { label: t("quiet.forHour"), run: () => void patchSettings({ quiet_until: Date.now() + HOUR }) },
-    { label: t("quiet.untilTomorrow"), run: () => void patchSettings({ quiet_until: tomorrow9() }) },
-    { label: t("quiet.off"), run: () => void patchSettings({ quiet_until: null }), separatorBefore: true, enabled: quietNow() },
+    { label: t("quiet.forHour"), run: () => void change(Date.now() + HOUR) },
+    { label: t("quiet.untilTomorrow"), run: () => void change(tomorrow9()) },
+    { label: t("quiet.off"), run: () => void change(null), separatorBefore: true, enabled: quietNow() },
   ]);
 }
 

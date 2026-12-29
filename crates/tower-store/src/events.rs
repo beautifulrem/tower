@@ -313,6 +313,18 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                         SELECT 1 FROM runs r
                         WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no)
                           AND r.ended_at IS NOT NULL AND r.end_pin IS NULL
+                    ) OR EXISTS(
+                        SELECT 1 FROM runs r
+                        JOIN events ev ON ev.goal_id = r.goal_id AND ev.kind = 'pinned'
+                        WHERE r.goal_id = g.id
+                          AND r.run_no = COALESCE(?5, g.run_no)
+                          AND r.ended_at IS NOT NULL
+                          AND ev.seq > (
+                              SELECT MAX(re.seq) FROM events re
+                              WHERE re.goal_id = g.id AND re.kind = 'run_ended'
+                                AND json_extract(re.payload, '$.run_no') = r.run_no
+                          )
+                          AND json_extract(ev.payload, '$.pin') IS NOT r.end_pin
                     ) THEN 1 ELSE 0 END
                  FROM goals g
                  WHERE g.id = ?1

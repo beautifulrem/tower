@@ -539,3 +539,80 @@ fn late_observation_after_rollback_and_undo_stays_invalidated_across_restart() {
     assert_eq!(reopened.summary(&id).unwrap().progress.observed, 1);
     assert!(reopened.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
 }
+
+/// Delayed observation after a foreign snapshot is pinned: if run 1 ended at `p1` and a foreign snapshot `p2` was
+/// pinned before a delayed completion from run 1 arrived, the insert is marked `superseded = 1` so returning to `p1`
+/// later cannot reactivate it (including across restart). Conversely, when only the run's own `end_pin` (`p1`) was
+/// pinned after `run_ended`, a delayed completion still counts.
+#[test]
+fn delayed_observation_after_foreign_pin_stays_superseded_even_if_end_pin_restored_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tower.db");
+    let mut s = Store::open(&path).unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let mut c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    c.criteria.push(Criterion { id: "H1".into(), title: "the page looks right".into(), kind: CriterionKind::Human });
+
+    // Goal A: foreign pin `p2` intervenes after run 1 ended at `p1`, then `p1` is pinned again.
+    let id_a = s
+        .create_goal(NewGoal { project_id: p.id.clone(), title: "checkout-a".into(), contract: c.clone() })
+        .unwrap()
+        .id;
+    s.append(&id_a, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    s.append(&id_a, ev(json!({"kind": "run_started", "run_no": 1, "purpose": "start", "start_pin": "p0"}))).unwrap();
+    s.append(&id_a, ev(json!({"kind": "submitted", "summary": "done"}))).unwrap();
+    s.append(&id_a, ev(json!({"kind": "run_ended", "run_no": 1, "outcome": "submitted", "end_pin": "p1"}))).unwrap();
+
+    // Foreign snapshot `p2` is pinned, then delayed completion from run 1 arrives.
+    pinned(&mut s, &id_a, "p2");
+    s.append(
+        &id_a,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id_a).unwrap().progress.observed, 0);
+    assert!(s.detail(&id_a).unwrap().criteria[0].observed.is_none());
+
+    // Even if the workspace is externally restored to `p1` (without HumanEdited/RolledBack), the observation stays superseded.
+    pinned(&mut s, &id_a, "p1");
+    assert_eq!(s.summary(&id_a).unwrap().progress.observed, 0);
+    assert!(s.detail(&id_a).unwrap().criteria[0].observed.is_none());
+
+    // Another delayed completion from run 1 arriving after `p1` was restored also stays superseded.
+    s.append(
+        &id_a,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id_a).unwrap().progress.observed, 0);
+    assert!(s.detail(&id_a).unwrap().criteria[0].observed.is_none());
+
+    // Goal B: only run 1's own submission pin `p1` is pinned after `run_ended`; delayed completion still counts.
+    let id_b = s.create_goal(NewGoal { project_id: p.id, title: "checkout-b".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id_b, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+    s.append(&id_b, ev(json!({"kind": "run_started", "run_no": 1, "purpose": "start", "start_pin": "p0"}))).unwrap();
+    s.append(&id_b, ev(json!({"kind": "submitted", "summary": "done"}))).unwrap();
+    s.append(&id_b, ev(json!({"kind": "run_ended", "run_no": 1, "outcome": "submitted", "end_pin": "p1"}))).unwrap();
+    pinned(&mut s, &id_b, "p1");
+    s.append(
+        &id_b,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id_b).unwrap().progress.observed, 1);
+    assert!(s.detail(&id_b).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id_a).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id_a).unwrap().criteria[0].observed.is_none());
+    assert_eq!(reopened.summary(&id_b).unwrap().progress.observed, 1);
+    assert!(reopened.detail(&id_b).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+}

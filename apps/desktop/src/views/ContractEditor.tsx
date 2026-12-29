@@ -17,10 +17,11 @@ import { Button, ClauseHead, Failed, Field, IconButton, LinesBox, Select, Toggle
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
-import { api } from "../data/api";
+import { api, errorText } from "../data/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
+import { lookStepOk } from "../lib/lookSteps";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
 import { createStore, produce, unwrap } from "../data/solid";
@@ -73,6 +74,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const [title, setTitle] = createSignal("");
   const [c, setC] = createStore<Contract>(blankContract());
   const [issues, setIssues] = createSignal<ContractIssue[]>([]);
+  const [valErr, setValErr] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [touched, setTouched] = createSignal(!!editingId);
   const [dragOver, setDragOver] = createSignal(false);
@@ -133,31 +135,73 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   let vt: number | undefined;
   let valSeq = 0;
   let valKey: string | null = null;
-  const vKey = () => JSON.stringify([c.intent, c.criteria, c.budget, c.scope]);
-  const runValidation = async (key = untrack(vKey)) => {
+  const snap = (): Contract => {
+    const contract = structuredClone(unwrap(c));
+    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
+    return contract;
+  };
+  const vKey = (x: Contract) => JSON.stringify([x.intent, x.criteria, x.budget, x.scope]);
+  const runValidation = async (contract = snap(), key = vKey(contract)): Promise<ContractIssue[] | null> => {
     clearTimeout(vt);
     const seq = ++valSeq;
-    const res = await api.validateContract(unwrap(c)).catch(() => []);
-    if (seq === valSeq) (valKey = key, setIssues(res));
-    return res;
+    try {
+      const res = await api.validateContract(contract);
+      if (seq === valSeq) (valKey = key, setValErr(null), setIssues(res));
+      return res;
+    } catch (e) {
+      if (seq === valSeq) (valKey = null, setValErr(errorText(e) || "error"));
+      return null;
+    }
   };
   onCleanup(() => clearTimeout(vt));
   createEffect(
     on(
       () => JSON.stringify(c),
       () => {
-        if (valSeq && initialized && !syncing) setTouched(true);
+        const ran = valSeq > 0;
+        if (ran && initialized && !syncing) setTouched(true);
+        if (valKey === untrack(() => vKey(c))) return;
+        ++valSeq;
+        valKey = null;
+        setValErr(null);
         clearTimeout(vt);
-        if (!valSeq || !initialized) void runValidation();
+        if (!ran || !initialized) void runValidation();
         else vt = window.setTimeout(() => void runValidation(), 200);
       },
     ),
   );
 
-  const errors = () => issues().filter((i) => i.level === "error");
   const issueFor = (field: string) => (touched() ? (issues().find((i) => i.field === field)?.message ?? null) : null);
 
   let intentEl: HTMLTextAreaElement | undefined;
+  const focusInvalid = (f: string, s: Contract) => {
+    const ed = intentEl?.closest(".editor");
+    const qa = (p: ParentNode | null | undefined, sel: string) => p?.querySelectorAll<HTMLElement>(sel);
+    const rows = qa(ed, ".criterion-edit");
+    let el: HTMLElement | null | undefined;
+    if (f === "intent") el = intentEl;
+    else if (f.endsWith(".steps")) {
+      const ci = s.criteria.findIndex((x) => x.id === f.slice(9, -6));
+      const k = s.criteria[ci]?.kind;
+      const si = k?.type === "look" ? (k.steps ?? []).findIndex((l) => !lookStepOk(l)) : -1;
+      el = qa(rows?.[ci], ".look-step input")?.[si < 0 ? 0 : si];
+    } else if (f === "criteria") {
+      const seen = new Set<string>();
+      for (let i = 0; i < s.criteria.length && !el; i++) {
+        const cr = s.criteria[i], r = rows?.[i], k = cr.kind;
+        if (!r) continue;
+        if (seen.has(cr.id) || (seen.add(cr.id), !cr.title.trim())) el = qa(r, "input")?.[0];
+        else if (k.type === "exec") el = !k.command.trim() ? qa(r, ".criterion-cmd-row")?.[0] : k.timeout_secs <= 0 ? qa(r, ".timeout input")?.[0] : null;
+        else if (k.type === "look") el = !k.start.trim() ? qa(r, ".look-fields input")?.[0] : !/^http:\/\/(localhost|127\.0\.0\.1)/.test(k.url) ? qa(r, ".look-fields input")?.[1] : null;
+      }
+      el ??= qa(ed, ".criterion-edit input")?.[0];
+    } else if (f === "budget") el = qa(ed, ".editor-grid2 input")?.[s.budget.soft_usd > 0 && !(s.budget.hard_usd > 0) ? 1 : 0];
+    else if (f.startsWith("scope.")) {
+      const si = ["include", "exclude", "readonly"].indexOf(f.slice(6));
+      if (si >= 0) el = qa(ed, ".editor-grid3 textarea")?.[si];
+    }
+    (el ?? intentEl)?.focus();
+  };
   // A criterion you add is one you are about to name: its title takes the focus.
   let focusId: string | null = null;
   const addCriterion = (kind: Criterion["kind"]["type"]) => {
@@ -201,7 +245,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     const nextCmd = state.projects.find((p) => p.id === nextId)?.test_command || null;
     const i = c.criteria.findIndex((x) => x.id === "C1");
     const c1 = c.criteria[i];
-    const pristine = c1SeededCmd && c1?.title === t("contract.defaultCriterion") && c1.kind.type === "exec" && c1.kind.command === c1SeededCmd;
+    const pristine = c1SeededCmd && JSON.stringify(c1) === JSON.stringify(blankContract("", c1SeededCmd).criteria[0]);
     syncing = true;
     setProjectId(nextId);
     if (pristine) (nextCmd ? setKind(i, (k) => k.type === "exec" && (k.command = nextCmd)) : setC("criteria", (l) => l.filter((_, j) => j !== i)), (c1SeededCmd = nextCmd));
@@ -221,20 +265,19 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     if (busy() || !ready() || loadFailed()) return;
     setBusy(true);
     try {
+      const contract = snap();
+      const formAtStart = now();
       if (ratify) {
-        const key = untrack(vKey);
-        if (valKey !== key) await runValidation(key);
-        const err = errors()[0];
-        if (err) {
+        const key = vKey(contract);
+        const res = valKey === key && !valErr() ? issues() : await runValidation(contract, key);
+        if (closed || now() !== formAtStart) return;
+        const err = res?.find((i) => i.level === "error");
+        if (!res || err) {
           setTouched(true);
-          const f = err.field;
-          const s = f.endsWith(".steps") ? ".look-step [aria-invalid]" : f === "criteria" ? ".criterion-edit input" : f === "budget" ? ".editor-grid2 input" : f.startsWith("scope.") ? ".editor-grid3 textarea" : "";
-          ((s && intentEl?.closest(".editor")?.querySelector<HTMLElement>(s)) || intentEl)?.focus();
+          if (err) focusInvalid(err.field, contract);
           return;
         }
       }
-      const contract = structuredClone(unwrap(c));
-      if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
       if (props.amendId) {
         if ((await act(() => api.amendContract(props.amendId!, contract), t("contract.amended"))) !== undefined) markSaved(), back();
       } else if (props.draftId) {
@@ -390,7 +433,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
 
             <div class="editor-foot">
               <Button variant="ghost" onClick={back}>{t("common.cancel")}</Button>
-              <span class="reason">{touched() ? (errors()[0]?.message ?? "") : ""}</span>
+              <span class="reason">{touched() ? (valErr() ?? issues().find((i) => i.level === "error")?.message ?? "") : ""}</span>
               <Show
                 when={props.amendId}
                 fallback={

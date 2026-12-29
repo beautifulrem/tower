@@ -125,7 +125,7 @@ export const api = {
   remoteInfo: () => invoke<RemoteInfo>("remote_info"),
   /** A new pairing token: every phone has to pair again. */
   resetRemoteToken: () => invoke<[number, Settings]>("reset_remote_token"),
-  testPush: () => invoke<void>("test_push"),
+  testPush: (url: string) => invoke<void>("test_push", { url }),
   setGitIdentity: (name: string, email: string, projectId?: string) =>
     invoke<void>("set_git_identity", { name, email, projectId: projectId ?? null }),
   /** A `look` criterion's screenshot as a PNG data URL, or null when the file is gone. */

@@ -261,8 +261,8 @@ fn set_git_identity(sup: Sup<'_>, name: String, email: String, project_id: Optio
 }
 
 #[tauri::command]
-async fn test_push(sup: Sup<'_>) -> Res<()> {
-    sup.test_push().await
+async fn test_push(sup: Sup<'_>, url: String) -> Res<()> {
+    sup.test_push(&url).await
 }
 
 #[tauri::command]

@@ -227,13 +227,20 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Sends a test push to the configured address and says how it went.
-    pub async fn test_push(&self) -> Result<()> {
+    /// Sends a test push only if the configured address still matches the one the user saw.
+    pub async fn test_push(&self, expected: &str) -> Result<()> {
         let s = self.inner.settings();
         let lang = s.lang();
         let url = s.push_url.trim().to_string();
         if url.is_empty() {
             return Err(invalid(tr!(lang, "先填写推送地址", "Enter a push address first")));
+        }
+        if url != expected.trim() {
+            return Err(invalid(tr!(
+                lang,
+                "推送地址已更改，请确认后重试",
+                "Push address changed. Check it and try again."
+            )));
         }
         let title = "Tower".to_string();
         let body = tr!(lang, "测试推送：能看到这条就说明推送可用", "Test push: if you can read this, pushes work");
@@ -253,4 +260,19 @@ impl Supervisor {
 /// What the phone page is started with: a change to any of these starts or stops it again.
 fn remote_fields(s: &Settings) -> (bool, bool, u16, String) {
     (s.remote_enabled, s.remote_local_network, s.remote_port, s.remote_token.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_push_does_not_follow_a_changed_topic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _) = crate::schedule::tests::supervisor(&tmp).await;
+        sup.save_settings(Settings { push_url: "http://127.0.0.1:0/current".into(), ..sup.settings() }).unwrap();
+        let error = sup.test_push("http://127.0.0.1:0/previous").await.unwrap_err();
+        assert!(error.to_string().contains("Push address changed"), "{error}");
+        assert!(sup.snapshot().unwrap().desk.push.is_none());
+    }
 }

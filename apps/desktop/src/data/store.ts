@@ -202,6 +202,7 @@ function writeSettings(write: () => Promise<[number, Settings]>) {
   return saved;
 }
 
+export const pendingSettings = () => writing;
 export const saveSettings = (patch: Partial<Settings> | (() => Partial<Settings>)) =>
   writeSettings(() => api.saveSettings({ ...state.settings!, ...(typeof patch === "function" ? patch() : patch) }));
 export const resetRemoteToken = () => writeSettings(api.resetRemoteToken);

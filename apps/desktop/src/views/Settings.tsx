@@ -25,7 +25,7 @@ import { locale, t } from "../lib/i18n";
 import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
-import { act, quietNow, quietUntil, resetRemoteToken, saveSettings, state, toast } from "../data/store";
+import { act, pendingSettings, quietNow, quietUntil, resetRemoteToken, saveSettings, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
 
@@ -426,8 +426,8 @@ export function Settings() {
  */
 function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: () => Promise<boolean> }) {
   const [info, { refetch }] = createResource(
-    () => ({ on: props.s.remote_enabled, problem: state.desk.phone }),
-    ({ on }) => (on ? api.remoteInfo().catch(() => null) : Promise.resolve(null)),
+    () => props.s.remote_enabled && (state.desk.phone ?? true),
+    () => api.remoteInfo().catch(() => null),
   );
   const [busy, setBusy] = createSignal(false);
   const toggle = async (on: boolean) => {
@@ -592,8 +592,9 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
     setSending(true);
     const url = props.s.push_url;
     await props.commit();
-    // A failed save or another edit must not send the test to a different topic.
-    if (url === props.s.push_url && url === state.settings?.push_url) await act(api.testPush, t("settings.pushTestSent"));
+    // A write from a previous visit can still change the topic even if this form has no edits.
+    await pendingSettings();
+    if (url === props.s.push_url && url === state.settings?.push_url) await act(() => api.testPush(url), t("settings.pushTestSent"));
     setSending(false);
   };
   return (

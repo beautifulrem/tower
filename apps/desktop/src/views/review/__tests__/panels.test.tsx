@@ -284,7 +284,7 @@ describe("ChangesPanel steering dispatch & Review extras", () => {
     const { container } = render(() => (
       <UnitNarrative
         claim="Replaced addition with multiplication in total() to fix pricing."
-        riskReasons={["Expectation changed"]}
+        riskReasons={[{ file: "pricing.test.ts", class: "expectation_changed", label: "Expectation changed", risk: 3 }]}
         highSentinels={["Bypass pattern"]}
       />
     ));

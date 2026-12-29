@@ -2,7 +2,7 @@
  * The review's left column and its path palette: risk-ordered units, the
  * file tree, and ⌘P to jump by path.
  */
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import { Overlay } from "../../components/ui";
@@ -124,6 +124,21 @@ export function PathPalette(props: { paths: string[]; fileOf: (path: string) => 
     const h = hits()[i];
     if (h) props.onPick(h.path);
   };
+  const optionId = (i: number) => `path-opt-${i}`;
+  let listEl: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    const max = Math.max(0, hits().length - 1);
+    if (sel() > max) setSel(max);
+  });
+
+  createEffect(() => {
+    const len = hits().length;
+    const idx = sel();
+    if (!len) return;
+    listEl?.querySelector<HTMLElement>(`#${optionId(idx)}`)?.scrollIntoView?.({ block: "nearest" });
+  });
+
   return (
     <Overlay onClose={props.onClose} closeKey="mod+p" label={t("review.pathPalette")} instant class="palette" top>
       <div class="palette-field">
@@ -136,22 +151,38 @@ export function PathPalette(props: { paths: string[]; fileOf: (path: string) => 
           aria-expanded="true"
           aria-controls="path-list"
           aria-autocomplete="list"
+          aria-activedescendant={hits().length ? optionId(sel()) : undefined}
           aria-label={t("review.pathPalette")}
           placeholder={t("review.pathPlaceholder")}
           value={q()}
           onInput={(e) => (setQ(e.currentTarget.value), setSel(0))}
           onKeyDown={(e) => {
             if (ime(e)) return;
-            if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, hits().length - 1)));
+            if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, Math.max(0, hits().length - 1))));
             else if (e.key === "ArrowUp") (e.preventDefault(), setSel((s) => Math.max(s - 1, 0)));
             else if (e.key === "Enter") pick(sel());
           }}
         />
       </div>
-      <div class="palette-list" id="path-list" role="listbox" aria-label={t("review.filesLabel")}>
-        <For each={hits()} fallback={<div class="palette-empty"><span class="t2">{t("chrome.noMatchesFor", { q: q().trim() })}</span></div>}>
+      <div ref={listEl} class="palette-list" id="path-list" role="listbox" aria-label={t("review.filesLabel")}>
+        <For
+          each={hits()}
+          fallback={
+            <div class="palette-empty">
+              <span class="t2" role="status">{t("chrome.noMatchesFor", { q: q().trim() })}</span>
+            </div>
+          }
+        >
           {(h, i) => (
-            <div class="palette-item mono" role="option" aria-selected={i() === sel()} classList={{ selected: i() === sel() }} onMouseMove={() => sel() !== i() && setSel(i())} onClick={() => pick(i())}>
+            <div
+              id={optionId(i())}
+              class="palette-item mono"
+              role="option"
+              aria-selected={i() === sel()}
+              classList={{ selected: i() === sel() }}
+              onMouseMove={() => sel() !== i() && setSel(i())}
+              onClick={() => pick(i())}
+            >
               <span class="palette-icon">
                 <Icon name="chevron-right" />
               </span>
@@ -173,7 +204,9 @@ export function PathPalette(props: { paths: string[]; fileOf: (path: string) => 
       <div class="palette-foot">
         <span>{t("chrome.paletteHints")}</span>
         <span class="grow" />
-        <span class="num">{t("chrome.paletteCount", { n: hits().length })}</span>
+        <span class="num" role="status" aria-live="polite" aria-atomic="true">
+          {t("chrome.paletteCount", { n: hits().length })}
+        </span>
       </div>
     </Overlay>
   );

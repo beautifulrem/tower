@@ -763,7 +763,7 @@ pub(crate) use asks::{between, settle_held, settle_mode};
 use asks::{on_ui_request, report_mode};
 pub(crate) use config::agent_contract;
 use config::engine_config;
-pub(crate) use dependencies::refuse_circle;
+pub(crate) use dependencies::{refuse_circle, waits_for_itself};
 use events::pump;
 pub(crate) use events::{sandbox_denied, stop_engine};
 pub(crate) use slots::{Starting, already_starting};

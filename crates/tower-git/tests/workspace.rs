@@ -29,6 +29,26 @@ fn user_repo(dir: &Path) {
 }
 
 #[test]
+fn counts_uncommitted_files_without_refreshing_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    user_repo(root);
+    let git = Git::default();
+    assert_eq!(git.uncommitted_files(root).unwrap(), 0);
+    fs::write(root.join("a.txt"), "staged").unwrap();
+    sh(root, &["add", "a.txt"]);
+    fs::write(root.join("a.txt"), "unstaged").unwrap();
+    fs::write(root.join("secret.env"), "ignored").unwrap();
+    fs::create_dir(root.join("new")).unwrap();
+    fs::write(root.join("new/a"), "one").unwrap();
+    fs::write(root.join("new/b\nc"), "two").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    assert_eq!(git.uncommitted_files(root).unwrap(), 3);
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert!(git.uncommitted_files(&root.join("missing")).is_err());
+}
+
+#[test]
 fn a_goal_runs_in_isolation_and_lands_as_a_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");

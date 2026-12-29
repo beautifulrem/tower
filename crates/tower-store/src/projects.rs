@@ -78,6 +78,11 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The UTC day of the stored check, using SQLite's calendar.
+    pub fn test_check_day(&self, at: tower_core::Millis) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT date(?1, 'unixepoch')", [at.div_euclid(1000)], |r| r.get(0))?)
+    }
+
     pub fn set_test_check(&mut self, id: &str, check: &tower_core::view::TestCheck) -> Result<()> {
         self.conn
             .execute("UPDATE projects SET test_check = ?2 WHERE id = ?1", params![id, serde_json::to_string(check)?])?;

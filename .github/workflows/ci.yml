@@ -44,6 +44,110 @@ jobs:
           tools/line-limit.sh
           node tools/security-tests.mjs
 
+      - name: Install cargo-deny
+        continue-on-error: true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+
+      - name: Dependency advisory audit (warning-only)
+        continue-on-error: true
+        run: |
+          set +e
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          summary_file="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          overall_status=0
+
+          run_audit() {
+            local key="$1"
+            shift
+            local log_file="$tmp_dir/${key}.log"
+            "$@" >"$log_file" 2>&1
+            local status=$?
+            cat "$log_file"
+            return "$status"
+          }
+
+          if command -v cargo-deny >/dev/null 2>&1; then
+            echo "::group::cargo-deny check advisories"
+            run_audit cargo cargo-deny check advisories --hide-inclusion-graph
+            cargo_status=$?
+            echo "::endgroup::"
+            if [ "$cargo_status" -eq 0 ]; then
+              cargo_label="pass"
+            else
+              cargo_label="advisories found (exit $cargo_status)"
+              overall_status=1
+            fi
+          else
+            cargo_status=-1
+            cargo_label="skipped (cargo-deny unavailable)"
+            overall_status=1
+          fi
+
+          echo "::group::pnpm audit"
+          run_audit pnpm pnpm audit
+          pnpm_status=$?
+          echo "::endgroup::"
+          if [ "$pnpm_status" -eq 0 ]; then
+            pnpm_label="pass"
+          else
+            pnpm_label="advisories found (exit $pnpm_status)"
+            overall_status=1
+          fi
+
+          echo "::group::npm audit (ACP adapter)"
+          run_audit acp npm audit --prefix extensions/tower-goal/acp-adapter
+          acp_status=$?
+          echo "::endgroup::"
+          if [ "$acp_status" -eq 0 ]; then
+            acp_label="pass"
+          else
+            acp_label="advisories found (exit $acp_status)"
+            overall_status=1
+          fi
+
+          {
+            echo "## Dependency advisory audit"
+            echo ""
+            echo "| Ecosystem | Lockfile | Command | Status |"
+            echo "| --- | --- | --- | --- |"
+            echo "| Rust (Cargo) | \`Cargo.lock\` | \`cargo-deny check advisories\` | $cargo_label |"
+            echo "| Frontend (pnpm) | \`pnpm-lock.yaml\` | \`pnpm audit\` | $pnpm_label |"
+            echo "| ACP adapter (npm) | \`extensions/tower-goal/acp-adapter/package-lock.json\` | \`npm audit --prefix extensions/tower-goal/acp-adapter\` | $acp_label |"
+            echo ""
+
+            append_details() {
+              local title="$1"
+              local key="$2"
+              local status="$3"
+              local log_file="$tmp_dir/${key}.log"
+              if [ "$status" -gt 0 ] && [ -s "$log_file" ]; then
+                echo "<details>"
+                echo "<summary>${title} output (exit ${status})</summary>"
+                echo ""
+                echo "~~~~text"
+                head -n 200 "$log_file"
+                local total_lines
+                total_lines="$(wc -l < "$log_file")"
+                if [ "$total_lines" -gt 200 ]; then
+                  echo "... (truncated; showing first 200 of ${total_lines} lines — see job log for full output)"
+                fi
+                echo "~~~~"
+                echo ""
+                echo "</details>"
+                echo ""
+              fi
+            }
+
+            append_details "Rust (cargo-deny)" cargo "$cargo_status"
+            append_details "Frontend (pnpm audit)" pnpm "$pnpm_status"
+            append_details "ACP adapter (npm audit)" acp "$acp_status"
+          } >> "$summary_file"
+
+          exit "$overall_status"
+
   # Two runners take half of the Rust tests each. The first also runs Clippy, the second the few checks beside them.
   rust:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.

@@ -1,5 +1,5 @@
 /** Title bar (breadcrumb and gauges) and toasts. The command palette is `Palette.tsx`, loaded on first open. */
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 
 import { duration } from "../lib/format";
 import { t } from "../lib/i18n";
@@ -38,11 +38,11 @@ export async function pickQuiet() {
  * failure — so it is not a second red × beside the error count.
  */
 export function Heartbeat(props: { running: number }) {
-  const live = () => goalList().filter((g) => g.state === "running").map(livenessOf);
-  const last = () => Math.max(0, ...live().map((l) => l.at));
-  const tool = () => live().map((l) => l.tool).filter((x) => x !== null).sort((a, b) => a!.since - b!.since)[0] ?? null;
-  const since = () => Math.max(0, now() - last());
-  const hb = () => heartbeatState(since(), tool() !== null);
+  const live = createMemo(() => (props.running > 0 ? goalList().filter((g) => g.state === "running").map(livenessOf) : []));
+  const last = createMemo(() => Math.max(0, ...live().map((l) => l.at)));
+  const tool = createMemo(() => live().map((l) => l.tool).filter((x) => x !== null).sort((a, b) => a!.since - b!.since)[0] ?? null);
+  const since = createMemo(() => (last() > 0 ? Math.max(0, now() - last()) : 0));
+  const hb = createMemo(() => heartbeatState(since(), tool() !== null));
   const text = () => {
     // The reading's own units: seconds under a minute, minutes from 60 s ("silent for 1m", never "61s").
     const d = duration(since(), false);

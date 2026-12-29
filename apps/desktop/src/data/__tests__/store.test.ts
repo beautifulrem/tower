@@ -10,7 +10,7 @@ import type { Snapshot } from "../../gen/Snapshot";
 import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
 import { api } from "../api";
-import { clearActivity, init, onTrace, state } from "../store";
+import { clearActivity, goalList, init, onTrace, state } from "../store";
 
 // Every update carries the next number, and a snapshot the number of the latest one it holds. The store follows the
 // numbers: one missing means something was lost on the way, and the whole replica is read again.
@@ -173,5 +173,63 @@ describe("numbered updates", () => {
     await vi.waitFor(() => expect(titles()).toEqual({}));
     await expect(api.goal("G-1")).rejects.toBe("goal G-1 not found");
     expect(snapshot).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("goalList", () => {
+  const datedGoal = (id: string, title: string, created_at: number, extra: Partial<GoalSummary> = {}): GoalSummary =>
+    ({ id, title, created_at, ...extra }) as GoalSummary;
+
+  const snapWith = (n: number, goals: GoalSummary[]): Snapshot => ({
+    rev: from + n,
+    goals,
+    inbox: [],
+    snoozed: [],
+    projects: [],
+  });
+
+  it("orders goals by descending created_at and caches the array across in-place field updates", async () => {
+    await load(
+      snapWith(1, [
+        datedGoal("G-1", "oldest", 100, { state: "ready", cost_usd: 0 }),
+        datedGoal("G-2", "newest", 300, { state: "running", cost_usd: 0.25 }),
+        datedGoal("G-3", "middle", 200, { state: "in_review", cost_usd: 1.5 }),
+      ]),
+    );
+
+    const first = goalList();
+    expect(first.map((g) => g.id)).toEqual(["G-2", "G-3", "G-1"]);
+
+    // In-place field update on an existing goal should not re-sort or allocate a new array.
+    deliver(2, { type: "goal", goal: datedGoal("G-2", "newest, updated", 300, { state: "in_review", cost_usd: 0.75 }) });
+    const afterUpdate = goalList();
+    expect(afterUpdate).toBe(first);
+    expect(afterUpdate[0].title).toBe("newest, updated");
+    expect(afterUpdate[0].state).toBe("in_review");
+    expect(afterUpdate[0].cost_usd).toBe(0.75);
+  });
+
+  it("re-sorts when goals are added or removed", async () => {
+    await load(
+      snapWith(1, [
+        datedGoal("G-1", "oldest", 100),
+        datedGoal("G-2", "middle", 200),
+      ]),
+    );
+
+    const initial = goalList();
+    expect(initial.map((g) => g.id)).toEqual(["G-2", "G-1"]);
+
+    // Adding a newer goal invalidates the memo and places it first.
+    deliver(2, { type: "goal", goal: datedGoal("G-3", "newest", 300) });
+    const afterAdd = goalList();
+    expect(afterAdd).not.toBe(initial);
+    expect(afterAdd.map((g) => g.id)).toEqual(["G-3", "G-2", "G-1"]);
+
+    // Removing a goal via snapshot resync invalidates the memo and drops it.
+    snapshot.mockResolvedValueOnce(snapWith(3, [datedGoal("G-1", "oldest", 100), datedGoal("G-3", "newest", 300)]));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(goalList().map((g) => g.id)).toEqual(["G-3", "G-1"]));
+    expect(goalList()).not.toBe(afterAdd);
   });
 });

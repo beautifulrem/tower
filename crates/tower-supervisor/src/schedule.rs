@@ -42,14 +42,9 @@ impl CronSchedule {
         Ok(Self { minutes, hours, doms, months, dows, dom_wild: fields[2] == "*", dow_wild: fields[4] == "*" })
     }
 
-    /// Whether a UTC Unix timestamp (in whole minutes since epoch) matches.
-    pub(crate) fn matches_minute(&self, unix_minute: i64) -> bool {
-        let dt = utc_from_unix_minute(unix_minute);
-        if !self.minutes[dt.minute as usize] || !self.hours[dt.hour as usize] || !self.months[dt.month as usize] {
-            return false;
-        }
-        let dom_ok = self.doms[dt.day as usize];
-        let dow_ok = self.dows[dt.dow as usize];
+    fn matches_day(&self, day: u32, dow: u32) -> bool {
+        let dom_ok = self.doms[day as usize];
+        let dow_ok = self.dows[dow as usize];
         match (self.dom_wild, self.dow_wild) {
             (true, true) => true,
             (true, false) => dow_ok,
@@ -59,14 +54,62 @@ impl CronSchedule {
         }
     }
 
-    /// Next matching timestamp strictly after `after_ms`, searching up to 366 days ahead.
+    /// Whether a UTC Unix timestamp (in whole minutes since epoch) matches.
+    #[cfg(test)]
+    pub(crate) fn matches_minute(&self, unix_minute: i64) -> bool {
+        let dt = utc_from_unix_minute(unix_minute);
+        self.minutes[dt.minute as usize]
+            && self.hours[dt.hour as usize]
+            && self.months[dt.month as usize]
+            && self.matches_day(dt.day, dt.dow)
+    }
+
+    /// Next matching timestamp strictly after `after_ms`.
+    ///
+    /// Searches up to 8 calendar years ahead by jumping across months and days
+    /// (covering the maximum gap between Gregorian leap days across non-leap
+    /// century years such as 2100) without a minute-by-minute scan.
     pub(crate) fn next_after(&self, after_ms: Millis) -> Option<Millis> {
-        let start_min = after_ms.div_euclid(60_000) + 1;
-        let max_scan = 366 * 24 * 60;
-        for offset in 0..max_scan {
-            let m = start_min + offset;
-            if self.matches_minute(m) {
-                return Some(m * 60_000);
+        let first_hour = self.hours.iter().position(|&b| b)? as i64;
+        let first_minute = self.minutes.iter().position(|&b| b)? as i64;
+        let start_min = after_ms.div_euclid(60_000).checked_add(1)?;
+        let start = utc_from_unix_minute(start_min);
+        let end_year = start.year.checked_add(8)?;
+
+        for year in start.year..=end_year {
+            let month_start = if year == start.year { start.month } else { 1 };
+            for month in month_start..=12 {
+                if !self.months[month as usize] {
+                    continue;
+                }
+                let dim = days_in_month(year, month);
+                let day_start = if year == start.year && month == start.month { start.day } else { 1 };
+                for day in day_start..=dim {
+                    let days = days_from_civil(year, month, day);
+                    let dow = (days + 4).rem_euclid(7) as u32;
+                    if !self.matches_day(day, dow) {
+                        continue;
+                    }
+                    if year == start.year && month == start.month && day == start.day {
+                        for hour in start.hour..24 {
+                            if !self.hours[hour as usize] {
+                                continue;
+                            }
+                            let min_start = if hour == start.hour { start.minute } else { 0 };
+                            for minute in min_start..60 {
+                                if self.minutes[minute as usize] {
+                                    let unix_min = days
+                                        .checked_mul(1440)?
+                                        .checked_add(i64::from(hour) * 60 + i64::from(minute))?;
+                                    return unix_min.checked_mul(60_000);
+                                }
+                            }
+                        }
+                    } else {
+                        let unix_min = days.checked_mul(1440)?.checked_add(first_hour * 60 + first_minute)?;
+                        return unix_min.checked_mul(60_000);
+                    }
+                }
             }
         }
         None
@@ -131,6 +174,7 @@ fn parse_field<const N: usize>(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UtcMinute {
+    year: i64,
     month: u32,
     day: u32,
     hour: u32,
@@ -155,7 +199,33 @@ fn utc_from_unix_minute(unix_minute: i64) -> UtcMinute {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    UtcMinute { month, day, hour, minute, dow }
+    let year = i64::from(yoe) + era * 400 + i64::from(month <= 2);
+    UtcMinute { year, month, day, hour, minute, dow }
+}
+
+/// Howard Hinnant's days-from-civil algorithm: exact inverse of `utc_from_unix_minute`'s date part.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64; // [0, 399]
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 /// Spawns the background scheduler loop (checks due schedules every 30s).
@@ -248,6 +318,12 @@ fn validate_cron(expr: &str, lang: Lang) -> Result<CronSchedule> {
         .map_err(|e| invalid(tr!(lang, "无效的 Cron 表达式（{e}）", "Invalid cron expression ({e})")))
 }
 
+fn next_run_or_err(cron: &CronSchedule, after_ms: Millis, lang: Lang) -> Result<Millis> {
+    cron.next_after(after_ms).ok_or_else(|| {
+        invalid(tr!(lang, "Cron 表达式在日历上永远不会匹配任何时间", "Cron expression never matches any calendar date"))
+    })
+}
+
 impl Supervisor {
     pub fn scheduled_goals(&self) -> Result<Vec<ScheduledGoal>> {
         self.inner.read_store(|s| s.scheduled_goals())
@@ -259,10 +335,12 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "定时目标标题不能为空", "Scheduled goal title cannot be empty")));
         }
         let cron = validate_cron(&input.cron_expr, lang)?;
+        let now = tower_store::system_now();
+        let computed_next = next_run_or_err(&cron, now, lang)?;
         if !input.contract_template.is_ratifiable() {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
-        let next = input.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
+        let next = input.enabled.then_some(computed_next);
         self.inner.store(|s| {
             s.create_scheduled_goal(NewScheduledGoal {
                 project_id: input.project_id,
@@ -282,12 +360,21 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "定时目标标题不能为空", "Scheduled goal title cannot be empty")));
         }
         let cron = validate_cron(&input.cron_expr, lang)?;
+        let now = tower_store::system_now();
+        let computed_next = next_run_or_err(&cron, now, lang)?;
         if !input.contract_template.is_ratifiable() {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
         self.inner.store(|s| {
             let existing = s.scheduled_goal(id)?;
-            let next = existing.enabled.then(|| cron.next_after(tower_store::system_now())).flatten();
+            let next = if !existing.enabled {
+                None
+            } else if existing.cron_expr == input.cron_expr.trim() && existing.next_run_at.is_some_and(|due| due <= now)
+            {
+                existing.next_run_at
+            } else {
+                Some(computed_next)
+            };
             s.update_scheduled_goal(
                 id,
                 UpdateScheduledGoal {
@@ -302,13 +389,31 @@ impl Supervisor {
     }
 
     pub fn toggle_scheduled_goal(&self, id: &str, enabled: bool) -> Result<ScheduledGoal> {
-        let sch = self.inner.store(|s| s.scheduled_goal(id))?;
-        let next = if enabled {
-            CronSchedule::parse(&sch.cron_expr).ok().and_then(|c| c.next_after(tower_store::system_now()))
-        } else {
-            None
-        };
-        self.inner.store(|s| s.set_scheduled_goal_enabled(id, enabled, next))
+        if !enabled {
+            return self.inner.store(|s| s.set_scheduled_goal_enabled(id, false, None));
+        }
+        let lang = self.inner.lang();
+        loop {
+            let sch = self.inner.read_store(|s| s.scheduled_goal(id))?;
+            let cron = validate_cron(&sch.cron_expr, lang)?;
+            let now = tower_store::system_now();
+            let computed_next = next_run_or_err(&cron, now, lang)?;
+            let updated = self.inner.store(|s| {
+                let current = s.scheduled_goal(id)?;
+                if current.cron_expr != sch.cron_expr {
+                    return Ok(None);
+                }
+                let next = if current.enabled && current.next_run_at.is_some_and(|due| due <= now) {
+                    current.next_run_at
+                } else {
+                    Some(computed_next)
+                };
+                s.set_scheduled_goal_enabled(id, true, next).map(Some)
+            })?;
+            if let Some(updated) = updated {
+                return Ok(updated);
+            }
+        }
     }
 
     pub fn delete_scheduled_goal(&self, id: &str) -> Result<()> {
@@ -659,5 +764,166 @@ pub(crate) mod tests {
         assert!(sched.minutes[1]);
         assert!(!sched.minutes[0]);
         assert_eq!(sched.minutes.iter().filter(|&&b| b).count(), 1);
+    }
+
+    fn utc_ms(year: i64, month: u32, day: u32, hour: u32, minute: u32) -> Millis {
+        (days_from_civil(year, month, day) * 1440 + i64::from(hour) * 60 + i64::from(minute)) * 60_000
+    }
+
+    #[test]
+    fn cron_next_after_handles_leap_day_and_rejects_impossible_dates() {
+        let leap_day = CronSchedule::parse("0 0 29 2 *").unwrap();
+        // More than 366 days ahead (2026-12-29 -> 2028-02-29).
+        assert_eq!(leap_day.next_after(utc_ms(2026, 12, 29, 12, 0)), Some(utc_ms(2028, 2, 29, 0, 0)));
+        // Exact match boundary advances 4 years to 2032-02-29.
+        assert_eq!(leap_day.next_after(utc_ms(2028, 2, 29, 0, 0)), Some(utc_ms(2032, 2, 29, 0, 0)));
+        // Across non-leap century year 2100 advances 8 years (2096-03-01 -> 2104-02-29).
+        assert_eq!(leap_day.next_after(utc_ms(2096, 3, 1, 0, 0)), Some(utc_ms(2104, 2, 29, 0, 0)));
+
+        // Impossible calendar dates never match.
+        assert_eq!(CronSchedule::parse("0 0 31 2 *").unwrap().next_after(utc_ms(2026, 12, 29, 0, 0)), None);
+        assert_eq!(CronSchedule::parse("0 0 30 2 *").unwrap().next_after(utc_ms(2026, 12, 29, 0, 0)), None);
+        assert_eq!(CronSchedule::parse("0 0 31 4,6,9,11 *").unwrap().next_after(utc_ms(2026, 12, 29, 0, 0)), None);
+
+        // POSIX OR semantics: restricted dom + dow still matches Mondays in February.
+        let feb_monday = CronSchedule::parse("0 0 31 2 1").unwrap();
+        assert_eq!(feb_monday.next_after(utc_ms(2026, 12, 29, 0, 0)), Some(utc_ms(2027, 2, 1, 0, 0)));
+    }
+
+    #[tokio::test]
+    async fn schedule_deadlines_reject_unrunnable_preserve_working_and_support_leap_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, pid) = supervisor(&tmp).await;
+        let contract = tower_core::contract::Contract::quick("Audit deps", Some("true".into()), Lang::En);
+
+        // Create rejects impossible calendar dates whether enabled or disabled.
+        for enabled in [true, false] {
+            assert!(
+                sup.create_scheduled_goal(NewScheduledGoalInput {
+                    project_id: pid.clone(),
+                    title: "Impossible".into(),
+                    cron_expr: "0 0 31 2 *".into(),
+                    contract_template: contract.clone(),
+                    enabled,
+                    unattended_strict: true,
+                })
+                .is_err()
+            );
+        }
+        assert!(sup.scheduled_goals().unwrap().is_empty());
+
+        // Create accepts a valid leap-day schedule with a concrete Feb 29 deadline.
+        let leap = sup
+            .create_scheduled_goal(NewScheduledGoalInput {
+                project_id: pid.clone(),
+                title: "Leap day audit".into(),
+                cron_expr: "0 0 29 2 *".into(),
+                contract_template: contract.clone(),
+                enabled: true,
+                unattended_strict: true,
+            })
+            .unwrap();
+        let leap_dt = utc_from_unix_minute(leap.next_run_at.expect("leap schedule has deadline") / 60_000);
+        assert_eq!((leap_dt.month, leap_dt.day, leap_dt.hour, leap_dt.minute), (2, 29, 0, 0));
+
+        // Failed edit to an unrunnable expression preserves the existing expression and deadline.
+        let working = sup
+            .create_scheduled_goal(NewScheduledGoalInput {
+                project_id: pid.clone(),
+                title: "Daily audit".into(),
+                cron_expr: "0 2 * * *".into(),
+                contract_template: contract.clone(),
+                enabled: true,
+                unattended_strict: true,
+            })
+            .unwrap();
+        assert!(
+            sup.update_scheduled_goal(
+                &working.id,
+                UpdateScheduledGoalInput {
+                    title: "Broken".into(),
+                    cron_expr: "0 0 31 2 *".into(),
+                    contract_template: contract.clone(),
+                    unattended_strict: true,
+                },
+            )
+            .is_err()
+        );
+        let unchanged = sup.inner.read_store(|s| s.scheduled_goal(&working.id)).unwrap();
+        assert_eq!(unchanged.title, "Daily audit");
+        assert_eq!(unchanged.cron_expr, "0 2 * * *");
+        assert_eq!(unchanged.next_run_at, working.next_run_at);
+        assert!(unchanged.enabled);
+
+        // Editing to a valid leap-day schedule succeeds with a Feb 29 deadline.
+        let edited_leap = sup
+            .update_scheduled_goal(
+                &working.id,
+                UpdateScheduledGoalInput {
+                    title: "Leap edit".into(),
+                    cron_expr: "0 0 29 2 *".into(),
+                    contract_template: contract.clone(),
+                    unattended_strict: true,
+                },
+            )
+            .unwrap();
+        let edited_dt = utc_from_unix_minute(edited_leap.next_run_at.expect("leap edit has deadline") / 60_000);
+        assert_eq!((edited_dt.month, edited_dt.day, edited_dt.hour, edited_dt.minute), (2, 29, 0, 0));
+
+        // Re-enabling a disabled leap-day schedule restores a Feb 29 deadline.
+        let paused = sup.toggle_scheduled_goal(&working.id, false).unwrap();
+        assert_eq!(paused.next_run_at, None);
+        let resumed = sup.toggle_scheduled_goal(&working.id, true).unwrap();
+        let resumed_dt = utc_from_unix_minute(resumed.next_run_at.expect("re-enabled leap has deadline") / 60_000);
+        assert_eq!((resumed_dt.month, resumed_dt.day, resumed_dt.hour, resumed_dt.minute), (2, 29, 0, 0));
+
+        // Enabling a stored unrunnable schedule is rejected and leaves it disabled.
+        let legacy_bad = sup
+            .inner
+            .store(|s| {
+                s.create_scheduled_goal(NewScheduledGoal {
+                    project_id: pid.clone(),
+                    title: "Legacy impossible".into(),
+                    cron_expr: "0 0 31 2 *".into(),
+                    contract_template: contract.clone(),
+                    enabled: false,
+                    next_run_at: None,
+                    unattended_strict: true,
+                })
+            })
+            .unwrap();
+        assert!(sup.toggle_scheduled_goal(&legacy_bad.id, true).is_err());
+        let still_off = sup.inner.read_store(|s| s.scheduled_goal(&legacy_bad.id)).unwrap();
+        assert!(!still_off.enabled);
+        assert_eq!(still_off.next_run_at, None);
+
+        // Editing title without changing cron preserves an unclaimed due occurrence.
+        let due_at = tower_store::system_now() - 60_000;
+        let due_sch = sup
+            .inner
+            .store(|s| {
+                s.create_scheduled_goal(NewScheduledGoal {
+                    project_id: pid,
+                    title: "Due daily".into(),
+                    cron_expr: "0 2 * * *".into(),
+                    contract_template: contract.clone(),
+                    enabled: true,
+                    next_run_at: Some(due_at),
+                    unattended_strict: true,
+                })
+            })
+            .unwrap();
+        let renamed = sup
+            .update_scheduled_goal(
+                &due_sch.id,
+                UpdateScheduledGoalInput {
+                    title: "Renamed due daily".into(),
+                    cron_expr: "0 2 * * *".into(),
+                    contract_template: contract,
+                    unattended_strict: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(renamed.next_run_at, Some(due_at));
     }
 }

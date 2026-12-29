@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { invoke } from "@tauri-apps/api/core";
-import { createRoot } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const baseSettings = vi.hoisted(() => ({
@@ -31,6 +31,7 @@ const baseSettings = vi.hoisted(() => ({
 }));
 
 const toastMock = vi.hoisted(() => vi.fn());
+const refreshEnvMock = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => {}));
 
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
@@ -56,7 +57,7 @@ vi.mock("../../data/store", async () => {
     },
     goalList: () => [],
     refreshProjects: async () => {},
-    refreshEnvironment: async () => {},
+    refreshEnvironment: refreshEnvMock,
     onTrace: () => () => {},
     setGoalMuted: () => {},
     quietNow: () => false,
@@ -93,6 +94,7 @@ async function flushMicrotasks(turns = 6) {
 
 beforeEach(() => {
   toastMock.mockClear();
+  refreshEnvMock.mockReset().mockResolvedValue(undefined);
   vi.mocked(invoke).mockReset();
 });
 
@@ -165,13 +167,33 @@ describe("shared async primitives", () => {
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
 
-    // Unmounting while a request is active drops its completion.
+    // Unmounting while a request is active drops both late rejections and late resolutions.
     const p3 = loader.load();
     expect(loader.loading()).toBe(true);
     dispose();
     req3.reject(new Error("late failure"));
     await p3;
     expect(onError).not.toHaveBeenCalled();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+
+    const req4 = deferred<string>();
+    const onSuccessAfterDispose = vi.fn();
+    const onErrorAfterDispose = vi.fn();
+    let dispose2!: () => void;
+    const loader2 = createRoot((d) => {
+      dispose2 = d;
+      return useLatestLoad(() => req4.promise, {
+        onSuccess: onSuccessAfterDispose,
+        onError: onErrorAfterDispose,
+      });
+    });
+    const p4 = loader2.load();
+    expect(loader2.loading()).toBe(true);
+    dispose2();
+    req4.resolve("late success");
+    await p4;
+    expect(onSuccessAfterDispose).not.toHaveBeenCalled();
+    expect(onErrorAfterDispose).not.toHaveBeenCalled();
   });
 
   it("useStatusStamp renders role=status, resets timer on repeat updates, and clears on cleanup", () => {
@@ -312,15 +334,42 @@ describe("Settings section-scoped save stamps", () => {
     second.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("shows Phone and Notifications save stamps before refreshEnvironment settles", async () => {
+    vi.useFakeTimers();
+    mockSettingsApi();
+    const pendingRefresh = deferred<void>();
+    refreshEnvMock.mockImplementation(() => pendingRefresh.promise);
+
+    const { container } = render(() => <Settings />);
+    await flushMicrotasks();
+
+    const port = screen.getByLabelText("Port") as HTMLInputElement;
+    fireEvent.input(port, { target: { value: "7401" } });
+    fireEvent.focusOut(port);
+    await flushMicrotasks();
+    expect(container.querySelector('#set-phone .clause-head .saved-stamp[role="status"]')).not.toBeNull();
+
+    const pushUrl = screen.getByLabelText(/^Push to/) as HTMLInputElement;
+    fireEvent.input(pushUrl, { target: { value: "https://ntfy.example.net/pending" } });
+    fireEvent.focusOut(pushUrl);
+    await flushMicrotasks();
+    expect(container.querySelector('#set-attention .clause-head .saved-stamp[role="status"]')).not.toBeNull();
+
+    pendingRefresh.resolve(undefined);
+    await flushMicrotasks();
+  });
 });
 
 describe("HoldoutDrafts loading and concurrency guards", () => {
-  it("shows Tower static Loading indicator, sets busy/disabled on Regenerate, and handles unmount safely", async () => {
+  it("shows Tower static Loading indicator, sets busy/disabled on Regenerate, and ignores post-unmount completions", async () => {
     const first = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
     const second = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
     const third = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const lateRatify = deferred<string>();
     let call = 0;
     vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "ratify_holdout_draft") return lateRatify.promise;
       if (cmd !== "generate_holdout_drafts") return null;
       call += 1;
       if (call === 1) return first.promise;
@@ -328,7 +377,7 @@ describe("HoldoutDrafts loading and concurrency guards", () => {
       return third.promise;
     }) as typeof invoke);
 
-    const { unmount } = render(() => <HoldoutDrafts projectId="p1" intent="Fix total" onClose={() => {}} />);
+    const { container, unmount } = render(() => <HoldoutDrafts projectId="p1" intent="Fix total" onClose={() => {}} />);
 
     // Initial load immediately renders non-animated Loading indicator and marks Regenerate busy + disabled.
     const regen = screen.getByRole("button", { name: "Regenerate drafts" }) as HTMLButtonElement;
@@ -352,12 +401,64 @@ describe("HoldoutDrafts loading and concurrency guards", () => {
     await waitFor(() => expect(screen.getByDisplayValue("holdout/second.test.ts")).toBeTruthy());
     expect(regen.disabled).toBe(false);
 
-    // Unmounting while a regenerate request is in flight ignores the late resolution cleanly.
+    // Start both a ratify and a regenerate, then unmount: neither completion handler may run.
+    fireEvent.click(screen.getByRole("button", { name: "Approve into holdout/" }));
     fireEvent.click(regen);
     expect(regen.disabled).toBe(true);
     unmount();
     third.resolve([{ id: "d3", filename: "holdout/late.test.ts", rationale: "Late", code: "" }]);
+    lateRatify.resolve("holdout/second.test.ts");
     await flushMicrotasks();
+    expect(container.innerHTML).toBe("");
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it("drops stale project A drafts and ratification replies when switching to project B", async () => {
+    const genA = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const genB = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const genC = deferred<Array<{ id: string; filename: string; rationale: string; code: string }>>();
+    const ratifyB = deferred<string>();
+    const ratifyCalls: Array<{ projectId: string; filename: string; code: string }> = [];
+
+    vi.mocked(invoke).mockImplementation((async (cmd: string, args: unknown) => {
+      if (cmd === "generate_holdout_drafts") {
+        const pid = (args as { projectId: string }).projectId;
+        if (pid === "proj-A") return genA.promise;
+        if (pid === "proj-B") return genB.promise;
+        return genC.promise;
+      }
+      if (cmd === "ratify_holdout_draft") {
+        ratifyCalls.push(args as { projectId: string; filename: string; code: string });
+        return ratifyB.promise;
+      }
+      return null;
+    }) as typeof invoke);
+
+    const [projectId, setProjectId] = createSignal("proj-A");
+    render(() => <HoldoutDrafts projectId={projectId()} intent="Fix checkout" onClose={() => {}} />);
+
+    // Switch from A to B before A's generation resolves, then resolve A's stale generation.
+    setProjectId("proj-B");
+    genA.resolve([{ id: "a1", filename: "holdout/from-a.test.ts", rationale: "A rationale", code: "test('A', () => {});" }]);
+    await flushMicrotasks();
+
+    // A's draft must not appear under B, so B cannot ratify A's draft.
+    expect(screen.queryByDisplayValue("holdout/from-a.test.ts")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve into holdout/" })).toBeNull();
+
+    // Resolving B's generation renders B's draft and ratifies against proj-B.
+    genB.resolve([{ id: "b1", filename: "holdout/from-b.test.ts", rationale: "B rationale", code: "test('B', () => {});" }]);
+    await waitFor(() => expect(screen.getByDisplayValue("holdout/from-b.test.ts")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve into holdout/" }));
+    expect(ratifyCalls).toEqual([{ projectId: "proj-B", filename: "holdout/from-b.test.ts", code: "test('B', () => {});" }]);
+
+    // Switching away while B's ratification is in flight drops B's late ratification reply.
+    setProjectId("proj-C");
+    ratifyB.resolve("holdout/from-b.test.ts");
+    await flushMicrotasks();
+    expect(toastMock).not.toHaveBeenCalled();
+    expect(screen.queryByDisplayValue("holdout/from-b.test.ts")).toBeNull();
   });
 });
 
@@ -441,5 +542,51 @@ describe("SteerBox single-flight guard and receipt timer cleanup", () => {
     pending.resolve("queued_for_next_run");
     await flushMicrotasks();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves text edits and newly added attachments made while a send is pending", async () => {
+    const firstSend = deferred<string>();
+    const steerCalls: Array<{ id: string; text: string; queue: boolean }> = [];
+    let attSeq = 0;
+
+    vi.mocked(invoke).mockImplementation((async (cmd: string, args: unknown) => {
+      if (cmd === "save_attachment") {
+        attSeq += 1;
+        const { name } = args as { name: string };
+        return { id: `att-${attSeq}`, name, path: `.tower/attachments/${name}`, mime: "image/png", bytes: 4 };
+      }
+      if (cmd === "steer") {
+        steerCalls.push(args as { id: string; text: string; queue: boolean });
+        return firstSend.promise;
+      }
+      return null;
+    }) as typeof invoke);
+
+    const { container } = render(() => <SteerBox id="G-1" running />);
+    const ta = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const btn = screen.getByRole("button", { name: /Send/ }) as HTMLButtonElement;
+
+    const firstFile = new File(["img1"], "first.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [firstFile] } });
+    await waitFor(() => expect(screen.getByText("first.png")).toBeTruthy());
+
+    fireEvent.input(ta, { target: { value: "First directive" } });
+    fireEvent.click(btn);
+    expect(steerCalls).toHaveLength(1);
+    expect(steerCalls[0].text).toContain("First directive");
+    expect(steerCalls[0].text).toContain("[attachment: .tower/attachments/first.png]");
+
+    // While the first send is in flight, type a second message and attach a second file.
+    fireEvent.input(ta, { target: { value: "Second draft" } });
+    const secondFile = new File(["img2"], "second.png", { type: "image/png" });
+    fireEvent.change(fileInput, { target: { files: [secondFile] } });
+    await waitFor(() => expect(screen.getByText("second.png")).toBeTruthy());
+
+    // Resolve the first send: sent attachment is removed, while the new text and second attachment survive.
+    firstSend.resolve("queued");
+    await waitFor(() => expect(screen.queryByText("first.png")).toBeNull());
+    expect(ta.value).toBe("Second draft");
+    expect(screen.getByText("second.png")).toBeTruthy();
   });
 });

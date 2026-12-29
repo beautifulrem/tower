@@ -1,5 +1,5 @@
 /** Human-Approved Synthetic Holdout Drafts (lazy-loaded out of ContractEditor). Strictly Claim until human ratifies. */
-import { For, Show, createSignal, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import { Button, IconButton, Loading } from "../../components/ui";
@@ -13,34 +13,59 @@ export function HoldoutDrafts(props: { projectId: string; intent: string; onClos
   const [drafts, setDrafts] = createSignal<HoldoutDraft[]>([]);
   const [ratified, setRatified] = createSignal<Record<string, boolean>>({});
   const [busy, setBusy] = createSignal<string | null>(null);
+  let projectEpoch = 0;
+  let alive = true;
+  onCleanup(() => {
+    alive = false;
+    projectEpoch += 1;
+  });
 
   // Only what the supervisor proposed: on failure, no stand-in draft a click could ratify into the held-out tests.
   // What to say when there is no draft: why (the error), or that none came back.
   const [none, setNone] = createSignal<string | null>(null);
-  const loader = useLatestLoad(() => api.generateHoldoutDrafts(props.projectId, props.intent), {
-    onStart: () => setNone(null),
-    onSuccess: (res) => {
-      setDrafts(res ?? []);
-      setNone(res?.length ? null : t("contract.holdoutNone"));
+  const loader = useLatestLoad(
+    () => api.generateHoldoutDrafts(props.projectId, untrack(() => props.intent)),
+    {
+      onStart: () => setNone(null),
+      onSuccess: (res) => {
+        setDrafts(res ?? []);
+        setNone(res?.length ? null : t("contract.holdoutNone"));
+      },
+      onError: (e) => {
+        setDrafts([]);
+        setNone(errorText(e));
+      },
     },
-    onError: (e) => {
-      setDrafts([]);
-      setNone(errorText(e));
-    },
-  });
-  onMount(() => void loader.load());
+  );
+  createEffect(
+    on(
+      () => props.projectId,
+      () => {
+        projectEpoch += 1;
+        setDrafts([]);
+        setRatified({});
+        setBusy(null);
+        setNone(null);
+        void loader.load();
+      },
+    ),
+  );
 
   const patch = (id: string, p: Partial<HoldoutDraft>) => setDrafts((l) => l.map((d) => (d.id === id ? { ...d, ...p } : d)));
   const ratify = async (d: HoldoutDraft) => {
+    const pid = props.projectId;
+    const epoch = projectEpoch;
     setBusy(d.id);
     try {
-      const out = await api.ratifyHoldoutDraft(props.projectId, d.filename, d.code);
+      const out = await api.ratifyHoldoutDraft(pid, d.filename, d.code);
+      if (!alive || epoch !== projectEpoch) return;
       setRatified((m) => ({ ...m, [d.id]: true }));
       toast("success", t("contract.holdoutRatified", { file: out || d.filename }));
     } catch (e) {
+      if (!alive || epoch !== projectEpoch) return;
       toast("error", errorText(e));
     } finally {
-      setBusy(null);
+      if (alive && epoch === projectEpoch) setBusy(null);
     }
   };
 

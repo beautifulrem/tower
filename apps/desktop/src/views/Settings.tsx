@@ -61,6 +61,8 @@ function useSavedStamp() {
   };
 }
 
+type SavedStamp = ReturnType<typeof useSavedStamp>;
+
 /** A segmented control: one selected ground, 22px tabs — the review's scope switch, reused. */
 function Segmented<T extends string>(props: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; labelledBy: string }) {
   return (
@@ -115,7 +117,7 @@ export function Settings() {
 
   let last = "";
   /** Writes the form when a field is left; no-op when nothing changed. */
-  const commit = async (stamp?: ReturnType<typeof useSavedStamp>): Promise<boolean> => {
+  const commit = async (stamp?: SavedStamp): Promise<boolean> => {
     const form = s();
     if (!form) return false;
     // Quiet mode and muted goals are set from the title bar and the palette, not this form: the form's copy of them
@@ -441,18 +443,14 @@ export function Settings() {
  * honest line about the transport: a plain LAN is readable by anyone on
  * it, Tailscale is not.
  */
-function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: () => Promise<boolean> }) {
+function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean> }) {
   const [info, { refetch }] = createResource(
     () => props.s.remote_enabled,
     (on) => (on ? api.remoteInfo().catch(() => null) : Promise.resolve(null)),
   );
   const [busy, setBusy] = createSignal(false);
   const saved = useSavedStamp();
-  const save = async () => {
-    const ok = await props.commit();
-    if (ok) saved.mark();
-    return ok;
-  };
+  const save = () => props.commit(saved);
   const toggle = async (on: boolean) => {
     props.patch({ remote_enabled: on });
     await save();
@@ -600,15 +598,11 @@ export const DEFAULT_QUIET_HOURS: QuietHours = { start: 22 * 60, end: 8 * 60 };
  * when the block opens and after a test, so a push that fails silently in
  * the background has a line here.
  */
-function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: () => Promise<boolean>; quietLabel: string }) {
+function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean>; quietLabel: string }) {
   const [status, setStatus] = createSignal<PushStatus | null | undefined>(undefined);
   const [sending, setSending] = createSignal(false);
   const saved = useSavedStamp();
-  const save = async () => {
-    const ok = await props.commit();
-    if (ok) saved.mark();
-    return ok;
-  };
+  const save = () => props.commit(saved);
   const readStatus = async () => setStatus(await api.pushStatus().catch(() => null));
   onMount(() => void readStatus());
   const hours = () => props.s.quiet_hours;

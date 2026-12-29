@@ -113,13 +113,20 @@ export function SteerBox(props: { id: string; running: boolean; files?: string[]
 
   const send = useSingleFlight(async (override?: SteerMode) => {
     const q = (override ?? mode()) === "queue";
-    const body = `${text().trim()}${atts().length ? `\n${atts().map((a) => `[attachment: ${a.path}]`).join("\n")}` : ""}`.trim();
+    const sentText = text();
+    const sentAtts = atts();
+    const body = `${sentText.trim()}${sentAtts.length ? `\n${sentAtts.map((a) => `[attachment: ${a.path}]`).join("\n")}` : ""}`.trim();
     if (!body) return;
     const r = await act(() => api.steer(props.id, body, q));
     if (r) {
-      setText("");
-      setAtts([]);
-      setAt(null);
+      if (text() === sentText) {
+        setText("");
+        setAt(null);
+      }
+      if (sentAtts.length) {
+        const sentIds = new Set(sentAtts.map((a) => a.id));
+        setAtts((p) => p.filter((a) => !sentIds.has(a.id)));
+      }
       receipt.show(r === "queued_for_next_run" || q ? t("goal.queuedNextRun") : t("goal.delivered", { what: r === "queued" ? t("goal.afterCurrentStep") : r }));
     }
   });

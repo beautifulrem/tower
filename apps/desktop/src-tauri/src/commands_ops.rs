@@ -5,7 +5,7 @@ use tauri::State;
 use tower_core::contract::AttachmentRef;
 use tower_core::view::{
     CalibrationRow, GoalSummary, HoldoutDraft, MemoryProposal, MergeQueueEntry, ProposalStatus, ReviewView,
-    ScheduledGoal, SnapshotPoint, StorageInventory,
+    ScheduledGoal, StorageInventory,
 };
 use tower_supervisor::{Error, NewScheduledGoalInput, Supervisor};
 
@@ -19,21 +19,11 @@ pub(crate) async fn compare_snapshots(sup: Sup<'_>, id: String, from_rev: String
     sup.compare_snapshots(&id, &from_rev, &to_rev).await
 }
 
-#[tauri::command]
-pub(crate) async fn list_snapshots(sup: Sup<'_>, id: String) -> Res<Vec<SnapshotPoint>> {
-    sup.list_snapshots(&id).await
-}
-
 // ---- multimodal attachments & @file -----------------------------------------
 
 #[tauri::command]
 pub(crate) fn save_attachment(sup: Sup<'_>, goal_id: String, name: String, data_base64: String) -> Res<AttachmentRef> {
     sup.save_attachment(&goal_id, &name, &data_base64)
-}
-
-#[tauri::command]
-pub(crate) fn attachment_data_url(sup: Sup<'_>, goal_id: String, path: String) -> Option<String> {
-    sup.attachment_data_url(&goal_id, &path)
 }
 
 #[tauri::command]

@@ -271,11 +271,6 @@ fn look_image(sup: Sup<'_>, file: String) -> Option<String> {
 }
 
 #[tauri::command]
-fn export_diagnostics(sup: Sup<'_>) -> Res<String> {
-    sup.export_diagnostics().map(|p| p.display().to_string())
-}
-
-#[tauri::command]
 async fn start_demo(sup: Sup<'_>) -> Res<GoalSummary> {
     sup.start_demo().await
 }
@@ -411,11 +406,6 @@ fn human_check(sup: Sup<'_>, id: String, criterion: String, checked: bool) -> Re
     sup.human_check(&id, &criterion, checked)
 }
 
-#[tauri::command]
-async fn review_claim(sup: Sup<'_>, id: String, claim_id: String, approved: bool, note: String) -> Res<()> {
-    sup.review_claim(&id, &claim_id, approved, &note).await
-}
-
 /// A view to open at launch, from `TOWER_OPEN` (e.g. `goal/G-0001`,
 /// `review/G-0001`, `inbox`, `settings`, `new`).
 #[tauri::command]
@@ -519,7 +509,6 @@ pub fn run() {
             ui_state,
             set_ui_state,
             start_demo,
-            export_diagnostics,
             look_image,
             remote_info,
             reset_remote_token,
@@ -555,15 +544,12 @@ pub fn run() {
             archive,
             check_integration,
             human_check,
-            review_claim,
             remove_workspace,
             push,
             open_workspace,
             open_file,
             commands_ops::compare_snapshots,
-            commands_ops::list_snapshots,
             commands_ops::save_attachment,
-            commands_ops::attachment_data_url,
             commands_ops::delete_attachment,
             commands_ops::workspace_files,
             commands_ops::memory_proposals,
@@ -605,7 +591,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     /// Every command the interface invokes is registered with the shell
-    /// (a missing one fails only at run time, as "command not found").
+    /// (a missing one fails only at run time, as "command not found"), and
+    /// every registered command is invoked by the interface (no dead IPC).
     #[test]
     fn every_command_the_interface_calls_is_registered() {
         let api = include_str!("../../src/data/api.ts");
@@ -618,14 +605,15 @@ mod tests {
             .map(|s| s.trim().rsplit("::").next().unwrap_or(""))
             .filter(|s| !s.is_empty())
             .collect();
-        let mut missing = Vec::new();
-        for part in api.split("invoke<").skip(1) {
-            let Some(name) = part.split("(\"").nth(1).and_then(|r| r.split('"').next()) else { continue };
-            if !registered.contains(&name) {
-                missing.push(name.to_string());
-            }
-        }
+        let invoked: Vec<&str> = api
+            .split("invoke<")
+            .skip(1)
+            .filter_map(|part| part.split("(\"").nth(1).and_then(|r| r.split('"').next()))
+            .collect();
+        let missing: Vec<&str> = invoked.iter().copied().filter(|name| !registered.contains(name)).collect();
+        let uncalled: Vec<&str> = registered.iter().copied().filter(|cmd| !invoked.contains(cmd)).collect();
         assert!(missing.is_empty(), "not registered: {missing:?}");
+        assert!(uncalled.is_empty(), "registered but not called in api.ts: {uncalled:?}");
         assert!(registered.len() >= 40, "the list was read: {}", registered.len());
     }
 

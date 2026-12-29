@@ -26,7 +26,6 @@ import type { NewScheduledGoalInput } from "../gen/NewScheduledGoalInput";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { Snapshot } from "../gen/Snapshot";
-import type { SnapshotPoint } from "../gen/SnapshotPoint";
 import type { StorageInventory } from "../gen/StorageInventory";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import { noteDetail } from "../lib/discounted";
@@ -108,8 +107,6 @@ export const api = {
   humanCheck: (id: string, criterion: string, checked: boolean) =>
     invoke<void>("human_check", { id, criterion, checked }),
   removeWorkspace: (id: string, unaccepted: boolean) => invoke<void>("remove_workspace", { id, unaccepted }),
-  reviewClaim: (id: string, claimId: string, approved: boolean, note: string) =>
-    invoke<void>("review_claim", { id, claimId, approved, note }),
   /** Undoes hunk `hunk` (0-based, in ReviewView order) of `path` in the workspace; paused or in review only. */
   revertHunk: (id: string, path: string, hunk: number) => invoke<void>("revert_hunk", { id, path, hunk }),
   /** Puts the workspace back to where run `runNo` started; paused or in review only. */
@@ -138,11 +135,8 @@ export const api = {
   // ---- Review timeline & multimodal attachments ----
   compareSnapshots: (id: string, fromRev: string, toRev: string) =>
     invoke<ReviewView>("compare_snapshots", { id, fromRev, toRev }),
-  listSnapshots: (id: string) => invoke<SnapshotPoint[]>("list_snapshots", { id }),
   saveAttachment: (goalId: string, name: string, dataBase64: string) =>
     invoke<AttachmentRef>("save_attachment", { goalId, name, dataBase64 }),
-  attachmentDataUrl: (goalId: string, path: string) =>
-    invoke<string | null>("attachment_data_url", { goalId, path }),
   deleteAttachment: (goalId: string, attachmentId: string) =>
     invoke<void>("delete_attachment", { goalId, attachmentId }),
   workspaceFiles: (id: string) => invoke<string[]>("workspace_files", { id }),

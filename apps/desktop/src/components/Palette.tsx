@@ -5,7 +5,7 @@
  * start-up carries neither the matcher nor the pinyin table; the key that
  * opens it lives in App.
  */
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import { api } from "../data/api";
 import { type Match, fuzzy, matchText, segments } from "../lib/fuzzy";
@@ -173,6 +173,24 @@ export function CommandPalette() {
   };
 
   const optionId = (i: number) => `palette-opt-${i}`;
+  let listEl: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    const max = Math.max(0, flat().length - 1);
+    if (sel() > max) setSel(max);
+  });
+
+  createEffect(() => {
+    if (!paletteOpen()) {
+      setQ("");
+      setSel(0);
+      return;
+    }
+    const len = flat().length;
+    const idx = sel();
+    if (!len) return;
+    listEl?.querySelector<HTMLElement>(`#${optionId(idx)}`)?.scrollIntoView?.({ block: "nearest" });
+  });
 
   return (
     <Show when={paletteOpen()}>
@@ -197,18 +215,18 @@ export function CommandPalette() {
             }}
             onKeyDown={(e) => {
               if (ime(e)) return;
-              if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, flat().length - 1)));
+              if (e.key === "ArrowDown") (e.preventDefault(), setSel((s) => Math.min(s + 1, Math.max(0, flat().length - 1))));
               else if (e.key === "ArrowUp") (e.preventDefault(), setSel((s) => Math.max(s - 1, 0)));
               else if (e.key === "Enter") run(flat()[sel()]);
             }}
           />
         </div>
-        <div class="palette-list" id="palette-list" role="listbox" aria-label={t("chrome.search")}>
+        <div ref={listEl} class="palette-list" id="palette-list" role="listbox" aria-label={t("chrome.search")}>
           <For
             each={groups()}
             fallback={
               <div class="palette-empty">
-                <span class="t2">{t("chrome.noMatchesFor", { q: needle() })}</span>
+                <span class="t2" role="status">{t("chrome.noMatchesFor", { q: needle() })}</span>
                 <span class="t3">{t("chrome.noMatchesHint")}</span>
                 {/* No result is still a way out: the one thing you can always start. */}
                 <span class="palette-empty-action">
@@ -295,7 +313,9 @@ export function CommandPalette() {
         <div class="palette-foot">
           <span>{t("chrome.paletteHints")}</span>
           <span class="grow" />
-          <span class="num">{t("chrome.paletteCount", { n: flat().length })}</span>
+          <span class="num" role="status" aria-live="polite" aria-atomic="true">
+            {t("chrome.paletteCount", { n: flat().length })}
+          </span>
         </div>
       </Overlay>
     </Show>

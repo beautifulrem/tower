@@ -88,6 +88,21 @@ describe("Inbox", () => {
     expect(document.querySelector(".snoozed")).toBeNull();
   });
 
+  it("keeps keyboard focus in a modal over Inbox until the modal closes", async () => {
+    const { useKeys } = await import("../../lib/keys");
+    const modal = render(() => {
+      useKeys([], () => "Palette", { modal: true });
+      return <input aria-label="Commands" />;
+    });
+    const input = screen.getByLabelText("Commands");
+    input.focus();
+    __setInbox([card("I-1", "G-0001")]);
+    render(() => <Inbox />);
+    expect(document.activeElement).toBe(input);
+    modal.unmount();
+    expect(document.activeElement).toBe(document.querySelector('[data-decision="I-1"] .decision'));
+  });
+
   it("restores focus and scrolls to the card matching lastGoal on mount", () => {
     __setInbox([card("I-1", "G-0001"), card("I-2", "G-0002"), card("I-3", "G-0003"), card("I-4", "G-0004")]);
     go({ name: "review", id: "G-0004" }, { animate: false });

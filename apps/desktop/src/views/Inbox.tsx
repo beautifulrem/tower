@@ -6,7 +6,7 @@
  * option asks for the key twice. A card put aside is not gone: the footer says
  * how many and when they come back, and opens to bring one back now.
  */
-import { For, type JSX, Show, createComputed, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, type JSX, Show, createComputed, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { DecisionCard, pressOption, snoozeMenu, unsnooze } from "../components/DecisionCard";
 import { Icon } from "../components/Glyph";
@@ -14,7 +14,7 @@ import { Button, Empty, Kbd } from "../components/ui";
 import type { InboxItem } from "../gen/InboxItem";
 import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
-import { useKeys } from "../lib/keys";
+import { activeScopes, useKeys } from "../lib/keys";
 import { isBlocking } from "../lib/labels";
 import { type Lingering, linger } from "../lib/linger";
 import { go, lastGoal } from "../lib/nav";
@@ -52,9 +52,13 @@ export function Inbox() {
   const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
   let place = restoredIdx >= 0 ? restoredIdx : 0;
   let swappedAt = 0;
-  onMount(() => {
-    const card = restored ?? initialList[0];
-    if (card) focusCard(card.id, !!restored);
+  // A shell shortcut can open Inbox under the palette. Keep its input focused until the last modal leaves.
+  let waiting = !!initialList.length;
+  createEffect(() => {
+    if (!waiting || activeScopes().some((s) => s.modal)) return;
+    waiting = false;
+    const id = focus();
+    if (id) focusCard(id, !!restored);
   });
   onCleanup(() => {
     lastCard = focus();

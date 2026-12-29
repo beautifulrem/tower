@@ -216,7 +216,20 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
           # Five at a time on the runner's three cores: many tests spend their time waiting for a process.
-          cargo nextest run --workspace --no-fail-fast --test-threads 5 --partition slice:${{ matrix.part }}/2
+          # Keep the full output and exit status. Put failing test names on the check itself, too.
+          set -o pipefail
+          log="$RUNNER_TEMP/nextest.log"
+          cargo nextest run --workspace --no-fail-fast --test-threads 5 --partition slice:${{ matrix.part }}/2 2>&1 | tee "$log" || {
+            status=$?
+            awk '
+              { gsub(/\033\[[0-9;]*m/, "") }
+              $1 ~ /^(FAIL|TIMEOUT|ABORT|LEAK|SIG[A-Z]+)$/ && NF >= 3 && $(NF-1) ~ /^[A-Za-z0-9_.:-]+$/ && $NF ~ /^[A-Za-z0-9_.:-]+$/ {
+                test = $(NF-1) " " $NF
+                if (!seen[test]++) print "::error::" $1 " " test
+              }
+            ' "$log"
+            exit "$status"
+          }
           # The TypeScript bindings are generated from the Rust types: they
           # must be committed as generated.
           git diff --exit-code -- apps/desktop/src/gen

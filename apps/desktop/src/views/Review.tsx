@@ -14,6 +14,7 @@ import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
 import type { ReviewView } from "../gen/ReviewView";
 import { api, errorText } from "../data/api";
+import { DETAIL_IRRELEVANT, createDetailReloader } from "../lib/detailReload";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
 import { count, short } from "../lib/format";
@@ -35,7 +36,6 @@ import { PathPalette, TreeRow, UnitItem } from "./review/sidebar";
 import { type Anchor, type Composing, type Panel, type Reveals } from "./review/types";
 
 const RELOAD_VIEW = new Set(["pinned", "human_edited", "rolled_back"]);
-const RELOAD_DETAIL = new Set(["pinned", "human_edited", "rolled_back", "sentinel_hit", "verify_finished", "criterion_result", "claim_reviewed", "human_check", "original_tests_result"]);
 const TREE_FROM = 2;
 type HunkRef = { path: string; index: number };
 /** A file as one snapshot has it, and its lines to show. */
@@ -89,13 +89,24 @@ export function Review(props: { id: string }) {
       setLayout(p.layout);
     }),
   );
+  const g = () => state.goals[props.id];
+  const detailReload = createDetailReloader(() => void refetchDetail());
   const off = onTrace(props.id, (e) => {
-    if (RELOAD_DETAIL.has(e.event.kind)) void refetchDetail();
+    if (!DETAIL_IRRELEVANT.has(e.event.kind)) detailReload.schedule();
     if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
   });
-  onCleanup(off);
+  onCleanup(() => {
+    off();
+    detailReload.cancel();
+  });
+  createEffect(on(() => [g()?.state, g()?.verified_pin], detailReload.schedule, { defer: true }));
   // Updates were lost, any of the above among them.
-  createEffect(on(() => state.lost, () => (resetTexts(true), void refetchDetail(), void refetchView()), { defer: true }));
+  createEffect(on(() => state.lost, () => {
+    detailReload.cancel();
+    resetTexts(true);
+    void refetchDetail();
+    void refetchView();
+  }, { defer: true }));
 
   const wideQuery = matchMedia("(min-width: 1280px)");
   const [wide, setWide] = createSignal(wideQuery.matches);
@@ -136,7 +147,6 @@ export function Review(props: { id: string }) {
   const [composer, setComposer] = createSignal<Composing>(null);
   const [panel, setPanel] = createSignal<Panel>(null);
   const [pathJump, setPathJump] = createSignal(false);
-  const g = () => state.goals[props.id];
   const proven = () => !!g()?.verified_pin && (g()?.progress.machine ?? 0) > 0 && discountedOf(detail()?.criteria) === 0 && !(detail()?.sentinels ?? []).some((h) => h.severity >= 3);
   // Undo, edit and apply work on the whole change (base → pin): a hunk index or a file's text from a narrower
   // scope, or from a view still loading, would point at different code.

@@ -9,6 +9,7 @@ import { ErrorBoundary, For, Show, Suspense, createEffect, createMemo, createRes
 import { DecisionCard, snoozeMenu } from "../components/DecisionCard";
 import { LifecycleGlyph, NoticeMark, Seal, Stamp } from "../components/Glyph";
 import { Claim, CriteriaBar } from "../components/HonestyCore";
+import { DETAIL_IRRELEVANT, createDetailReloader } from "../lib/detailReload";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { LiveLine } from "../components/Live";
 import { PrLine } from "../components/Pr";
@@ -32,29 +33,20 @@ import type { GoalSummary } from "../gen/GoalSummary";
 const Trace = lazy(withLater(() => import("./Learning").then((m) => ({ default: m.Trace }))));
 const SteerBox = lazy(() => import("./Learning").then((m) => ({ default: m.SteerBox })));
 
-const DETAIL_IRRELEVANT = new Set([
-  "tool_started", "tool_ended", "mode_changed", "assistant_message", "cost_updated",
-  "inbox_opened", "inbox_resolved", "steered", "injected", "note", "pr_checked",
-]);
-
 export function GoalPage(props: { id: string }) {
   const [detail, { refetch, mutate }] = createResource(() => props.id, api.goal);
   const [watch, setWatch] = createSignal(false);
   const detailOk = () => settled(detail);
   const summary = () => state.goals[props.id] ?? detailOk()?.summary;
 
-  let timer: number | undefined;
-  const soon = () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(() => void refetch(), 800);
-  };
+  const detailReload = createDetailReloader(() => void refetch());
   const off = onTrace(props.id, (e) => {
-    if (!DETAIL_IRRELEVANT.has(e.event.kind)) soon();
+    if (!DETAIL_IRRELEVANT.has(e.event.kind)) detailReload.schedule();
   });
-  createEffect(on(() => [summary()?.state, state.lost], soon, { defer: true }));
+  createEffect(on(() => [summary()?.state, state.lost], detailReload.schedule, { defer: true }));
   onCleanup(() => {
     off();
-    clearTimeout(timer);
+    detailReload.cancel();
     void api.markViewed(props.id);
     mutate(undefined);
   });

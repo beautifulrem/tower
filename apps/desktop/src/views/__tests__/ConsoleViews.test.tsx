@@ -207,10 +207,8 @@ vi.mock("../../data/store", async () => {
     projects: goalsMock.projects,
     goals: {},
     inbox: [],
-    pendingProposals: 2,
-    activeSchedules: 1,
-    mergeConflicts: 1,
-    sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] },
+    counts: { rev: 0, proposals: 2, conflicts: 1, missed: 0 },
+    desk: { env: null, engines: [], sandbox: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] } },
   });
   return {
     state,
@@ -218,7 +216,6 @@ vi.mock("../../data/store", async () => {
     toast: (...args: unknown[]) => toastMock(...args),
     act: async <T,>(fn: () => Promise<T>) => fn(),
     goalList: () => goalsMock.list,
-    refreshConsoleMeta: vi.fn(async () => {}),
   };
 });
 

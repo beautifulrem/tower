@@ -184,7 +184,8 @@ impl Supervisor {
         let store = Store::open(&db_path)?;
         let read_pool = ReadPool::open(&db_path, 4).ok();
         config.paths.restrict_store()?;
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|me| Inner {
+            me: me.clone(),
             paths: config.paths,
             env,
             git,
@@ -205,7 +206,10 @@ impl Supervisor {
             remote: remote::Remote::default(),
             remote_applied: Mutex::default(),
             remote_apply: Mutex::default(),
-            push_status: Arc::default(),
+            push_status: Mutex::default(),
+            desk: Mutex::default(),
+            desk_check: tokio::sync::Mutex::default(),
+            counted: Default::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
             data_lock,
@@ -223,6 +227,7 @@ impl Supervisor {
             sup.inner.emit(|| Some(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None }));
         }
         sup.recover().await;
+        sup.look_again();
         Ok(sup)
     }
 
@@ -276,6 +281,7 @@ impl Supervisor {
                 let Some(inner) = weak.upgrade() else { break };
                 // Snoozed items whose time came show up again.
                 inner.emit_inbox();
+                merge_queue::check_all(&inner).await;
                 if let Err(e) = pr::check_integrations(&inner).await {
                     tracing::warn!(error = %e, "integration check failed");
                 }
@@ -318,14 +324,17 @@ impl Supervisor {
 
     // ---- reads --------------------------------------------------------------
 
-    pub fn environment(&self) -> EnvironmentStatus {
-        environment::status(&self.inner)
+    /// Looks at the environment again (`Desk`).
+    pub async fn environment(&self) -> Result<EnvironmentStatus> {
+        environment::check(&self.inner).await
     }
 
     /// Everything the interface keeps. The number is read before the rest: an update sent meanwhile may be in it
     /// already, and carries the whole object, so applying it again does no harm.
     pub fn snapshot(&self) -> Result<Snapshot> {
         let rev = *self.inner.rev.lock().unwrap_or_else(PoisonError::into_inner);
+        let (settings, counts) = (self.inner.settings(), self.inner.counts()?);
+        let desk = self.inner.desk.lock().unwrap_or_else(PoisonError::into_inner).clone();
         self.inner.read_store(|s| {
             Ok(Snapshot {
                 rev,
@@ -333,6 +342,9 @@ impl Supervisor {
                 inbox: s.open_inbox_items()?,
                 snoozed: s.snoozed_inbox_items()?,
                 projects: s.projects()?,
+                settings,
+                desk,
+                counts,
             })
         })
     }
@@ -562,6 +574,7 @@ impl Supervisor {
         }
         let goals = self.inner.store(|s| s.remove_project(id))?;
         self.inner.emit_projects();
+        self.inner.recount();
         // Their records are gone, so nothing could reach or reclaim these later.
         for g in &goals {
             self.stop_verification(g).await;

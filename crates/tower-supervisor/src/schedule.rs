@@ -328,6 +328,7 @@ async fn poll_due_schedule_snapshot(inner: &Arc<Inner>, sup: &Supervisor, sch: S
             }
         }
     }
+    inner.recount();
 }
 
 async fn instantiate_scheduled_goal(sup: &Supervisor, sch: &ScheduledGoal) -> Result<GoalSummary> {
@@ -372,7 +373,7 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
         let next = input.enabled.then_some(computed_next);
-        self.inner.store(|s| {
+        let created = self.inner.store(|s| {
             s.create_scheduled_goal(NewScheduledGoal {
                 project_id: input.project_id,
                 title: input.title,
@@ -382,7 +383,9 @@ impl Supervisor {
                 next_run_at: next,
                 unattended_strict: input.unattended_strict,
             })
-        })
+        })?;
+        self.inner.recount();
+        Ok(created)
     }
 
     pub fn update_scheduled_goal(&self, id: &str, input: UpdateScheduledGoalInput) -> Result<ScheduledGoal> {
@@ -396,7 +399,7 @@ impl Supervisor {
         if !input.contract_template.is_ratifiable() {
             return Err(invalid(tr!(lang, "定时目标的合同模板有错误", "Scheduled goal contract template has errors")));
         }
-        self.inner.store(|s| {
+        let updated = self.inner.store(|s| {
             let existing = s.scheduled_goal(id)?;
             let next = if !existing.enabled {
                 None
@@ -416,12 +419,16 @@ impl Supervisor {
                     next_run_at: next,
                 },
             )
-        })
+        })?;
+        self.inner.recount();
+        Ok(updated)
     }
 
     pub fn toggle_scheduled_goal(&self, id: &str, enabled: bool) -> Result<ScheduledGoal> {
         if !enabled {
-            return self.inner.store(|s| s.set_scheduled_goal_enabled(id, false, None));
+            let toggled = self.inner.store(|s| s.set_scheduled_goal_enabled(id, false, None))?;
+            self.inner.recount();
+            return Ok(toggled);
         }
         let lang = self.inner.lang();
         loop {
@@ -442,13 +449,16 @@ impl Supervisor {
                 s.set_scheduled_goal_enabled(id, true, next).map(Some)
             })?;
             if let Some(updated) = updated {
+                self.inner.recount();
                 return Ok(updated);
             }
         }
     }
 
     pub fn delete_scheduled_goal(&self, id: &str) -> Result<()> {
-        self.inner.store(|s| s.delete_scheduled_goal(id))
+        self.inner.store(|s| s.delete_scheduled_goal(id))?;
+        self.inner.recount();
+        Ok(())
     }
 
     /// Manually triggers a scheduled goal immediately. A `manual:<minute>`
@@ -492,6 +502,7 @@ impl Supervisor {
         {
             tracing::warn!(schedule = %id, goal = %draft.id, error = %e, "could not record a manual scheduled run");
         }
+        self.inner.recount();
         let ratified = self.ratify(&draft.id).await;
         self.inner.emit_goal_now(&draft.id);
         if let Err(e) = ratified {
@@ -546,7 +557,7 @@ pub(crate) mod tests {
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         // A ratified goal starts a run: on the scripted engine, never a real one.
         let env = crate::shell_env::ShellEnv::from_pairs([
-            ("PATH".to_string(), std::env::var("PATH").unwrap()),
+            ("PATH".to_string(), format!("{}:{}", tmp.path().join("bin").display(), std::env::var("PATH").unwrap())),
             ("HOME".to_string(), home.display().to_string()),
             ("PI_FAKE_SCENARIO".to_string(), "pass".to_string()),
         ]);

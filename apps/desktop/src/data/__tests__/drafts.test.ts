@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { InboxItem } from "../../gen/InboxItem";
+import { emptySnapshot } from "../../test/snapshot";
 
 const item = (id: string, subject: string, over: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -32,20 +33,7 @@ describe("what you typed and did not send", () => {
       handlers[name] = cb as (e: { payload: unknown }) => void;
       return () => {};
     });
-    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      switch (cmd) {
-        case "snapshot":
-          return { rev: 0, goals: [], inbox: [], snoozed: [], projects: [] };
-        case "engines":
-          return [];
-        case "environment":
-          return { data_dir: "/x", problems: [] };
-        case "settings":
-          return { language: "en", remote_enabled: false };
-        default:
-          return null;
-      }
-    });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "snapshot" ? emptySnapshot() : null));
     const { init, drafts } = await import("../store");
     await init();
     let rev = 0;

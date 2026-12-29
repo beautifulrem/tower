@@ -3,7 +3,7 @@
 import { type Page, expect, test } from "@playwright/test";
 
 import { enrichConsole, enrichRollback } from "./rich";
-import { calls, openTower, pickAction, sayYes } from "./tauri";
+import { calls, openTower, pi, pickAction, sayYes } from "./tauri";
 
 type World = Record<string, any>;
 /** The goal as the list and as its own page have it. */
@@ -211,7 +211,8 @@ test("commands: the welcome page opens Pi to log in, and starts the demo", async
   await openTower(page, "overview", {
     enrich: (F) => {
       F.projects = F.goals = F.inbox = [];
-      F.environment = { ...F.environment, issues: [], pi_version: "1.6.2", demo_missing: [] };
+      F.desk.env = { ...F.desk.env, issues: [], pi_version: "1.6.2", demo_missing: [] };
+      pi(F).health = "no_models";
     },
   });
   await button(page, "Open Pi to log in").first().click();

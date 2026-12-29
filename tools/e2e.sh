@@ -16,7 +16,8 @@ dump() {
   mkdir -p "$work/$1"
   "$root/tools/demo-engine/make_demo_repo.sh" "$work/$1/shop" >/dev/null
   PI_DEMO_DELAY=0.05 TOWER_LANG="$1" TOWER_HOME="$work/$1/home" cargo run -q -p tower-supervisor --example seed_demo -- "$work/$1/shop" >/dev/null
-  TOWER_LANG="$1" TOWER_HOME="$work/$1/home" cargo run -q -p tower-supervisor --example dump_views -- "$2"
+  # The start continues G-0002's run: its engine stays at its first words while the views are read.
+  PI_DEMO_START_DELAY=60 TOWER_LANG="$1" TOWER_HOME="$work/$1/home" cargo run -q -p tower-supervisor --example dump_views -- "$2"
 }
 cargo build -q -p tower-supervisor --example seed_demo --example dump_views
 # Side by side: each has a repository and a home of its own.

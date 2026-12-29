@@ -111,8 +111,13 @@ export function fixtures(lang?: "en" | "zh-CN"): Record<string, unknown> {
   // the run at rest; one about a call in flight says so in its own enrichment.
   const F = out as Record<string, any>;
   for (const g of [F.goals?.find((x: any) => x.id === "G-0002"), F["goal-G-0002"]?.summary]) if (g?.live_line) g.live_line.running = false;
+  // The demo's scripted engine gives no version, so the supervisor calls it too old. The tests open on a Pi that can run.
+  pi(F).health = "ok";
   return out;
 }
+
+/** What the supervisor found of the user's Pi. */
+export const pi = (F: Record<string, any>) => F.desk.engines.find((e: { id: string }) => e.id === "pi");
 
 /**
  * A demo goal's title as the views of that language dump it: the Chinese seed titles its goals in Chinese, so a test
@@ -176,6 +181,9 @@ export async function openTower(
   const F = fixtures(opts.lang) as Record<string, any>;
   if (opts.lang) F.settings = { ...F.settings, language: opts.lang };
   opts.enrich?.(F);
+  // The lists an enrichment adds are counted as the supervisor counts them.
+  const count = (list: Array<{ status: string }> | undefined, status: string) => (list ?? []).filter((x) => x.status === status).length;
+  F.counts = { ...F.counts, proposals: count(F.memoryProposals, "pending"), conflicts: count(F.mergeQueue, "conflict") };
   if (opts.theme) route = `${route}?theme=${opts.theme}`;
   await page.addInitScript(
     ([F, route]) => {
@@ -210,20 +218,23 @@ export async function openTower(
           return structuredClone(await answer(cmd, sent));
         },
       };
+      // What is stored or found goes out as an update too, after the command's own answer, as with the supervisor.
+      const send = (update: unknown) => setTimeout(() => (window as any).__towerEmit("tower://update", update));
+      const keep = (settings: unknown) => {
+        F.settings = settings;
+        (window as any).__towerEmit("tower://update", { type: "settings", settings });
+        return [F.rev, settings];
+      };
+      const sendDesk = (change: object) => send({ type: "desk", desk: Object.assign(F.desk, change) });
       async function answer(cmd: string, a: any): Promise<unknown> {
         switch (cmd) {
           case "startup_route":
             return route;
           case "environment":
-            return F.environment;
-          case "projects":
-            return F.projects;
-          case "settings":
-            return F.settings;
+            sendDesk({});
+            return F.desk.env;
           case "save_settings":
-            // Saved settings are what the next read returns, as with the supervisor.
-            F.settings = a.settings;
-            return null;
+            return keep({ ...a.settings, remote_token: F.settings.remote_token });
           case "snapshot":
             return Object.fromEntries(Object.keys(F.snapshot).map((part) => [part, F[part]]));
           case "goal":
@@ -253,30 +264,15 @@ export async function openTower(
             return F.remoteInfo ?? null;
           case "reset_remote_token":
             // A new pairing token: the old one stops working, as with the supervisor.
-            F.settings = { ...F.settings, remote_token: `fresh-${Date.now()}` };
-            return null;
-          case "push_status":
-            return F.pushStatus ?? null;
+            return keep({ ...F.settings, remote_token: `fresh-${Date.now()}` });
           case "test_push":
             if (F.testPushError) throw F.testPushError;
-            F.pushStatus = { at: Date.now(), error: null };
+            sendDesk({ push: { at: Date.now(), error: null } });
             return null;
           case "models":
             return F.models ?? [];
           case "validate_contract":
             return [];
-          case "sandbox_posture":
-            return F.sandboxPosture ?? { backend_name: "macOS Seatbelt (S2)", warnings: [] };
-          case "engines":
-            return (
-              F.engines ?? [
-                { id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" },
-                { id: "claude-code", label: "Claude Code", trust_tier: "full_s2", installed: true, available: true, note: "" },
-                { id: "codex", label: "Codex", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-                { id: "gemini-cli", label: "Gemini CLI", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-                { id: "opencode", label: "OpenCode", trust_tier: "restricted_s2", installed: false, available: false, note: "" },
-              ]
-            );
           case "memory_proposals":
             return (F.memoryProposals ?? []).filter((p: any) => !a.status || p.status === a.status);
           case "calibration_rows":

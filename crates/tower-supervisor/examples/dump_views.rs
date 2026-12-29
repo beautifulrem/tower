@@ -107,8 +107,7 @@ async fn main() {
     // Nothing should move while we read: pause the scheduler's effects by
     // only reading; runs left from seeding were stopped by its shutdown.
     let settings = sup.settings();
-    write(&out, "environment", &sup.environment());
-    write(&out, "settings", &settings);
+    sup.environment().await.unwrap();
     let snapshot = sup.snapshot().unwrap();
     write(&out, "snapshot", &snapshot);
     let mut files = serde_json::Map::new();

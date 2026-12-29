@@ -20,7 +20,7 @@ import { t } from "../lib/i18n";
 import { stateLabel, statusWord } from "../lib/labels";
 import { ask, toldFirst } from "../lib/native";
 import { go } from "../lib/nav";
-import { act, goalList, refreshConsoleMeta, state, toast } from "../data/store";
+import { act, goalList, state, toast } from "../data/store";
 import { blankContract } from "./ContractEditor";
 
 const ZERO_P = { verified: 0, observed: 0, machine: 0, human: 0, human_done: 0 };
@@ -46,7 +46,7 @@ export function Operations() {
   const inv = (): StorageInventory => settled(storage) ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] };
   const projName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? id;
   const run = async (fn: () => Promise<unknown>, rf: () => unknown, msg?: string) => {
-    if ((await act(fn, msg)) !== undefined) (void rf(), void refreshConsoleMeta());
+    if ((await act(fn, msg)) !== undefined) void rf();
   };
   // A schedule's Run and Delete: one at a time per row, so a second press can't start a goal twice.
   const [rowBusy, setRowBusy] = createSignal<string[]>([]);
@@ -59,7 +59,6 @@ export function Operations() {
   const runNow = async (id: string) => {
     await act(() => api.runScheduledGoalNow(id), t("ops.runNow"));
     void rfSched();
-    void refreshConsoleMeta();
   };
   const remove = (s: ScheduledGoal) =>
     once(s.id, async () => {
@@ -129,7 +128,7 @@ export function Operations() {
     try {
       if (!(await validateDraft(d.contract)).length && (await act(() => api.updateScheduledGoal(d.id, { title, cron_expr: cron, contract_template: d.contract, unattended_strict: d.strict }), t("common.save")))) {
         if (edit() === d) setEdit(null);
-        (void rfSched(), void refreshConsoleMeta());
+        void rfSched();
       }
     } finally {
       setBusy(false);
@@ -143,14 +142,14 @@ export function Operations() {
     setBusy(true);
     const ok = await act(() => api.createScheduledGoal({ project_id: pid, title, cron_expr: cron, contract_template: blankContract(title, state.projects.find((p) => p.id === pid)?.test_command ?? null) as Contract, enabled: true, unattended_strict: true }), t("ops.addSchedule"));
     setBusy(false);
-    if (ok) (setNewTitle(""), void rfSched(), void refreshConsoleMeta());
+    if (ok) (setNewTitle(""), void rfSched());
   };
 
   const checkConflicts = async () => {
     const pid = mqProj() === ALL ? null : mqProj();
     const res = await act(() => api.checkMergeQueue(pid));
     if (!res) return;
-    (void rfQueue(), void refreshConsoleMeta());
+    void rfQueue();
     const { checked_projects: ok, errors } = res;
     if (errors.length) {
       const detail = errors.map((e) => `${e.project_name}: ${e.error}`).join("; ");
@@ -362,8 +361,8 @@ export function Operations() {
                 <span class="meta num t2">{bytes(inv().total_bytes)}</span>
                 <span class="meta num t2" hidden={!inv().reclaimable_bytes}>{t("ops.reclaimable", { size: bytes(inv().reclaimable_bytes) })}</span>
                 <span class="ops-posture-line meta-inline meta">
-                  <span>{state.sandboxPosture?.backend_name ?? t("chrome.sandboxOn")}</span>
-                  <For each={state.sandboxPosture?.warnings ?? []}>
+                  <span>{state.desk.sandbox?.backend_name ?? t("settings.testCheckRunning")}</span>
+                  <For each={state.desk.sandbox?.warnings ?? []}>
                     {(w) => <span class="row row-g4 t1"><NoticeMark /><span>{w}</span></span>}
                   </For>
                 </span>

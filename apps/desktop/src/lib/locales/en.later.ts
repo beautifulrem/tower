@@ -383,7 +383,6 @@ export const enLater: DictLater = {
     noChanges: "No changes",
     noChangesBody: "The agent has not changed any tracked files yet.",
     noChangesSince: "Nothing changed since your last review. Switch to “All changes” for the whole diff.",
-    openGoal: "Open the goal page",
     scopeLabel: "Review scope",
     unitsLabel: "Review units",
     verifyOpen: "Every criterion's result and output (E)",
@@ -502,7 +501,6 @@ export const enLater: DictLater = {
     piDefault: "Pi default",
     you: "You",
     exitCode: "exit {code}",
-    close: "Close",
     engineDefault: "{engine} default",
   },
   claimKind: {
@@ -603,7 +601,6 @@ export const enLater: DictLater = {
     editContract: "Edit contract",
     pushPr: "Push and open PR",
     pushUpdatePr: "Push to update the PR",
-    pause: "Pause",
     changes: "Changes",
     moreActions: "More actions",
     moreSame: (p) => `${p.n} more identical`,
@@ -729,7 +726,6 @@ export const enLater: DictLater = {
     hint_experimental: "Experimental adapter; check isolation.",
   },
   peek: {
-    scope: "Quick peek",
     l1: "Now",
     l2: "Evidence",
     l3: "Budget and next step",

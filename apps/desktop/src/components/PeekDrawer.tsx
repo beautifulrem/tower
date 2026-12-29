@@ -8,13 +8,11 @@ import type { GoalSummary } from "../gen/GoalSummary";
 import { api } from "../data/api";
 import { ago, duration, short, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
-import { useKeys } from "../lib/keys";
+import { usePeekKeys } from "../lib/peekKeys";
 import { caveats, heldOrTampered, notEvidence, wasAccepted } from "../lib/discounted";
 import { effectiveEngine, engineLabel, engineTrustTier, ranMs, spent, statusWord } from "../lib/labels";
-import { go } from "../lib/nav";
-import { reviewEach } from "../lib/reviewQueue";
 import { now } from "../data/clock";
-import { act, state } from "../data/store";
+import { state } from "../data/store";
 import { ProvBox } from "./Console";
 import { DangerMark, Icon, LifecycleGlyph, NeedsYouMark, NoticeMark, ResultMark, Seal } from "./Glyph";
 import { ConsistencyBadge } from "./Honesty";
@@ -25,41 +23,20 @@ import { Button, trapTab } from "./ui";
 
 const pct = (v: number, m: number) => (m > 0 ? Math.min(100, (v / m) * 100) : 0);
 
-export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
+export function PeekDrawer(props: { goalId: string; onClose: () => void; focusClose?: () => boolean }) {
   const g = (): GoalSummary | undefined => state.goals[props.goalId];
   const [detail] = createResource(() => props.goalId, (id) => api.goal(id).catch(() => null));
   let panel!: HTMLDivElement;
-  const focusPanel = () => panel?.focus({ preventScroll: true });
+  const focusPanel = () => {
+    const close = props.focusClose?.() && panel?.querySelector<HTMLElement>(".peek-close");
+    (close || panel)?.focus({ preventScroll: true });
+  };
   onMount(focusPanel);
   createEffect(() => (void props.goalId, focusPanel()));
   const prev = document.activeElement as HTMLElement | null;
   onCleanup(() => prev?.focus?.({ preventScroll: true }));
 
-  const canPause = () => g()?.state === "running";
-  const canToggle = () => g()?.state === "running" || g()?.state === "paused";
-  const canReview = () => !!g()?.diffstat?.files;
-  const toggleRun = () => { const s = g(); if (s) void act(() => (s.state === "running" ? api.pause(s.id) : api.resume(s.id))); };
-  // The id first: closing unmounts the drawer, and its props die with it.
-  const openTo = (name: "goal" | "review") => {
-    const id = props.goalId;
-    props.onClose();
-    go({ name, id });
-  };
-
-  useKeys(
-    [
-      { key: "escape", run: props.onClose, inInputs: true },
-      { key: "space", run: props.onClose, desc: () => t("common.close") },
-      { key: "p", run: toggleRun, when: canToggle, desc: () => t(canPause() ? "goal.pause" : "goal.purposeResume") },
-      { key: "r", run: () => canReview() && openTo("review"), when: canReview, desc: () => t("goal.review") },
-      { key: "enter", run: () => openTo("goal"), desc: () => t("review.openGoal") },
-      // The board's ⇧R, from inside the peek too: close it and start the review queue.
-      { key: "shift+r", run: () => (props.onClose(), reviewEach()), desc: () => t("inbox.reviewAll") },
-    ],
-    () => t("peek.scope"),
-    { modal: true },
-  );
-
+  const { canPause, canToggle, canReview, toggleRun, openTo } = usePeekKeys(props);
   const engine = () => effectiveEngine(g()?.engine, state.settings?.engine);
   const tier = () => engineTrustTier(engine());
   const nextClaim = () => detail()?.claims?.find((c) => c.kind === "next") ?? null;

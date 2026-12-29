@@ -9,6 +9,7 @@ const plural = (n: number, one: string, other: string) => (n === 1 ? one : other
 
 export const en: DictNow = {
   common: {
+    close: "Close",
     back: "Back (Esc)",
     loading: "Loading…",
     needsYou: "Needs you",
@@ -329,7 +330,14 @@ export const en: DictNow = {
   contract: {
     project: "Project",
   },
+  peek: {
+    scope: "Quick peek",
+  },
+  review: {
+    openGoal: "Open the goal page",
+  },
   goal: {
+    pause: "Pause",
     verified: "Verified",
     overlaps: "Overlaps {id}",
     prOpen: "open",

@@ -45,14 +45,14 @@ jobs:
           node tools/security-tests.mjs
 
       - name: Install cargo-deny
-        timeout-minutes: 5
+        timeout-minutes: 3
         continue-on-error: true
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3
 
       - name: Dependency advisory audit (warning-only)
-        timeout-minutes: 10
+        timeout-minutes: 7
         continue-on-error: true
         run: |
           set +e
@@ -65,8 +65,12 @@ jobs:
             local key="$1"
             shift
             local log_file="$tmp_dir/${key}.log"
-            "$@" >"$log_file" 2>&1
+            # Keep time for the other registries and the summary even when a client stalls.
+            timeout --kill-after=5s 90s "$@" >"$log_file" 2>&1
             local status=$?
+            if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+              echo "::warning::$key advisory check timed out"
+            fi
             cat "$log_file"
             return "$status"
           }

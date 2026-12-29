@@ -3,14 +3,12 @@
 
 use std::path::PathBuf;
 
-use tower_core::view::{
-    EngineDescriptor, EngineTrustTier, GoalDiskUsage, GoalSummary, SandboxPosture, StorageInventory,
-};
+use tower_core::view::{GoalDiskUsage, GoalSummary, StorageInventory};
 use tower_core::{LifecycleState, tr};
 
 use crate::api::OpenTarget;
 use crate::storage::GoalStorageMeta;
-use crate::{Inner, Result, Supervisor, invalid, look, paths, sandbox};
+use crate::{Inner, Result, Supervisor, environment, invalid, look, paths, sandbox};
 
 impl Supervisor {
     /// Writes a diagnostics archive for a bug report: versions, the
@@ -35,7 +33,7 @@ impl Supervisor {
             "about.json",
             &serde_json::json!({ "tower": env!("CARGO_PKG_VERSION"), "macos": os, "sandbox": sandbox::available() }),
         )?;
-        write("environment.json", &serde_json::to_value(self.environment()).unwrap_or_default())?;
+        write("environment.json", &serde_json::to_value(environment::status(inner)).unwrap_or_default())?;
         let mut settings = inner.settings();
         settings.remote_token = String::new();
         // The ntfy topic is what lets anyone read the pushes: only the server stays.
@@ -234,38 +232,6 @@ impl Supervisor {
                 tr!(lang, "{id} 的改动没有写进任何分支", "The changes of {id} are in no branch")
             }
         }))
-    }
-
-    /// Lists supported engines with explicit Onboarding Trust Gate tiers (`docs/18` P1.1).
-    pub fn engines(&self) -> Vec<EngineDescriptor> {
-        crate::acp_adapter::inspect_engines(&self.inner, self.inner.lang())
-            .into_iter()
-            .map(|e| EngineDescriptor {
-                id: e.id,
-                label: e.label,
-                trust_tier: match e.trust_tier {
-                    crate::acp_adapter::EngineTrustLevel::FullS2 => EngineTrustTier::FullS2,
-                    crate::acp_adapter::EngineTrustLevel::RestrictedS2 => EngineTrustTier::RestrictedS2,
-                    crate::acp_adapter::EngineTrustLevel::Experimental => EngineTrustTier::Experimental,
-                },
-                installed: e.installed,
-                available: e.available,
-                note: e.note,
-            })
-            .collect()
-    }
-
-    /// The OS sandbox the agent's commands run in, or why there is none.
-    pub fn sandbox_posture(&self) -> SandboxPosture {
-        if sandbox::available() {
-            return SandboxPosture { backend_name: "macOS Seatbelt (S2)".into(), warnings: Vec::new() };
-        }
-        let why = if cfg!(target_os = "macos") {
-            "/usr/bin/sandbox-exec was not found on this Mac."
-        } else {
-            "No OS sandbox backend is active on this host; path fencing only."
-        };
-        SandboxPosture { backend_name: "None (path-only)".into(), warnings: vec![why.into()] }
     }
 }
 

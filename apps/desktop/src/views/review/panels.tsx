@@ -201,7 +201,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const humans = () => props.detail?.criteria.filter((c) => c.criterion.kind.type !== "exec") ?? [];
   const working = () => atWork(g()?.state);
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
-  const identityMissing = () => hasIssue(state.env, "git_identity_missing");
+  const identityMissing = () => hasIssue(state.desk.env, "git_identity_missing");
   const hasMachine = () => !!g()?.progress.machine;
   // The pin is there only when this very snapshot was verified for the current contract, with or without machine criteria.
   const unverified = () => !!g() && !g()?.verified_pin;
@@ -223,6 +223,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
             },
           ]
         : []),
+      ...(!state.desk.env ? [{ text: t("settings.testCheckRunning"), short: t("settings.testCheckRunning") }] : []),
       ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
     ];
   };

@@ -1526,12 +1526,12 @@ async fn blocking_items_are_pushed_to_the_configured_topic() {
     assert!(!request.contains("写什么"), "{request}");
     assert!(!request.contains(&h.sup.settings().remote_token) || h.sup.settings().remote_token.is_empty());
     for _ in 0..50 {
-        if h.sup.push_status().is_some() {
+        if h.sup.snapshot().unwrap().desk.push.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(h.sup.push_status().and_then(|s| s.error), None, "the push is recorded as delivered");
+    assert_eq!(h.sup.snapshot().unwrap().desk.push.and_then(|s| s.error), None, "the push is recorded as delivered");
     // Plain http to a public host is refused, already when saved.
     assert!(h.sup.save_settings(Settings { push_url: "http://example.com/t".into(), ..h.sup.settings() }).is_err());
 }

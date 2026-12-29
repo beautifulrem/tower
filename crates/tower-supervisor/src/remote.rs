@@ -667,7 +667,7 @@ fn answerable_away(item: &InboxItem, response: &str) -> bool {
 const PAGE: &str = include_str!("remote.html");
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
@@ -785,7 +785,7 @@ mod tests {
 
     /// The port `start` served the page on (it returns why it did not). A port that was free can be taken before the
     /// page binds it (tests run side by side), so a page that lost its port that way gets another.
-    fn on_a_free_port(start: impl Fn(u16) -> Option<String>) -> u16 {
+    pub(crate) fn on_a_free_port(start: impl Fn(u16) -> Option<String>) -> u16 {
         loop {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             match start(port) {
@@ -946,19 +946,19 @@ mod tests {
             demo_engine: None,
         };
         let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
-        let token = new_token();
         let port = on_a_free_port(|remote_port| {
             sup.save_settings(tower_core::view::Settings {
                 remote_enabled: true,
                 remote_local_network: false,
                 remote_port,
-                remote_token: token.clone(),
                 ..sup.settings()
             })
             .unwrap();
             sup.inner.remote.problem()
         });
         assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
+        let token = sup.settings().remote_token;
+        assert!(!token.is_empty());
         assert!(api_state_says(port, &token, " 200").contains(" 200"), "the page is on");
         (sup, bin, port, token)
     }
@@ -1037,14 +1037,29 @@ mod tests {
         (handle, release)
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ordinary_save_preserves_the_current_pairing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _, _, _) = phone_page_on(tmp.path()).await;
+        let mut pending = sup.settings();
+        let (rev, current) = sup.reset_remote_token().unwrap();
+        let current = current.remote_token;
+        assert!(pending.remote_token != current);
+        pending.editor = "new editor".into();
+        let (next, saved) = sup.save_settings(pending).unwrap();
+        assert!(next > rev && saved.remote_token == current);
+        assert!(sup.settings().remote_token == current);
+        assert_eq!(sup.settings().editor, "new editor");
+        sup.shutdown().await;
+    }
+
     /// A new token is served as soon as it is saved, on the same port: the page started again does not lose the
     /// port to the listener it replaced, which tiny_http closes on its own thread a moment later (F-144).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_token_is_served_on_the_same_port_at_once() {
         let tmp = tempfile::tempdir().unwrap();
         let (sup, _bin, port, old) = phone_page_on(tmp.path()).await;
-        let new = new_token();
-        sup.save_settings(tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).unwrap();
+        let new = sup.reset_remote_token().unwrap().1.remote_token;
 
         assert_eq!(sup.inner.remote.problem(), None);
         assert_eq!(sup.inner.remote.hosts(), vec!["127.0.0.1".to_string()]);
@@ -1066,12 +1081,12 @@ mod tests {
             "git init -q -b main && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init";
         assert!(std::process::Command::new("sh").args(["-c", init]).current_dir(&repo).status().unwrap().success());
         let project = sup.add_project(repo.to_str().unwrap()).await.unwrap().id;
-        let new = new_token();
-
-        let (desk, token) = (crate::Supervisor { inner: sup.inner.clone() }, new.clone());
-        std::thread::spawn(move || {
-            desk.save_settings(tower_core::view::Settings { remote_token: token, ..desk.settings() }).unwrap();
+        let desk = crate::Supervisor { inner: sup.inner.clone() };
+        let new = std::thread::spawn(move || {
+            desk.save_settings(desk.settings()).unwrap();
+            let token = desk.reset_remote_token().unwrap().1.remote_token;
             desk.check_project(&project).unwrap();
+            token
         })
         .join()
         .expect("neither needs a runtime on the caller's thread");
@@ -1087,14 +1102,13 @@ mod tests {
         let (sup, bin, port, old) = phone_page_on(tmp.path()).await;
         std::fs::write(bin.join("hold"), "").unwrap();
         let release = Release(bin.clone());
-        let (new, saver) = (new_token(), crate::Supervisor { inner: sup.inner.clone() });
-        let settings = tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() };
-        let saving = tokio::task::spawn_blocking(move || saver.save_settings(settings));
+        let saver = crate::Supervisor { inner: sup.inner.clone() };
+        let saving = tokio::task::spawn_blocking(move || saver.reset_remote_token());
         wait_until("the save never asked where to listen", || bin.join("entered").exists());
 
         wait_until("the old token is still taken", || !api_state(port, &old).contains(" 200"));
         drop(release);
-        saving.await.unwrap().unwrap();
+        let new = saving.await.unwrap().unwrap().1.remote_token;
         let answer = api_state_says(port, &new, " 200");
         assert!(answer.contains(" 200"), "{answer:?}");
     }
@@ -1185,8 +1199,10 @@ mod tests {
 
         // The check is past its look at `hold`: the save's own look at Tailscale is not held.
         std::fs::remove_file(bin.join("hold")).unwrap();
-        let new = new_token();
-        save_within(&sup, tower_core::view::Settings { remote_token: new.clone(), ..sup.settings() }).await;
+        let saver = crate::Supervisor { inner: sup.inner.clone() };
+        let reset = tokio::task::spawn_blocking(move || saver.reset_remote_token());
+        let (_, current) = tokio::time::timeout(Duration::from_secs(10), reset).await.unwrap().unwrap().unwrap();
+        let new = current.remote_token;
         let saved = api_state_says(port, &new, " 200");
         assert!(saved.contains(" 200"), "the save started the page with the new token: {saved:?}");
         drop(release);

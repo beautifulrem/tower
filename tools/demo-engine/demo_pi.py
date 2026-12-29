@@ -152,6 +152,8 @@ def intent_of(message):
 def run(message):
     out({"type": "agent_start"})
     out({"type": "turn_start"})
+    # A view dump resumes the run. Hold it before the first tool changes its displayed mode.
+    time.sleep(float(os.environ.get("PI_DEMO_START_DELAY", "0")))
     intent = intent_of(message)
     rework = "did not pass" in message
     changes = "asked for changes" in message

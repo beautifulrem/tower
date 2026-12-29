@@ -17,16 +17,13 @@ import type { OpenTarget } from "../gen/OpenTarget";
 import type { ProjectPatch } from "../gen/ProjectPatch";
 import type { ProjectView } from "../gen/ProjectView";
 import type { RemoteInfo } from "../gen/RemoteInfo";
-import type { PushStatus } from "../gen/PushStatus";
 import type { AttachmentRef } from "../gen/AttachmentRef";
 import type { CalibrationRow } from "../gen/CalibrationRow";
-import type { EngineDescriptor } from "../gen/EngineDescriptor";
 import type { HoldoutDraft } from "../gen/HoldoutDraft";
 import type { MemoryProposal } from "../gen/MemoryProposal";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { NewScheduledGoalInput } from "../gen/NewScheduledGoalInput";
 import type { ProposalStatus } from "../gen/ProposalStatus";
-import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { Snapshot } from "../gen/Snapshot";
 import type { SnapshotPoint } from "../gen/SnapshotPoint";
@@ -54,8 +51,8 @@ export const api = {
   startupRoute: () => invoke<string | null>("startup_route"),
   /** Everything the store keeps, and the number of the latest update in it. */
   snapshot: () => invoke<Snapshot>("snapshot"),
+  /** Looks at the environment again; what changed comes with the updates. */
   environment: () => invoke<EnvironmentStatus>("environment"),
-  projects: () => invoke<ProjectView[]>("projects"),
   addProject: (path: string) => invoke<ProjectView>("add_project", { path }),
   updateProject: (id: string, patch: ProjectPatch) => invoke<ProjectView>("update_project", { id, patch }),
   setProjectLoopback: (id: string, open: boolean) => invoke<ProjectView>("set_project_loopback", { id, open }),
@@ -74,8 +71,7 @@ export const api = {
   fileText: (id: string, path: string, old: boolean, pin: string | null, edit: boolean) =>
     invoke<string | null>("file_text", { id, path, old, pin, edit }),
 
-  settings: () => invoke<Settings>("settings"),
-  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  saveSettings: (settings: Settings) => invoke<[number, Settings]>("save_settings", { settings }),
   /** Opens Terminal running Pi, where `/login` connects a model account. */
   openPiLogin: () => invoke<void>("open_pi_login"),
   /** Re-runs the project's test command on its base branch. */
@@ -128,11 +124,10 @@ export const api = {
   /** How to open the phone page: links (Tailscale first), a QR code, whether the transport is encrypted. */
   remoteInfo: () => invoke<RemoteInfo>("remote_info"),
   /** A new pairing token: every phone has to pair again. */
-  resetRemoteToken: () => invoke<void>("reset_remote_token"),
-  testPush: () => invoke<void>("test_push"),
+  resetRemoteToken: () => invoke<[number, Settings]>("reset_remote_token"),
+  testPush: (url: string) => invoke<void>("test_push", { url }),
   setGitIdentity: (name: string, email: string, projectId?: string) =>
     invoke<void>("set_git_identity", { name, email, projectId: projectId ?? null }),
-  pushStatus: () => invoke<PushStatus | null>("push_status"),
   /** A `look` criterion's screenshot as a PNG data URL, or null when the file is gone. */
   lookImage: (file: string) => invoke<string | null>("look_image", { file }),
 
@@ -181,8 +176,6 @@ export const api = {
   reclaimStorage: (goalIds: string[]) => invoke<number>("reclaim_storage", { goalIds }),
 
   // ---- Engine descriptors, Sandbox posture, Updater & Holdout drafts ----
-  engines: () => invoke<EngineDescriptor[]>("engines"),
-  sandboxPosture: () => invoke<SandboxPosture>("sandbox_posture"),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
   installUpdate: () => invoke<void>("install_update"),
   generateHoldoutDrafts: (projectId: string, intent: string) =>

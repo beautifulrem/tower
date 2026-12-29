@@ -89,6 +89,33 @@ describe("a cell", () => {
     expect(c.error()).toEqual(new Error("gone"));
   });
 
+  it("does not reload or update a kept answer after leaving the page", async () => {
+    const kept = new Map<string, Row[]>();
+    const { c, asked, dispose } = setup("G-1", { kept });
+    await asked[0].answer(rows(1));
+    c.reload();
+    dispose();
+    c.reload();
+    await asked[1].answer(rows(2));
+    expect(asked).toHaveLength(2);
+    expect([...kept.values()]).toEqual([rows(1)]);
+  });
+
+  it("clears errors and loading indicators when there is no longer a key", async () => {
+    const { c, setKey, asked } = setup("phone");
+    await asked[0].fail();
+    setKey(undefined);
+    expect(c.error()).toBeUndefined();
+    vi.advanceTimersByTime(500);
+    expect(c.late()).toBe(false);
+    setKey("phone");
+    await asked[1].answer(rows(2));
+    setKey(undefined);
+    vi.advanceTimersByTime(500);
+    expect(c.late()).toBe(false);
+    expect(c.data()).toBeUndefined();
+  });
+
   it("keeps a row that did not change the same object, and so its element", async () => {
     const { c, setRev, asked } = setup("G-1");
     await asked[0].answer(rows(1, 2));
@@ -110,6 +137,18 @@ describe("a cell", () => {
     expect(c.late()).toBe(false);
     setKey("G-2");
     expect(c.late()).toBe(false);
+  });
+
+  it("keeps the two cached ranges of a goal separate", async () => {
+    const kept = new Map<string, Row[]>();
+    const first = keyOf("G-1", "a");
+    const { c, setKey, asked } = setup(first, { kept });
+    await asked[0].answer(rows(1));
+    setKey(keyOf("G-1", "b"));
+    await asked[1].answer(rows(2));
+    setKey(first);
+    expect(c.data()).toEqual(rows(1));
+    expect(c.stale()).toBe(true);
   });
 
   it("shows the answer it kept when opened again, and still asks", async () => {

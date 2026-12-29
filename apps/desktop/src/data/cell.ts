@@ -59,19 +59,20 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
   const slot = (k: string) => `${locale()}\n${k}`;
   const keep = (k: string) => {
     if (!kept) return;
-    kept.delete(slot(k));
-    kept.set(slot(k), (share ? plain() : unwrap(watched).v) as T);
+    kept.delete(k);
+    kept.set(k, (share ? plain() : unwrap(watched).v) as T);
     if (kept.size > KEEP) kept.delete(kept.keys().next().value!);
   };
 
   /** The one read under way. `again`: it changed meanwhile, so once more when this one is back. */
   let way: { key: string; again: boolean } | undefined;
-  /** What `data` is the answer to. */
+  /** Which range and language `data` is the answer to. */
   let shown: string | undefined;
   const read = (k: string) => {
     batch(() => (setStale(true), setError(undefined)));
     if (way?.key === k) return void (way.again = true);
     const mine = (way = { key: k, again: false });
+    const target = slot(k);
     const back = (answer: () => void) => {
       if (way !== mine) return;
       way = undefined;
@@ -79,8 +80,14 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
       batch(answer);
     };
     fetch(k).then(
-      (v) => back(() => (merge(v), keep((shown = k)), setStale(mine.again))),
-      (e) => back(() => mine.again || (setError(() => e), shown === k || replace((shown = undefined)))),
+      (v) => back(() => {
+        // Reconciliation mutates the store in place. A different slot still owns the old rows.
+        if (kept && !share && target !== shown) replace(v);
+        else merge(v);
+        keep((shown = target));
+        setStale(mine.again);
+      }),
+      (e) => back(() => mine.again || (setError(() => e), shown === target || replace((shown = undefined)))),
     );
   };
 
@@ -94,10 +101,14 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
         const held = k === undefined ? undefined : kept?.get(slot(k));
         if (k !== asked) {
           way = undefined;
-          if (held !== undefined || thing(k) !== thing(asked)) (replace(held), (shown = k));
+          if (held !== undefined || thing(k) !== thing(asked)) {
+            replace(held);
+            shown = k === undefined ? undefined : slot(k);
+          }
           clearTimeout(timer);
           setWaited(false);
-          timer = setTimeout(() => setWaited(true), 400);
+          if (k !== undefined) timer = setTimeout(() => setWaited(true), 400);
+          else (setStale(true), setError(undefined));
         }
         asked = k;
         if (k !== undefined) read(k);
@@ -105,6 +116,7 @@ export function cell<T>(key: Accessor<string | undefined>, rev: Accessor<unknown
     ),
   );
   onCleanup(() => {
+    asked = undefined;
     way = undefined;
     clearTimeout(timer);
   });

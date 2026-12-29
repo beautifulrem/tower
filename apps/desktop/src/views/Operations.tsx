@@ -12,7 +12,7 @@ import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { StorageInventory } from "../gen/StorageInventory";
 import { api } from "../data/api";
-import { cell, keyOf } from "../data/cell";
+import { cell } from "../data/cell";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
 import { cronWords } from "../lib/cron";
@@ -29,7 +29,7 @@ export function Operations() {
   const counted = () => state.counts.rev;
   const schedules = cell(() => "schedules", counted, api.scheduledGoals);
   const [mqProj, setMqProj] = createSignal(ALL);
-  const queue = cell(() => keyOf("queue", mqProj()), counted, () => api.mergeQueue(mqProj() === ALL ? null : mqProj()), { id: "goal_id" });
+  const queue = cell(mqProj, counted, () => api.mergeQueue(mqProj() === ALL ? null : mqProj()), { id: "goal_id" });
   // The disk has to be measured for it: when the page opens and after cleaning up, not whenever something changed.
   const storage = cell(() => "storage", () => null, api.storageInventory, { id: "goal_id" });
 

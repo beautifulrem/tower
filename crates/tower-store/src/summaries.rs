@@ -38,7 +38,14 @@ const NOT_IN_DETAIL: &str = "'tool_started','tool_ended','mode_changed','assista
 fn summary_row(r: &Row<'_>) -> rusqlite::Result<SummaryRow> {
     let rec = row_to_record(r)?;
     let mut unrecorded = DefaultHasher::new();
-    (rec.state == LifecycleState::Draft).then_some(r.get::<_, i64>("updated_at")?).hash(&mut unrecorded);
+    if rec.state == LifecycleState::Draft {
+        // Two edits can share a clock tick. Hash the stored text without serializing the contract again.
+        r.get::<_, i64>("updated_at")?.hash(&mut unrecorded);
+        rec.title.hash(&mut unrecorded);
+        if let rusqlite::types::ValueRef::Text(contract) = r.get_ref("contract")? {
+            contract.hash(&mut unrecorded);
+        }
+    }
     for col in ["project_setup", "project_holdout", "project_held_out"] {
         r.get::<_, Option<String>>(col)?.hash(&mut unrecorded);
     }
@@ -379,6 +386,10 @@ mod tests {
         clock.advance(1);
         s.update_draft(&id, "a", &contract).unwrap();
         moved(&s, "a draft saved", true);
+        s.update_draft(&id, "b", &contract).unwrap();
+        moved(&s, "another draft title in the same millisecond", true);
+        s.update_draft(&id, "b", &Contract::quick("new text", None, Lang::En)).unwrap();
+        moved(&s, "another draft contract in the same millisecond", true);
         let mut patch = crate::ProjectPatch {
             base_branch: "main".into(),
             test_command: None,

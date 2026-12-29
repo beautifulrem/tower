@@ -9,7 +9,7 @@ import { DangerMark, Icon, NoticeMark } from "../components/Glyph";
 import { ALL, DataTable, Listed, MeterCell, ProjectFilter, ProvBox, SecHead, SmBtn } from "../components/Console";
 import { Prose } from "../components/ui";
 import { api } from "../data/api";
-import { cell, keyOf } from "../data/cell";
+import { cell } from "../data/cell";
 import type { MemoryProposal } from "../gen/MemoryProposal";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import { ago, usd } from "../lib/format";
@@ -113,8 +113,8 @@ export function Learning() {
   const [status, setStatus] = createSignal<ProposalStatus>("pending");
   const [project, setProject] = createSignal(ALL);
   const counted = () => state.counts.rev;
-  const proposals = cell(() => keyOf("proposals", status()), counted, () => api.memoryProposals(status()));
-  const rows = cell(() => keyOf("calibration", project()), counted, () => api.calibrationRows(project() === ALL ? null : project()));
+  const proposals = cell(status, counted, () => api.memoryProposals(status()));
+  const rows = cell(project, counted, () => api.calibrationRows(project() === ALL ? null : project()));
 
   const list = () => proposals.data() ?? [];
   const cal = () => rows.data() ?? [];

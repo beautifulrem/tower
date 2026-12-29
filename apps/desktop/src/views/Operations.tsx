@@ -224,7 +224,7 @@ export function Operations() {
                 <span class="meta num t2">{bytes(inv().total_bytes)}</span>
                 <span class="meta num t2" hidden={!inv().reclaimable_bytes}>{t("ops.reclaimable", { size: bytes(inv().reclaimable_bytes) })}</span>
                 <span class="ops-posture-line meta-inline meta">
-                  <span>{state.desk.sandbox?.backend_name ?? t("chrome.sandboxOn")}</span>
+                  <span>{state.desk.sandbox?.backend_name ?? t("settings.testCheckRunning")}</span>
                   <For each={state.desk.sandbox?.warnings ?? []}>
                     {(w) => <span class="row row-g4 t1"><NoticeMark /><span>{w}</span></span>}
                   </For>

@@ -91,9 +91,13 @@ impl Supervisor {
 /// it merges cleanly). The queue holds accepted work only: an entry whose goal has left acceptance (sent back, paused)
 /// leaves it, one being verified again keeps its `retesting` until that verification ends.
 pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<MergeQueueEntry>> {
+    // A concurrent recheck may publish an intermediate count even if Git ultimately finds the same conflicts.
+    let before = inner.counted.load(std::sync::atomic::Ordering::SeqCst);
     let was = said(&inner.read_store(|s| s.merge_queue(Some(project_id)))?);
     let checked = check_entries(inner, project_id).await;
-    if inner.read_store(|s| s.merge_queue(Some(project_id))).is_ok_and(|now| said(&now) != was) {
+    if inner.read_store(|s| s.merge_queue(Some(project_id))).is_ok_and(|now| said(&now) != was)
+        || inner.counted.load(std::sync::atomic::Ordering::SeqCst) != before
+    {
         inner.recount();
     }
     checked

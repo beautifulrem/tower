@@ -736,11 +736,15 @@ pub(crate) async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
 
 /// The models the user's Pi lists, cached for ten minutes.
 pub(crate) async fn pi_models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
-    if let Some((at, list)) = inner.models.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
-        && at.elapsed() < Duration::from_secs(600)
-    {
-        return Ok(list.clone());
-    }
+    let generation = {
+        let cache = inner.models.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, list)) = &cache.saved
+            && at.elapsed() < Duration::from_secs(600)
+        {
+            return Ok(list.clone());
+        }
+        cache.generation
+    };
     let Some(program) = inner.pi_program() else {
         return Err(invalid(tr!(inner.lang(), "没有找到 pi", "Pi was not found")));
     };
@@ -781,7 +785,10 @@ pub(crate) async fn pi_models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
                 .collect()
         })
         .unwrap_or_default();
-    *inner.models.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), list.clone()));
+    let mut cache = inner.models.lock().unwrap_or_else(PoisonError::into_inner);
+    if generation == cache.generation {
+        cache.saved = Some((Instant::now(), list.clone()));
+    }
     Ok(list)
 }
 

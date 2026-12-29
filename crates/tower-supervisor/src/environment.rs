@@ -1,7 +1,7 @@
 //! The environment check shown on the welcome screen and in Settings:
 //! typed issues with a fix, so the interface never parses sentences.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use tower_core::ops::{EngineHealth, SandboxPosture};
 use tower_core::tr;
@@ -15,7 +15,7 @@ use crate::{Inner, Result, acp_adapter, actions, invalid, sandbox};
 pub(crate) async fn check(inner: &Arc<Inner>) -> Result<EnvironmentStatus> {
     let _one_at_a_time = inner.desk_check.lock().await;
     // The settings may name another Pi, and you may have logged in to it.
-    *inner.models.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    inner.forget_models();
     let i = inner.clone();
     let env = tokio::task::spawn_blocking(move || status(&i)).await.map_err(|e| invalid(e.to_string()))?;
     let is = |kind| env.issues.iter().any(|i| i.kind == kind);
@@ -149,7 +149,9 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
         );
     }
     let no_node = inner.env.which("node").is_none();
-    if engine == "claude-code" && (inner.env.which("claude").is_none() || no_node) {
+    if engine == "claude-code"
+        && (no_node || (inner.settings().claude_acp_command.trim().is_empty() && inner.env.which("claude").is_none()))
+    {
         issue(
             EnvIssueKind::ClaudeMissing,
             true,

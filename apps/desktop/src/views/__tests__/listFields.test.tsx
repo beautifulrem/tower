@@ -11,7 +11,7 @@ vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({ settings, projects: [{ id: "p1", name: "shop", root: "/x", test_command: "pnpm test", base_branch: "main", local_files: [], holdout_files: [] }], goals: {}, desk: { env: null, engines: [] }, inbox: [], snoozed: [], now: 0 });
   const none = () => {};
-  return { state, toast: none, keepSettings: none, saveSettings: (s: object) => invoke("save_settings", { settings: s }), act: async <T,>(fn: () => Promise<T>) => fn(), goalList: () => [], onTrace: () => none, setGoalMuted: none, quietNow: () => false };
+  return { state, toast: none, saveSettings: (s: object) => invoke("save_settings", { settings: s }), act: async <T,>(fn: () => Promise<T>) => fn(), goalList: () => [], onTrace: () => none, setGoalMuted: none, quietNow: () => false };
 });
 const { ContractEditor } = await import("../ContractEditor");
 const { Settings } = await import("../Settings");

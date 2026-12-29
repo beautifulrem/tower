@@ -206,7 +206,7 @@ async fn file_text(
 /// Opens Terminal running Pi, where `/login` connects a model account.
 #[tauri::command]
 fn open_pi_login(sup: Sup<'_>) -> Res<()> {
-    let pi = sup.snapshot()?.desk.env.and_then(|e| e.pi_path).unwrap_or_else(|| "pi".into());
+    let pi = sup.pi_program().map(|p| p.display().to_string()).unwrap_or_else(|| "pi".into());
     let quoted = format!("'{}'", pi.replace('\'', "'\\''"));
     let script = format!(
         "tell application \"Terminal\"\n  activate\n  do script \"{}\"\nend tell",

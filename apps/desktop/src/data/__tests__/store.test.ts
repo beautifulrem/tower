@@ -11,7 +11,7 @@ import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
 import { emptySnapshot } from "../../test/snapshot";
 import { api } from "../api";
-import { clearActivity, init, onTrace, state } from "../store";
+import { clearActivity, init, onTrace, saveSettings, state } from "../store";
 
 // Every update carries the next number, and a snapshot the number of the latest one it holds. The store follows the
 // numbers: one missing means something was lost on the way, and the whole replica is read again.
@@ -62,6 +62,25 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("numbered updates", () => {
+  it("keeps the latest settings when an earlier save reply arrives last", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "first" };
+    const next = { ...first, editor: "next" };
+    let finish!: () => void;
+    const held = new Promise<typeof first>((resolve) => (finish = () => resolve(first)));
+    const save = vi.spyOn(api, "saveSettings").mockReturnValueOnce(held);
+    try {
+      const saving = saveSettings(first);
+      deliver(2, { type: "settings", settings: first });
+      deliver(3, { type: "settings", settings: next });
+      finish();
+      expect((await saving)?.editor).toBe("first");
+      expect(state.settings?.editor).toBe("next");
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it("reads everything again when a number is missing", async () => {
     await load(at(3, { "G-1": "one" }));
     snapshot.mockResolvedValueOnce(at(5, { "G-1": "one", "G-2": "lost on the way", "G-3": "three" }));

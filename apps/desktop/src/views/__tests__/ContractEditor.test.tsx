@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({
+  const [state, setState] = createStore({
     settings: { language: "en", engine: "pi", default_model: "", default_thinking: "" },
     projects: [{ id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" }],
     goals: {
@@ -37,10 +37,11 @@ vi.mock("../../data/store", async () => {
       },
     },
     inbox: [],
-    desk: { env: null, engines: [] },
+    desk: { env: { issues: [] } as { issues: { kind: string }[] } | null, engines: [] },
   });
   return {
     state,
+    setEnv: (env: typeof state.desk.env) => setState("desk", "env", env),
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => {
       try {
@@ -212,6 +213,21 @@ describe("the contract studio", () => {
       expect(latest?.sandbox_tier).toBe("default");
       expect(latest?.escalation_after_reworks).toBe(2);
     });
+  });
+
+  it("claims no sandbox protection until the environment has been checked", async () => {
+    const { setEnv } = (await import("../../data/store")) as unknown as { setEnv: (env: { issues: { kind: string }[] } | null) => void };
+    setEnv(null);
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      expect(container.querySelector(".clause-summary-items")!.textContent).toContain("Checking…");
+      expect(container.textContent).not.toContain("Every run uses the OS kernel sandbox.");
+      setEnv({ issues: [{ kind: "no_sandbox" }] });
+      expect(container.textContent).toContain("No macOS sandbox");
+      expect(container.textContent).not.toContain("Default OS Sandbox");
+    } finally {
+      setEnv({ issues: [] });
+    }
   });
 
   it("offers no MicroVM tier, even for a contract stored with it: every run is under the OS sandbox, and the clause says so", async () => {

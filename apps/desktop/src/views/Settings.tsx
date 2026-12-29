@@ -26,7 +26,7 @@ import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, h
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
 import { unwrap } from "../data/solid";
-import { act, keepSettings, quietNow, quietUntil, saveSettings, state, toast } from "../data/store";
+import { act, quietNow, quietUntil, saveSettings, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
 
@@ -145,7 +145,7 @@ export function Settings() {
   const setLanguage = async (language: string) => {
     patch({ language });
     if (await saveSettings({ ...state.settings!, language })) saved.mark();
-    patch({ language: state.settings!.language });
+    else if (s().language === language) patch({ language: state.settings!.language });
   };
   const [rechecking, setRechecking] = createSignal(false);
   const recheck = async () => {
@@ -316,8 +316,8 @@ export function Settings() {
           {/* Stated, not chosen: no run reads the tier, so there is no default to pick (see the contract editor). */}
           <div class="field">
             <span class="field-label">{t("settings.sandboxBackend")}</span>
-            <span>{state.desk.sandbox?.backend_name ?? t("settings.sandboxAuto")}</span>
-            <span class="field-hint">{t(hasIssue(state.desk.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
+            <span>{state.desk.sandbox?.backend_name ?? t("settings.testCheckRunning")}</span>
+            <Show when={state.desk.env}><span class="field-hint">{t(hasIssue(state.desk.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span></Show>
           </div>
           <Show when={engine() !== "claude-code"}>
             <Field label={t("settings.defaultThinking")}>
@@ -446,8 +446,7 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     const ok = await ask(t("settings.phoneResetConfirm"), { title: t("settings.phoneReset"), ok: t("settings.phoneResetVerb"), cancel: t("common.cancel"), kind: "warning" });
     if (!ok) return;
     setBusy(true);
-    const kept = await act(() => api.resetRemoteToken(), t("settings.phoneResetDone"));
-    if (kept) keepSettings(kept);
+    await act(() => api.resetRemoteToken(), t("settings.phoneResetDone"));
     await refetch();
     setBusy(false);
   };

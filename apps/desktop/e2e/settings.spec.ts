@@ -223,3 +223,44 @@ for (const fails of [false, true]) {
     expect(await page.evaluate(() => (window as any).testTopics)).toEqual(fails ? [] : ["https://example.org/current"]);
   });
 }
+
+test("a test push waits for a save from the previous visit and skips a stale topic", async ({ page }) => {
+  await openTower(page, "settings", { enrich: (F) => (F.settings.push_url = "https://example.org/previous") });
+  const topic = page.getByLabel("Push to (ntfy topic URL)");
+  const send = page.getByRole("button", { name: "Send a test push" });
+  const topics = () => page.evaluate(() => (window as any).testTopics);
+  const release = await holdSave(page);
+  await topic.fill("https://example.org/current");
+  await page.keyboard.press("Meta+1");
+  await expect(page.locator(".view .overview")).toBeVisible();
+  await page.keyboard.press("Meta+,");
+  await expect(topic).toHaveValue("https://example.org/previous");
+  await send.click();
+  expect(await topics()).toEqual([]);
+  await release();
+  await expect(topic).toHaveValue("https://example.org/current");
+  await expect(send).toBeEnabled();
+  expect(await topics()).toEqual([]);
+  await send.click();
+  await expect.poll(topics).toEqual(["https://example.org/current"]);
+  expect((await calls(page)).find(([cmd]) => cmd === "test_push")).toEqual(["test_push", { url: "https://example.org/current" }]);
+});
+
+test("phone links refresh on a changed reading but not on unrelated edits", async ({ page }) => {
+  await openTower(page, "settings", { enrich: enrichPhone });
+  await expect(page.locator(".phone-link")).toHaveCount(2);
+  const reads = async () => (await calls(page)).filter(([cmd]) => cmd === "remote_info").length;
+  const before = await reads();
+  const editor = page.getByLabel("Editor command");
+  await editor.fill("zed");
+  await editor.blur();
+  await expect.poll(async () => (await calls(page)).some(([cmd]) => cmd === "save_settings")).toBe(true);
+  expect(await reads()).toBe(before);
+  await page.evaluate(() => {
+    const w = window as any, f = w.__towerFixtures;
+    f.remoteInfo.problem = "Phone page unavailable";
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...f.desk, phone: f.remoteInfo.problem } });
+  });
+  await expect(page.locator(".phone-problem")).toHaveText("Phone page unavailable");
+  expect(await reads()).toBe(before + 1);
+});

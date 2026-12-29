@@ -59,4 +59,14 @@ describe("the dictionaries' shared keys (plugins/localeKeys.ts)", () => {
     expect(keysModuleSource("later", [["a", ["b"]]])).toContain('export { rebuild } from "virtual:locale-keys-now"');
     expect(keysModuleSource("now", [["a", ["b"]]])).toContain("export const rebuild");
   });
+
+  it("round-trips plain strings containing the packing delimiter or slot marker without corruption", () => {
+    const code = 'export const d = { ns: { plain: "hello", caret: "a^b", tilde: "~", fn: (n) => `${n}!` } };';
+    const shape = shapeOf(code);
+    const shipped = run(valuesOnly(code, shape, "virtual:locale-keys-x").replace(/^import .*\n/, ""), "d", keys(shape));
+    expect(shipped.ns.plain).toBe("hello");
+    expect(shipped.ns.caret).toBe("a^b");
+    expect(shipped.ns.tilde).toBe("~");
+    expect((shipped.ns.fn as (n: number) => string)(3)).toBe("3!");
+  });
 });

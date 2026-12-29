@@ -7,7 +7,7 @@
 import { createSignal } from "solid-js";
 
 import { isBlocking } from "./labels";
-import { go } from "./nav";
+import { go, onLeaveReview } from "./nav";
 import { state } from "../data/store";
 
 const KEY = "tower.reviewQueue";
@@ -21,11 +21,15 @@ const read = (): string[] => {
   }
 };
 
-const [queue, setQueueSignal] = createSignal<string[]>(typeof sessionStorage === "undefined" ? [] : read());
+const [queue, setQueueSignal] = createSignal<string[]>(read());
 
 function write(ids: string[]) {
   setQueueSignal(ids);
-  sessionStorage.setItem(KEY, JSON.stringify(ids));
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify(ids));
+  } catch {
+    // A webview that denies storage can still run the queue in memory.
+  }
 }
 
 /** The goals still to review, in order (reactive). */
@@ -60,6 +64,8 @@ export function advanceQueue(id: string): string | null {
 export function clearQueue() {
   write([]);
 }
+
+onLeaveReview(clearQueue);
 
 /** Every goal waiting for your review, in the inbox's order: one queue, whether it starts from the sidebar, the palette, the inbox or ⇧R. */
 export const toReviewIds = (): string[] => state.inbox.filter((i) => !isBlocking(i)).map((i) => i.goal_id);

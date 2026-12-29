@@ -11,13 +11,13 @@
  * j/k walk one list through both; ↩ opens; r reviews. The same page reads
  * at 0 goals (one statement and a way to start), at 1 and at 12.
  */
-import { For, Show, Suspense, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup } from "solid-js";
+import { For, Show, Suspense, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 
 import { DecisionCard, DecisionLine, pressOption } from "../components/DecisionCard";
 import { DemoButton } from "../components/Demo";
 import { GoalRow } from "../components/GoalRow";
 import { BaseTestsNotice } from "../components/TestCheck";
-import { Button, Empty, Kbd, Select } from "../components/ui";
+import { Button, Empty, Kbd, Loading, PeekFrame, Select } from "../components/ui";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import { api } from "../data/api";
@@ -28,6 +28,7 @@ import { t, withLater } from "../lib/i18n";
 import { type Group, groupLabel, groupOf, isBlocking, modeLabel, pauseLabel, statusWord } from "../lib/labels";
 import { linger } from "../lib/linger";
 import { spaceMs } from "../lib/motion";
+import { usePeekKeys } from "../lib/peekKeys";
 import { go, lastGoal } from "../lib/nav";
 import { act, goalList, state } from "../data/store";
 
@@ -35,6 +36,24 @@ import { act, goalList, state } from "../data/store";
 const loadShell = () => import("./Learning");
 const Welcome = lazy(withLater(() => loadShell().then((m) => ({ default: m.Welcome }))));
 const PeekDrawer = lazy(withLater(() => loadShell().then((m) => ({ default: m.PeekDrawer }))));
+
+// Claim focus immediately. Tab must not select a different row before the drawer's first import finishes.
+function OpeningPeek(props: { goalId: string; onClose: () => void; onTab: () => void }) {
+  usePeekKeys(props);
+  let pending!: HTMLElement;
+  onMount(() => pending.focus({ preventScroll: true }));
+  return (
+    <PeekFrame label={t("peek.scope")} onClose={props.onClose} instant panelRef={(el) => (pending = el)}>
+      <div class="peek-head">
+        <div class="peek-head-top">
+          <Loading />
+          <span class="grow" />
+          <Button size="s" onFocus={props.onTab} onClick={props.onClose}>{t("common.close")}</Button>
+        </div>
+      </div>
+    </PeekFrame>
+  );
+}
 
 const ORDER: Group[] = ["running", "verifying", "review", "ready", "paused", "done"];
 const FILTER_KEY = "tower.overviewProject";
@@ -273,11 +292,15 @@ export function Overview() {
           </p>
         </Show>
         <Show when={peeking()}>
-          {(id) => (
-            <Suspense>
-              <PeekDrawer goalId={id()} onClose={closePeek} />
-            </Suspense>
-          )}
+          {(id) => {
+            // Preserve the first Tab even if the drawer loads between Tab and Enter.
+            let tabbed = false;
+            return (
+              <Suspense fallback={<OpeningPeek goalId={id()} onClose={closePeek} onTab={() => (tabbed = true)} />}>
+                <PeekDrawer goalId={id()} onClose={closePeek} focusClose={() => tabbed} />
+              </Suspense>
+            );
+          }}
         </Show>
       </div>
     </Show>

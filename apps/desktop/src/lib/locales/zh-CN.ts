@@ -16,6 +16,7 @@ import type { DictLater } from "./zh-CN.later";
 
 export const zh = {
   common: {
+    close: "关闭",
     back: "返回 (Esc)",
     loading: "载入中…",
     needsYou: "需要你",
@@ -335,7 +336,14 @@ export const zh = {
   contract: {
     project: "项目",
   },
+  peek: {
+    scope: "快速速览",
+  },
+  review: {
+    openGoal: "打开目标页",
+  },
   goal: {
+    pause: "暂停",
     verified: "已验证",
     overlaps: "与 {id} 改动重叠",
     prOpen: "开启中",

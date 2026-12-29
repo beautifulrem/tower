@@ -6,7 +6,7 @@
  * option asks for the key twice. A card put aside is not gone: the footer says
  * how many and when they come back, and opens to bring one back now.
  */
-import { For, type JSX, Show, createComputed, createMemo, createSignal } from "solid-js";
+import { For, type JSX, Show, createComputed, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { DecisionCard, pressOption, snoozeMenu, unsnooze } from "../components/DecisionCard";
 import { Icon } from "../components/Glyph";
@@ -14,15 +14,23 @@ import { Button, Empty, Kbd } from "../components/ui";
 import type { InboxItem } from "../gen/InboxItem";
 import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
-import { useKeys } from "../lib/keys";
+import { activeScopes, useKeys } from "../lib/keys";
 import { isBlocking } from "../lib/labels";
 import { type Lingering, linger } from "../lib/linger";
-import { go } from "../lib/nav";
+import { go, lastGoal } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
 import { goalList, state } from "../data/store";
 
 /** How long a card that took the focused one's place ignores its keys. */
 const SWAP_MS = 600;
+
+let lastCard: string | undefined;
+
+function focusCard(id: string, scroll = true) {
+  const el = document.querySelector<HTMLElement>(`[data-decision="${id}"] .decision`);
+  el?.focus({ preventScroll: true });
+  if (scroll) el?.scrollIntoView({ block: "nearest" });
+}
 
 export function Inbox() {
   const blocking = createMemo(() => state.inbox.filter(isBlocking));
@@ -36,9 +44,23 @@ export function Inbox() {
   const shown = () => [...standing(shownBlocking), ...standing(shownReview)];
 
   // The keys' card is held by its id. When it goes, the one in its place takes over, and you have not read it yet.
-  const [focus, setFocus] = createSignal<string>();
-  let place = 0;
+  // Several decisions may share one goal. Prefer the exact card if it still belongs to the last goal.
+  const initialList = shown();
+  let place = initialList.findIndex((x) => x.id === lastCard && x.goal_id === lastGoal);
+  if (place < 0) place = initialList.findIndex((x) => x.goal_id === lastGoal);
+  const restored = initialList[place];
+  const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
+  if (place < 0) place = 0;
   let swappedAt = 0;
+  // A shell shortcut can open Inbox under the palette. Keep its input focused until the last modal leaves.
+  let waiting = !!initialList.length;
+  createEffect(() => {
+    if (!waiting || activeScopes().some((s) => s.modal)) return;
+    waiting = false;
+    const id = focus();
+    if (id) focusCard(id, !!restored);
+  });
+  onCleanup(() => void (lastCard = focus()));
   // Where the pointer was last seen. WebKit sends a resting pointer a move when the page scrolls under it, so the first
   // move after j, k or a change of the list only says where it is; one to another place points at a card.
   let pointer: string | undefined;
@@ -66,9 +88,7 @@ export function Inbox() {
     if (!it) return;
     pointer = undefined;
     setFocus(it.id);
-    const el = document.querySelector<HTMLElement>(`[data-decision="${it.id}"] .decision`);
-    el?.focus({ preventScroll: true });
-    el?.scrollIntoView({ block: "nearest" });
+    focusCard(it.id);
   };
   const point = (e: MouseEvent, id: string) => {
     const at = `${e.screenX},${e.screenY}`;
@@ -109,7 +129,14 @@ export function Inbox() {
       </h2>
       <For each={props.shown.list()}>
         {(it) => (
-          <div class="decision-slot" classList={{ leaving: props.shown.leaving(it.id) }} data-decision={it.id} onMouseMove={(e) => point(e, it.id)} onFocusIn={() => setFocus(it.id)}>
+          <div
+            class="decision-slot"
+            classList={{ leaving: props.shown.leaving(it.id) }}
+            data-decision={it.id}
+            onMouseMove={(e) => point(e, it.id)}
+            onFocusIn={() => setFocus(it.id)}
+            ref={(el) => el.addEventListener("click", () => setFocus(it.id), true)}
+          >
             <DecisionCard item={it} focused={current()?.id === it.id} quiet />
           </div>
         )}

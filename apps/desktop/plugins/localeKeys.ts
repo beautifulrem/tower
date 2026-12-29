@@ -60,9 +60,14 @@ export function shapeOf(code: string): Shape {
   });
 }
 
+const SEP = "^";
+const SLOT = "~";
+
 /**
  * A dictionary module's source with its object replaced by its values in the shape's order, rebuilt by `rebuild`
  * (imported from the half's key module). Throws, naming the key, when the module's keys are not exactly the shape's.
+ * Plain strings without the delimiter are packed into one string so each value pays one byte instead of quotes and commas;
+ * functions (and any string containing the delimiter or slot marker) ride in a small side array.
  */
 export function valuesOnly(code: string, shape: Shape, keysModule: string): string {
   const obj = dictObject(code);
@@ -71,7 +76,8 @@ export function valuesOnly(code: string, shape: Shape, keysModule: string): stri
     if (ns.type !== "Property" || ns.value.type !== "ObjectExpression") throw new Error(`namespace ${nameOf(ns)} is not an object of words`);
     have.set(nameOf(ns), new Map(ns.value.properties!.map((p) => [nameOf(p), p])));
   }
-  const values: string[] = [];
+  const strings: string[] = [];
+  const extras: string[] = [];
   const want = new Set<string>();
   for (const [ns, keys] of shape) {
     for (const k of keys) {
@@ -79,20 +85,31 @@ export function valuesOnly(code: string, shape: Shape, keysModule: string): stri
       const p = have.get(ns)?.get(k);
       if (!p) throw new Error(`missing key ${ns}.${k}`);
       if (p.type !== "Property" || p.computed || p.kind !== "init") throw new Error(`${ns}.${k} is not a plain value`);
-      values.push(code.slice(p.value.start, p.value.end));
+      const v = p.value;
+      if (v.type === "Literal" && typeof v.value === "string" && !v.value.includes(SEP) && v.value !== SLOT) {
+        strings.push(v.value);
+      } else {
+        strings.push(SLOT);
+        extras.push(code.slice(v.start, v.end));
+      }
     }
   }
   for (const [ns, keys] of have) for (const k of keys.keys()) if (!want.has(`${ns}.${k}`)) throw new Error(`extra key ${ns}.${k}`);
-  return `import { rebuild as __rebuild, shape as __shape } from ${JSON.stringify(keysModule)};\n${code.slice(0, obj.start)}__rebuild(__shape, [${values.join(",\n")}])${code.slice(obj.end)}`;
+  const tail = extras.length ? `, [${extras.join(",\n")}]` : "";
+  return `import { rebuild as __rebuild, shape as __shape } from ${JSON.stringify(keysModule)};\n${code.slice(0, obj.start)}__rebuild(__shape, ${JSON.stringify(strings.join(SEP))}${tail})${code.slice(obj.end)}`;
 }
 
 /** The key module of a half: its key list, and (in the first half, re-exported by the second) the rebuild. */
 export function keysModuleSource(half: Half, shape: Shape): string {
+  for (const [n, ks] of shape) {
+    if (/[,:;]/.test(n) || ks.some((k) => /[,:;]/.test(k))) throw new Error(`locale key contains delimiter: ${n}`);
+  }
+  const packed = shape.map(([n, k]) => `${n}:${k.join(",")}`).join(";");
   const rebuild =
     half === "now"
-      ? "export const rebuild = (s, v) => { let i = 0; return Object.fromEntries(s.map(([n, k]) => [n, Object.fromEntries(k.map((x) => [x, v[i++]]))])); };"
+      ? `export const rebuild = (s, v, f) => { const a = v.split(${JSON.stringify(SEP)}); let i = 0, j = 0; return Object.fromEntries((s ? s.split(";") : []).map((g) => { const [n, k] = g.split(":"); return [n, Object.fromEntries((k ? k.split(",") : []).map((x) => { const u = a[i++]; return [x, u === ${JSON.stringify(SLOT)} ? f[j++] : u]; }))]; })); };`
       : `export { rebuild } from ${JSON.stringify(`${VIRTUAL}now`)};`;
-  return `export const shape = ${JSON.stringify(shape)};\n${rebuild}\n`;
+  return `export const shape = ${JSON.stringify(packed)};\n${rebuild}\n`;
 }
 
 /** `read`: a file's text (Node's `readFileSync(file, "utf8")`). */

@@ -377,7 +377,6 @@ export const zhLater = {
     noChanges: "没有改动",
     noChangesBody: "Agent 还没有改动任何被跟踪的文件。",
     noChangesSince: "自上次评审以来没有新的改动。切到“全部改动”查看整个 diff。",
-    openGoal: "打开目标页",
     scopeLabel: "评审范围",
     unitsLabel: "评审单元",
     verifyOpen: "查看每条标准的结果与输出 (E)",
@@ -495,7 +494,6 @@ export const zhLater = {
     piDefault: "Pi 默认",
     you: "你",
     exitCode: "退出码 {code}",
-    close: "关闭",
     engineDefault: "{engine} 默认",
   },
   claimKind: {
@@ -598,7 +596,6 @@ export const zhLater = {
     editContract: "编辑合同",
     pushPr: "推送并开 PR",
     pushUpdatePr: "推送，更新 PR",
-    pause: "暂停",
     changes: "改动",
     moreActions: "更多操作",
     moreSame: (p: { n: number }) => `另有 ${p.n} 条相同`,
@@ -724,7 +721,6 @@ export const zhLater = {
     hint_experimental: "实验适配层，请先确认隔离状态。",
   },
   peek: {
-    scope: "快速速览",
     l1: "此刻",
     l2: "证据",
     l3: "预算与下一步",

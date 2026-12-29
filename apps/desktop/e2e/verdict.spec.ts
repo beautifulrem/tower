@@ -474,6 +474,50 @@ for (const title of ["Fix the cart total", "Clean up cart edge cases"])
     await expect(page.locator(".review-head")).toBeVisible();
   });
 
+async function duringFirstPeek(page: Page, title: string, press: () => Promise<void>) {
+  // An idle preload can mask the gap between Space and the drawer mounting.
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/src\/views\/Learning\.tsx/, async (route) => {
+    await hold;
+    await route.continue();
+  });
+  try {
+    await openTower(page, "overview", { enrich: enrichRich });
+    await expect(page.locator(".overview")).toBeVisible();
+    await selectLine(page, title);
+    await page.keyboard.press("Space");
+    await press();
+  } finally {
+    release();
+  }
+}
+
+test("Tab stays on Close if the first peek finishes loading before Enter", async ({ page }) => {
+  await duringFirstPeek(page, "Speed up the product list", async () => {
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Close" })).toBeFocused();
+  });
+  await expect(page.locator(".peek-close")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".peek-drawer")).toHaveCount(0);
+  await expect(page.locator(".overview .selected .g-title")).toContainText("Speed up the product list");
+});
+
+test("the first peek owns Tab and R while its code is still loading", async ({ page }) => {
+  const title = "Fix the cart total";
+  await duringFirstPeek(page, title, async () => {
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".overview .selected .g-title").filter({ hasText: title })).toBeFocused();
+
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("r");
+  });
+  await expect(page.locator(".review-head")).toContainText(title);
+});
+
 /** How many times `re` is said in the drawn text of `root`. */
 const said = (root: Locator, re: RegExp) => root.innerText().then((s) => (s.match(new RegExp(re.source, "g")) ?? []).length);
 const visibleMarks = (rows: Locator) =>

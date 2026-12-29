@@ -49,13 +49,28 @@ function transition(from: Route, to: Route, apply: () => void) {
 /** The goal whose page or review was opened last: back on the board, its line is the one selected. */
 export let lastGoal: string | null = null;
 
-function place(r: Route) {
+const leaveReviewListeners = new Set<() => void>();
+
+/** Registers a callback invoked when committed navigation leaves a review route for any non-review route. */
+export function onLeaveReview(cb: () => void): () => void {
+  leaveReviewListeners.add(cb);
+  return () => void leaveReviewListeners.delete(cb);
+}
+
+function leftReview(from: Route, to: Route) {
+  if (from.name === "review" && to.name !== "review") for (const cb of leaveReviewListeners) cb();
+}
+
+function place(r: Route, replace = false) {
+  const from = route();
   if ("id" in r) lastGoal = r.id;
-  // Top-level destinations reset the stack; detail views push onto it.
+  // Top-level destinations reset the stack; detail views push onto it (or replace the top entry).
   if (r.name === "overview") setStack([r]);
   else if (r.name === "inbox" || r.name === "learning" || r.name === "operations" || r.name === "settings")
     setStack([{ name: "overview" }, r]);
+  else if (replace) setStack((s) => [...s.slice(0, -1), r]);
   else setStack((s) => [...s, r].slice(-12));
+  leftReview(from, r);
 }
 
 /** Whether the view may be left now: true or false at once, or a question (unsaved work) answered later. */
@@ -83,11 +98,11 @@ function held(move: () => void): boolean {
   return true;
 }
 
-export function go(r: Route, opts: { animate?: boolean } = {}) {
+export function go(r: Route, opts: { animate?: boolean; replace?: boolean } = {}) {
   const cur = route();
   if (JSON.stringify(cur) === JSON.stringify(r) || held(() => go(r, opts))) return;
-  if (opts.animate === false) place(r);
-  else transition(cur, r, () => place(r));
+  if (opts.animate === false) place(r, opts.replace);
+  else transition(cur, r, () => place(r, opts.replace));
 }
 
 /** The project fields a "fix it in the project settings" link can point at. */
@@ -111,7 +126,15 @@ export function takeProjectField(project: string): ProjectField | null {
 export function back() {
   const s = stack();
   if (s.length <= 1 || held(back)) return;
-  transition(s[s.length - 1], s[s.length - 2], () => setStack((st) => st.slice(0, -1)));
+  const from = s[s.length - 1];
+  const to = s[s.length - 2];
+  transition(from, to, () => {
+    // Several Back requests can be waiting for their transition callbacks at once.
+    const current = stack();
+    if (current.length <= 1) return;
+    setStack(current.slice(0, -1));
+    leftReview(current[current.length - 1], current[current.length - 2]);
+  });
 }
 
 export function canGoBack(): boolean {

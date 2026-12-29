@@ -21,6 +21,13 @@ use crate::paths::{self, Paths};
 use crate::run::Run;
 use crate::shell_env::ShellEnv;
 
+/// A model query begun before a change of Pi or its extensions must not repopulate the cleared cache.
+#[derive(Default)]
+pub(crate) struct ModelCache {
+    pub generation: u64,
+    pub saved: Option<(std::time::Instant, Vec<ModelInfo>)>,
+}
+
 pub(crate) struct Inner {
     /// Itself, for a thread that may outlive the call that starts it.
     pub(crate) me: Weak<Inner>,
@@ -55,7 +62,7 @@ pub(crate) struct Inner {
     pub(crate) dirty: Mutex<HashSet<String>>,
     /// Trace entries not yet sent to the interface.
     pub(crate) traces: Mutex<Vec<TraceEntry>>,
-    pub(crate) models: Mutex<Option<(std::time::Instant, Vec<ModelInfo>)>>,
+    pub(crate) models: Mutex<ModelCache>,
     /// `caffeinate` while any engine runs, so a sleeping Mac does not stall goals.
     pub(crate) keep_awake: Mutex<Option<std::process::Child>>,
     /// Goals whose run is being started right now.
@@ -153,8 +160,8 @@ impl Inner {
         self.emit(|| Some(UiUpdate::Settings { settings: self.settings() }));
     }
 
-    /// Changes what the interface knows about this Mac, and tells it if that made a difference. What `change` needs
-    /// from the store or from another program is read before the call.
+    /// Changes what the interface knows about this Mac, and tells it if that made a difference. Run no external programs
+    /// while holding the locks. Read mutable inputs such as the language in the numbered update.
     pub(crate) fn set_desk(&self, change: impl FnOnce(&mut Desk)) {
         self.emit(|| {
             let mut desk = self.desk.lock().unwrap_or_else(PoisonError::into_inner);
@@ -314,8 +321,8 @@ impl Inner {
 
     /// The last push in the interface's language, which may have changed since.
     pub(crate) fn say_push(&self) {
-        let lang = self.lang();
         self.set_desk(|d| {
+            let lang = self.lang();
             d.push = self.push_status.lock().unwrap_or_else(PoisonError::into_inner).clone();
             if let Some(push) = &mut d.push {
                 push.error = push.error.take().map(|e| PushError::render(&e, lang));
@@ -330,6 +337,12 @@ impl Inner {
             self.emit_inbox();
         }
         withdrawn
+    }
+
+    pub(crate) fn forget_models(&self) {
+        let mut cache = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.generation += 1;
+        cache.saved = None;
     }
 
     pub(crate) fn settings(&self) -> Settings {

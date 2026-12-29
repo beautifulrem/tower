@@ -12,6 +12,11 @@ impl Supervisor {
         self.inner.settings()
     }
 
+    /// Pi for an explicit login, even while the background check still describes a previous executable.
+    pub fn pi_program(&self) -> Option<std::path::PathBuf> {
+        self.inner.pi_program()
+    }
+
     /// The interface language from the settings.
     pub fn lang(&self) -> Lang {
         self.inner.lang()
@@ -47,6 +52,7 @@ impl Supervisor {
             settings.remote_token = remote::new_token();
         }
         self.inner.store(|s| s.save_settings(&settings))?;
+        self.inner.forget_models();
         self.inner.emit_settings();
         if remote_fields(&before) != remote_fields(&settings) {
             // Saved either way; Settings shows why the page is not served.

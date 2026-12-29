@@ -179,14 +179,8 @@ export async function act<T>(fn: () => Promise<T>, success?: string): Promise<T 
   }
 }
 
-/** Keeps the settings a command returned: they are as stored, with what the supervisor filled in, and here before the stream has them. */
-export const keepSettings = (settings: Settings) => apply({ type: "settings", settings });
-
-export async function saveSettings(settings: Settings): Promise<Settings | undefined> {
-  const saved = await act(() => api.saveSettings(settings));
-  if (saved) keepSettings(saved);
-  return saved;
-}
+/** Only a numbered update or snapshot changes the replica. A save reply can trail a later edit. */
+export const saveSettings = (settings: Settings) => act(() => api.saveSettings(settings));
 
 /** Saves a partial change to the settings (quiet hours, muted goals). */
 export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings({ ...state.settings!, ...patch }));

@@ -297,7 +297,12 @@ pub(crate) fn inspect_engines(inner: &Inner, pi: EngineHealth) -> Vec<EngineDesc
     let bridge_ready = inner.paths.extension_dir().join("acp.ts").is_file() && inner.env.which("node").is_some();
     let runs = |p: &EngineProfile| {
         if p.id == "claude-code" {
-            return inner.env.which("claude").is_some();
+            if !inner.settings().claude_acp_command.trim().is_empty() {
+                return true;
+            }
+            if inner.env.which("claude").is_none() {
+                return false;
+            }
         }
         p.binary_candidates.iter().any(|b| inner.env.which(b).is_some())
             || entry_for(&inner.paths, p.id).is_some_and(|e| e.is_file())

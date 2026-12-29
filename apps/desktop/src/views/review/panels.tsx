@@ -213,6 +213,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
       ...(ready ? [] : [{ text: t("review.notInReview"), short: t("review.notInReview") }]),
       ...(props.detail ? [] : [{ text: unread, short: unread, verb: props.loading ? undefined : t("common.retry"), run: props.onRetry }]),
       ...(ready && unverified() ? [{ text: t("honesty.notMachineVerified"), short: t("honesty.notMachineVerified"), verb: t("goal.reverify"), run: verifyAgain }] : []),
+      ...(!state.desk.env ? [{ text: t("settings.testCheckRunning"), short: t("settings.testCheckRunning") }] : []),
       ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
     ];
   };

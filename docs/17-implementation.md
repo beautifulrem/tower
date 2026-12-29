@@ -24,7 +24,7 @@ crates/tower-core        领域模型（纯逻辑，无 I/O）
   honesty.rs             诚实语法：Fact / Observation / Claim / Human，说法与事实的一致性判定
   event.rs               事件日志的词汇
   sentinel/exits.rs      程序代码里结束进程的调用：只是提示，把关的是“测试是否真的运行了”
-  review.rs              评审单元：≤300 行、按风险排序
+  review.rs              评审单元：约 200 行要读的改动，整文件分组，按风险排序
   briefing.rs            重入简报的取舍
   view.rs                给界面的读模型（ts-rs 导出 TypeScript 类型）
 crates/tower-ast         tree-sitter AST 分析：多语言内联测试定位、断言/分支哨兵、语义移动块识别

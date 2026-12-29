@@ -378,7 +378,9 @@ pub fn sentinel_title(id: &str, lang: Lang) -> Option<&'static str> {
 }
 
 /// Why a file in a review unit deserves attention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum Risk {
     OutsideScope,
     Excluded,

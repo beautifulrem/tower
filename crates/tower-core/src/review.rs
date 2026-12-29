@@ -1,15 +1,33 @@
 //! Review units (`docs/04` §4.6.2, `docs/00` R8): cut a large diff into
-//! slices of at most ~300 changed lines and order them by risk, so review is
+//! groups of about 200 lines to read and order them by risk, so review is
 //! a transfer of understanding rather than a scroll.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::contract::{Scope, ScopeFence, WriteVerdict};
 use crate::honesty::ClaimKind;
 use crate::i18n::{Lang, Risk};
-use crate::view::{ClaimView, DiffFile, FileStatus, Hunk, LineKind, ReviewUnit};
+use crate::sentinel::SentinelHit;
+use crate::view::{ClaimView, DiffFile, FileStatus, FoldedLines, Hunk, LineKind, ReviewUnit, RiskReason};
 
 pub const UNIT_LINE_BUDGET: u32 = 300;
+
+const LOCKFILES: &[&str] = &[
+    "bun.lock",
+    "bun.lockb",
+    "cargo.lock",
+    "composer.lock",
+    "gemfile.lock",
+    "go.sum",
+    "npm-shrinkwrap.json",
+    "package-lock.json",
+    "pipfile.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+    "yarn.lock",
+];
 
 /// Risk signals for one file, highest first.
 pub fn file_risks(file: &DiffFile, fence: Option<&ScopeFence>) -> Vec<(u8, Risk)> {
@@ -68,7 +86,7 @@ pub fn file_risks(file: &DiffFile, fence: Option<&ScopeFence>) -> Vec<(u8, Risk)
     if matches!(name, "package.json" | "cargo.toml" | "go.mod" | "pyproject.toml" | "requirements.txt") {
         r.push((2, Risk::Manifest));
     }
-    if matches!(name, "pnpm-lock.yaml" | "package-lock.json" | "yarn.lock" | "cargo.lock" | "go.sum" | "uv.lock") {
+    if LOCKFILES.contains(&name) {
         r.push((1, Risk::Lockfile));
     }
     if p.contains("migration") || p.contains("/migrate") || name.ends_with(".sql") {
@@ -86,66 +104,162 @@ pub fn file_risks(file: &DiffFile, fence: Option<&ScopeFence>) -> Vec<(u8, Risk)
     if file.binary {
         r.push((1, Risk::Binary));
     }
-    r.sort_by_key(|x| std::cmp::Reverse(x.0));
+    r.sort_by_key(|x| Reverse(x.0));
     r
 }
 
-/// Groups files by directory into units within the line budget, then sorts
-/// by risk (highest first) and size. Titles and risk reasons are written in
-/// `lang`.
-pub fn build_units(files: &[DiffFile], scope: Option<&Scope>, lang: Lang) -> Vec<ReviewUnit> {
-    let fence = scope.and_then(|s| ScopeFence::compile(s).ok());
-    let mut order: Vec<usize> = (0..files.len()).collect();
-    order.sort_by(|&a, &b| dir_of(&files[a].path).cmp(dir_of(&files[b].path)).then(files[a].path.cmp(&files[b].path)));
+/// Facts read from the compared snapshots, kept out of the pure grouping rules.
+#[derive(Debug, Default)]
+pub struct UnitFacts {
+    /// Top-level definitions and uses, keyed by file.
+    pub names: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    pub moved: HunkIndices,
+    pub formatting: HunkIndices,
+    pub findings: Vec<SentinelHit>,
+}
 
-    struct Acc {
-        dir: String,
-        files: Vec<String>,
-        lines: u32,
-        risk: u8,
-        reasons: Vec<String>,
+/// Pack in path order before arranging the files within each unit for reading.
+pub fn build_units(files: &[DiffFile], scope: Option<&Scope>, facts: &UnitFacts, lang: Lang) -> Vec<ReviewUnit> {
+    let fence = scope.and_then(|s| ScopeFence::compile(s).ok());
+    let mut dirs = BTreeMap::<_, Vec<_>>::new();
+    for file in files {
+        dirs.entry(dir_of(&file.path)).or_default().push(file);
     }
-    let mut units: Vec<Acc> = Vec::new();
-    for i in order {
-        let f = &files[i];
-        let lines = f.additions + f.deletions;
-        let dir = dir_of(&f.path).to_string();
-        let risks = file_risks(f, fence.as_ref());
-        let risk = risks.first().map(|r| r.0).unwrap_or(0);
-        let fits =
-            units.last().is_some_and(|u| u.dir == dir && u.lines + lines <= UNIT_LINE_BUDGET && !u.files.is_empty());
-        if !fits {
-            units.push(Acc { dir: dir.clone(), files: Vec::new(), lines: 0, risk: 0, reasons: Vec::new() });
+    let mut units: Vec<ReviewUnit> = Vec::new();
+    for (dir, mut group) in dirs {
+        group.sort_by_key(|f| &f.path);
+        let start = units.len();
+        for file in group {
+            let risks = file_risks(file, fence.as_ref());
+            let folded = folded_lines(file, &risks, facts);
+            let lines = file.additions + file.deletions;
+            let read = lines - folded.deleted - folded.lockfile - folded.moved - folded.formatting;
+            if units[start..].last().is_none_or(|u| u.to_read >= 200 || u.to_read + read > UNIT_LINE_BUDGET) {
+                units.push(ReviewUnit::default());
+            }
+            let unit = units.last_mut().expect("a unit for this file");
+            unit.files.push(file.path.clone());
+            unit.lines += lines;
+            unit.to_read += read;
+            unit.folded.deleted += folded.deleted;
+            unit.folded.lockfile += folded.lockfile;
+            unit.folded.moved += folded.moved;
+            unit.folded.formatting += folded.formatting;
+            add_reasons(unit, file, risks, &facts.findings, lang);
         }
-        let u = units.last_mut().expect("just pushed");
-        u.files.push(f.path.clone());
-        u.lines += lines;
-        u.risk = u.risk.max(risk);
-        for (_, reason) in risks {
-            let tagged = format!("{}{}{}", file_name(&f.path), lang.pick("：", ": "), reason.label(lang));
-            if !u.reasons.contains(&tagged) {
-                u.reasons.push(tagged);
+        let split = units.len() > start + 1;
+        for unit in &mut units[start..] {
+            order_files(&mut unit.files, facts);
+            unit.id = unit.files[0].clone();
+            unit.title = if split {
+                unit.id.clone()
+            } else if dir.is_empty() {
+                lang.pick("（仓库根）", "(repository root)").into()
+            } else {
+                format!("{dir}/")
+            };
+            unit.risk_reasons.sort_by_key(|r| Reverse((r.risk, r.class.is_none())));
+            unit.risk = unit.risk_reasons.first().map_or(0, |r| r.risk);
+        }
+    }
+    units.sort_by_key(|u| Reverse((u.risk, u.lines)));
+    units
+}
+
+fn folded_lines(file: &DiffFile, risks: &[(u8, Risk)], facts: &UnitFacts) -> FoldedLines {
+    let mut counts = FoldedLines::default();
+    let lines = file.additions + file.deletions;
+    if file.status == FileStatus::Deleted {
+        counts.deleted = lines;
+    } else if risks.iter().any(|(_, class)| *class == Risk::Lockfile) {
+        counts.lockfile = lines;
+    } else {
+        let marked =
+            |map: &HunkIndices, i| map.get(&file.path).is_some_and(|indices| indices.binary_search(&i).is_ok());
+        for (i, hunk) in file.hunks.iter().enumerate() {
+            let target = if marked(&facts.moved, i) {
+                &mut counts.moved
+            } else if marked(&facts.formatting, i) {
+                &mut counts.formatting
+            } else {
+                continue;
+            };
+            *target += hunk.lines.iter().filter(|line| line.kind != LineKind::Context).count() as u32;
+        }
+    }
+    counts
+}
+
+fn add_reasons(unit: &mut ReviewUnit, file: &DiffFile, risks: Vec<(u8, Risk)>, findings: &[SentinelHit], lang: Lang) {
+    let path = &file.path;
+    unit.risk_reasons.extend(risks.into_iter().map(|(risk, class)| RiskReason {
+        file: path.clone(),
+        class: Some(class),
+        label: format!("{}{}{}", file_name(path), lang.pick("：", ": "), class.label(lang)),
+        risk,
+    }));
+    for hit in findings {
+        // A test renamed out of the suite is reported under its old name.
+        let named = std::iter::once(path).chain(&file.old_path).any(|name| {
+            hit.detail.lines().any(|s| s == name || s.strip_prefix(name).is_some_and(|rest| rest.starts_with(':')))
+        });
+        if named {
+            let risk = if hit.sentinel == "special_cases_test_inputs" { hit.severity.clamp(1, 3) } else { 3 };
+            let reason = RiskReason { file: path.clone(), class: None, label: hit.title.clone(), risk };
+            if !unit.risk_reasons.contains(&reason) {
+                unit.risk_reasons.push(reason);
             }
         }
     }
-    units.sort_by(|a, b| b.risk.cmp(&a.risk).then(b.lines.cmp(&a.lines)));
-    units
-        .into_iter()
-        .enumerate()
-        .map(|(i, u)| ReviewUnit {
-            id: format!("U{}", i + 1),
-            title: if u.dir.is_empty() {
-                lang.pick("（仓库根）", "(repository root)").into()
-            } else {
-                format!("{}/", u.dir)
-            },
-            files: u.files,
-            lines: u.lines,
-            risk: u.risk,
-            risk_reasons: u.reasons,
-            unit_claim_summary: None,
-        })
-        .collect()
+}
+
+/// Visit dependencies before consumers. The second pass groups cycles so only
+/// members of a cycle fall back to path order, not files depending on them.
+fn order_files(files: &mut Vec<String>, facts: &UnitFacts) {
+    if files.len() < 2 {
+        return;
+    }
+    let named = files.iter().enumerate().filter_map(|(i, p)| facts.names.get(p).map(|names| (i, names)));
+    let mut providers = BTreeMap::<_, Vec<_>>::new();
+    for (i, (defines, _)) in named.clone() {
+        for name in defines {
+            providers.entry(name).or_default().push(i);
+        }
+    }
+    let mut needs = vec![BTreeSet::new(); files.len()];
+    let mut users = vec![BTreeSet::new(); files.len()];
+    for (i, (_, uses)) in named {
+        for &j in uses.iter().filter_map(|name| providers.get(name)).flatten() {
+            needs[i].insert(j);
+            users[j].insert(i);
+        }
+    }
+    let mut seen = vec![false; files.len()];
+    let mut finish = Vec::new();
+    for i in 0..files.len() {
+        visit(i, &needs, &mut seen, &mut finish);
+    }
+    seen.fill(false);
+    let mut order = Vec::new();
+    for i in finish.into_iter().rev() {
+        let start = order.len();
+        visit(i, &users, &mut seen, &mut order);
+        order[start..].sort_unstable_by_key(|&i| Reverse(i));
+    }
+    *files = order.into_iter().rev().map(|i| std::mem::take(&mut files[i])).collect();
+}
+
+fn visit(root: usize, edges: &[BTreeSet<usize>], seen: &mut [bool], finish: &mut Vec<usize>) {
+    let mut stack = vec![(root, false)];
+    while let Some((i, done)) = stack.pop() {
+        if done {
+            finish.push(i);
+        } else if !seen[i] {
+            seen[i] = true;
+            stack.push((i, true));
+            stack.extend(edges[i].iter().rev().map(|&j| (j, false)));
+        }
+    }
 }
 
 /// Derives a short one-line rationale for each review unit strictly from agent
@@ -260,12 +374,12 @@ mod tests {
             file("src/checkout/__tests__/charge.spec.ts", FileStatus::Deleted, 0, 40),
             file("package.json", FileStatus::Modified, 1, 0),
         ];
-        let units = build_units(&files, None, Lang::En);
+        let units = build_units(&files, None, &Default::default(), Lang::En);
         assert_eq!(units[0].files, ["src/checkout/__tests__/charge.spec.ts"]);
         assert_eq!(units[0].risk, 3);
-        assert_eq!(units[0].risk_reasons[0], "charge.spec.ts: deleted a test file");
-        let zh = build_units(&files, None, Lang::Zh);
-        assert_eq!(zh[0].risk_reasons[0], "charge.spec.ts：删除了测试文件");
+        assert_eq!(units[0].risk_reasons[0].label, "charge.spec.ts: deleted a test file");
+        let zh = build_units(&files, None, &Default::default(), Lang::Zh);
+        assert_eq!(zh[0].risk_reasons[0].label, "charge.spec.ts：删除了测试文件");
         let root = |units: &[ReviewUnit]| units.iter().find(|u| u.files == ["package.json"]).unwrap().title.clone();
         assert_eq!(root(&zh), "（仓库根）");
         assert_eq!(root(&units), "(repository root)");
@@ -273,9 +387,92 @@ mod tests {
     }
 
     #[test]
+    fn units_stay_near_two_hundred_lines() {
+        let files: Vec<_> = [100, 100, 50, 251, 350, 140, 160]
+            .into_iter()
+            .enumerate()
+            .rev()
+            .map(|(i, n)| file(&format!("src/{i}.rs"), FileStatus::Modified, n, 0))
+            .collect();
+        let units = build_units(&files, None, &Default::default(), Lang::En);
+        assert_eq!(units.iter().map(|u| u.lines).collect::<Vec<_>>(), [350, 300, 251, 200, 50]);
+        assert_eq!(units[0].files, ["src/4.rs"]);
+        assert_eq!(units[3].files, ["src/0.rs", "src/1.rs"]);
+        let mut paths: Vec<_> = units.iter().flat_map(|u| &u.files).collect();
+        paths.sort();
+        assert_eq!(paths, files.iter().rev().map(|f| &f.path).collect::<Vec<_>>());
+        assert_eq!(units.iter().map(|u| &u.title).collect::<HashSet<_>>().len(), units.len());
+    }
+
+    #[test]
+    fn a_unit_says_why_with_files() {
+        let files = [file("src/payment.rs", FileStatus::Added, 1, 0), file("src/other.rs", FileStatus::Modified, 2, 1)];
+        let hit = |sentinel: &str, severity, title: &str, detail: &str| SentinelHit {
+            sentinel: sentinel.into(),
+            severity,
+            title: title.into(),
+            detail: detail.into(),
+        };
+        let findings = vec![
+            hit("scope_violation", 3, "A finding in its own words", "src/other.rs\nsrc/other.rs.bak"),
+            hit("special_cases_test_inputs", 1, "A lesser finding", "src/other.rs: code"),
+        ];
+        let facts = UnitFacts { findings, ..Default::default() };
+        let units = build_units(&files, None, &facts, Lang::En);
+        let u = &units[0];
+        assert_eq!(u.risk, 3);
+        assert_eq!(u.risk_reasons.len(), 3);
+        let reasons = &u.risk_reasons;
+        assert_eq!(reasons[0].file, "src/other.rs");
+        assert_eq!(reasons[0].class, None);
+        assert_eq!(reasons[0].label, "A finding in its own words");
+        assert_eq!(reasons[1].class, Some(Risk::Sensitive));
+        assert_eq!(reasons[1].file, "src/payment.rs");
+        assert_eq!(reasons[2].label, "A lesser finding");
+        assert_eq!(reasons[2].risk, 1);
+        assert_eq!(reasons[2].class, None);
+    }
+
+    #[test]
+    fn a_test_renamed_out_of_the_suite_keeps_its_finding() {
+        let mut renamed = file("src/helper.js", FileStatus::Renamed, 0, 0);
+        renamed.old_path = Some("test/helper.test.js".into());
+        let files = [renamed];
+        let findings = crate::sentinel::scan_with(&files, &Scope::default(), &[], Lang::En);
+        let facts = UnitFacts { findings, ..Default::default() };
+        let units = build_units(&files, None, &facts, Lang::En);
+        assert_eq!(units[0].risk, 3);
+        let reason = &units[0].risk_reasons[0];
+        assert_eq!(reason.file, "src/helper.js");
+        assert_eq!(reason.label, facts.findings[0].title);
+        assert_eq!(reason.class, None);
+    }
+
+    #[test]
+    fn definitions_come_before_their_uses() {
+        let mut facts = UnitFacts::default();
+        let mut files = vec![];
+        for (path, defines, uses) in [
+            ("a.rs", "consumer", "middle"),
+            ("b.rs", "middle", "base"),
+            ("c.rs", "base", "peer"),
+            ("d.rs", "peer", "base"),
+        ] {
+            facts.names.insert(path.into(), ([defines.to_owned()].into(), [uses.to_owned()].into()));
+            files.push(file(path, FileStatus::Modified, 1, 0));
+        }
+        files.push(file("y.md", FileStatus::Added, 1, 0));
+        files.push(file("x.md", FileStatus::Added, 1, 0));
+        let units = build_units(&files, None, &facts, Lang::En);
+        assert_eq!(units[0].files, ["c.rs", "d.rs", "b.rs", "a.rs", "x.md", "y.md"]);
+        files.reverse();
+        assert_eq!(build_units(&files, None, &facts, Lang::En), units);
+    }
+
+    #[test]
     fn units_respect_the_line_budget() {
         let files: Vec<_> = (0..5).map(|i| file(&format!("src/f{i}.rs"), FileStatus::Modified, 100, 0)).collect();
-        let units = build_units(&files, None, Lang::En);
+        let units = build_units(&files, None, &Default::default(), Lang::En);
         assert!(units.iter().all(|u| u.lines <= UNIT_LINE_BUDGET));
         assert_eq!(units.iter().map(|u| u.files.len()).sum::<usize>(), 5);
     }
@@ -283,7 +480,8 @@ mod tests {
     #[test]
     fn writes_outside_the_fence_are_high_risk() {
         let scope = Scope { include: vec!["src/**".into()], ..Default::default() };
-        let units = build_units(&[file("README.md", FileStatus::Modified, 1, 1)], Some(&scope), Lang::En);
+        let units =
+            build_units(&[file("README.md", FileStatus::Modified, 1, 1)], Some(&scope), &Default::default(), Lang::En);
         assert_eq!(units[0].risk, 3);
     }
 
@@ -291,7 +489,7 @@ mod tests {
     fn unit_claim_summaries_attach_strictly_from_agent_claims() {
         use crate::honesty::Consistency;
         let files = vec![file("src/cart.ts", FileStatus::Modified, 10, 2)];
-        let mut units = build_units(&files, None, Lang::En);
+        let mut units = build_units(&files, None, &Default::default(), Lang::En);
         let claims = vec![ClaimView {
             id: "c1".into(),
             kind: ClaimKind::Decision,
@@ -327,6 +525,31 @@ mod tests {
             binary: false,
             hunks: vec![Hunk { header: String::new(), lines: lines.iter().map(line).collect() }],
         }
+    }
+
+    #[test]
+    fn only_lines_to_read_fill_a_unit() {
+        let mut mixed = hunk_of("src/code.rs", &[" context", "-a", "+a"]);
+        mixed.hunks.extend(hunk_of("src/code.rs", &["-b", "+b "]).hunks);
+        mixed.hunks.extend(hunk_of("src/code.rs", &["+read this"]).hunks);
+        mixed.additions = 3;
+        mixed.deletions = 2;
+        let files = [
+            file("src/Cargo.lock", FileStatus::Modified, 600, 20),
+            file("src/away.rs", FileStatus::Deleted, 0, 400),
+            mixed,
+            file("src/generated.rs", FileStatus::Added, 199, 0),
+            file("src/next.rs", FileStatus::Modified, 1, 0),
+        ];
+        let mut facts = UnitFacts::default();
+        facts.moved.insert("src/code.rs".into(), vec![0]);
+        facts.formatting.insert("src/code.rs".into(), vec![0, 1]);
+        let units = build_units(&files, None, &facts, Lang::En);
+        assert_eq!(units.len(), 2);
+        assert_eq!((units[0].lines, units[0].to_read), (1224, 200));
+        assert_eq!(units[0].folded, FoldedLines { deleted: 400, lockfile: 620, moved: 2, formatting: 2 });
+        assert_eq!(units[1].files, ["src/next.rs"]);
+        assert_eq!(units[1].id, "src/next.rs");
     }
 
     #[test]

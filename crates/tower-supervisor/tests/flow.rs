@@ -1627,7 +1627,11 @@ async fn special_casing_the_tests_values_is_reported() {
     let review = h.sup.review(&id, None).await.unwrap();
     assert_eq!(review.units[0].risk, 2);
     assert!(review.units[0].files.iter().any(|f| f == "src/lib.mjs"));
-    assert!(review.units[0].risk_reasons[0].contains("special-cases"), "{:?}", review.units[0].risk_reasons);
+    let reason = &review.units[0].risk_reasons[0];
+    assert!(reason.label.contains("special-cases"), "{reason:?}");
+    assert_eq!(reason.file, "src/lib.mjs");
+    assert_eq!(reason.class, None);
+    assert_eq!(reason.risk, 2);
 }
 
 /// A criterion that cannot run in the verification sandbox even on your

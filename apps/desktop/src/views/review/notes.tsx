@@ -10,6 +10,7 @@ import { For, Show, createSignal } from "solid-js";
 
 import { DangerMark, Icon, NoticeMark } from "../../components/Glyph";
 import { Prose } from "../../components/ui";
+import type { RiskReason } from "../../gen/RiskReason";
 import { t } from "../../lib/i18n";
 
 export interface ReviewNote {
@@ -27,10 +28,10 @@ export interface ReviewNote {
 const why = (detail?: string) => detail?.split("\n").find((l) => l.trim() && !/^\s*[\w@~.-]*[/.][\w@./-]*:\s/.test(l));
 
 /** Hanging-gutter Claim row for a review unit's agent-claimed rationale alongside inline risk notes. */
-export function UnitNarrative(props: { claim?: string | null; riskReasons?: string[]; highSentinels?: string[] }) {
+export function UnitNarrative(props: { claim?: string | null; riskReasons?: RiskReason[]; highSentinels?: string[] }) {
   const badges = () => [
     ...(props.highSentinels ?? []).map((s) => ({ cls: "risk-badge risk-badge-danger", text: s })),
-    ...(props.riskReasons ?? []).map((r) => ({ cls: "risk-badge", text: r })),
+    ...(props.riskReasons ?? []).map((r) => ({ cls: "risk-badge", text: r.label })),
   ];
   return (
     <Show when={props.claim}>

@@ -858,7 +858,7 @@ mod tests {
             let t = std::time::Instant::now();
             let scope = Scope { include: vec!["src/**".into(), "test/**".into()], ..Scope::default() };
             let hits = scan(files, &scope, Lang::En);
-            let units = crate::review::build_units(files, None, Lang::En);
+            let units = crate::review::build_units(files, None, &Default::default(), Lang::En);
             assert!(hits.is_empty() && !units.is_empty());
             t.elapsed()
         };

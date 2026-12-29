@@ -127,7 +127,8 @@ export function enrichReview(F: F) {
   ];
   // In the supervisor's order: riskiest first (crates/tower-core/src/review.rs sorts units by risk, descending).
   r.units = [
-    { id: "U2", title: "test/", files: ["test/setup.js"], lines: 3, risk: 3, risk_reasons: ["test harness: runner config, setup or mocks"] },
+    { id: "U2", title: "test/", files: ["test/setup.js"], lines: 3, risk: 3,
+      risk_reasons: [{ file: "test/setup.js", class: "test_harness", label: "test harness: runner config, setup or mocks", risk: 3 }] },
     { id: "U1", title: "src/", files: ["src/cart.js", "src/cart/money.js"], lines: 9, risk: 0, risk_reasons: [] },
   ];
   r.stat = { files: 3, additions: 11, deletions: 1 };

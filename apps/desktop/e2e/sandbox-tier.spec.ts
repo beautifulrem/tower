@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { openTower } from "./tauri";
 
 const stored = (F: Record<string, any>) => {
-  F.sandboxPosture = { backend_name: "macOS Seatbelt (S2)", warnings: [] };
+  F.desk.sandbox = { backend_name: "macOS Seatbelt (S2)", warnings: [] };
   F.settings = { ...F.settings, default_sandbox_tier: "micro_vm" };
   F["goal-G-0001"].contract.sandbox_tier = "micro_vm";
   F["goal-G-0001"].summary.sandbox_tier = "micro_vm";
@@ -27,7 +27,7 @@ for (const [lang, name, reason] of [
   });
 
 test("without an OS sandbox neither Settings nor the contract says every run has one", async ({ page }) => {
-  const without = (F: Record<string, any>) => (F.environment.issues = [...F.environment.issues, { kind: "no_sandbox", blocking: false, text: "", fix: null }]);
+  const without = (F: Record<string, any>) => (F.desk.env.issues = [...F.desk.env.issues, { kind: "no_sandbox", blocking: false, text: "", fix: null }]);
   await openTower(page, "settings", { enrich: without });
   const field = page.locator(".settings .field", { hasText: "Sandbox tier" });
   await expect(field).toContainText("the agent's commands run with your permissions");

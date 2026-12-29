@@ -7,6 +7,7 @@ use ts_rs::TS;
 use crate::Millis;
 use crate::contract::Contract;
 use crate::lifecycle::LifecycleState;
+use crate::view::{EnvironmentStatus, PushStatus};
 
 /// Memory contamination level (`docs/09` §9.2.1 reverse-whitelist taint model).
 ///
@@ -293,9 +294,53 @@ pub struct EngineDescriptor {
     pub id: String,
     pub label: String,
     pub trust_tier: EngineTrustTier,
-    pub installed: bool,
-    pub available: bool,
+    pub health: EngineHealth,
     pub note: String,
+}
+
+/// Whether an engine can run goals here, and what stops it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EngineHealth {
+    Ok,
+    /// Not installed, or what is there does not run.
+    Missing,
+    TooOld,
+    /// Pi runs and has no model to offer: most often nobody has logged in to it.
+    NoModels,
+    /// Pi runs, but could not be asked for its models.
+    Unknown,
+}
+
+/// What Tower found on this Mac. It is looked at again after the start, when settings are saved and when you ask, and
+/// sent when something in it changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct Desk {
+    /// None: not looked at yet, which is not the same as not installed.
+    pub env: Option<EnvironmentStatus>,
+    pub sandbox: Option<SandboxPosture>,
+    pub engines: Vec<EngineDescriptor>,
+    /// Why the phone page is not served although it is turned on, in the interface language.
+    pub phone: Option<String>,
+    /// How the last push since Tower started went.
+    pub push: Option<PushStatus>,
+}
+
+/// What waits in the lists that only their own page keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct Counts {
+    /// One more after every write to proposals, calibration, the merge queue or the schedules, so an open list knows
+    /// when to read itself again.
+    pub rev: u64,
+    /// Memory proposals waiting for your approval.
+    pub proposals: u32,
+    /// Merge queue entries that no longer merge cleanly.
+    pub conflicts: u32,
+    /// Scheduled goals that did not run.
+    pub missed: u32,
 }
 
 /// The OS sandbox in use, shown in Chrome & Operations.

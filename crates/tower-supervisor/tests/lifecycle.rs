@@ -234,19 +234,19 @@ async fn the_environment_check_is_about_the_default_engine() {
     };
     program("node");
     let h = harness_with("pass", &[("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))]).await;
-    let blocking_on = |engine: &str| {
+    let blocking_on = async |engine: &str| {
         let pi_path = h.root.join("no-pi").display().to_string();
         h.sup.save_settings(Settings { engine: engine.into(), pi_path, ..h.sup.settings() }).unwrap();
-        let blocking = h.sup.environment().issues.into_iter().filter(|i| i.blocking);
+        let blocking = h.sup.environment().await.unwrap().issues.into_iter().filter(|i| i.blocking);
         blocking.map(|i| (i.kind, i.text)).collect::<Vec<_>>()
     };
 
-    let codex = blocking_on("codex");
+    let codex = blocking_on("codex").await;
     assert!(matches!(&codex[..], [(EnvIssueKind::EngineMissing, _)]), "{codex:?}");
     assert!(codex[0].1.contains("Codex CLI") && codex[0].1.contains("codex-acp"), "{codex:?}");
     program("codex-acp");
-    assert_eq!(blocking_on("codex"), [], "Codex can run");
-    let pi = blocking_on("pi");
+    assert_eq!(blocking_on("codex").await, [], "Codex can run");
+    let pi = blocking_on("pi").await;
     assert!(matches!(&pi[..], [(EnvIssueKind::PiBroken, _)]), "{pi:?}");
 }
 

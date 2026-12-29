@@ -20,8 +20,8 @@ import type { EnvIssue } from "../gen/EnvIssue";
 import type { LifecycleState } from "../gen/LifecycleState";
 import { api } from "../data/api";
 import { t } from "../lib/i18n";
-import { effectiveEngine, engineLabel, envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
-import { refreshEnvironment, state, toast } from "../data/store";
+import { effectiveEngine, engineHealth, engineLabel, envIssueLabel, hasIssue, installHint, stateLabel } from "../lib/labels";
+import { act, state, toast } from "../data/store";
 
 /**
  * A check row. Tower's own self-tests are facts, not verifier verdicts, so a
@@ -109,14 +109,15 @@ function SampleCard() {
 
 export function Welcome() {
   const [models, { refetch }] = createResource(() => api.models().catch(() => null));
-  const env = () => state.env;
+  const env = () => state.desk.env;
   const engine = () => effectiveEngine("", state.settings?.engine);
   const issues = () => env()?.issues ?? [];
   const piIssue = () => issues().find((i) => i.kind === "pi_missing" || i.kind === "pi_broken" || i.kind === "pi_too_old");
   const piNote = () => issues().find((i) => i.kind === "pi_untested");
   const piOk = () => (env() ? !piIssue() && !!env()!.pi_version : null);
   const claudeIssue = () => issues().find((i) => i.kind === "claude_missing");
-  const modelCount = () => (models.loading ? null : (models() ?? []).length);
+  const noModels = () => engineHealth("pi") === "no_models";
+  const modelCount = () => (models.loading ? null : (models() ?? []).filter((m) => m.provider !== "claude-code").length);
   const sandbox = () => (env() ? !hasIssue(env(), "no_sandbox") : null);
   const other = () => issues().filter((i) => !["pi_missing", "pi_broken", "pi_too_old", "pi_untested", "git_missing", "no_sandbox", "claude_missing"].includes(i.kind));
   const fixFor = (i: EnvIssue | undefined) => i?.fix ?? undefined;
@@ -127,7 +128,7 @@ export function Welcome() {
    */
   const redFix = (): { cmd: string } | { login: true } | null => {
     if (piOk() === false && engine() === "pi") return { cmd: fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent" };
-    if (piOk() === true && engine() === "pi" && modelCount() === 0) return { login: true };
+    if (piOk() === true && engine() === "pi" && noModels()) return { login: true };
     if (env() && !env()!.git_version) return { cmd: fixFor(issues().find((i) => i.kind === "git_missing")) ?? "xcode-select --install" };
     if (claudeIssue()?.fix) return { cmd: claudeIssue()!.fix! };
     const blocking = other().find((i) => i.blocking && i.fix);
@@ -136,7 +137,7 @@ export function Welcome() {
   const [copied, setCopied] = createSignal(false);
   const recheck = async () => {
     setCopied(false);
-    await refreshEnvironment();
+    await act(api.environment);
     await refetch();
   };
   const copyFix = (cmd: string) => {
@@ -151,66 +152,63 @@ export function Welcome() {
       <h1 class="welcome-title">{t("welcome.title")}</h1>
       <section class="checks">
         <h2 class="section-title">{t("welcome.envCheck")}</h2>
-        <Check
-          ok={piOk()}
-          title={piOk() ? `Pi ${env()?.pi_version ?? ""}` : piIssue() ? envIssueLabel(piIssue()!, env()) : t("envIssue.pi_missing")}
-          detail={piOk() ? (piNote() ? envIssueLabel(piNote()!, env()) : env()?.pi_path ?? undefined) : engine() === "pi" ? t("welcome.piWhat") : t("welcome.piNotEngine", { engine: engineLabel(engine()) })}
-          fix={piOk() === false ? (fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent") : undefined}
-        />
-        <Show when={piOk()}>
+        <Show when={env()} fallback={<Check ok={null} title={t("settings.testCheckRunning")} />}>
           <Check
-            ok={modelCount() === null ? null : modelCount()! > 0}
-            title={
-              modelCount() === null
-                ? t("welcome.modelsLoading")
-                : modelCount()! > 0
-                  ? t("welcome.models", { n: modelCount()! })
-                  : t("welcome.noModels")
-            }
-            detail={modelCount() === 0 ? t("welcome.noModelsHint") : undefined}
-            action={
-              modelCount() === 0 ? (
-                <>
-                  <Button size="s" onClick={openPiLogin}>
-                    {t("welcome.openPiLogin")}
-                  </Button>
-                  <span>{t("welcome.openPiLoginHint")}</span>
-                </>
-              ) : undefined
-            }
+            ok={piOk()}
+            title={piOk() ? `Pi ${env()?.pi_version ?? ""}` : piIssue() ? envIssueLabel(piIssue()!, env()) : t("envIssue.pi_missing")}
+            detail={piOk() ? (piNote() ? envIssueLabel(piNote()!, env()) : env()?.pi_path ?? undefined) : engine() === "pi" ? t("welcome.piWhat") : t("welcome.piNotEngine", { engine: engineLabel(engine()) })}
+            fix={piOk() === false ? (fixFor(piIssue()) ?? "npm i -g @earendil-works/pi-coding-agent") : undefined}
           />
-        </Show>
-        {/* Claude Code as the chosen engine: its own check, with the trust model in one line. */}
-        <Show when={engine() === "claude-code"}>
+          {/* Pi that could not be asked for its models says nothing about them. */}
+          <Show when={piOk() && engineHealth("pi") !== "unknown"}>
+            <Check
+              ok={noModels() ? false : modelCount() === null ? null : true}
+              title={noModels() ? t("welcome.noModels") : modelCount() === null ? t("welcome.modelsLoading") : t("welcome.models", { n: modelCount()! })}
+              detail={noModels() ? t("welcome.noModelsHint") : undefined}
+              action={
+                noModels() ? (
+                  <>
+                    <Button size="s" onClick={openPiLogin}>
+                      {t("welcome.openPiLogin")}
+                    </Button>
+                    <span>{t("welcome.openPiLoginHint")}</span>
+                  </>
+                ) : undefined
+              }
+            />
+          </Show>
+          {/* Claude Code as the chosen engine: its own check, with the trust model in one line. */}
+          <Show when={engine() === "claude-code"}>
+            <Check
+              ok={env() ? !claudeIssue() : null}
+              title={claudeIssue() ? envIssueLabel(claudeIssue()!, env()) : t("welcome.claudeOk")}
+              detail={t("settings.engineTrust")}
+              fix={claudeIssue()?.fix ?? undefined}
+            />
+          </Show>
           <Check
-            ok={env() ? !claudeIssue() : null}
-            title={claudeIssue() ? envIssueLabel(claudeIssue()!, env()) : t("welcome.claudeOk")}
-            detail={t("settings.engineTrust")}
-            fix={claudeIssue()?.fix ?? undefined}
+            ok={env() ? !!env()!.git_version : null}
+            title={env()?.git_version ?? t("envIssue.git_missing")}
+            fix={env() && !env()!.git_version ? (fixFor(issues().find((i) => i.kind === "git_missing")) ?? "xcode-select --install") : undefined}
           />
-        </Show>
-        <Check
-          ok={env() ? !!env()!.git_version : null}
-          title={env()?.git_version ?? t("envIssue.git_missing")}
-          fix={env() && !env()!.git_version ? (fixFor(issues().find((i) => i.kind === "git_missing")) ?? "xcode-select --install") : undefined}
-        />
-        <Check
-          ok={sandbox()}
-          blocking={false}
-          title={sandbox() ? t("welcome.sandboxOk") : t("welcome.sandboxMissing")}
-          detail={sandbox() ? t("welcome.sandboxOkDetail") : t("welcome.sandboxMissingDetail")}
-        />
-        {/* A missing git identity can be set right here; every other issue keeps its command. */}
-        <For each={other()}>
-          {(i) => <Check ok={false} blocking={i.blocking} title={envIssueLabel(i, env())} fix={i.fix} action={i.kind === "git_identity_missing" ? <GitIdentityForm /> : undefined} />}
-        </For>
-        <Show when={demoMissing().length}>
           <Check
-            ok={false}
+            ok={sandbox()}
             blocking={false}
-            title={t("welcome.demoNeeds", { tools: demoMissing().join(", ") })}
-            fix={demoMissing().map(installHint).join(" && ")}
+            title={sandbox() ? t("welcome.sandboxOk") : t("welcome.sandboxMissing")}
+            detail={sandbox() ? t("welcome.sandboxOkDetail") : t("welcome.sandboxMissingDetail")}
           />
+          {/* A missing git identity can be set right here; every other issue keeps its command. */}
+          <For each={other()}>
+            {(i) => <Check ok={false} blocking={i.blocking} title={envIssueLabel(i, env())} fix={i.fix} action={i.kind === "git_identity_missing" ? <GitIdentityForm /> : undefined} />}
+          </For>
+          <Show when={demoMissing().length}>
+            <Check
+              ok={false}
+              blocking={false}
+              title={t("welcome.demoNeeds", { tools: demoMissing().join(", ") })}
+              fix={demoMissing().map(installHint).join(" && ")}
+            />
+          </Show>
         </Show>
       </section>
       <div class="welcome-actions">

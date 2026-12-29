@@ -137,13 +137,8 @@ fn snapshot(sup: Sup<'_>) -> Res<Snapshot> {
 }
 
 #[tauri::command]
-fn environment(sup: Sup<'_>) -> EnvironmentStatus {
-    sup.environment()
-}
-
-#[tauri::command]
-fn projects(sup: Sup<'_>) -> Res<Vec<ProjectView>> {
-    sup.projects()
+async fn environment(sup: Sup<'_>) -> Res<EnvironmentStatus> {
+    sup.environment().await
 }
 
 #[tauri::command]
@@ -211,7 +206,7 @@ async fn file_text(
 /// Opens Terminal running Pi, where `/login` connects a model account.
 #[tauri::command]
 fn open_pi_login(sup: Sup<'_>) -> Res<()> {
-    let pi = sup.environment().pi_path.unwrap_or_else(|| "pi".into());
+    let pi = sup.pi_program().map(|p| p.display().to_string()).unwrap_or_else(|| "pi".into());
     let quoted = format!("'{}'", pi.replace('\'', "'\\''"));
     let script = format!(
         "tell application \"Terminal\"\n  activate\n  do script \"{}\"\nend tell",
@@ -256,7 +251,7 @@ fn remote_info(sup: Sup<'_>) -> RemoteInfo {
 }
 
 #[tauri::command(async)]
-fn reset_remote_token(sup: Sup<'_>) -> Res<()> {
+fn reset_remote_token(sup: Sup<'_>) -> Res<(u64, Settings)> {
     sup.reset_remote_token()
 }
 
@@ -266,13 +261,8 @@ fn set_git_identity(sup: Sup<'_>, name: String, email: String, project_id: Optio
 }
 
 #[tauri::command]
-async fn test_push(sup: Sup<'_>) -> Res<()> {
-    sup.test_push().await
-}
-
-#[tauri::command]
-fn push_status(sup: Sup<'_>) -> Option<tower_core::view::PushStatus> {
-    sup.push_status()
+async fn test_push(sup: Sup<'_>, url: String) -> Res<()> {
+    sup.test_push(&url).await
 }
 
 #[tauri::command]
@@ -305,17 +295,12 @@ fn open_file(sup: Sup<'_>, id: String, path: String, line: Option<u32>) -> Res<(
     sup.open_file(&id, &path, line)
 }
 
-#[tauri::command]
-fn settings(sup: Sup<'_>) -> Settings {
-    sup.settings()
-}
-
 /// Saves settings; a language change also rebuilds the native menu so the
 /// whole app switches at once.
 #[tauri::command(async)]
-fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<()> {
+fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<(u64, Settings)> {
     let before = sup.lang();
-    sup.save_settings(settings)?;
+    let settings = sup.save_settings(settings)?;
     let lang = sup.lang();
     if lang != before {
         match menu::build(&app, lang).and_then(|m| app.set_menu(m)) {
@@ -323,7 +308,7 @@ fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<()> {
             Err(e) => tracing::warn!(error = %e, "could not rebuild the menu"),
         }
     }
-    Ok(())
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -525,7 +510,6 @@ pub fn run() {
             startup_route,
             snapshot,
             environment,
-            projects,
             add_project,
             update_project,
             set_project_loopback,
@@ -541,7 +525,6 @@ pub fn run() {
             reset_remote_token,
             test_push,
             set_git_identity,
-            push_status,
             undo_rollback,
             write_file,
             snooze,
@@ -552,7 +535,6 @@ pub fn run() {
             file_text,
             trace,
             review,
-            settings,
             save_settings,
             models,
             validate_contract,
@@ -601,8 +583,6 @@ pub fn run() {
             commands_ops::reverify_merge_queue_entry,
             commands_ops::storage_inventory,
             commands_ops::reclaim_storage,
-            commands_ops::engines,
-            commands_ops::sandbox_posture,
             commands_ops::generate_holdout_drafts,
             commands_ops::ratify_holdout_draft,
             updater::check_for_updates,

@@ -14,7 +14,7 @@ test("with red items open, the primary reads Accept anyway, arms on the first pr
     enrich: (F) => {
       enrichCanary(F);
       for (const c of F["goal-G-0001"].criteria) c.human_checked = true;
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
     },
   });
   // The review drawn and still: its keys are bound, and the sheet opens over a page that is not moving.
@@ -103,7 +103,7 @@ test("the armed press runs out like Abandon's: after two seconds the first press
     enrich: (F) => {
       enrichCanary(F);
       for (const c of F["goal-G-0001"].criteria) c.human_checked = true;
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
     },
   });
   await expect(page.locator("table").first()).toBeVisible();

@@ -122,12 +122,15 @@ export function engineLabel(engine: string): string {
  *  the supervisor uses (`acp_adapter::trust_level`). Every surface asks here, so the peek, the goal rail and
  *  Settings can't disagree. */
 export function engineTrustTier(engine: string): EngineTrustTier {
-  const known = state.engines.find((e) => e.id === engine)?.trust_tier;
+  const known = state.desk.engines.find((e) => e.id === engine)?.trust_tier;
   if (known) return known;
   if (engine === "pi" || engine === "claude-code" || !engine) return "full_s2";
   if (engine === "codex" || engine === "gemini-cli" || engine === "opencode") return "restricted_s2";
   return "experimental";
 }
+
+/** Whether an engine can run goals here, as the supervisor found; undefined until it has looked. */
+export const engineHealth = (engine: string) => state.desk.engines.find((e) => e.id === engine)?.health;
 
 /** The engine a goal runs on once the default is applied. */
 export function effectiveEngine(contractEngine: string | undefined, defaultEngine: string | undefined): string {

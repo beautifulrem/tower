@@ -361,10 +361,10 @@ function fdActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean; dy
 	for (let i = 0; i < tail.length; i++) {
 		const w = tail[i];
 		if (!w.hasDynamic && w.value === "--") break;
-		if (w.hasDynamic) dynamicBeforeDashDash = true;
+		if (w.hasDynamic || !oneWord(w)) dynamicBeforeDashDash = true;
 		const r = scanFdFlag(w.value);
 		if (r.exec === null) {
-			if (r.takesNext && tail[i + 1] && !tail[i + 1].hasDynamic) i++;
+			if (r.takesNext && tail[i + 1] && oneWord(tail[i + 1])) i++;
 			continue;
 		}
 		if (r.exec.length > 0 && w.hasDynamic) dynamic = true;
@@ -396,7 +396,7 @@ function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean; dy
 		const w = tail[i];
 		const v = w.value;
 		if (!w.hasDynamic && v === "--") break;
-		if (w.hasDynamic) dynamicBeforeDashDash = true;
+		if (w.hasDynamic || !oneWord(w)) dynamicBeforeDashDash = true;
 		if (v === "--pre") {
 			const next = tail[i + 1];
 			if (!next) {
@@ -410,7 +410,7 @@ function rgActions(tail: WordToken[]): { scripts: string[]; dynamic: boolean; dy
 			const pre = v.slice("--pre=".length);
 			if (w.hasDynamic || isDynamicPreprocessor(pre)) dynamic = true;
 			if (pre.length > 0) scripts.push(pre);
-		} else if (rgTakesNext(v) && tail[i + 1] && !tail[i + 1].hasDynamic) {
+		} else if (rgTakesNext(v) && tail[i + 1] && oneWord(tail[i + 1])) {
 			i++;
 		}
 	}

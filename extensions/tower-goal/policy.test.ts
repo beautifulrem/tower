@@ -675,7 +675,7 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		assert.equal(checkBash(cmd, "autonomous").action, "allow", `autonomous should allow benign: ${cmd}`);
 	}
 
-	// Dynamic args before `--` for fd/fdfind/rg can inject `-x`/`--pre` and must ask in cautious mode.
+	// Dynamic args, splittable values, and unquoted braces/globs before `--` for fd/fdfind/rg must ask in cautious mode.
 	for (const cmd of [
 		'FLAG=-x; fdfind "$FLAG" touch marker',
 		"fd $OPTS",
@@ -684,18 +684,32 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		"rg $OPTS pattern",
 		'rg -e -- "$PAT" src',
 		'fd -e -- "$FLAG" src',
+		"rg -e $PAT src",
+		'rg -e "$@" src',
+		"rg -e {pat,--pre=sh} README.md",
+		"fd -e $EXT . src",
+		'fd -e "$@" . src',
+		"fd -e {ts,-x} . src",
+		"fdfind {-x,sh,-c,'printf executed > marker',sh}",
+		"fdfind -* sh -c 'echo hi' sh",
+		"fd {-x,echo,hi}",
+		"rg {--pre,./tool} foo",
+		"rg -* foo src",
 	]) {
 		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject dynamic option arg: ${cmd}`);
 	}
 
-	// Plain read-only fd/rg searches, attached/separate option values, and flags or dynamic operands after `--` remain allowed.
+	// Plain read-only fd/rg searches, attached/separate/quoted single-word option values, and flags or dynamic operands after `--` remain allowed.
 	for (const cmd of [
 		"fd '*.ts'",
 		"fd -H -e ts src",
 		"fd -etxt . src",
 		"fd -Hetxt . src",
 		"fd -e -x . src",
+		'fd -e "$EXT" . src',
+		'fd --extension "$EXT" . src',
 		"fdfind '*.ts'",
+		'fdfind -e "$EXT" . src',
 		"fd -- -x",
 		"fd -- -X git push",
 		'fd -- "$PAT"',
@@ -705,6 +719,8 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		"rg -e --pre=sh README.md",
 		"rg -ne --pre=sh README.md",
 		"rg --regexp --pre=sh README.md",
+		'rg -e "$PAT" src',
+		'rg --regexp "$PAT" src',
 		"rg -- --pre file.txt",
 		"rg -- --pre=sudo file.txt",
 		'rg -- "$PAT" src',
@@ -713,6 +729,37 @@ test("fd and rg execution flags are unwrapped in all modes and rejected in cauti
 		for (const mode of ["autonomous", "standard", "cautious"] as const) {
 			assert.equal(checkBash(cmd, mode).action, "allow", `expected allow in ${mode}: ${cmd}`);
 		}
+	}
+});
+
+test("shell parser classifies literal and quoted single-word option values consistently for fd and rg", () => {
+	const pairs: Array<[string, string]> = [
+		["rg -e foo src", 'rg -e "$PAT" src'],
+		["rg --regexp foo src", 'rg --regexp "$PAT" src'],
+		["fd -e ts . src", 'fd -e "$EXT" . src'],
+		["fd --extension ts . src", 'fd --extension "$EXT" . src'],
+		["fdfind -e ts . src", 'fdfind -e "$EXT" . src'],
+	];
+	for (const [literal, quotedVar] of pairs) {
+		const litCmd = parseShell(literal).commands[0];
+		const varCmd = parseShell(quotedVar).commands[0];
+		assert.equal(litCmd.hasDynamicOptionArg, false, `literal should not be dynamic: ${literal}`);
+		assert.equal(varCmd.hasDynamicOptionArg, litCmd.hasDynamicOptionArg, `quoted single-word value should match literal: ${quotedVar}`);
+	}
+
+	// Splittable expansions, unquoted globs/braces, and unknown argument boundaries remain conservative.
+	for (const cmd of [
+		"rg -e $PAT src",
+		'rg -e "$@" src',
+		"rg -e {pat,--pre=sh} README.md",
+		"rg {--pre,./tool} foo",
+		"fd -e $EXT . src",
+		'fd -e "$@" . src',
+		"fd -e {ts,-x} . src",
+		"fdfind {-x,sh,-c,'printf executed > marker',sh}",
+		"fdfind -* sh -c 'echo hi' sh",
+	]) {
+		assert.equal(parseShell(cmd).commands[0].hasDynamicOptionArg, true, `must flag dynamic option boundary: ${cmd}`);
 	}
 });
 

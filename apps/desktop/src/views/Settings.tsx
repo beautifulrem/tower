@@ -19,8 +19,8 @@ import type { ProjectView } from "../gen/ProjectView";
 import type { QuietHours } from "../gen/QuietHours";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import type { Settings as SettingsT } from "../gen/Settings";
-import { api, errorText } from "../data/api";
-import { useStatusStamp } from "../lib/async";
+import { api } from "../data/api";
+import { useSingleFlight, useStatusStamp } from "../lib/async";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
 import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
@@ -79,9 +79,7 @@ export function Settings() {
   const [models] = createResource(() => api.models().catch(() => null));
   const [theme, setTheme] = createSignal<ThemeChoice>(themeChoice());
   const [size, setSize] = createSignal<SizeChoice>(sizeChoice());
-  const [checkingUpdate, setCheckingUpdate] = createSignal(false);
   const [updateInfo, setUpdateInfo] = createSignal<UpdateCheckResult | null>(null);
-  const [installing, setInstalling] = createSignal(false);
   const engineSaved = useSavedStamp();
   const memorySaved = useSavedStamp();
   // Leaving by a key straight after typing: WebKit sends no focusout for a field that is removed, so save on the way out.
@@ -96,18 +94,9 @@ export function Settings() {
     ...modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` })),
   ];
   const escalationOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...modelOptions().slice(1)];
-  const checkUpdates = async () => {
-    setCheckingUpdate(true);
-    setUpdateInfo(
-      await api.checkForUpdates().catch((e) => ({ configured: false, available: false, current_version: "0.1.0", latest_version: null, notes: null, error: errorText(e) })),
-    );
-    setCheckingUpdate(false);
-  };
-  const runInstallUpdate = async () => {
-    setInstalling(true);
-    await act(api.installUpdate, t("settings.updateInstalled"));
-    setInstalling(false);
-  };
+  const checkUpdates = useSingleFlight(async () => setUpdateInfo((await act(api.checkForUpdates)) ?? null));
+  const install = useSingleFlight(() => act(api.installUpdate, t("settings.updateInstalled")));
+  const recheck = useSingleFlight(() => act(api.environment));
 
   let sending: { form: Partial<SettingsT>; result: ReturnType<typeof saveSettings> } | undefined;
   const commit = async (stamp?: SavedStamp): Promise<boolean> => {
@@ -139,12 +128,6 @@ export function Settings() {
   const setLanguage = async (language: string) => {
     if (await saveSettings({ language })) engineSaved.mark();
   };
-  const [rechecking, setRechecking] = createSignal(false);
-  const recheck = async () => {
-    setRechecking(true);
-    await act(api.environment);
-    setRechecking(false);
-  };
   const patch = (p: Partial<SettingsT>) => setEdits((cur) => ({ ...cur, ...p }));
   const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
@@ -158,10 +141,10 @@ export function Settings() {
       <section class="settings-block" id={SETTINGS_CLAUSES[0].id}>
         {/* The hints below say "click Check again": the button is here, on the clause's head, as on the welcome page. */}
         <ClauseHead title={t("settings.environment")}>
-          <Button size="s" variant="ghost" busy={checkingUpdate()} onClick={() => void checkUpdates()}>
+          <Button size="s" variant="ghost" busy={checkUpdates.busy()} onClick={checkUpdates.run}>
             {t("settings.checkUpdates")}
           </Button>
-          <Button size="s" variant="ghost" busy={rechecking()} onClick={() => void recheck()}>
+          <Button size="s" variant="ghost" busy={recheck.busy()} onClick={recheck.run}>
             {t("welcome.recheck")}
           </Button>
         </ClauseHead>
@@ -175,7 +158,7 @@ export function Settings() {
               >
                 <span class="t1">{t("settings.updateAvailable", { v: u().latest_version! })}</span>
                 <span class="grow" />
-                <Button size="s" variant="primary" busy={installing()} onClick={() => void runInstallUpdate()}>
+                <Button size="s" variant="primary" busy={install.busy()} onClick={install.run}>
                   {t("settings.installUpdate")}
                 </Button>
               </Show>
@@ -430,7 +413,6 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     () => props.s.remote_enabled && (state.desk.phone ?? true),
     () => api.remoteInfo().catch(() => null),
   );
-  const [busy, setBusy] = createSignal(false);
   const saved = useSavedStamp();
   const save = () => props.commit(saved);
   const toggle = async (on: boolean) => {
@@ -438,14 +420,12 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     await save();
     await refetch();
   };
-  const reset = async () => {
+  const reset = useSingleFlight(async () => {
     const ok = await ask(t("settings.phoneResetConfirm"), { title: t("settings.phoneReset"), ok: t("settings.phoneResetVerb"), cancel: t("common.cancel"), kind: "warning" });
     if (!ok) return;
-    setBusy(true);
     if (await resetRemoteToken()) toast("success", t("settings.phoneResetDone"));
     await refetch();
-    setBusy(false);
-  };
+  });
   const copy = (link: string) => {
     void navigator.clipboard.writeText(link);
     toast("success", t("common.copied"));
@@ -544,7 +524,7 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
                 </Show>
                 {/* An action looks like one: a plain button, not a ghost that weighs the same as the hint beside it. */}
                 <div class="form-row row">
-                  <Button size="s" busy={busy()} onClick={() => void reset()}>
+                  <Button size="s" busy={reset.busy()} onClick={reset.run}>
                     {t("settings.phoneReset")}
                   </Button>
                   <span class="field-hint">{t("settings.phoneResetHint")}</span>
@@ -579,7 +559,6 @@ export const DEFAULT_QUIET_HOURS: QuietHours = { start: 22 * 60, end: 8 * 60 };
  * silently in the background has a line here.
  */
 function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean>; quietLabel: string }) {
-  const [sending, setSending] = createSignal(false);
   const saved = useSavedStamp();
   const save = () => props.commit(saved);
   const hours = () => props.s.quiet_hours;
@@ -595,15 +574,13 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
     if (minute === null) return setHours({ ...q });
     setHours({ ...q, [edge]: minute });
   };
-  const testPush = async () => {
-    setSending(true);
+  const testPush = useSingleFlight(async () => {
     const url = props.s.push_url;
     await save();
     // A write from a previous visit can still change the topic even if this form has no edits.
     await pendingSettings();
     if (url === props.s.push_url && url === state.settings?.push_url) await act(() => api.testPush(url), t("settings.pushTestSent"));
-    setSending(false);
-  };
+  });
   return (
     <section class="settings-block" id={SETTINGS_CLAUSES[5].id} onFocusOut={() => void save()}>
       <ClauseHead title={t("settings.attention")}>
@@ -642,7 +619,7 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
         <Toggle checked={props.s.push_ready} onChange={(v) => (props.patch({ push_ready: v }), void save())} label={t("settings.pushReady")} hint={t("settings.pushReadyHint")} />
         {/* The test and the last outcome share a line: a failure is a fact with its time and the supervisor's sentence, never a silent one. */}
         <div class="form-row row push-test">
-          <Button size="s" busy={sending()} disabled={!props.s.push_url.trim()} onClick={() => void testPush()}>
+          <Button size="s" busy={testPush.busy()} disabled={!props.s.push_url.trim()} onClick={testPush.run}>
             {t("settings.testPush")}
           </Button>
           <span class="meta push-status" classList={{ t1: !!state.desk.push?.error }} role="status">

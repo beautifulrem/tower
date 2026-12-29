@@ -26,7 +26,7 @@ import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, h
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
 import { unwrap } from "../data/solid";
-import { act, quietNow, quietUntil, saveSettings, state, toast } from "../data/store";
+import { act, quietNow, quietUntil, resetRemoteToken, saveSettings, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
 
@@ -133,8 +133,6 @@ export function Settings() {
     const kept = await saveSettings(v);
     if (!kept) return ((last = prev), false);
     saved.mark();
-    // The supervisor may have filled in what we left blank (a generated pairing token).
-    patch({ remote_token: kept.remote_token });
     return true;
   };
   /**
@@ -446,7 +444,7 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     const ok = await ask(t("settings.phoneResetConfirm"), { title: t("settings.phoneReset"), ok: t("settings.phoneResetVerb"), cancel: t("common.cancel"), kind: "warning" });
     if (!ok) return;
     setBusy(true);
-    await act(() => api.resetRemoteToken(), t("settings.phoneResetDone"));
+    if (await resetRemoteToken()) toast("success", t("settings.phoneResetDone"));
     await refetch();
     setBusy(false);
   };

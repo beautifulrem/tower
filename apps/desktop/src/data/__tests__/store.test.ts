@@ -11,7 +11,7 @@ import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
 import { emptySnapshot } from "../../test/snapshot";
 import { api } from "../api";
-import { clearActivity, init, onTrace, saveSettings, state } from "../store";
+import { clearActivity, init, onTrace, patchSettings, resetRemoteToken, saveSettings, state } from "../store";
 
 // Every update carries the next number, and a snapshot the number of the latest one it holds. The store follows the
 // numbers: one missing means something was lost on the way, and the whole replica is read again.
@@ -67,7 +67,7 @@ describe("numbered updates", () => {
     const first = { ...emptySnapshot().settings, editor: "first" };
     const next = { ...first, editor: "next" };
     let finish!: () => void;
-    const held = new Promise<typeof first>((resolve) => (finish = () => resolve(first)));
+    const held = new Promise<[number, typeof first]>((resolve) => (finish = () => resolve([from + 2, first])));
     const save = vi.spyOn(api, "saveSettings").mockReturnValueOnce(held);
     try {
       const saving = saveSettings(first);
@@ -78,6 +78,44 @@ describe("numbered updates", () => {
       expect(state.settings?.editor).toBe("next");
     } finally {
       save.mockRestore();
+    }
+  });
+
+  it("uses a completed save for the next patch before its event arrives", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "first" };
+    const changed = { ...first, quiet_until: 15000 };
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValueOnce([from + 2, first]).mockResolvedValueOnce([from + 3, changed]);
+    try {
+      await saveSettings(first);
+      await patchSettings({ quiet_until: 15000 });
+      expect(save.mock.calls[1][0].editor).toBe("first");
+      deliver(2, { type: "settings", settings: first });
+      expect(state.settings?.quiet_until).toBe(15000);
+      deliver(3, { type: "settings", settings: changed });
+      expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("applies a reset immediately without skipping unrelated updates or reverting on an older snapshot", async () => {
+    await load(at(1, {}));
+    const current = { ...emptySnapshot().settings, remote_token: "fixture-after-reset" };
+    const reset = vi.spyOn(api, "resetRemoteToken").mockResolvedValueOnce([from + 4, current]);
+    try {
+      const release = held(at(3, { "G-1": "caught up" }));
+      deliver(3, warning("still delivered"));
+      await resetRemoteToken();
+      expect(state.settings?.remote_token).toBe(current.remote_token);
+      release();
+      await vi.waitFor(() => expect(titles()).toEqual({ "G-1": "caught up" }));
+      expect(state.settings?.remote_token).toBe(current.remote_token);
+      expect(warnings()).toContain("still delivered");
+      deliver(4, { type: "settings", settings: current });
+      expect(snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      reset.mockRestore();
     }
   });
 

@@ -251,7 +251,7 @@ fn remote_info(sup: Sup<'_>) -> RemoteInfo {
 }
 
 #[tauri::command(async)]
-fn reset_remote_token(sup: Sup<'_>) -> Res<Settings> {
+fn reset_remote_token(sup: Sup<'_>) -> Res<(u64, Settings)> {
     sup.reset_remote_token()
 }
 
@@ -298,7 +298,7 @@ fn open_file(sup: Sup<'_>, id: String, path: String, line: Option<u32>) -> Res<(
 /// Saves settings; a language change also rebuilds the native menu so the
 /// whole app switches at once.
 #[tauri::command(async)]
-fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<Settings> {
+fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<(u64, Settings)> {
     let before = sup.lang();
     let settings = sup.save_settings(settings)?;
     let lang = sup.lang();

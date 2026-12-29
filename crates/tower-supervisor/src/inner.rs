@@ -140,10 +140,18 @@ impl Inner {
     /// The one way out to the interface. `read` makes the update, if there is one to send, under the lock that numbers
     /// it: the numbers are in the order of the sending, and a later one never carries an earlier reading.
     pub(crate) fn emit(&self, read: impl FnOnce() -> Option<UiUpdate>) {
+        self.emit_reading(|| (read(), ()));
+    }
+
+    /// A command that also returns its reading uses the same number on both paths to the renderer.
+    fn emit_reading<T>(&self, read: impl FnOnce() -> (Option<UiUpdate>, T)) -> (u64, T) {
         let mut rev = self.rev.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(update) = read() else { return };
-        *rev += 1;
-        self.sink.emit(Envelope { rev: *rev, update });
+        let (update, reading) = read();
+        if let Some(update) = update {
+            *rev += 1;
+            self.sink.emit(Envelope { rev: *rev, update });
+        }
+        (*rev, reading)
     }
 
     pub(crate) fn emit_goal_now(&self, goal: &str) {
@@ -156,8 +164,11 @@ impl Inner {
         self.emit(|| Some(UiUpdate::Projects { projects: self.read_store(|s| s.projects()).ok()? }));
     }
 
-    pub(crate) fn emit_settings(&self) {
-        self.emit(|| Some(UiUpdate::Settings { settings: self.settings() }));
+    pub(crate) fn emit_settings(&self) -> (u64, Settings) {
+        self.emit_reading(|| {
+            let settings = self.settings();
+            (Some(UiUpdate::Settings { settings: settings.clone() }), settings)
+        })
     }
 
     /// Changes what the interface knows about this Mac, and tells it if that made a difference. Run no external programs

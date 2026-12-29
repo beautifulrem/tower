@@ -469,7 +469,7 @@ export function Review(props: { id: string }) {
     const next = advanceQueue(props.id);
     if (next) {
       toast("info", t("review.queueNext", { id: next }), { ttl: 2500 });
-      go({ name: "review", id: next });
+      go({ name: "review", id: next }, { replace: true });
     } else back();
   };
 

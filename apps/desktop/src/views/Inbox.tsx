@@ -6,7 +6,7 @@
  * option asks for the key twice. A card put aside is not gone: the footer says
  * how many and when they come back, and opens to bring one back now.
  */
-import { For, type JSX, Show, createComputed, createMemo, createSignal } from "solid-js";
+import { For, type JSX, Show, createComputed, createMemo, createSignal, onMount } from "solid-js";
 
 import { DecisionCard, pressOption, snoozeMenu, unsnooze } from "../components/DecisionCard";
 import { Icon } from "../components/Glyph";
@@ -17,7 +17,7 @@ import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { isBlocking } from "../lib/labels";
 import { type Lingering, linger } from "../lib/linger";
-import { go } from "../lib/nav";
+import { go, lastGoal } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
 import { goalList, state } from "../data/store";
 
@@ -36,9 +36,18 @@ export function Inbox() {
   const shown = () => [...standing(shownBlocking), ...standing(shownReview)];
 
   // The keys' card is held by its id. When it goes, the one in its place takes over, and you have not read it yet.
-  const [focus, setFocus] = createSignal<string>();
-  let place = 0;
+  // Back from a goal's page or review, restore focus to its first standing card (falling back to index 0).
+  const initialList = shown();
+  const restoredIdx = lastGoal ? initialList.findIndex((x) => x.goal_id === lastGoal) : -1;
+  const restored = restoredIdx >= 0 ? initialList[restoredIdx] : undefined;
+  const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
+  let place = restoredIdx >= 0 ? restoredIdx : 0;
   let swappedAt = 0;
+  onMount(() => {
+    if (restored) {
+      document.querySelector<HTMLElement>(`[data-decision="${restored.id}"] .decision`)?.scrollIntoView({ block: "nearest" });
+    }
+  });
   // Where the pointer was last seen. WebKit sends a resting pointer a move when the page scrolls under it, so the first
   // move after j, k or a change of the list only says where it is; one to another place points at a card.
   let pointer: string | undefined;

@@ -208,6 +208,7 @@ test("reasons and answers work in both languages", () => {
 
 test("standard asks for new dependencies but not tests", () => {
 	assert.equal(checkBash("pnpm add zod", "standard").action, "ask");
+	assert.equal(checkBash("pnpm add --config example-config", "standard").action, "ask");
 	assert.equal(checkBash("pnpm install", "standard").action, "allow");
 	assert.equal(checkBash("pnpm test -- checkout", "standard").action, "allow");
 	assert.equal(checkBash("sed -i '' s/a/b/ x.ts", "standard").action, "allow");
@@ -620,6 +621,261 @@ test("cautious mode still allows legitimate quoted arguments and stderr/devnull 
 	];
 	for (const cmd of safe) {
 		assert.equal(checkBash(cmd, "cautious").action, "allow", `cautious should allow: ${cmd}`);
+	}
+});
+
+test("fd and rg execution flags are unwrapped in all modes and rejected in cautious mode", () => {
+	const alwaysAsk = [
+		"fd -x git push origin main",
+		"fd -X git push origin main",
+		"fd --exec git push origin main",
+		"fd --exec-batch git push origin main",
+		"fd --exec=git push origin main",
+		"fd --exec-batch=git push origin main",
+		"fd -Hx git push origin main",
+		"fd -xgit push origin main",
+		"fd -x sh -c 'git push origin main' \\;",
+		"fd -X rm -rf ~",
+		"fdfind -x git push origin main",
+		"env fd -x git push origin main",
+		"echo . | xargs fd",
+		"rg --pre sh pattern README.md",
+		"rg --pre=sh pattern README.md",
+		"rg --pre sudo pattern README.md",
+		"rg --pre=sudo pattern README.md",
+		"rg -e foo --pre=sh README.md",
+		"rg --pre ./pre.sh pattern README.md",
+		'rg --pre "$PRE" pattern README.md',
+		"env rg --pre sudo pattern README.md",
+		"echo foo | xargs rg",
+	];
+	for (const mode of ["autonomous", "standard", "cautious"] as const) {
+		for (const cmd of alwaysAsk) {
+			assert.equal(checkBash(cmd, mode).action, "ask", `expected ask in ${mode}: ${cmd}`);
+		}
+	}
+
+	// Standard catches recursive rm inside fd -X; cautious rejects all fd exec / rg --pre invocations.
+	assert.equal(checkBash("fd -X rm -rf /tmp/scratch", "standard").action, "ask");
+	assert.equal(checkBash("fd -X rm -rf /tmp/scratch", "cautious").action, "ask");
+	for (const cmd of [
+		"fd -x echo hi",
+		"fd -X echo hi",
+		"fd --exec echo hi",
+		"fd --exec-batch echo hi",
+		"fd --exec=echo hi",
+		"fd --exec-batch=echo hi",
+		"fd -Hx echo hi",
+		"fdfind -x echo hi",
+		"rg --pre pdftotext pattern doc.pdf",
+		"rg --pre=pdftotext pattern doc.pdf",
+	]) {
+		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject: ${cmd}`);
+		assert.equal(checkBash(cmd, "standard").action, "allow", `standard should allow benign: ${cmd}`);
+		assert.equal(checkBash(cmd, "autonomous").action, "allow", `autonomous should allow benign: ${cmd}`);
+	}
+
+	// Dynamic args, splittable values, and unquoted braces/globs before `--` for fd/fdfind/rg must ask in cautious mode.
+	for (const cmd of [
+		'FLAG=-x; fdfind "$FLAG" touch marker',
+		"fd $OPTS",
+		'fd "$FLAG" . src',
+		'rg "$X" pattern',
+		"rg $OPTS pattern",
+		'rg -e -- "$PAT" src',
+		'fd -e -- "$FLAG" src',
+		"rg -e $PAT src",
+		'rg -e "$@" src',
+		"rg -e {pat,--pre=sh} README.md",
+		"fd -e $EXT . src",
+		'fd -e "$@" . src',
+		"fd -e {ts,-x} . src",
+		"fdfind {-x,sh,-c,'printf executed > marker',sh}",
+		"fdfind -* sh -c 'echo hi' sh",
+		"fd {-x,echo,hi}",
+		"rg {--pre,./tool} foo",
+		"rg -* foo src",
+		'rg "a\\\\"* input',
+	]) {
+		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject dynamic option arg: ${cmd}`);
+	}
+
+	// Plain read-only fd/rg searches, attached/separate/quoted single-word option values, and flags or dynamic operands after `--` remain allowed.
+	for (const cmd of [
+		"fd '*.ts'",
+		'fd "a\\".*"',
+		"fd -H -e ts src",
+		"fd -etxt . src",
+		"fd -Hetxt . src",
+		"fd -e -x . src",
+		'fd -e "a\\".*" . src',
+		'fd -e "$EXT" . src',
+		'fd -e "a\\"$EXT" . src',
+		'fd --extension "$EXT" . src',
+		"fdfind '*.ts'",
+		'fdfind -e "$EXT" . src',
+		"fd -- -x",
+		"fd -- -X git push",
+		'fd -- "$PAT"',
+		'fdfind -- "$PAT"',
+		"rg foo src",
+		'rg "a\\".*" input',
+		"rg -n --hidden foo src",
+		"rg -e --pre=sh README.md",
+		"rg -ne --pre=sh README.md",
+		"rg --regexp --pre=sh README.md",
+		'rg -e "a\\".*" input',
+		'rg -e "$PAT" src',
+		'rg -e "a\\"$PAT" input',
+		'rg --regexp "$PAT" src',
+		"rg -- --pre file.txt",
+		"rg -- --pre=sudo file.txt",
+		'rg -- "$PAT" src',
+		'rg -n -- "$PAT" src',
+	]) {
+		for (const mode of ["autonomous", "standard", "cautious"] as const) {
+			assert.equal(checkBash(cmd, mode).action, "allow", `expected allow in ${mode}: ${cmd}`);
+		}
+	}
+});
+
+test("shell parser classifies literal and quoted single-word option values consistently for fd and rg", () => {
+	const pairs: Array<[string, string]> = [
+		["rg -e foo src", 'rg -e "$PAT" src'],
+		["rg --regexp foo src", 'rg --regexp "$PAT" src'],
+		["fd -e ts . src", 'fd -e "$EXT" . src'],
+		["fd --extension ts . src", 'fd --extension "$EXT" . src'],
+		["fdfind -e ts . src", 'fdfind -e "$EXT" . src'],
+	];
+	for (const [literal, quotedVar] of pairs) {
+		const litCmd = parseShell(literal).commands[0];
+		const varCmd = parseShell(quotedVar).commands[0];
+		assert.equal(litCmd.hasDynamicOptionArg, false, `literal should not be dynamic: ${literal}`);
+		assert.equal(varCmd.hasDynamicOptionArg, litCmd.hasDynamicOptionArg, `quoted single-word value should match literal: ${quotedVar}`);
+	}
+
+	// Splittable expansions, unquoted globs/braces, and unknown argument boundaries remain conservative.
+	for (const cmd of [
+		"rg -e $PAT src",
+		'rg -e "$@" src',
+		"rg -e {pat,--pre=sh} README.md",
+		"rg {--pre,./tool} foo",
+		"fd -e $EXT . src",
+		'fd -e "$@" . src',
+		"fd -e {ts,-x} . src",
+		"fdfind {-x,sh,-c,'printf executed > marker',sh}",
+		"fdfind -* sh -c 'echo hi' sh",
+	]) {
+		assert.equal(parseShell(cmd).commands[0].hasDynamicOptionArg, true, `must flag dynamic option boundary: ${cmd}`);
+	}
+});
+
+test("flag-aware subcommand parsing catches value-taking flag bypasses and fails closed on unknown flags", () => {
+	// One-way door bypasses using value-taking flags, combined short flags, --flag=value, or unknown flags.
+	const oneWayBypasses = [
+		"gh pr -R owner/repo merge 1",
+		"gh pr -Rowner/repo merge 1",
+		"gh pr --repo=owner/repo merge 1",
+		"gh release --repo owner/repo create v1.0.0",
+		"gh repo --repo owner/repo delete owner/repo",
+		"gh --unknown-flag pr list",
+		"gh pr --unknown-flag owner/repo list",
+		"gh pr -R",
+		"npm --prefix . publish",
+		"npm --prefix=. publish",
+		"npm -C . publish",
+		"npm -C. publish",
+		"pnpm -C . publish",
+		"pnpm -C. publish",
+		"pnpm --dir . publish",
+		"pnpm -C test publish",
+		"yarn --cwd . publish",
+		"cargo --manifest-path Cargo.toml publish",
+		"cargo --target-dir test publish",
+		"gem --config-file /tmp/gemrc publish",
+		"twine --repository test publish",
+		"npm --unknown-flag test",
+		"pnpm --unknown-flag test",
+		"cargo --unknown-flag test",
+		"npm --prefix",
+	];
+	for (const mode of ["autonomous", "standard", "cautious"] as const) {
+		for (const cmd of oneWayBypasses) {
+			assert.equal(checkBash(cmd, mode).action, "ask", `expected ask in ${mode}: ${cmd}`);
+		}
+	}
+
+	// Standard-mode dependency-addition bypasses and unknown pre-subcommand flags.
+	const standardBypasses = [
+		"npm --prefix . install example-pkg",
+		"npm -C . i example-pkg",
+		"pnpm -C . add example-pkg",
+		"pnpm --dir apps/desktop add example-pkg",
+		"yarn --cwd . add example-pkg",
+		"bun --cwd . add example-pkg",
+		"cargo --manifest-path Cargo.toml add serde",
+		"pip --cache-dir /tmp install example-pkg",
+		"pip3 --cache-dir=/tmp install example-pkg",
+		"uv --directory . add requests",
+		"poetry -C . add requests",
+		"go -C sub get example.com/pkg",
+		"pip --unknown-flag freeze",
+		"uv --unknown-flag sync",
+		"poetry --unknown-flag check",
+		"go --unknown-flag test",
+	];
+	for (const mode of ["standard", "cautious"] as const) {
+		for (const cmd of standardBypasses) {
+			assert.equal(checkBash(cmd, mode).action, "ask", `expected ask in ${mode}: ${cmd}`);
+		}
+	}
+
+	// Cautious-mode bypasses using value-taking or unknown flags before non-allowlisted scripts.
+	for (const cmd of [
+		"npm --prefix test run arbitrary",
+		"npm run --unknown test",
+		"pnpm --dir test run arbitrary",
+		"cargo --target-dir test bench",
+		"go -C test run .",
+	]) {
+		assert.equal(checkBash(cmd, "cautious").action, "ask", `cautious must reject: ${cmd}`);
+	}
+
+	// Legitimate flag combinations remain allowed in cautious, standard, and autonomous modes.
+	const cautiousAllowed = [
+		"pnpm --dir apps/desktop test",
+		"pnpm -C apps/desktop test",
+		"pnpm --filter desktop build",
+		"npm --prefix apps/desktop run build",
+		"npm --prefix=apps/desktop run test",
+		"npm run --silent test",
+		"yarn --cwd apps/desktop test",
+		"bun --cwd apps/desktop test",
+		"cargo --manifest-path Cargo.toml test",
+		"cargo --target-dir target check",
+		"cargo --frozen fmt --check",
+		"go -C sub test ./...",
+	];
+	for (const mode of ["autonomous", "standard", "cautious"] as const) {
+		for (const cmd of cautiousAllowed) {
+			assert.equal(checkBash(cmd, mode).action, "allow", `expected allow in ${mode}: ${cmd}`);
+		}
+	}
+
+	// Legitimate non-mutating/lockfile commands remain allowed in standard and autonomous modes.
+	const standardAllowed = [
+		"gh pr -R owner/repo list",
+		"gh pr list --limit 10",
+		"gh status --hostname github.com",
+		"pnpm install --frozen-lockfile",
+		"pnpm --dir apps/desktop install --frozen-lockfile",
+		"npm install --prefix .",
+		"npm --prefix . install --no-audit",
+	];
+	for (const mode of ["autonomous", "standard"] as const) {
+		for (const cmd of standardAllowed) {
+			assert.equal(checkBash(cmd, mode).action, "allow", `expected allow in ${mode}: ${cmd}`);
+		}
 	}
 });
 

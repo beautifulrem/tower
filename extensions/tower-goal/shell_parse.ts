@@ -39,6 +39,7 @@ export interface SimpleCommand {
 	wrappers: string[];
 	hasDynamicName: boolean;
 	hasDynamicArgs: boolean;
+	hasDynamicOptionArg: boolean;
 	hasEscapedWhitespaceInName: boolean;
 	inlineScript: boolean;
 	/** A shell (or `source /dev/stdin`) that runs what its input holds. */

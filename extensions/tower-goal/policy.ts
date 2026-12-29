@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 
 import { type Pipeline, type SimpleCommand, parseShell } from "./shell_parse.ts";
+import { hasFdExecFlag, hasRgPreFlag, hasToolPositionalArg, parseToolSubcommands } from "./shell_unwrap.ts";
 
 export type Autonomy = "cautious" | "standard" | "autonomous";
 
@@ -317,14 +318,20 @@ function checkOneWayCommand(cmd: SimpleCommand): Text | null {
 			if (sub === "checkout" || sub === "switch" || sub === "rebase") return REASON.gitHistory;
 			if (sub === "branch" && hasShortOrLongFlag(rest, "D", ["--delete"])) return REASON.gitHistory;
 		}
-		if (PUBLISH_TOOLS.has(name) && positionalArgs(args)[0] === "publish") return REASON.publish;
+		if (PUBLISH_TOOLS.has(name)) {
+			const parsed = parseToolSubcommands(name, args, 1);
+			if (parsed.unknownFlag) return REASON.unparsed;
+			if (parsed.subcommands[0] === "publish") return REASON.publish;
+		}
 		if (name === "gh") {
-			const pos = positionalArgs(args);
-			if (
-				(pos[0] === "pr" || pos[0] === "release" || pos[0] === "repo") &&
-				(pos[1] === "create" || pos[1] === "merge" || pos[1] === "delete")
-			) {
-				return REASON.gh;
+			const first = parseToolSubcommands("gh", args, 1);
+			if (first.unknownFlag) return REASON.unparsed;
+			const cmd0 = first.subcommands[0];
+			if (cmd0 === "pr" || cmd0 === "release" || cmd0 === "repo") {
+				const second = parseToolSubcommands("gh", first.rest, 1);
+				if (second.unknownFlag) return REASON.unparsed;
+				const cmd1 = second.subcommands[0];
+				if (cmd1 === "create" || cmd1 === "merge" || cmd1 === "delete") return REASON.gh;
 			}
 		}
 		if (name === "rm") {
@@ -346,19 +353,28 @@ function checkOneWayPipeline(pipe: Pipeline): Text | null {
 
 function checkStandardCommand(cmd: SimpleCommand): Text | null {
 	const { name, args } = cmd;
-	const pos = positionalArgs(args);
-	if ((name === "npm" && (pos[0] === "install" || pos[0] === "i" || pos[0] === "add") && pos.length >= 2) ||
-		(name === "pnpm" && (pos[0] === "add" || pos[0] === "install" || pos[0] === "i") && pos.length >= 2) ||
-		((name === "yarn" || name === "bun") && pos[0] === "add" && pos.length >= 2)) {
-		return REASON.addDep;
+	if (PKG_MANAGERS.has(name)) {
+		const parsed = parseToolSubcommands(name, args, 1);
+		if (parsed.unknownFlag) return REASON.unparsed;
+		const sub = parsed.subcommands[0] ?? "";
+		const isDepAdd =
+			(name === "npm" && (sub === "install" || sub === "i" || sub === "add")) ||
+			(name === "pnpm" && (sub === "add" || sub === "install" || sub === "i")) ||
+			((name === "yarn" || name === "bun") && sub === "add");
+		if (isDepAdd && hasToolPositionalArg(name, parsed.rest)) return REASON.addDep;
 	}
-	if (
-		(name === "cargo" && pos[0] === "add") ||
-		((name === "pip" || name === "pip3") && pos[0] === "install") ||
-		((name === "uv" || name === "poetry") && pos[0] === "add") ||
-		(name === "go" && pos[0] === "get")
-	) {
-		return REASON.addDep;
+	if (name === "cargo" || name === "pip" || name === "pip3" || name === "uv" || name === "poetry" || name === "go") {
+		const parsed = parseToolSubcommands(name, args, 1);
+		if (parsed.unknownFlag) return REASON.unparsed;
+		const sub = parsed.subcommands[0] ?? "";
+		if (
+			(name === "cargo" && sub === "add") ||
+			((name === "pip" || name === "pip3") && sub === "install") ||
+			((name === "uv" || name === "poetry") && sub === "add") ||
+			(name === "go" && sub === "get")
+		) {
+			return REASON.addDep;
+		}
 	}
 	if (args.some((a) => CI_PATH_RE.test(a)) || cmd.redirects.some((r) => CI_PATH_RE.test(r.target))) {
 		return TEXT.ci_config;
@@ -378,8 +394,6 @@ const PURE_READ_ONLY = new Set([
 	"grep",
 	"egrep",
 	"fgrep",
-	"rg",
-	"fd",
 	"tree",
 	"pwd",
 	"echo",
@@ -409,30 +423,36 @@ function isReadOnlyOrTestCommand(cmd: SimpleCommand): boolean {
 	if (cmd.wrappers.some((w) => !READ_ONLY_WRAPPERS.has(w))) return false;
 	const { name, args } = cmd;
 	if (PURE_READ_ONLY.has(name)) return true;
-	if (name === "command") {
-		return args.some((a) => a === "-v" || a === "-V");
-	}
-	if (name === "find") {
-		return !args.some((a) => FIND_MUTATING.has(a));
-	}
+	if (name === "command") return args.some((a) => a === "-v" || a === "-V");
+	if (name === "find") return !args.some((a) => FIND_MUTATING.has(a));
+	if (name === "fd" || name === "fdfind") return !cmd.hasDynamicOptionArg && !hasFdExecFlag(args);
+	if (name === "rg") return !cmd.hasDynamicOptionArg && !hasRgPreFlag(args);
 	if (name === "git") {
 		const { sub, hasConfigFlag } = gitSubcommand(args);
 		return !hasConfigFlag && GIT_READ_ONLY.has(sub);
 	}
 	if (PKG_MANAGERS.has(name)) {
-		const pos = positionalArgs(args);
-		if (pos[0] === "run") return PKG_SAFE_SCRIPTS.has(pos[1] ?? "");
-		return PKG_SAFE_SCRIPTS.has(pos[0] ?? "");
+		const first = parseToolSubcommands(name, args, 1);
+		if (first.unknownFlag) return false;
+		const sub = first.subcommands[0] ?? "";
+		if (sub === "run") {
+			const second = parseToolSubcommands(name, first.rest, 1);
+			return !second.unknownFlag && PKG_SAFE_SCRIPTS.has(second.subcommands[0] ?? "");
+		}
+		return PKG_SAFE_SCRIPTS.has(sub);
 	}
 	if (name === "cargo") {
-		const pos = positionalArgs(args);
-		const sub = pos[0] ?? "";
+		const parsed = parseToolSubcommands("cargo", args, 1);
+		if (parsed.unknownFlag) return false;
+		const sub = parsed.subcommands[0] ?? "";
 		if (sub === "test" || sub === "check" || sub === "clippy" || sub === "build") return true;
-		if (sub === "fmt") return args.includes("--check");
+		if (sub === "fmt") return parsed.rest.includes("--check");
 		return false;
 	}
 	if (name === "go") {
-		const sub = positionalArgs(args)[0] ?? "";
+		const parsed = parseToolSubcommands("go", args, 1);
+		if (parsed.unknownFlag) return false;
+		const sub = parsed.subcommands[0] ?? "";
 		return sub === "test" || sub === "vet" || sub === "build";
 	}
 	if (name === "pytest" || name === "tsc") return true;

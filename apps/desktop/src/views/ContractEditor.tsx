@@ -141,7 +141,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     return contract;
   };
   const vKey = (x: Contract) => JSON.stringify([x.intent, x.criteria, x.budget, x.scope]);
-  const runValidation = async (contract = snap(), key = vKey(contract)): Promise<ContractIssue[] | null> => {
+  const runValidation = async (contract = snap(), key = vKey(contract)): Promise<ContractIssue[] | string> => {
     clearTimeout(vt);
     const seq = ++valSeq;
     try {
@@ -149,8 +149,9 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
       if (seq === valSeq) (valKey = key, setValErr(null), setIssues(res));
       return res;
     } catch (e) {
-      if (seq === valSeq) (valKey = null, setValErr(errorText(e) || "error"));
-      return null;
+      const msg = errorText(e) || "error";
+      if (seq === valSeq) (valKey = null, setValErr(msg));
+      return msg;
     }
   };
   onCleanup(() => clearTimeout(vt));
@@ -269,12 +270,20 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
       const formAtStart = now();
       if (ratify) {
         const key = vKey(contract);
-        const res = valKey === key && !valErr() ? issues() : await runValidation(contract, key);
+        const out = valKey === key && !valErr() ? issues() : await runValidation(contract, key);
         if (closed || now() !== formAtStart) return;
-        const err = res?.find((i) => i.level === "error");
-        if (!res || err) {
+        if (typeof out === "string") {
+          clearTimeout(vt);
+          valKey = null;
+          setValErr(out);
           setTouched(true);
-          if (err) focusInvalid(err.field, contract);
+          return;
+        }
+        if (valKey !== key) (clearTimeout(vt), valKey = key, setValErr(null), setIssues(out));
+        const err = out.find((i) => i.level === "error");
+        if (err) {
+          setTouched(true);
+          focusInvalid(err.field, contract);
           return;
         }
       }

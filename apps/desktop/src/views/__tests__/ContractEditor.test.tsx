@@ -831,4 +831,51 @@ describe("validation feedback on submit", () => {
       draft.validate = null;
     }
   });
+
+  it("publishes submit validation errors immediately when a field is edited and restored while validation is pending", async () => {
+    const { invoked } = await import("../../test/setup");
+    const pending: Array<{ resolve: (res: Array<{ level: "error" | "warning"; field: string; message: string }>) => void; reject: (err: unknown) => void }> = [];
+    draft.validate = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const before = invoked.filter((x) => x.cmd === "create_goal").length;
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const submitBtn = screen.getByRole("button", { name: /Approve and start/ });
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      const doneWhen = container.querySelectorAll<HTMLTextAreaElement>(".editor-block textarea")[1];
+
+      // Start submit validation while mount validation is still pending (valKey is null).
+      fireEvent.click(submitBtn);
+      await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(2));
+      const submitReq = pending.at(-1)!;
+
+      // Edit done_when and restore its original value while submit validation is pending.
+      fireEvent.input(doneWhen, { target: { value: "temporary" } });
+      fireEvent.input(doneWhen, { target: { value: "" } });
+
+      // Resolve only the submit validation request with an error.
+      submitReq.resolve([{ level: "error", field: "intent", message: "The intent cannot be empty" }]);
+      await waitFor(() => {
+        expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("The intent cannot be empty");
+        expect(container.querySelector(".field-intent .field-error")?.textContent).toBe("The intent cannot be empty");
+      });
+      expect(document.activeElement).toBe(intent);
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+
+      // Same edit-and-restore race when submit validation rejects: retryable error surfaces immediately.
+      fireEvent.input(intent, { target: { value: "Fix checkout" } });
+      fireEvent.click(submitBtn);
+      const rejectReq = await waitFor(() => {
+        const last = pending.at(-1);
+        expect(last).not.toBe(submitReq);
+        return last!;
+      });
+      fireEvent.input(doneWhen, { target: { value: "temporary" } });
+      fireEvent.input(doneWhen, { target: { value: "" } });
+      rejectReq.reject("validator offline");
+      await waitFor(() => expect(container.querySelector(".editor-foot .reason")?.textContent).toContain("validator offline"));
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+    } finally {
+      draft.validate = null;
+    }
+  });
 });

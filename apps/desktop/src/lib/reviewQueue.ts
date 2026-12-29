@@ -21,11 +21,15 @@ const read = (): string[] => {
   }
 };
 
-const [queue, setQueueSignal] = createSignal<string[]>(typeof sessionStorage === "undefined" ? [] : read());
+const [queue, setQueueSignal] = createSignal<string[]>(read());
 
 function write(ids: string[]) {
   setQueueSignal(ids);
-  sessionStorage.setItem(KEY, JSON.stringify(ids));
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify(ids));
+  } catch {
+    // A webview that denies storage can still run the queue in memory.
+  }
 }
 
 /** The goals still to review, in order (reactive). */

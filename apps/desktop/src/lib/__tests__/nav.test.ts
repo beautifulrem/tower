@@ -119,4 +119,29 @@ describe("view transitions", () => {
       go({ name: "overview" }, { animate: false });
     }
   });
+
+  it("pops the live stack when several Back transitions commit in sequence", () => {
+    const pending: Array<() => void> = [];
+    const dvt = document as unknown as { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+    dvt.startViewTransition = (cb) => {
+      pending.push(cb);
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    };
+    const left = vi.fn();
+    const unsub = onLeaveReview(left);
+    try {
+      go({ name: "inbox" }, { animate: false });
+      go({ name: "review", id: "G-0001" }, { animate: false });
+      back();
+      back();
+      back();
+      pending.forEach((commit) => commit());
+      expect(route()).toEqual({ name: "overview" });
+      expect(left).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+      delete dvt.startViewTransition;
+      go({ name: "overview" }, { animate: false });
+    }
+  });
 });

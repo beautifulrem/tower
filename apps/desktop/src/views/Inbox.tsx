@@ -6,7 +6,7 @@
  * option asks for the key twice. A card put aside is not gone: the footer says
  * how many and when they come back, and opens to bring one back now.
  */
-import { For, type JSX, Show, createComputed, createMemo, createSignal, onMount } from "solid-js";
+import { For, type JSX, Show, createComputed, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 
 import { DecisionCard, pressOption, snoozeMenu, unsnooze } from "../components/DecisionCard";
 import { Icon } from "../components/Glyph";
@@ -24,6 +24,14 @@ import { goalList, state } from "../data/store";
 /** How long a card that took the focused one's place ignores its keys. */
 const SWAP_MS = 600;
 
+let lastCard: string | undefined;
+
+function focusCard(id: string) {
+  const el = document.querySelector<HTMLElement>(`[data-decision="${id}"] .decision`);
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView({ block: "nearest" });
+}
+
 export function Inbox() {
   const blocking = createMemo(() => state.inbox.filter(isBlocking));
   const review = createMemo(() => state.inbox.filter((i) => !isBlocking(i)));
@@ -36,17 +44,19 @@ export function Inbox() {
   const shown = () => [...standing(shownBlocking), ...standing(shownReview)];
 
   // The keys' card is held by its id. When it goes, the one in its place takes over, and you have not read it yet.
-  // Back from a goal's page or review, restore focus to its first standing card (falling back to index 0).
+  // Several decisions may share one goal. Prefer the exact card if it still belongs to the last goal.
   const initialList = shown();
-  const restoredIdx = lastGoal ? initialList.findIndex((x) => x.goal_id === lastGoal) : -1;
+  const exact = initialList.findIndex((x) => x.id === lastCard && x.goal_id === lastGoal);
+  const restoredIdx = exact >= 0 ? exact : initialList.findIndex((x) => x.goal_id === lastGoal);
   const restored = restoredIdx >= 0 ? initialList[restoredIdx] : undefined;
   const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
   let place = restoredIdx >= 0 ? restoredIdx : 0;
   let swappedAt = 0;
   onMount(() => {
-    if (restored) {
-      document.querySelector<HTMLElement>(`[data-decision="${restored.id}"] .decision`)?.scrollIntoView({ block: "nearest" });
-    }
+    if (restored) focusCard(restored.id);
+  });
+  onCleanup(() => {
+    lastCard = focus();
   });
   // Where the pointer was last seen. WebKit sends a resting pointer a move when the page scrolls under it, so the first
   // move after j, k or a change of the list only says where it is; one to another place points at a card.
@@ -75,9 +85,7 @@ export function Inbox() {
     if (!it) return;
     pointer = undefined;
     setFocus(it.id);
-    const el = document.querySelector<HTMLElement>(`[data-decision="${it.id}"] .decision`);
-    el?.focus({ preventScroll: true });
-    el?.scrollIntoView({ block: "nearest" });
+    focusCard(it.id);
   };
   const point = (e: MouseEvent, id: string) => {
     const at = `${e.screenX},${e.screenY}`;
@@ -118,7 +126,14 @@ export function Inbox() {
       </h2>
       <For each={props.shown.list()}>
         {(it) => (
-          <div class="decision-slot" classList={{ leaving: props.shown.leaving(it.id) }} data-decision={it.id} onMouseMove={(e) => point(e, it.id)} onFocusIn={() => setFocus(it.id)}>
+          <div
+            class="decision-slot"
+            classList={{ leaving: props.shown.leaving(it.id) }}
+            data-decision={it.id}
+            onMouseMove={(e) => point(e, it.id)}
+            onFocusIn={() => setFocus(it.id)}
+            ref={(el) => el.addEventListener("click", () => setFocus(it.id), true)}
+          >
             <DecisionCard item={it} focused={current()?.id === it.id} quiet />
           </div>
         )}

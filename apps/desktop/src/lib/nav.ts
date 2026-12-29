@@ -129,8 +129,12 @@ export function back() {
   const from = s[s.length - 1];
   const to = s[s.length - 2];
   transition(from, to, () => {
-    setStack((st) => st.slice(0, -1));
-    if (from.name === "review" && to.name !== "review") notifyLeaveReview();
+    // Several Back requests can be waiting for their transition callbacks at once.
+    const current = stack();
+    if (current.length <= 1) return;
+    const leaving = current[current.length - 1].name === "review" && current[current.length - 2].name !== "review";
+    setStack(current.slice(0, -1));
+    if (leaving) notifyLeaveReview();
   });
 }
 

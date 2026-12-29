@@ -122,4 +122,18 @@ describe("Inbox", () => {
       scrollSpy.mockRestore();
     }
   });
+
+  it("returns DOM focus to the clicked card when two cards share a goal and the click did not focus the button", () => {
+    __setInbox([card("I-11", "G-0011"), card("I-12", "G-0011")]);
+    go({ name: "inbox" }, { animate: false });
+    const first = render(() => <Inbox />);
+    fireEvent.click(document.querySelector('[data-decision="I-12"] .decision-head button')!);
+    expect(route()).toEqual({ name: "goal", id: "G-0011" });
+    first.unmount();
+    go({ name: "inbox" }, { animate: false });
+    render(() => <Inbox />);
+    const restored = document.querySelector('[data-decision="I-12"] .decision');
+    expect(restored?.classList.contains("focused")).toBe(true);
+    expect(document.activeElement).toBe(restored);
+  });
 });

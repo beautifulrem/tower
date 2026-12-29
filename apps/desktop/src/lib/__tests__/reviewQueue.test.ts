@@ -112,4 +112,20 @@ describe("review queue", () => {
       release();
     }
   });
+
+  it("can leave a review and clear the in-memory queue if storage refuses a write", () => {
+    go({ name: "inbox" }, { animate: false });
+    startQueue(["G-0001"]);
+    go({ name: "review", id: "G-0001" }, { animate: false });
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Unavailable", "SecurityError");
+    });
+    try {
+      back();
+      expect(route()).toEqual({ name: "inbox" });
+      expect(reviewQueue()).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+  });
 });

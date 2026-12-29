@@ -5,7 +5,13 @@ vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", engine: "pi", default_model: "", default_thinking: "" },
-    projects: [{ id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" }],
+    projects: [{ id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" }] as Array<{
+      id: string;
+      name: string;
+      root: string;
+      test_command: string | null;
+      base_branch: string;
+    }>,
     goals: {
       "G-0009": {
         id: "G-0009",
@@ -35,12 +41,13 @@ vi.mock("../../data/store", async () => {
         pr: null,
         engine: "pi",
       },
-    },
+    } as Record<string, Record<string, unknown>>,
     inbox: [],
     desk: { env: { issues: [] } as { issues: { kind: string }[] } | null, engines: [] },
   });
   return {
     state,
+    setState,
     setEnv: (env: typeof state.desk.env) => setState("desk", "env", env),
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => {
@@ -54,8 +61,27 @@ vi.mock("../../data/store", async () => {
   };
 });
 
+const nativeChoice = vi.hoisted(() => ({ next: null as string | null }));
+vi.mock("../../lib/native", async (orig) => {
+  const actual = await orig<typeof import("../../lib/native")>();
+  return {
+    ...actual,
+    popupChoice: async () => nativeChoice.next,
+  };
+});
+
 const validated: unknown[] = [];
-const draft = vi.hoisted(() => ({ tier: "default", fail: false, goalFails: false, holdout: "ok" as "ok" | "none" | "ratifyFails", atts: [] as Array<Record<string, unknown>>, createGate: null as Promise<void> | null, goalGate: null as Promise<void> | null }));
+const draft = vi.hoisted(() => ({
+  tier: "default",
+  fail: false,
+  goalFails: false,
+  holdout: "ok" as "ok" | "none" | "ratifyFails",
+  atts: [] as Array<Record<string, unknown>>,
+  createGate: null as Promise<void> | null,
+  goalGate: null as Promise<void> | null,
+  criteria: null as Array<Record<string, unknown>> | null,
+  validate: null as ((c: { intent: string } & Record<string, unknown>) => Array<{ level: "error" | "warning"; field: string; message: string }> | Promise<Array<{ level: "error" | "warning"; field: string; message: string }>>) | null,
+}));
 const look = {
   id: "C4",
   title: "The checkout page still looks right",
@@ -71,11 +97,12 @@ vi.mock("../../data/api", async () => {
       ],
       validateContract: async (c: unknown) => {
         validated.push(structuredClone(c));
-        return [];
+        return draft.validate ? await draft.validate(c as { intent: string } & Record<string, unknown>) : [];
       },
       baseTests: async () => null,
       updateDraft: (id: string, title: string, contract: unknown) =>
         draft.fail ? Promise.reject("the draft is invalid") : invoke("update_draft", { id, title, contract }),
+      amendContract: (id: string, contract: unknown) => invoke("amend_contract", { id, contract }),
       ratify: (id: string) => invoke("ratify", { id }),
       createGoal: async (g: Record<string, unknown>) => {
         await invoke("create_goal", g);
@@ -107,7 +134,7 @@ vi.mock("../../data/api", async () => {
         intent: "Fix it",
         done_when: "",
         constraints: [],
-        criteria: [look],
+        criteria: draft.criteria ?? [look],
         scope: { include: [], exclude: [], readonly: [] },
         budget: { soft_usd: 5, hard_usd: 8, wall_minutes: 90 },
         autonomy: "standard",
@@ -477,5 +504,393 @@ describe("a title made from the purpose", () => {
     expect(long).toBe("Checkout shows the discounted total on every page…");
     expect(long.length).toBeLessThanOrEqual(61);
     expect(titleFrom("First line\nsecond line")).toBe("First line");
+  });
+});
+
+describe("switching projects", () => {
+  const multiProjects = [
+    { id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" },
+    { id: "p2", name: "ledger", root: "/x/ledger", test_command: "cargo test", base_branch: "main" },
+    { id: "p3", name: "docs", root: "/x/docs", test_command: null, base_branch: "main" },
+  ];
+
+  const withMultiProjects = async (fn: () => Promise<void>) => {
+    const store = (await import("../../data/store")) as unknown as {
+      state: { projects: typeof multiProjects };
+      setState: (key: "projects", value: typeof multiProjects) => void;
+    };
+    const prev = store.state.projects.map((p) => ({ ...p }));
+    store.setState("projects", multiProjects);
+    try {
+      await fn();
+    } finally {
+      cleanup();
+      nativeChoice.next = null;
+      store.setState("projects", prev);
+    }
+  };
+
+  it("syncs pristine C1, prunes cross-project depends_on, closes holdout drafts, and notifies when dependencies are cleared", async () => {
+    const { toast } = await import("../../data/store");
+    await withMultiProjects(async () => {
+      vi.mocked(toast).mockClear();
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const cmdInput = () => container.querySelector<HTMLInputElement>(".criterion-cmd-row");
+      await waitFor(() => expect(cmdInput()?.value).toBe("pnpm test"));
+
+      // Select a dependency belonging to p1 and open holdout drafts.
+      const depBtn = screen.getByRole("button", { name: /G-0009/ });
+      fireEvent.click(depBtn);
+      expect(depBtn.getAttribute("aria-pressed")).toBe("true");
+      const holdoutBtn = screen.getByRole("button", { name: /Generate synthetic holdout drafts/ });
+      fireEvent.click(holdoutBtn);
+      await waitFor(() => expect(holdoutBtn.getAttribute("aria-expanded")).toBe("true"));
+
+      // Switch p1 -> p2: pristine C1 updates to cargo test, depends_on is pruned, holdout closes, info toast fires.
+      nativeChoice.next = "p2";
+      const projectSelect = container.querySelector<HTMLButtonElement>(".editor-block .select")!;
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(cmdInput()?.value).toBe("cargo test"));
+      expect(holdoutBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(vi.mocked(toast)).toHaveBeenCalledWith("info", expect.stringContaining("Cleared 1 dependency"));
+      await waitFor(() => {
+        const latest = validated.at(-1) as { depends_on?: string[]; criteria: Array<{ id: string; kind: { command?: string } }> };
+        expect(latest?.depends_on).toEqual([]);
+        expect(latest?.criteria[0]?.kind.command).toBe("cargo test");
+      });
+
+      // Switch p2 -> p3 (no test_command): pristine C1 is removed, no extra toast since depends_on was already empty.
+      vi.mocked(toast).mockClear();
+      nativeChoice.next = "p3";
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(container.querySelectorAll(".criterion-edit")).toHaveLength(0));
+      expect(vi.mocked(toast)).not.toHaveBeenCalled();
+
+      // Switch p3 -> p2 (criteria empty, p2 defines test_command): fresh C1 is seeded.
+      nativeChoice.next = "p2";
+      fireEvent.click(projectSelect);
+      await waitFor(() => expect(cmdInput()?.value).toBe("cargo test"));
+    });
+  });
+
+  it("preserves a user-customized C1 while still pruning cross-project depends_on", async () => {
+    await withMultiProjects(async () => {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const cmdInput = () => container.querySelector<HTMLInputElement>(".criterion-cmd-row")!;
+      await waitFor(() => expect(cmdInput()?.value).toBe("pnpm test"));
+
+      fireEvent.input(cmdInput(), { target: { value: "pnpm test -- checkout" } });
+      fireEvent.click(screen.getByRole("button", { name: /G-0009/ }));
+
+      nativeChoice.next = "p2";
+      fireEvent.click(container.querySelector<HTMLButtonElement>(".editor-block .select")!);
+      await waitFor(() => expect(container.querySelector(".contract-mast-project")?.textContent).toBe("ledger"));
+      expect(cmdInput().value).toBe("pnpm test -- checkout");
+      await waitFor(() => {
+        const latest = validated.at(-1) as { depends_on?: string[]; criteria: Array<{ kind: { command?: string } }> };
+        expect(latest?.depends_on).toEqual([]);
+        expect(latest?.criteria[0]?.kind.command).toBe("pnpm test -- checkout");
+      });
+    });
+  });
+
+  it("preserves C1 when only its timeout was customized before switching to a project without a test command", async () => {
+    await withMultiProjects(async () => {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const timeoutInput = () => container.querySelector<HTMLInputElement>(".criterion-edit .timeout input")!;
+      await waitFor(() => expect(timeoutInput()?.value).toBe("600"));
+
+      fireEvent.input(timeoutInput(), { target: { value: "1200" } });
+      nativeChoice.next = "p3";
+      fireEvent.click(container.querySelector<HTMLButtonElement>(".editor-block .select")!);
+      await waitFor(() => expect(container.querySelector(".contract-mast-project")?.textContent).toBe("docs"));
+      expect(container.querySelectorAll(".criterion-edit")).toHaveLength(1);
+      expect(timeoutInput().value).toBe("1200");
+    });
+  });
+});
+
+describe("Clause 4 disclosure", () => {
+  it("opens Clause 4 by default when amending and keeps it collapsed for a new contract", async () => {
+    const newView = render(() => <ContractEditor projectId="p1" />);
+    const newFold = newView.container.querySelector<HTMLDetailsElement>("details.clause-fold")!;
+    expect(newFold.open).toBe(false);
+    cleanup();
+
+    const amendView = render(() => <ContractEditor amendId="G-0001" />);
+    await waitFor(() => expect(amendView.container.querySelector("details.clause-fold")).toBeTruthy());
+    const amendFold = amendView.container.querySelector<HTMLDetailsElement>("details.clause-fold")!;
+    expect(amendFold.open).toBe(true);
+  });
+});
+
+describe("validation feedback on submit", () => {
+  it("keeps the primary button enabled, hides errors until submit, then reveals errors and focuses the first invalid field", async () => {
+    const { invoked } = await import("../../test/setup");
+    draft.validate = (c) => (c.intent.trim() ? [] : [{ level: "error", field: "intent", message: "The intent cannot be empty" }]);
+    const before = invoked.filter((x) => x.cmd === "create_goal").length;
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const submitBtn = screen.getByRole("button", { name: /Approve and start/ }) as HTMLButtonElement;
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      const titleInput = container.querySelector<HTMLInputElement>(".editor-block input")!;
+
+      // Fresh untouched form: button is enabled, no initial red error text.
+      expect(submitBtn.disabled).toBe(false);
+      expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("");
+      expect(container.querySelector(".field-intent .field-error")).toBeNull();
+
+      // Move focus away, then click submit immediately (no 300ms wait).
+      titleInput.focus();
+      expect(document.activeElement).toBe(titleInput);
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("The intent cannot be empty");
+        expect(container.querySelector(".field-intent .field-error")?.textContent).toBe("The intent cannot be empty");
+      });
+      expect(document.activeElement).toBe(intent);
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+
+      // Mod+Enter also reveals validation and focuses the invalid field without creating a goal.
+      titleInput.focus();
+      fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(document.activeElement).toBe(intent));
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+    } finally {
+      draft.validate = null;
+    }
+  });
+
+  it("shows no error styling on an untouched form after mount validation settles", async () => {
+    draft.validate = (c) => (String(c.intent ?? "").trim() ? [] : [{ level: "error", field: "intent", message: "The intent cannot be empty" }]);
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      await new Promise((r) => setTimeout(r, 0));
+      const submitBtn = screen.getByRole("button", { name: /Approve and start/ }) as HTMLButtonElement;
+      expect(submitBtn.disabled).toBe(false);
+      expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("");
+      expect(container.querySelector(".field-intent .field-error")).toBeNull();
+    } finally {
+      draft.validate = null;
+    }
+  });
+
+  it("surfaces a retryable error and stops ratification when validateContract rejects, while keeping draft save available", async () => {
+    const { invoked } = await import("../../test/setup");
+    let rejectVal = true;
+    draft.validate = () => (rejectVal ? Promise.reject("validator offline") : []);
+    const start = invoked.length;
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      fireEvent.input(intent, { target: { value: "Fix checkout total" } });
+
+      // Click ratification while validator rejects: blocked, error shown, no writes.
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(container.querySelector(".editor-foot .reason")?.textContent).toContain("validator offline"));
+      expect(invoked.slice(start).filter((x) => ["create_goal", "amend_contract", "update_draft", "ratify"].includes(x.cmd))).toEqual([]);
+
+      // Keyboard submit while validator still rejects: still blocked, not cached as clean.
+      fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(invoked.slice(start).filter((x) => ["create_goal", "amend_contract", "update_draft", "ratify"].includes(x.cmd))).toEqual([]);
+
+      // Normal draft save remains available even when validator rejects.
+      fireEvent.click(screen.getByRole("button", { name: /Save as draft/ }));
+      await waitFor(() => expect(invoked.slice(start).some((x) => x.cmd === "create_goal" && (x.args as { ratify: boolean }).ratify === false)).toBe(true));
+      await waitFor(() => expect((screen.getByRole("button", { name: /Approve and start/ }) as HTMLButtonElement).disabled).toBe(false));
+
+      // Once validator recovers, retrying ratification succeeds.
+      rejectVal = false;
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(invoked.slice(start).some((x) => x.cmd === "create_goal" && (x.args as { ratify: boolean }).ratify === true)).toBe(true));
+    } finally {
+      draft.validate = null;
+      invoked.splice(start);
+    }
+  });
+
+  it("aborts submission without writing unvalidated values when the form or project changes during a deferred validation", async () => {
+    const { invoked } = await import("../../test/setup");
+    const store = (await import("../../data/store")) as unknown as {
+      state: { projects: Array<{ id: string; name: string; root: string; test_command: string | null; base_branch: string }> };
+      setState: (key: "projects", value: Array<{ id: string; name: string; root: string; test_command: string | null; base_branch: string }>) => void;
+    };
+    const prevProjects = store.state.projects.map((p) => ({ ...p }));
+    store.setState("projects", [
+      { id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" },
+      { id: "p2", name: "ledger", root: "/x/ledger", test_command: "cargo test", base_branch: "main" },
+    ]);
+    const pending: Array<(res: Array<{ level: "error" | "warning"; field: string; message: string }>) => void> = [];
+    draft.validate = () => new Promise((r) => pending.push(r));
+    const start = invoked.length;
+    const writes = () => invoked.slice(start).filter((x) => ["create_goal", "amend_contract", "update_draft", "ratify"].includes(x.cmd));
+    try {
+      // 1. Create path (click): edit soft cap while validation is pending.
+      const v1 = render(() => <ContractEditor projectId="p1" />);
+      const intent1 = v1.container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      const softCap1 = v1.container.querySelectorAll<HTMLInputElement>(".editor-grid2 input")[0];
+      fireEvent.input(intent1, { target: { value: "Fix checkout" } });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      fireEvent.input(softCap1, { target: { value: "0" } });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes()).toEqual([]);
+
+      // 2. Create path (keyboard Mod+Enter): switch project while validation is pending.
+      fireEvent.input(softCap1, { target: { value: "5" } });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      nativeChoice.next = "p2";
+      fireEvent.click(v1.container.querySelector<HTMLButtonElement>(".editor-block .select")!);
+      await waitFor(() => expect(v1.container.querySelector(".contract-mast-project")?.textContent).toBe("ledger"));
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes()).toEqual([]);
+      cleanup();
+
+      // 3. Amend path (keyboard Mod+Enter): edit intent while validation is pending.
+      const v2 = render(() => <ContractEditor amendId="G-0001" />);
+      const intent2 = await waitFor(() => {
+        const el = v2.container.querySelector<HTMLTextAreaElement>(".field-intent textarea");
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      fireEvent.input(intent2, { target: { value: "Amended intent" } });
+      fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      fireEvent.input(intent2, { target: { value: "" } });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes()).toEqual([]);
+      cleanup();
+
+      // 4. Draft path (click): edit intent while validation is pending.
+      const v3 = render(() => <ContractEditor draftId="G-0008" />);
+      const intent3 = await waitFor(() => {
+        const el = v3.container.querySelector<HTMLTextAreaElement>(".field-intent textarea");
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      fireEvent.input(intent3, { target: { value: "Draft intent" } });
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      fireEvent.input(intent3, { target: { value: "" } });
+      pending.splice(0).forEach((r) => r([]));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(writes()).toEqual([]);
+    } finally {
+      cleanup();
+      draft.validate = null;
+      nativeChoice.next = null;
+      store.setState("projects", prevProjects);
+      invoked.splice(start);
+    }
+  });
+
+  it("targets the specific invalid field within its section for empty look steps, zero exec timeout, hard cap, and scope.readonly", async () => {
+    try {
+      // Empty look step (2nd step) within criterion C4.
+      draft.criteria = [{ ...look, kind: { ...look.kind, steps: ["click #buy", ""] } }];
+      draft.validate = () => [{ level: "error", field: "criteria.C4.steps", message: "step cannot be empty" }];
+      render(() => <ContractEditor amendId="G-0001" />);
+      const step2 = await waitFor(() => screen.getByLabelText("C4 step 2"));
+      fireEvent.click(screen.getByRole("button", { name: /Approve the change/ }));
+      await waitFor(() => expect(document.activeElement).toBe(step2));
+      cleanup();
+
+      // Exec criterion with timeout_secs 0 (ignoring look criterion with timeout 0).
+      draft.criteria = [
+        { ...look, kind: { ...look.kind, timeout_secs: 0 } },
+        { id: "C2", title: "Tests", kind: { type: "exec", command: "pnpm test", timeout_secs: 0 } },
+      ];
+      draft.validate = () => [{ level: "error", field: "criteria", message: "Criterion C2 needs a timeout above 0" }];
+      const v2 = render(() => <ContractEditor amendId="G-0001" />);
+      const c2Timeout = await waitFor(() => {
+        const el = v2.container.querySelectorAll<HTMLInputElement>(".criterion-edit .timeout input")[1];
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Approve the change/ }));
+      await waitFor(() => expect(document.activeElement).toBe(c2Timeout));
+      cleanup();
+
+      // Hard cap <= 0 targets the second budget input, and scope.readonly targets the third scope textarea.
+      draft.criteria = null;
+      draft.validate = () => [{ level: "error", field: "budget", message: "The budget must be above 0" }];
+      const v3 = render(() => <ContractEditor projectId="p1" />);
+      const hardCap = v3.container.querySelectorAll<HTMLInputElement>(".editor-grid2 input")[1];
+      fireEvent.input(hardCap, { target: { value: "0" } });
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(document.activeElement).toBe(hardCap));
+
+      draft.validate = () => [{ level: "error", field: "scope.readonly", message: "Invalid path pattern" }];
+      const readonlyBox = v3.container.querySelectorAll<HTMLTextAreaElement>(".editor-grid3 textarea")[2];
+      fireEvent.input(readonlyBox, { target: { value: "[" } });
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => expect(document.activeElement).toBe(readonlyBox));
+    } finally {
+      cleanup();
+      draft.criteria = null;
+      draft.validate = null;
+    }
+  });
+
+  it("publishes submit validation errors immediately when a field is edited and restored while validation is pending", async () => {
+    const { invoked } = await import("../../test/setup");
+    const pending: Array<{ resolve: (res: Array<{ level: "error" | "warning"; field: string; message: string }>) => void; reject: (err: unknown) => void }> = [];
+    draft.validate = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const before = invoked.filter((x) => x.cmd === "create_goal").length;
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const submitBtn = screen.getByRole("button", { name: /Approve and start/ });
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      const doneWhen = container.querySelectorAll<HTMLTextAreaElement>(".editor-block textarea")[1];
+
+      // Start submit validation while mount validation is still pending (valKey is null).
+      fireEvent.click(submitBtn);
+      await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(2));
+      const submitReq = pending.at(-1)!;
+
+      // Edit done_when and restore its original value while submit validation is pending.
+      fireEvent.input(doneWhen, { target: { value: "temporary" } });
+      fireEvent.input(doneWhen, { target: { value: "" } });
+
+      // Resolve only the submit validation request with an error.
+      submitReq.resolve([{ level: "error", field: "intent", message: "The intent cannot be empty" }]);
+      await waitFor(() => {
+        expect(container.querySelector(".editor-foot .reason")?.textContent).toBe("The intent cannot be empty");
+        expect(container.querySelector(".field-intent .field-error")?.textContent).toBe("The intent cannot be empty");
+      });
+      expect(document.activeElement).toBe(intent);
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+
+      // Same edit-and-restore race when submit validation rejects: retryable error surfaces immediately.
+      fireEvent.input(intent, { target: { value: "Fix checkout" } });
+      fireEvent.click(submitBtn);
+      const rejectReq = await waitFor(() => {
+        const last = pending.at(-1);
+        expect(last).not.toBe(submitReq);
+        return last!;
+      });
+      fireEvent.input(doneWhen, { target: { value: "temporary" } });
+      fireEvent.input(doneWhen, { target: { value: "" } });
+      rejectReq.reject("validator offline");
+      await waitFor(() => expect(container.querySelector(".editor-foot .reason")?.textContent).toContain("validator offline"));
+      expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
+    } finally {
+      draft.validate = null;
+    }
   });
 });

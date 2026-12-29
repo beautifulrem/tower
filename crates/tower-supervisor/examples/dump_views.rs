@@ -107,16 +107,12 @@ async fn main() {
     // Nothing should move while we read: pause the scheduler's effects by
     // only reading; runs left from seeding were stopped by its shutdown.
     let settings = sup.settings();
-    write(&out, "environment", &sup.environment());
-    write(&out, "settings", &settings);
-    write(&out, "projects", &sup.projects().unwrap());
-    let goals = sup.goals().unwrap();
-    write(&out, "goals", &goals);
-    let inbox = sup.inbox().unwrap();
-    write(&out, "inbox", &inbox);
+    sup.environment().await.unwrap();
+    let snapshot = sup.snapshot().unwrap();
+    write(&out, "snapshot", &snapshot);
     let mut files = serde_json::Map::new();
     let (mut details, mut reviews) = (HashMap::new(), HashMap::new());
-    for g in &goals {
+    for g in &snapshot.goals {
         let detail = sup.goal(&g.id).unwrap();
         write(&out, &format!("goal-{}", g.id), &detail);
         details.insert(g.id.clone(), detail);
@@ -135,7 +131,7 @@ async fn main() {
     }
     write(&out, "files", &files);
     sup.shutdown().await;
-    let broken = premises(&settings, &goals, &inbox, &details, &reviews);
+    let broken = premises(&settings, &snapshot.goals, &snapshot.inbox, &details, &reviews);
     if !broken.is_empty() {
         eprintln!("the seeded demo is not what the end-to-end tests expect:");
         for b in &broken {
@@ -143,5 +139,5 @@ async fn main() {
         }
         std::process::exit(1);
     }
-    println!("{} goals → {} (premises hold)", goals.len(), out.display());
+    println!("{} goals → {} (premises hold)", snapshot.goals.len(), out.display());
 }

@@ -8,7 +8,6 @@
  *   05 Budget & dependencies (caps, wall clock, rework limit, depends_on picker)
  */
 import { For, Show, Suspense, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
-import { createStore, produce, unwrap } from "solid-js/store";
 
 import { Icon, LifecycleGlyph } from "../components/Glyph";
 import { LookStepsEdit as LookSteps } from "../components/LookSteps";
@@ -18,13 +17,15 @@ import { Button, ClauseHead, Failed, Field, IconButton, LinesBox, Select, Toggle
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
-import { api } from "../lib/api";
+import { api, errorText } from "../data/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
+import { lookStepOk } from "../lib/lookSteps";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
-import { act, goalList, state } from "../lib/store";
+import { createStore, produce, unwrap } from "../data/solid";
+import { act, goalList, state, toast } from "../data/store";
 import { engineOptions, thinkingOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";
 import { AttachChips, collectImages, extractImages } from "./goal/SteerBox";
@@ -73,6 +74,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const [title, setTitle] = createSignal("");
   const [c, setC] = createStore<Contract>(blankContract());
   const [issues, setIssues] = createSignal<ContractIssue[]>([]);
+  const [valErr, setValErr] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [touched, setTouched] = createSignal(!!editingId);
   const [dragOver, setDragOver] = createSignal(false);
@@ -81,14 +83,16 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   let fileInput!: HTMLInputElement;
 
   const engine = () => effectiveEngine(c.engine, state.settings?.engine);
-  const sandbox = () => t(hasIssue(state.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
+  const sandbox = () => !state.desk.env ? t("settings.testCheckRunning") : t(hasIssue(state.desk.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
   const defaultModel = () => ({ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) });
   const mappedModels = () => modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
   const modelOptions = Object.assign(() => [defaultModel(), ...mappedModels()], { base: () => [defaultModel()] });
   const escOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...mappedModels()];
   const projectGoals = createMemo(() => goalList().filter((g) => g.project_id === projectId() && g.id !== editingId && !["archived", "abandoned"].includes(g.state)));
 
-  let loaded = false;
+  let initialized = false;
+  let syncing = false;
+  let c1SeededCmd: string | null = null;
   // A draft or contract that could not be read is not this blank form: nothing may be saved over it.
   const [loadFailed, setLoadFailed] = createSignal<unknown>(null);
   // Nor is it while it is still being read: until then the skeleton stands in, and nothing saves.
@@ -108,40 +112,97 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     setC({ ...structuredClone(d.contract), escalation_model: d.contract.escalation_model ?? "", escalation_after_reworks: d.contract.escalation_after_reworks ?? 2, attachments: d.contract.attachments ?? [], sandbox_tier: d.contract.sandbox_tier ?? "default", depends_on: d.contract.depends_on ?? [] });
     setReady(true);
     base = now();
+    initialized = true;
   };
   onMount(async () => {
-    setTimeout(() => (loaded = true), 300);
     if (editingId) await load();
     else {
       const project = state.projects.find((p) => p.id === projectId());
       const intent = sessionStorage.getItem("tower.draftIntent") ?? "";
       sessionStorage.removeItem("tower.draftIntent");
-      setC(blankContract("", project?.test_command ?? null));
+      c1SeededCmd = project?.test_command || null;
+      setC(blankContract("", c1SeededCmd));
       setTitle("");
       // Words carried in from the board are yours too: the blank form is the baseline, so leaving with them asks.
       base = now();
       if (intent) (setC("intent", intent), setTitle(titleFrom(intent)));
+      initialized = true;
       // A new contract starts where you write: the intent (the title is optional, made from it), caret after any carried words.
       queueMicrotask(() => intentEl && (intentEl.focus(), intentEl.setSelectionRange(intentEl.value.length, intentEl.value.length)));
     }
   });
 
   let vt: number | undefined;
+  let valSeq = 0;
+  let valKey: string | null = null;
+  const snap = (): Contract => {
+    const contract = structuredClone(unwrap(c));
+    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
+    return contract;
+  };
+  const vKey = (x: Contract) => JSON.stringify([x.intent, x.criteria, x.budget, x.scope]);
+  const runValidation = async (contract = snap(), key = vKey(contract)): Promise<ContractIssue[] | string> => {
+    clearTimeout(vt);
+    const seq = ++valSeq;
+    try {
+      const res = await api.validateContract(contract);
+      if (seq === valSeq) (valKey = key, setValErr(null), setIssues(res));
+      return res;
+    } catch (e) {
+      const msg = errorText(e) || "error";
+      if (seq === valSeq) (valKey = null, setValErr(msg));
+      return msg;
+    }
+  };
+  onCleanup(() => clearTimeout(vt));
   createEffect(
     on(
       () => JSON.stringify(c),
       () => {
-        if (loaded) setTouched(true);
+        const ran = valSeq > 0;
+        if (ran && initialized && !syncing) setTouched(true);
+        if (valKey === untrack(() => vKey(c))) return;
+        ++valSeq;
+        valKey = null;
+        setValErr(null);
         clearTimeout(vt);
-        vt = window.setTimeout(async () => setIssues(await api.validateContract(unwrap(c)).catch(() => [])), 200);
+        if (!ran || !initialized) void runValidation();
+        else vt = window.setTimeout(() => void runValidation(), 200);
       },
     ),
   );
 
-  const errors = () => issues().filter((i) => i.level === "error");
   const issueFor = (field: string) => (touched() ? (issues().find((i) => i.field === field)?.message ?? null) : null);
 
   let intentEl: HTMLTextAreaElement | undefined;
+  const focusInvalid = (f: string, s: Contract) => {
+    const ed = intentEl?.closest(".editor");
+    const qa = (p: ParentNode | null | undefined, sel: string) => p?.querySelectorAll<HTMLElement>(sel);
+    const rows = qa(ed, ".criterion-edit");
+    let el: HTMLElement | null | undefined;
+    if (f === "intent") el = intentEl;
+    else if (f.endsWith(".steps")) {
+      const ci = s.criteria.findIndex((x) => x.id === f.slice(9, -6));
+      const k = s.criteria[ci]?.kind;
+      const si = k?.type === "look" ? (k.steps ?? []).findIndex((l) => !lookStepOk(l)) : -1;
+      el = qa(rows?.[ci], ".look-step input")?.[si < 0 ? 0 : si];
+    } else if (f === "criteria") {
+      const seen = new Set<string>();
+      for (let i = 0; i < s.criteria.length && !el; i++) {
+        const cr = s.criteria[i], r = rows?.[i], k = cr.kind;
+        if (!r) continue;
+        if (seen.has(cr.id) || (seen.add(cr.id), !cr.title.trim())) el = qa(r, "input")?.[0];
+        else if (k.type === "exec") el = !k.command.trim() ? qa(r, ".criterion-cmd-row")?.[0] : k.timeout_secs <= 0 ? qa(r, ".timeout input")?.[0] : null;
+        else if (k.type === "look") el = !k.start.trim() ? qa(r, ".look-fields input")?.[0] : !/^http:\/\/(localhost|127\.0\.0\.1)/.test(k.url) ? qa(r, ".look-fields input")?.[1] : null;
+      }
+      el ??= qa(ed, ".criterion-edit input")?.[0];
+    } else if (f === "budget") el = qa(ed, ".editor-grid2 input")?.[s.budget.soft_usd > 0 && !(s.budget.hard_usd > 0) ? 1 : 0];
+    else if (f.startsWith("scope.")) {
+      const si = ["include", "exclude", "readonly"].indexOf(f.slice(6));
+      if (si >= 0) el = qa(ed, ".editor-grid3 textarea")?.[si];
+    }
+    (el ?? intentEl)?.focus();
+  };
   // A criterion you add is one you are about to name: its title takes the focus.
   let focusId: string | null = null;
   const addCriterion = (kind: Criterion["kind"]["type"]) => {
@@ -180,14 +241,52 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   };
   onCleanup(() => ((closed = true), saved || drop(added)));
   const toggleDep = (id: string) => setC("depends_on", (l) => ((l ?? []).includes(id) ? (l ?? []).filter((x) => x !== id) : [...(l ?? []), id]));
+  const switchProject = (nextId: string) => {
+    if (nextId === projectId()) return;
+    const nextCmd = state.projects.find((p) => p.id === nextId)?.test_command || null;
+    const i = c.criteria.findIndex((x) => x.id === "C1");
+    const c1 = c.criteria[i];
+    const pristine = c1SeededCmd && JSON.stringify(c1) === JSON.stringify(blankContract("", c1SeededCmd).criteria[0]);
+    syncing = true;
+    setProjectId(nextId);
+    if (pristine) (nextCmd ? setKind(i, (k) => k.type === "exec" && (k.command = nextCmd)) : setC("criteria", (l) => l.filter((_, j) => j !== i)), (c1SeededCmd = nextCmd));
+    else if (!c.criteria.length && nextCmd) (setC("criteria", blankContract("", nextCmd).criteria), (c1SeededCmd = nextCmd));
+    else c1SeededCmd = null;
+    const prev = c.depends_on ?? [];
+    const next = prev.filter((id) => projectGoals().some((g) => g.id === id));
+    const removed = prev.length - next.length;
+    if (removed) setC("depends_on", next);
+    syncing = false;
+    setHoldoutOpen(false);
+    if (removed) toast("info", t("contract.dependsOnCleared", { n: removed }));
+  };
 
   const save = async (ratify: boolean) => {
     // ⌘↩ is not a button: a second press while the first save is in flight must not create the goal twice.
     if (busy() || !ready() || loadFailed()) return;
-    const contract = structuredClone(unwrap(c));
-    if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
     setBusy(true);
     try {
+      const contract = snap();
+      const formAtStart = now();
+      if (ratify) {
+        const key = vKey(contract);
+        const out = valKey === key && !valErr() ? issues() : await runValidation(contract, key);
+        if (closed || now() !== formAtStart) return;
+        if (typeof out === "string") {
+          clearTimeout(vt);
+          valKey = null;
+          setValErr(out);
+          setTouched(true);
+          return;
+        }
+        if (valKey !== key) (clearTimeout(vt), valKey = key, setValErr(null), setIssues(out));
+        const err = out.find((i) => i.level === "error");
+        if (err) {
+          setTouched(true);
+          focusInvalid(err.field, contract);
+          return;
+        }
+      }
       if (props.amendId) {
         if ((await act(() => api.amendContract(props.amendId!, contract), t("contract.amended"))) !== undefined) markSaved(), back();
       } else if (props.draftId) {
@@ -205,7 +304,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     }
   };
 
-  useKeys([{ key: "mod+enter", run: () => !busy() && !errors().length && void save(true), inInputs: true }]);
+  useKeys([{ key: "mod+enter", run: () => !busy() && void save(true), inInputs: true }]);
 
   const projectName = () => state.projects.find((p) => p.id === projectId())?.name ?? "";
   const mastState = () => (props.amendId ? t("contract.mastAmend", { v: c.version }) : props.draftId ? t("contract.mastDraft") : t("contract.mastNew"));
@@ -228,7 +327,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               <ClauseHead n={1} title={t("contract.intentBlock")} />
               <Show when={!editingId && state.projects.length > 1}>
                 <Field label={t("contract.project")}>
-                  <Select value={projectId()} options={state.projects.map((p) => ({ value: p.id, label: p.name }))} onChange={setProjectId} />
+                  <Select value={projectId()} options={state.projects.map((p) => ({ value: p.id, label: p.name }))} onChange={switchProject} />
                 </Field>
               </Show>
               <Field label={t("contract.title")}>
@@ -343,17 +442,17 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
 
             <div class="editor-foot">
               <Button variant="ghost" onClick={back}>{t("common.cancel")}</Button>
-              <span class="reason">{touched() ? (errors()[0]?.message ?? "") : ""}</span>
+              <span class="reason">{touched() ? (valErr() ?? issues().find((i) => i.level === "error")?.message ?? "") : ""}</span>
               <Show
                 when={props.amendId}
                 fallback={
                   <>
                     <Button busy={busy()} onClick={() => save(false)}>{t("contract.saveDraft")}</Button>
-                    <Button variant="primary" busy={busy()} disabled={errors().length > 0} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyStart")}</Button>
+                    <Button variant="primary" busy={busy()} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyStart")}</Button>
                   </>
                 }
               >
-                <Button variant="primary" busy={busy()} disabled={errors().length > 0} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyAmend")}</Button>
+                <Button variant="primary" busy={busy()} onClick={() => save(true)} kbd="mod+enter">{t("contract.ratifyAmend")}</Button>
               </Show>
             </div>
           </div>
@@ -364,7 +463,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               {/* Folded to one line of what is set, the security-relevant settings (sandbox, network, autonomy) among them:
                   a new goal rarely changes these, and the line still says them, with every setting that is not the default
                   (a thinking level, an escalation model, ports on this Mac, an open loopback): an amendment folds nothing away. */}
-              <details class="clause-fold">
+              <details class="clause-fold" open={!!props.amendId}>
                 <summary class="clause-summary">
                   <Icon name="chevron-right" size={10} />
                   {/* Each setting whole; in the side column's width they wrap as settings, under the first. */}
@@ -424,7 +523,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                 <div class="field">
                   <span class="field-label">{t("settings.sandboxBackend")}</span>
                   <span>{sandbox()}</span>
-                  <span class="field-hint">{t(hasIssue(state.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
+                  <Show when={state.desk.env}><span class="field-hint">{t(hasIssue(state.desk.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span></Show>
                 </div>
                 <Toggle checked={c.network} onChange={(v) => setC("network", v)} label={t("contract.network")} hint={t("contract.networkHint")} />
                 <Show when={!c.network}>

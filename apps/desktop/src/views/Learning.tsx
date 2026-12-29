@@ -8,14 +8,15 @@ import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { DangerMark, Icon, NoticeMark } from "../components/Glyph";
 import { ALL, DataTable, MeterCell, ProjectFilter, ProvBox, SecHead, SmBtn, inPlace } from "../components/Console";
 import { Empty, Failed, Prose, settled } from "../components/ui";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import type { MemoryProposal } from "../gen/MemoryProposal";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import { ago, usd } from "../lib/format";
 import { t } from "../lib/i18n";
 import { engineLabel } from "../lib/labels";
 import { go } from "../lib/nav";
-import { act, refreshConsoleMeta, state } from "../lib/store";
+import { now } from "../data/clock";
+import { act, state } from "../data/store";
 
 // Co-locate lazy desktop views so Vite shares one gzip dictionary across on-demand surfaces (GoalPage stays its own chunk).
 export { Operations } from "./Operations";
@@ -62,7 +63,7 @@ function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
             <span hidden={!props.p.goal_id}>
               <button type="button" class="link-quiet code-val" onClick={() => props.p.goal_id && go({ name: "goal", id: props.p.goal_id })}>{props.p.goal_id}</button>
             </span>
-            <span class="num t3">{ago(props.p.created_at, state.now)}</span>
+            <span class="num t3">{ago(props.p.created_at, now())}</span>
             <span class="proposal-taint" classList={{ t1: high() }} hidden={props.p.taint_level === "none"}>
               {high() ? <DangerMark /> : <NoticeMark />}
               <span>{t(`learning.taint_${props.p.taint_level}` as Parameters<typeof t>[0])}</span>
@@ -114,10 +115,10 @@ export function Learning() {
   const [proposals, { refetch: rfProp }] = createResource(status, (st) => api.memoryProposals(st), { storage: inPlace() });
   const [rows, { refetch: rfCal }] = createResource(project, (p) => api.calibrationRows(p === ALL ? null : p), { storage: inPlace() });
 
-  const onMutate = () => (void rfProp(), void refreshConsoleMeta());
+  const onMutate = () => void rfProp();
   const list = () => settled(proposals) ?? [];
   const cal = () => settled(rows) ?? [];
-  const pendingCount = () => (status() === "pending" ? list().length : state.pendingProposals);
+  const pendingCount = () => (status() === "pending" ? list().length : state.counts.proposals);
   const avgPass = createMemo(() => {
     const r = cal().filter((x) => x.first_pass_rate !== null), tot = r.reduce((s, x) => s + x.goals_total, 0);
     return tot ? pct(r.reduce((s, x) => s + x.first_pass_rate! * x.goals_total, 0) / tot) : "—";

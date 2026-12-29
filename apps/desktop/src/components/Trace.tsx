@@ -8,10 +8,10 @@
  * DOM, and scrolling to the top reveals earlier ones in steps (then asks the
  * supervisor for the page before that), so an hour-long run stays light.
  */
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 
 import type { TraceEntry } from "../gen/TraceEntry";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { clock, duration, sameMinute, short } from "../lib/format";
 import { t } from "../lib/i18n";
 import { pauseLabel, runOutcomeLabel, runPurposeLabel, stateLabel } from "../lib/labels";
@@ -19,7 +19,7 @@ import { DangerMark, Icon, LifecycleGlyph, NoticeMark, ResultMark } from "./Glyp
 import { Claim } from "./HonestyCore";
 import { PrLine } from "./Pr";
 import { Empty, Failed } from "./ui";
-import { act, onTrace, refreshProjects, state } from "../lib/store";
+import { act, onTrace, state } from "../data/store";
 
 type Filter = "all" | "anomalies" | "injections" | "decisions" | "tools" | "facts";
 
@@ -30,10 +30,10 @@ const WINDOW = 300;
 const STEP = 200;
 const PAGE = 200;
 
-/** Earlier entries then later ones, each seq once: a page read while live entries arrive can hold some of them. */
+/** Two lists as one, each entry once, in order: a page read while live entries arrive can hold some of them. */
 const onceEach = (a: TraceEntry[], b: TraceEntry[]): TraceEntry[] => {
-  const have = new Set(a.map((e) => e.seq));
-  return [...a, ...b.filter((e) => !have.has(e.seq))];
+  const have = new Set<number>();
+  return [...a, ...b].filter((e) => !have.has(e.seq) && have.add(e.seq)).sort((x, y) => x.seq - y.seq);
 };
 
 const isAnomaly = (e: TraceEntry): boolean => {
@@ -95,7 +95,6 @@ async function remember(goalId: string, text: string) {
       }),
     t("trace.savedToMemory"),
   );
-  await refreshProjects();
 }
 
 export function Trace(props: { id: string; live?: boolean }) {
@@ -128,7 +127,7 @@ export function Trace(props: { id: string; live?: boolean }) {
   // Live entries are appended in 100ms batches; one array copy per batch.
   let pending: TraceEntry[] = [];
   let flush: number | undefined;
-  const off = onTrace(props.id, (e) => {
+  const add = (e: TraceEntry) => {
     pending.push(e);
     if (flush) return;
     flush = window.setTimeout(() => {
@@ -139,7 +138,24 @@ export function Trace(props: { id: string; live?: boolean }) {
       setEntries((list) => onceEach(list, batch));
       if (atBottom) queueMicrotask(() => (scroller.scrollTop = scroller.scrollHeight));
     }, 100);
-  });
+  };
+  const off = onTrace(props.id, add);
+  // Updates were lost: the last page again. If it does not reach back to what is here, that goes, and loads on scrolling up.
+  createEffect(
+    on(
+      () => state.lost,
+      async () => {
+        const last = entries().at(-1)?.seq ?? 0;
+        const page = await api.trace(props.id, null, PAGE).catch(() => []);
+        if ((page.at(-1)?.seq ?? 0) > last) {
+          setEntries((list) => list.filter((e) => e.seq > last));
+          setMore(page.length === PAGE);
+        }
+        page.forEach(add);
+      },
+      { defer: true },
+    ),
+  );
   onCleanup(() => {
     off();
     clearTimeout(flush);

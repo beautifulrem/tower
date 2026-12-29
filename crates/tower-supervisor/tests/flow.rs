@@ -17,7 +17,7 @@ use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind, Settings};
 use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::shell_env::ShellEnv;
-use tower_supervisor::{Config, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{Config, Envelope, NewGoalInput, Paths, Supervisor, UiSink, UiUpdate};
 
 use common::{config, git, new_repo, start, temp_root};
 use ports::free_port;
@@ -26,8 +26,8 @@ use ports::free_port;
 struct Collect(Mutex<Vec<UiUpdate>>);
 
 impl UiSink for Collect {
-    fn emit(&self, u: UiUpdate) {
-        self.0.lock().unwrap().push(u);
+    fn emit(&self, e: Envelope) {
+        self.0.lock().unwrap().push(e.update);
     }
 }
 
@@ -1526,12 +1526,12 @@ async fn blocking_items_are_pushed_to_the_configured_topic() {
     assert!(!request.contains("写什么"), "{request}");
     assert!(!request.contains(&h.sup.settings().remote_token) || h.sup.settings().remote_token.is_empty());
     for _ in 0..50 {
-        if h.sup.push_status().is_some() {
+        if h.sup.snapshot().unwrap().desk.push.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(h.sup.push_status().and_then(|s| s.error), None, "the push is recorded as delivered");
+    assert_eq!(h.sup.snapshot().unwrap().desk.push.and_then(|s| s.error), None, "the push is recorded as delivered");
     // Plain http to a public host is refused, already when saved.
     assert!(h.sup.save_settings(Settings { push_url: "http://example.com/t".into(), ..h.sup.settings() }).is_err());
 }
@@ -1627,7 +1627,11 @@ async fn special_casing_the_tests_values_is_reported() {
     let review = h.sup.review(&id, None).await.unwrap();
     assert_eq!(review.units[0].risk, 2);
     assert!(review.units[0].files.iter().any(|f| f == "src/lib.mjs"));
-    assert!(review.units[0].risk_reasons[0].contains("special-cases"), "{:?}", review.units[0].risk_reasons);
+    let reason = &review.units[0].risk_reasons[0];
+    assert!(reason.label.contains("special-cases"), "{reason:?}");
+    assert_eq!(reason.file, "src/lib.mjs");
+    assert_eq!(reason.class, None);
+    assert_eq!(reason.risk, 2);
 }
 
 /// A criterion that cannot run in the verification sandbox even on your

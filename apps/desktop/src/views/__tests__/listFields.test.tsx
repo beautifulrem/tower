@@ -7,11 +7,11 @@ const settings = vi.hoisted(() => ({
   engine: "pi", claude_acp_command: "", remote_enabled: false, remote_port: 0, remote_token: "", remote_local_network: false, push_url: "", quiet_hours: null, push_ready: false,
   default_escalation_model: "", default_escalation_after_reworks: 2, default_sandbox_tier: "default", flaky_rerun: false,
 }));
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings, projects: [{ id: "p1", name: "shop", root: "/x", test_command: "pnpm test", base_branch: "main", local_files: [], holdout_files: [] }], goals: {}, engines: [], inbox: [], snoozed: [], now: 0 });
+  const [state] = createStore({ settings, projects: [{ id: "p1", name: "shop", root: "/x", test_command: "pnpm test", base_branch: "main", local_files: [], holdout_files: [] }], goals: {}, desk: { env: null, engines: [] }, inbox: [], snoozed: [], now: 0 });
   const none = () => {};
-  return { state, toast: none, act: async <T,>(fn: () => Promise<T>) => fn(), goalList: () => [], refreshProjects: async () => {}, refreshEnvironment: async () => {}, onTrace: () => none, setGoalMuted: none, quietNow: () => false };
+  return { state, toast: none, saveSettings: (s: object) => invoke("save_settings", { settings: s }), act: async <T,>(fn: () => Promise<T>) => fn(), goalList: () => [], onTrace: () => none, setGoalMuted: none, quietNow: () => false };
 });
 const { ContractEditor } = await import("../ContractEditor");
 const { Settings } = await import("../Settings");
@@ -20,7 +20,7 @@ const { Settings } = await import("../Settings");
 vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
 const sent = (command: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === command).map(([, a]) => a as any);
 beforeEach(() => {
-  const replies: Record<string, unknown> = { settings: structuredClone(settings), create_goal: { id: "G-1" }, models: [], validate_contract: [], memory: "", providers: [], engines: [] };
+  const replies: Record<string, unknown> = { create_goal: { id: "G-1" }, models: [], validate_contract: [], memory: "", providers: [] };
   vi.mocked(invoke).mockReset().mockImplementation((async (cmd: string) => replies[cmd] ?? null) as typeof invoke);
 });
 

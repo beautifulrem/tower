@@ -4,7 +4,8 @@
  */
 import { expect, test } from "@playwright/test";
 
-import { openTower } from "./tauri";
+import { enrichPhone } from "./rich";
+import { emit, openTower, settled } from "./tauri";
 
 test("a view whose code fails to load says so, and the rest of the app still works", async ({ page }) => {
   // Settings lives in the console chunk; refuse to serve it.
@@ -80,6 +81,86 @@ test("a live update keeps your place on the board: the row you are on stays focu
   await page.evaluate((g) => (window as any).__towerEmit("tower://update", { type: "goal", goal: { ...g, state: "running", pause_reason: null } }), other);
   await expect(page.locator(".board-group h2", { hasText: "Paused" })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement === (window as any).__was && document.activeElement?.isConnected)).toBe(true);
+});
+
+// Updates carry numbers: one that never arrives leaves a hole in them, and the window makes up for it by itself.
+test("lost-update: made up for when the next one comes; the lists and the goal page say what is true, without a reload", async ({ page }) => {
+  await openTower(page, "goal/G-0001");
+  const title = page.locator(".goal-title");
+  await expect(page.locator(".goal-identity")).toContainText(/Contract v\d/);
+  const before = await title.textContent();
+  await page.evaluate(() => {
+    const F = (window as any).__towerFixtures;
+    F.goals = F.goals.map((g: { id: string }) => (g.id === "G-0001" ? { ...g, title: "Renamed, and nobody said so" } : g));
+    const detail = F["goal-G-0001"];
+    F["goal-G-0001"] = { ...detail, contract: { ...detail.contract, version: 7 } };
+    (window as any).__towerLose();
+  });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await expect(title).toHaveText(before!);
+  await emit(page, "tower://update", { type: "stream", goal_id: "G-0002", text: "next" });
+  await expect(title).toHaveText("Renamed, and nobody said so");
+  await expect(page.locator(".side-scroll").getByText("Renamed, and nobody said so")).toBeVisible();
+  await expect(page.locator(".goal-identity")).toContainText("Contract v7");
+});
+
+test("lost-update: an open review reads the goal and its diff again: the work may have been pinned anew", async ({ page }) => {
+  await openTower(page, "review/G-0003");
+  await settled(page, "review/G-0003");
+  await page.evaluate(() => {
+    const w = window as any;
+    const review = structuredClone(w.__towerFixtures["review-G-0003"]);
+    review.files[0].hunks[0].lines[0].text = "// in the new pin";
+    w.__towerFixtures["review-G-0003"] = review;
+    w.__towerLose();
+    w.__towerCalls.length = 0;
+    // What tells of the gap is itself a reason to read the goal again: the diff is read all the same.
+    w.__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event: { kind: "sentinel_hit" } }] });
+  });
+  const reads = (cmd: string) => page.evaluate((cmd) => (window as any).__towerCalls.filter(([c]: [string]) => c === cmd).length, cmd);
+  await expect.poll(() => reads("review")).toBe(1);
+  expect(await reads("goal")).toBe(1);
+  await expect(page.locator(".file").getByText("// in the new pin")).toBeVisible();
+});
+
+test("lost-update: an open trace gets the entries that never arrived", async ({ page }) => {
+  await openTower(page, "goal/G-0002");
+  await settled(page, "goal/G-0002");
+  await page.keyboard.press("w");
+  await expect(page.locator(".trace-row").last()).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any, trace = w.__towerFixtures["trace-G-0002"];
+    trace.unshift({ seq: trace[0].seq + 1, goal_id: "G-0002", at: Date.now(), source: "tower", event: { kind: "note", text: "nobody heard this", tower: false } });
+    w.__towerLose();
+  });
+  await expect(page.getByText("nobody heard this")).toHaveCount(0);
+  await emit(page, "tower://update", { type: "toast", level: "info", text: "next", goal_id: null });
+  await expect(page.locator(".trace-row").last()).toContainText("nobody heard this");
+});
+
+test("desk-updates: the phone page stops and the queue finds a conflict: the title bar and the sidebar say so by themselves", async ({ page }) => {
+  await openTower(page, "overview", { enrich: enrichPhone });
+  const operations = page.locator(".side-row", { hasText: "Operations" });
+  await expect(page.locator(".gauge-phone-ok")).toBeVisible();
+  await expect(operations.locator(".side-count")).toHaveCount(0);
+  await page.evaluate(() => {
+    const w = window as any, F = w.__towerFixtures;
+    w.__towerCalls.length = 0;
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...F.desk, phone: "Tailscale is not connected." } });
+    w.__towerEmit("tower://update", { type: "counts", counts: { rev: 1, proposals: 0, conflicts: 2, missed: 0 } });
+  });
+  await expect(page.getByRole("button", { name: "Phone page off" })).toHaveAttribute("title", "Tailscale is not connected.");
+  await expect(operations.getByRole("img", { name: "Merge conflict" })).toBeVisible();
+  await expect(operations.locator(".side-count")).toHaveText("2");
+  // Told, not asked for.
+  expect(await page.evaluate(() => (window as any).__towerCalls)).toEqual([]);
+});
+
+test("desk-updates: before the first look at this Mac nothing is said to be missing", async ({ page }) => {
+  await openTower(page, "settings", { enrich: (F) => (F.desk = { env: null, sandbox: null, engines: [], phone: null, push: null }) });
+  await settled(page, "settings");
+  await expect(page.getByText("Checking…").first()).toBeVisible();
+  await expect(page.getByText(/not found|not ready|no sandbox/i)).toHaveCount(0);
 });
 
 test("the review of a goal that no longer exists says so and offers the overview, not a Retry that cannot work", async ({ page }) => {

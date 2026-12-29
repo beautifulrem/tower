@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GoalDetail } from "../../../gen/GoalDetail";
 
-vi.mock("../../../lib/store", async () => {
+vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -11,14 +11,13 @@ vi.mock("../../../lib/store", async () => {
       "G-0001": { id: "G-0001", state: "in_review", verified_pin: "a4a90b2deadbeef", branch: null, pr: null, project_id: "p1", project_name: "shop", progress: { verified: 2, observed: 1, machine: 2, human: 1, human_done: 0 } },
     } as Record<string, unknown>,
     inbox: [],
-    env: { issues: [] as Array<{ kind: string }> },
-    now: Date.now(),
+    desk: { env: { issues: [] } as { issues: Array<{ kind: string }> } | null },
   });
-  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
+  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), __setEnvIssues: (issues: Array<{ kind: string }> | null) => setState("desk", "env", issues && { issues }), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
 });
 
 const { AcceptPanel, VerifyPanel } = await import("../panels");
-const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../lib/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
+const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../data/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }> | null) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
 
 const detail = {
   criteria: [
@@ -159,6 +158,21 @@ describe("AcceptPanel", () => {
     }
   });
 
+  it("waits for the identity check before enabling acceptance", () => {
+    __setEnvIssues(null);
+    try {
+      const checked = { ...detail, criteria: detail.criteria.map((c) => ({ ...c, human_checked: true })) } as GoalDetail;
+      const { container } = render(() => <AcceptPanel id="G-0001" viewed={3} total={3} detail={checked} onHumanCheck={() => {}} onClose={() => {}} onDone={() => {}} />);
+      const accept = screen.getByText("Accept anyway").closest("button")!;
+      expect(accept.disabled).toBe(true);
+      expect(container.querySelector(".panel-blockers")!.textContent).toContain("Checking…");
+      __setEnvIssues([]);
+      expect(accept.disabled).toBe(false);
+    } finally {
+      __setEnvIssues([]);
+    }
+  });
+
   it("without a git identity blocks accepting and offers the form, for this repository by default", () => {
     __setEnvIssues([{ kind: "git_identity_missing" }]);
     try {
@@ -270,7 +284,7 @@ describe("ChangesPanel steering dispatch & Review extras", () => {
     const { container } = render(() => (
       <UnitNarrative
         claim="Replaced addition with multiplication in total() to fix pricing."
-        riskReasons={["Expectation changed"]}
+        riskReasons={[{ file: "pricing.test.ts", class: "expectation_changed", label: "Expectation changed", risk: 3 }]}
         highSentinels={["Bypass pattern"]}
       />
     ));

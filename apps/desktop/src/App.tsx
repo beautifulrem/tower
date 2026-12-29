@@ -8,7 +8,7 @@ import { TitleBar, Toasts } from "./components/Chrome";
 import { Sidebar } from "./components/Sidebar";
 import { DangerMark } from "./components/Glyph";
 import { Button, Empty, Failed, IconButton, Loading } from "./components/ui";
-import { api } from "./lib/api";
+import { api } from "./data/api";
 import { useKeys } from "./lib/keys";
 import { activityOpen, openActivity, openPalette, openShortcuts, paletteOpen, shortcutsOpen, toggleActivity, togglePalette, toggleShortcuts } from "./lib/layers";
 import { useMenu } from "./lib/menu";
@@ -17,7 +17,7 @@ import { nextGoal } from "./lib/nextItem";
 import { reviewEach } from "./lib/reviewQueue";
 import { t, withLater } from "./lib/i18n";
 import { prewarmReviews } from "./lib/prewarm";
-import { act, init, state, toast } from "./lib/store";
+import { act, init, state, toast } from "./data/store";
 import { Inbox } from "./views/Inbox";
 import { Overview } from "./views/Overview";
 import { pickProject } from "./components/Demo";
@@ -119,7 +119,7 @@ function BootFailed() {
           <Button variant="primary" onClick={() => void init()}>
             {t("common.retry")}
           </Button>
-          <Show when={state.env?.data_dir}>
+          <Show when={state.desk.env?.data_dir}>
             {(dir) => (
               <Button variant="ghost" onClick={() => void openPath(dir())}>
                 {t("app.openDataFolder")}
@@ -127,8 +127,8 @@ function BootFailed() {
             )}
           </Show>
           <span class="grow" />
-          <Show when={state.env?.data_dir}>
-            <span class="meta t3 code-val ellipsis">{state.env!.data_dir}</span>
+          <Show when={state.desk.env?.data_dir}>
+            <span class="meta t3 code-val ellipsis">{state.desk.env!.data_dir}</span>
           </Show>
         </div>
       </div>

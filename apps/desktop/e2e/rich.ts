@@ -127,7 +127,8 @@ export function enrichReview(F: F) {
   ];
   // In the supervisor's order: riskiest first (crates/tower-core/src/review.rs sorts units by risk, descending).
   r.units = [
-    { id: "U2", title: "test/", files: ["test/setup.js"], lines: 3, risk: 3, risk_reasons: ["test harness: runner config, setup or mocks"] },
+    { id: "U2", title: "test/", files: ["test/setup.js"], lines: 3, risk: 3,
+      risk_reasons: [{ file: "test/setup.js", class: "test_harness", label: "test harness: runner config, setup or mocks", risk: 3 }] },
     { id: "U1", title: "src/", files: ["src/cart.js", "src/cart/money.js"], lines: 9, risk: 0, risk_reasons: [] },
   ];
   r.stat = { files: 3, additions: 11, deletions: 1 };
@@ -277,6 +278,7 @@ export function enrichPhoneProblem(F: F) {
     tailscale: false,
     problem: "Tailscale is not connected, so the phone page is off. Open Tailscale, or allow the local network below (the token then crosses it unencrypted).",
   };
+  F.desk.phone = F.remoteInfo.problem;
 }
 
 /**
@@ -424,7 +426,7 @@ export function enrichPushes(F: F) {
   F.settings = { ...F.settings, push_url: "https://ntfy.example.net/tower", push_ready: true, quiet_hours: { start: 22 * 60, end: 8 * 60 } };
   const at = new Date();
   at.setHours(21, 3, 0, 0);
-  F.pushStatus = { at: at.getTime(), error: "ntfy.example.net could not be reached" };
+  F.desk.push = { at: at.getTime(), error: "ntfy.example.net could not be reached" };
 }
 
 /**

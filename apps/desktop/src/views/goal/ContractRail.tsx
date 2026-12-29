@@ -11,7 +11,8 @@ import { usdLimit } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, ranMs, spent } from "../../lib/labels";
 import { go } from "../../lib/nav";
-import { state, toast } from "../../lib/store";
+import { now } from "../../data/clock";
+import { state, toast } from "../../data/store";
 import type { GoalDetail } from "../../gen/GoalDetail";
 import { sandboxTag, trustLabel } from "./ext";
 
@@ -29,7 +30,7 @@ export function ContractRail(props: { d: GoalDetail }) {
   const mqPos = () => props.d.merge_queue_position ?? null;
   const fill = () => Math.min(100, (g().cost_usd / Math.max(g().budget.hard_usd, 0.01)) * 100);
   const softPct = () => Math.min(100, (g().budget.soft_usd / Math.max(g().budget.hard_usd, 0.01)) * 100);
-  const elapsed = () => Math.floor(ranMs(g(), state.now) / 60_000);
+  const elapsed = () => Math.floor(ranMs(g(), now()) / 60_000);
   const scopeRows = () => [
     [t("goal.include"), c().scope.include, ""],
     ...(c().scope.exclude.length ? [[t("goal.exclude"), c().scope.exclude, "rail-paths-exclude"]] : []),
@@ -91,7 +92,7 @@ export function ContractRail(props: { d: GoalDetail }) {
         <dl class="rail-dl">
           <dt>{t("goal.autonomyLevel")}</dt><dd>{t(`contract.${c().autonomy}`)}</dd>
           <dt>{t("goal.oneWayShort")}</dt><dd title={t("goal.oneWayDoors")}>{t("goal.askFirst")}</dd>
-          <dt>{t("settings.gaugeSandbox")}</dt><dd>{sandboxTag(hasIssue(state.env, "no_sandbox"))}<span class="sep" />{c().network ? t("goal.networkOn") : t("goal.networkOff")}</dd>
+          <dt>{t("settings.gaugeSandbox")}</dt><dd>{state.desk.env ? sandboxTag(hasIssue(state.desk.env, "no_sandbox")) : t("settings.testCheckRunning")}<span class="sep" />{c().network ? t("goal.networkOn") : t("goal.networkOff")}</dd>
         </dl>
       </div>
 

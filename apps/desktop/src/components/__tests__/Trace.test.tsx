@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { TraceEntry } from "../../gen/TraceEntry";
 
-const trace = vi.hoisted(() => ({ calls: 0, next: null as null | (() => Promise<unknown>), live: (_e: unknown) => {} }));
-vi.mock("../../lib/api", () => ({
+const trace = vi.hoisted(() => ({ calls: 0, next: null as null | (() => Promise<unknown>), live: (_e: unknown) => {}, lose: () => {} }));
+vi.mock("../../data/api", () => ({
   api: {
     trace: () => {
       trace.calls++;
@@ -13,12 +13,15 @@ vi.mock("../../lib/api", () => ({
   },
   errorText: (e: unknown) => String(e),
 }));
-vi.mock("../../lib/store", () => ({
-  act: async <T,>(fn: () => Promise<T>) => fn(),
-  onTrace: (_id: string, fn: (e: unknown) => void) => ((trace.live = fn), () => {}),
-  refreshProjects: async () => {},
-  state: { goals: {}, projects: [], now: Date.now() },
-}));
+vi.mock("../../data/store", async () => {
+  const [state, setState] = (await import("solid-js/store")).createStore({ goals: {}, projects: [], lost: 0 });
+  trace.lose = () => setState("lost", (n) => n + 1);
+  return {
+    act: async <T,>(fn: () => Promise<T>) => fn(),
+    onTrace: (_id: string, fn: (e: unknown) => void) => ((trace.live = fn), () => {}),
+    state,
+  };
+});
 
 const { Trace } = await import("../Trace");
 
@@ -55,6 +58,32 @@ describe("the trace", () => {
     trace.live(entry(200));
     trace.live(entry(202));
     await vi.waitFor(() => expect(container.querySelectorAll(".trace-row")).toHaveLength(4));
+  });
+
+  it("reads the last page again when updates were lost, and shows what was missing in its place", async () => {
+    trace.next = () => Promise.resolve([entry(2), entry(1)]);
+    const { container } = render(() => <Trace id="G-0001" />);
+    const shown = () => [...container.querySelectorAll(".trace-row")].map((r) => /n\d+/.exec(r.textContent!)?.[0]);
+    await vi.waitFor(() => expect(shown()).toEqual(["n1", "n2"]));
+    let answer!: (page: TraceEntry[]) => void;
+    trace.next = () => new Promise((r) => (answer = r));
+    trace.lose();
+    trace.live(entry(5));
+    await vi.waitFor(() => expect(shown()).toEqual(["n1", "n2", "n5"]));
+    answer([entry(5), entry(4), entry(3), entry(2), entry(1)]);
+    await vi.waitFor(() => expect(shown()).toEqual(["n1", "n2", "n3", "n4", "n5"]));
+  });
+
+  it("leaves no hole when more was lost than one page holds: the rest loads as you scroll up", async () => {
+    trace.next = () => Promise.resolve([entry(2), entry(1)]);
+    const { container } = render(() => <Trace id="G-0001" />);
+    await vi.waitFor(() => expect(container.querySelectorAll(".trace-row")).toHaveLength(2));
+    expect(container.querySelector(".trace-more")).toBeNull();
+    trace.next = () => Promise.resolve(Array.from({ length: 200 }, (_, i) => entry(400 - i)));
+    trace.lose();
+    await vi.waitFor(() => expect(container.querySelectorAll(".trace-row")).toHaveLength(200));
+    expect(container.querySelector(".trace-row")!.textContent).toContain("n201");
+    expect(container.querySelector(".trace-more")).not.toBeNull();
   });
 
   // Review 22 follow-up: an item Tower closed itself (withdrawn as the run stopped, timed out, replaced by a newer one)

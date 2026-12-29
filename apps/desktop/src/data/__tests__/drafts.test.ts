@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { InboxItem } from "../../gen/InboxItem";
+import { emptySnapshot } from "../../test/snapshot";
 
 const item = (id: string, subject: string, over: Partial<InboxItem> = {}): InboxItem => ({
   id,
@@ -32,25 +33,12 @@ describe("what you typed and did not send", () => {
       handlers[name] = cb as (e: { payload: unknown }) => void;
       return () => {};
     });
-    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      switch (cmd) {
-        case "goals":
-        case "inbox":
-        case "projects":
-        case "snoozed_inbox":
-        case "engines":
-          return [];
-        case "environment":
-          return { data_dir: "/x", problems: [] };
-        case "settings":
-          return { language: "en", remote_enabled: false };
-        default:
-          return null;
-      }
-    });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === "snapshot" ? emptySnapshot() : null));
     const { init, drafts } = await import("../store");
     await init();
-    const update = (items: InboxItem[], snoozed: InboxItem[] = []) => handlers["tower://update"]({ payload: { type: "inbox", items, snoozed } });
+    let rev = 0;
+    const update = (items: InboxItem[], snoozed: InboxItem[] = []) =>
+      handlers["tower://update"]({ payload: { rev: ++rev, update: { type: "inbox", items, snoozed } } });
     const q = "Percentage or fixed amount?";
 
     update([item("I-1", q)]);

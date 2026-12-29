@@ -22,7 +22,9 @@ use tower_core::view::{
     TraceEntry,
 };
 use tower_store::ProjectPatch;
-use tower_supervisor::{Config, Error, NewGoalInput, OpenTarget, Paths, ReviewComment, Supervisor, UiSink, UiUpdate};
+use tower_supervisor::{
+    Config, Envelope, Error, NewGoalInput, OpenTarget, Paths, ReviewComment, Snapshot, Supervisor, UiSink, UiUpdate,
+};
 
 const UPDATE_EVENT: &str = "tower://update";
 /// Asks the interface to open a route (e.g. `goal/G-0001`).
@@ -37,21 +39,16 @@ struct TauriSink {
     /// carry a click action here, so the next time Tower comes to the front
     /// it opens that goal.
     pending_open: Mutex<Option<(String, std::time::Instant)>>,
-    /// Tells the waker when the next notification may be due with no update
-    /// in between (an item put aside coming back, the review digest).
-    wake: Mutex<Option<Sender<Option<i64>>>>,
-}
-
-fn badge(window: &tauri::WebviewWindow, items: &[InboxItem]) {
-    let _ = window.set_badge_count(notify::badge_count(items));
+    /// To the thread that delivers the updates (`deliver`).
+    updates: Mutex<Option<Sender<Envelope>>>,
 }
 
 impl TauriSink {
-    /// The attention ladder (docs/08), decided in `notify`.
-    fn on_inbox(&self, items: &[InboxItem], snoozed: &[InboxItem]) {
-        let Some(app) = &self.app else { return };
-        let Some(window) = app.get_webview_window("main") else { return };
-        badge(&window, items);
+    /// The attention ladder (docs/08), decided in `notify`. Returns when the next notification may be due with no
+    /// update in between (an item put aside coming back, the review digest).
+    fn on_inbox(&self, app: &AppHandle, items: &[InboxItem], snoozed: &[InboxItem]) -> Option<i64> {
+        let window = app.get_webview_window("main")?;
+        let _ = window.set_badge_count(notify::badge_count(items));
         let sup = app.try_state::<Supervisor>();
         let settings = sup.as_ref().map(|s| s.settings()).unwrap_or_default();
         let now = notify::Moment {
@@ -66,14 +63,12 @@ impl TauriSink {
             let notes = announcer.plan(items, &now);
             (notes, announcer.next_wake(snoozed, now.now))
         };
-        if let Some(wake) = &*self.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            let _ = wake.send(next);
-        }
         for note in notes {
             let _ = app.notification().builder().title(note.title).body(note.body).show();
             *self.pending_open.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some((note.route, std::time::Instant::now()));
         }
+        next
     }
 
     /// Coming to the front soon after a notification is taken as answering
@@ -94,25 +89,31 @@ impl TauriSink {
     }
 }
 
-/// Wakes when `notify` says a notification may be due with no update in
-/// between — an item put aside coming back, the review digest — and reads
-/// the inbox again. Each update replaces the time; it ends with the sink.
-fn waker(sink: Weak<TauriSink>, times: Receiver<Option<i64>>) {
+/// Delivers the updates to the window and to `notify`, all from this one thread. `UiSink::emit` only hands them over: it
+/// runs under the lock that numbers them, and asking whether the window is in front waits for the main thread, which may
+/// be waiting for that lock. One thread also keeps them in order: what the main thread sends the window arrives at once,
+/// ahead of what other threads have queued. When a notification may be due with no update in between, the inbox is read
+/// again. Ends with the sink.
+fn deliver(sink: Weak<TauriSink>, updates: Receiver<Envelope>) {
     let mut next: Option<i64> = None;
     loop {
         let got = match next {
             // A little after the time, so the store counts the snooze as over.
-            Some(t) => times.recv_timeout(Duration::from_millis((t - tower_store::system_now()).max(0) as u64 + 250)),
-            None => times.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(t) => updates.recv_timeout(Duration::from_millis((t - tower_store::system_now()).max(0) as u64 + 250)),
+            None => updates.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
+        let Some(sink) = sink.upgrade() else { return };
+        let Some(app) = &sink.app else { return };
         match got {
-            Ok(t) => next = t,
+            Ok(envelope) => {
+                let _ = app.emit(UPDATE_EVENT, &envelope);
+                if let UiUpdate::Inbox { items, snoozed } = &envelope.update {
+                    next = sink.on_inbox(app, items, snoozed);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {
                 next = None;
-                match sink.upgrade() {
-                    Some(s) => s.refresh_inbox(),
-                    None => return,
-                }
+                sink.refresh_inbox();
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -120,12 +121,9 @@ fn waker(sink: Weak<TauriSink>, times: Receiver<Option<i64>>) {
 }
 
 impl UiSink for TauriSink {
-    fn emit(&self, update: UiUpdate) {
-        if let UiUpdate::Inbox { items, snoozed } = &update {
-            self.on_inbox(items, snoozed);
-        }
-        if let Some(app) = &self.app {
-            let _ = app.emit(UPDATE_EVENT, update);
+    fn emit(&self, envelope: Envelope) {
+        if let Some(updates) = &*self.updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            let _ = updates.send(envelope);
         }
     }
 }
@@ -134,13 +132,13 @@ type Sup<'a> = State<'a, Supervisor>;
 type Res<T> = Result<T, Error>;
 
 #[tauri::command]
-fn environment(sup: Sup<'_>) -> EnvironmentStatus {
-    sup.environment()
+fn snapshot(sup: Sup<'_>) -> Res<Snapshot> {
+    sup.snapshot()
 }
 
 #[tauri::command]
-fn projects(sup: Sup<'_>) -> Res<Vec<ProjectView>> {
-    sup.projects()
+async fn environment(sup: Sup<'_>) -> Res<EnvironmentStatus> {
+    sup.environment().await
 }
 
 #[tauri::command]
@@ -171,11 +169,6 @@ fn open_workspace(sup: Sup<'_>, id: String, target: OpenTarget) -> Res<()> {
 #[tauri::command]
 async fn remove_project(sup: Sup<'_>, id: String) -> Res<()> {
     sup.remove_project(&id).await
-}
-
-#[tauri::command]
-fn goals(sup: Sup<'_>) -> Res<Vec<GoalSummary>> {
-    sup.goals()
 }
 
 #[tauri::command]
@@ -213,7 +206,7 @@ async fn file_text(
 /// Opens Terminal running Pi, where `/login` connects a model account.
 #[tauri::command]
 fn open_pi_login(sup: Sup<'_>) -> Res<()> {
-    let pi = sup.environment().pi_path.unwrap_or_else(|| "pi".into());
+    let pi = sup.pi_program().map(|p| p.display().to_string()).unwrap_or_else(|| "pi".into());
     let quoted = format!("'{}'", pi.replace('\'', "'\\''"));
     let script = format!(
         "tell application \"Terminal\"\n  activate\n  do script \"{}\"\nend tell",
@@ -258,7 +251,7 @@ fn remote_info(sup: Sup<'_>) -> RemoteInfo {
 }
 
 #[tauri::command(async)]
-fn reset_remote_token(sup: Sup<'_>) -> Res<()> {
+fn reset_remote_token(sup: Sup<'_>) -> Res<(u64, Settings)> {
     sup.reset_remote_token()
 }
 
@@ -268,13 +261,8 @@ fn set_git_identity(sup: Sup<'_>, name: String, email: String, project_id: Optio
 }
 
 #[tauri::command]
-async fn test_push(sup: Sup<'_>) -> Res<()> {
-    sup.test_push().await
-}
-
-#[tauri::command]
-fn push_status(sup: Sup<'_>) -> Option<tower_core::view::PushStatus> {
-    sup.push_status()
+async fn test_push(sup: Sup<'_>, url: String) -> Res<()> {
+    sup.test_push(&url).await
 }
 
 #[tauri::command]
@@ -288,11 +276,6 @@ fn export_diagnostics(sup: Sup<'_>) -> Res<String> {
 }
 
 #[tauri::command]
-fn snoozed_inbox(sup: Sup<'_>) -> Res<Vec<InboxItem>> {
-    sup.snoozed_inbox()
-}
-
-#[tauri::command]
 async fn start_demo(sup: Sup<'_>) -> Res<GoalSummary> {
     sup.start_demo().await
 }
@@ -300,11 +283,6 @@ async fn start_demo(sup: Sup<'_>) -> Res<GoalSummary> {
 #[tauri::command]
 fn trace(sup: Sup<'_>, id: String, before: Option<i64>, limit: u32) -> Res<Vec<TraceEntry>> {
     sup.trace(&id, before, limit)
-}
-
-#[tauri::command]
-fn inbox(sup: Sup<'_>) -> Res<Vec<InboxItem>> {
-    sup.inbox()
 }
 
 #[tauri::command]
@@ -317,17 +295,12 @@ fn open_file(sup: Sup<'_>, id: String, path: String, line: Option<u32>) -> Res<(
     sup.open_file(&id, &path, line)
 }
 
-#[tauri::command]
-fn settings(sup: Sup<'_>) -> Settings {
-    sup.settings()
-}
-
 /// Saves settings; a language change also rebuilds the native menu so the
 /// whole app switches at once.
 #[tauri::command(async)]
-fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<()> {
+fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<(u64, Settings)> {
     let before = sup.lang();
-    sup.save_settings(settings)?;
+    let settings = sup.save_settings(settings)?;
     let lang = sup.lang();
     if lang != before {
         match menu::build(&app, lang).and_then(|m| app.set_menu(m)) {
@@ -335,7 +308,7 @@ fn save_settings(app: AppHandle, sup: Sup<'_>, settings: Settings) -> Res<()> {
             Err(e) => tracing::warn!(error = %e, "could not rebuild the menu"),
         }
     }
-    Ok(())
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -493,10 +466,10 @@ pub fn run() {
                 demo_engine: Some(demo_engine_source(&handle)),
             };
             let sink = Arc::new(TauriSink { app: Some(handle.clone()), ..TauriSink::default() });
-            let (wake, times) = std::sync::mpsc::channel();
-            *sink.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wake);
+            let (tx, updates) = std::sync::mpsc::channel();
+            *sink.updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
             let weak = Arc::downgrade(&sink);
-            std::thread::Builder::new().name("notify-waker".into()).spawn(move || waker(weak, times))?;
+            std::thread::Builder::new().name("ui-updates".into()).spawn(move || deliver(weak, updates))?;
             let sup = tauri::async_runtime::block_on(Supervisor::start(config, sink.clone() as Arc<dyn UiSink>))?;
             // The menu speaks the settings language, so it is built once they are readable.
             app.set_menu(menu::build(&handle, sup.lang())?)?;
@@ -516,19 +489,11 @@ pub fn run() {
                 }
                 menu::forward(app, event.id().as_ref())
             });
-            // Items already open at launch were announced before: badge them, don't notify again.
+            // Items already open at launch were announced before: they do not notify again. Sending them once more sets
+            // the badge, and when those put aside before Tower quit come back.
             if let Ok(items) = sup.inbox() {
-                let mut announcer = sink.announcer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                announcer.already_announced(&items);
-                // Items put aside before Tower quit still come back on time.
-                let next = announcer.next_wake(&sup.snoozed_inbox().unwrap_or_default(), tower_store::system_now());
-                drop(announcer);
-                if let Some(wake) = &*sink.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-                    let _ = wake.send(next);
-                }
-                if let Some(window) = handle.get_webview_window("main") {
-                    badge(&window, &items);
-                }
+                sink.announcer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).already_announced(&items);
+                sup.refresh_inbox();
             }
             if let Some(window) = handle.get_webview_window("main") {
                 let sink = sink.clone();
@@ -543,26 +508,23 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             startup_route,
+            snapshot,
             environment,
-            projects,
             add_project,
             update_project,
             set_project_loopback,
             remove_project,
-            goals,
             goal,
             mark_viewed,
             ui_state,
             set_ui_state,
             start_demo,
-            snoozed_inbox,
             export_diagnostics,
             look_image,
             remote_info,
             reset_remote_token,
             test_push,
             set_git_identity,
-            push_status,
             undo_rollback,
             write_file,
             snooze,
@@ -572,9 +534,7 @@ pub fn run() {
             open_pi_login,
             file_text,
             trace,
-            inbox,
             review,
-            settings,
             save_settings,
             models,
             validate_contract,
@@ -623,8 +583,6 @@ pub fn run() {
             commands_ops::reverify_merge_queue_entry,
             commands_ops::storage_inventory,
             commands_ops::reclaim_storage,
-            commands_ops::engines,
-            commands_ops::sandbox_posture,
             commands_ops::generate_holdout_drafts,
             commands_ops::ratify_holdout_draft,
             updater::check_for_updates,
@@ -650,7 +608,7 @@ mod tests {
     /// (a missing one fails only at run time, as "command not found").
     #[test]
     fn every_command_the_interface_calls_is_registered() {
-        let api = include_str!("../../src/lib/api.ts");
+        let api = include_str!("../../src/data/api.ts");
         let shell = include_str!("lib.rs");
         let start = shell.find("generate_handler![").expect("handler list");
         let list = &shell[start..start + shell[start..].find("])").expect("end of list")];

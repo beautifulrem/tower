@@ -13,7 +13,7 @@ import { Button, Empty, Failed, IconButton, Kbd, Loading, settled } from "../com
 import type { DiffFile } from "../gen/DiffFile";
 import type { ReviewUnit } from "../gen/ReviewUnit";
 import type { ReviewView } from "../gen/ReviewView";
-import { api, errorText } from "../lib/api";
+import { api, errorText } from "../data/api";
 import { type Gap, splitLines } from "../lib/diffview";
 import { buildTree, treeOrder, unitUnder } from "../lib/filetree";
 import { count, short } from "../lib/format";
@@ -24,7 +24,7 @@ import { ask } from "../lib/native";
 import { back, go, goProjectSetting } from "../lib/nav";
 import { advanceQueue, queuePosition } from "../lib/reviewQueue";
 import { type Draft, type Layout, type ReviewState, fileHash, loadReviewState, persist } from "../lib/reviewState";
-import { act, onTrace, state, toast } from "../lib/store";
+import { act, onTrace, state, toast } from "../data/store";
 import { applySuggestion } from "../lib/suggest";
 import { FileDiff } from "./review/FileDiff";
 import { fitStats } from "./review/fitStats";
@@ -94,6 +94,8 @@ export function Review(props: { id: string }) {
     if (RELOAD_VIEW.has(e.event.kind)) (resetTexts(true), void refetchView());
   });
   onCleanup(off);
+  // Updates were lost, any of the above among them.
+  createEffect(on(() => state.lost, () => (resetTexts(true), void refetchDetail(), void refetchView()), { defer: true }));
 
   const wideQuery = matchMedia("(min-width: 1280px)");
   const [wide, setWide] = createSignal(wideQuery.matches);
@@ -473,7 +475,7 @@ export function Review(props: { id: string }) {
 
   const notes = createMemo<ReviewNote[]>(() => {
     const out: ReviewNote[] = (detail()?.sentinels ?? []).map((h) => ({ danger: h.severity >= 3, text: h.title, sentinel: true, detail: h.severity >= 3 ? h.detail : undefined }));
-    for (const r of unit()?.risk_reasons ?? []) out.push({ danger: false, text: r });
+    for (const r of unit()?.risk_reasons ?? []) out.push({ danger: false, text: r.label });
     if (detail() && !detail()!.has_held_out_tests && (g()?.progress.machine ?? 0) > 0)
       out.push({ danger: false, text: t("goal.noHeldOut"), action: { label: t("goal.setHeldOut"), run: () => g() && goProjectSetting(g()!.project_id, "holdout") } });
     return out;

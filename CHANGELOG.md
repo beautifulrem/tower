@@ -7,6 +7,9 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 ### Releases
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
+### Changed
+- Reviews group whole files into about 200 lines to read. Deleted files, lockfiles, moved blocks and formatting changes no longer fill up a group. Groups in the same folder have distinct names.
+
 ### Fixed
 - The accept panel says the goal is loading while it is, not that it could not be loaded.
 - A file you changed yourself after accepting counts as work in no branch: cleaning up and archiving say so first.
@@ -149,6 +152,8 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Continuing a paused goal while every slot is taken no longer loses why it stopped and which files you edited: the agent is told both when its turn comes.
 - An agent that stops without handing in, and whose engine then refuses the reminder, pauses its goal with a card at once instead of leaving it "running" until its time ran out.
 - Goals that would wait for each other for ever are refused when you ratify or amend the contract that closes the circle, and a goal whose dependency you abandoned or deleted pauses with a card that says so (Retry starts it without waiting). Both stayed "ready" for ever with no word.
+- The title bar says when the phone page stops being served, and the sidebar when a queued goal no longer merges, without a click: Tower looks at the merge queue every minute.
+- The welcome page and Settings say “Checking…” until Tower has looked at this Mac, and tell a Pi that is too old, or not logged in, from one that is not installed. The number beside Operations counts conflicts only, no longer schedules.
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { InboxItem } from "../../gen/InboxItem";
 
-vi.mock("../store", () => ({ state: { settings: { language: "en" } } }));
+vi.mock("../../data/store", () => ({ state: { settings: { language: "en" } } }));
 
 const { heartbeatState, groupOf, modelsFor, effectiveEngine } = await import("../labels");
 const { bodyParts, tomorrowAt9 } = await import("../../components/DecisionCard");

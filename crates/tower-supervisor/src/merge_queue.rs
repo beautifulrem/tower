@@ -35,6 +35,7 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "该目标还没有写入分支", "This goal does not have a branch yet")));
         }
         self.inner.store(|s| s.enqueue_merge(goal_id, &rec.project_id))?;
+        self.inner.recount();
         let _ = self.check_merge_queue(&rec.project_id).await;
         self.inner.emit_goal_now(goal_id);
         self.inner.store(|s| s.merge_queue_entry(goal_id))
@@ -43,12 +44,14 @@ impl Supervisor {
     /// Reorders queued entries for `project_id` and recomputes sequential conflicts.
     pub async fn reorder_merge_queue(&self, project_id: &str, goal_ids: Vec<String>) -> Result<Vec<MergeQueueEntry>> {
         self.inner.store(|s| s.reorder_merge_queue(project_id, &goal_ids))?;
+        self.inner.recount();
         self.check_merge_queue(project_id).await
     }
 
     /// Removes a goal from its project's merge queue.
     pub fn remove_from_merge_queue(&self, goal_id: &str) -> Result<()> {
         self.inner.store(|s| s.remove_from_merge_queue(goal_id))?;
+        self.inner.recount();
         self.inner.emit_goal_now(goal_id);
         Ok(())
     }
@@ -78,6 +81,8 @@ impl Supervisor {
         let mut verifications = self.inner.verifications();
         self.inner.store(|s| s.update_merge_queue_status(goal_id, MergeQueueStatus::Retesting, &[]))?;
         verify::start_held(&self.inner, &mut verifications, goal_id.to_string(), true);
+        drop(verifications);
+        self.inner.recount();
         Ok(())
     }
 }
@@ -86,6 +91,35 @@ impl Supervisor {
 /// it merges cleanly). The queue holds accepted work only: an entry whose goal has left acceptance (sent back, paused)
 /// leaves it, one being verified again keeps its `retesting` until that verification ends.
 pub(crate) async fn check(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<MergeQueueEntry>> {
+    // A concurrent recheck may publish an intermediate count even if Git ultimately finds the same conflicts.
+    let before = inner.counted.load(std::sync::atomic::Ordering::SeqCst);
+    let was = said(&inner.read_store(|s| s.merge_queue(Some(project_id)))?);
+    let checked = check_entries(inner, project_id).await;
+    if inner.read_store(|s| s.merge_queue(Some(project_id))).is_ok_and(|now| said(&now) != was)
+        || inner.counted.load(std::sync::atomic::Ordering::SeqCst) != before
+    {
+        inner.recount();
+    }
+    checked
+}
+
+/// What a queue says, apart from when it was last looked at.
+fn said(entries: &[MergeQueueEntry]) -> Vec<(String, MergeQueueStatus, Vec<String>)> {
+    entries.iter().map(|e| (e.goal_id.clone(), e.status, e.conflict_files.clone())).collect()
+}
+
+/// Every queue against its base branch as it is now: it may have moved on since, and nobody else looks.
+pub(crate) async fn check_all(inner: &Arc<Inner>) {
+    let queued = inner.read_store(|s| s.merge_queue(None)).unwrap_or_default();
+    let projects: std::collections::BTreeSet<String> = queued.into_iter().map(|e| e.project_id).collect();
+    for project in projects {
+        if let Err(e) = check(inner, &project).await {
+            tracing::warn!(project, error = %e, "merge queue check failed");
+        }
+    }
+}
+
+async fn check_entries(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<MergeQueueEntry>> {
     let project = inner.store(|s| s.project(project_id))?;
     let entries = inner.store(|s| s.merge_queue(Some(project_id)))?;
     if entries.is_empty() {
@@ -152,6 +186,7 @@ pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str, check_aga
         }
         _ => {
             let _ = inner.store(|s| s.remove_from_merge_queue(goal));
+            inner.recount();
             inner.emit_goal_now(goal);
             return;
         }
@@ -170,6 +205,8 @@ pub(crate) async fn after_verification(inner: &Arc<Inner>, goal: &str, check_aga
         if !verifications.contains_key(goal) {
             let _ = inner.store(|s| s.update_merge_queue_status(goal, MergeQueueStatus::Queued, &[]));
         }
+        drop(verifications);
+        inner.recount();
     }
     inner.emit_goal_now(goal);
 }

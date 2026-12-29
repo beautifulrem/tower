@@ -22,7 +22,7 @@ import {
   enrichSnoozed,
 } from "./rich";
 import { paintedCommand } from "./command";
-import { criterion, openReadings, openSourceUnit, openTower, settled } from "./tauri";
+import { criterion, openReadings, openSourceUnit, openTower, pi, settled } from "./tauri";
 
 const calls = (page: import("@playwright/test").Page) => page.evaluate(() => (window as unknown as { __towerCalls: Array<[string, unknown]> }).__towerCalls);
 
@@ -206,7 +206,7 @@ test("the review queue steps through every ready goal", async ({ page }) => {
       enrichSecondReady(F);
       // The first goal's human criterion is already checked off, and git has an identity, so accepting is not blocked.
       for (const c of F["goal-G-0001"].criteria) c.human_checked = true;
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
     },
   });
   const ready = (fixtures.inbox as Array<{ kind: string; goal_id: string }>).filter((i) => i.kind === "review_ready");
@@ -1804,8 +1804,8 @@ test("a sheet opened inside a sheet gives focus back where it came from, and the
 test("without a git identity the accept sheet blocks and offers the form, for this repository by default", async ({ page }) => {
   await openTower(page, "review/G-0001", {
     enrich: (F) => {
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
-      F.environment.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
       for (const c of F["goal-G-0001"].criteria) c.human_checked = true;
     },
   });
@@ -1922,7 +1922,7 @@ test("the phone page switched on but not served says why, with its way out, and 
     return c;
   });
   expect(await ink(".gauge-phone")).toBe(t1);
-  await openTower(page, "settings", { enrich: (F) => (F.environment = { ...F.environment, pi_version: null }) });
+  await openTower(page, "settings", { enrich: (F) => (pi(F).health = "missing") });
   await expect(page.locator(".gauge-down")).toHaveText(/not ready/);
   expect(await ink(".gauge-down")).toBe(t1);
 });
@@ -2411,7 +2411,8 @@ test("on the welcome screen a red check's fix is the one primary action, then Ch
   await openTower(page, "overview", {
     enrich: (F) => {
       firstRun(F);
-      F.environment.issues = [{ kind: "pi_too_old", blocking: true, text: "Pi is too old.", fix: "npm i -g @earendil-works/pi-coding-agent" }];
+      F.desk.env.issues = [{ kind: "pi_too_old", blocking: true, text: "Pi is too old.", fix: "npm i -g @earendil-works/pi-coding-agent" }];
+      pi(F).health = "too_old";
     },
   });
   const actions = page.locator(".welcome-actions");
@@ -2424,7 +2425,8 @@ test("on the welcome screen a red check's fix is the one primary action, then Ch
   await openTower(page, "overview", {
     enrich: (F) => {
       firstRun(F);
-      F.environment = { ...F.environment, issues: [], pi_version: "1.6.2" };
+      F.desk.env = { ...F.desk.env, issues: [], pi_version: "1.6.2" };
+      pi(F).health = "no_models";
     },
   });
   // Pi works but has no model yet: that check is red, and its fix is an action, not a command.
@@ -2432,7 +2434,7 @@ test("on the welcome screen a red check's fix is the one primary action, then Ch
   await openTower(page, "overview", {
     enrich: (F) => {
       firstRun(F);
-      F.environment = { ...F.environment, issues: [], pi_version: "1.6.2" };
+      F.desk.env = { ...F.desk.env, issues: [], pi_version: "1.6.2" };
       F.models = [{ provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5" }];
     },
   });
@@ -2463,8 +2465,8 @@ for (const [lang, title, how] of [["en", "Set up Tower", "How a goal ends"], ["z
 test("a missing git identity is a check on the welcome screen and in Settings, its two-command fix whole and copyable", async ({ page }) => {
   const identity = (F: Record<string, any>) => {
     // The dumping supervisor may itself lack an identity: one row either way.
-    F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
-    F.environment.issues.push({
+    F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+    F.desk.env.issues.push({
       kind: "git_identity_missing",
       blocking: false,
       text: "git has no name and email set.",
@@ -2540,14 +2542,14 @@ test("the command palette can put the page's card aside, and H does the same", a
 
 test("start-up failure is Tower's own strip with the power off: dashes for readings, one error lit, no rules line", async ({ page }) => {
   await page.addInitScript(() => {
-    // The supervisor does not answer: `goals` throws, like a Tauri command whose state is missing.
+    // The supervisor does not answer: `snapshot` throws, like a Tauri command whose state is missing.
     const orig = (window as any).__TAURI_INTERNALS__;
     Object.defineProperty(window, "__TAURI_INTERNALS__", {
       configurable: true,
       set(v) {
         const invoke = v.invoke;
         v.invoke = async (cmd: string, a: unknown) => {
-          if (cmd === "goals") throw "supervisor did not start: database locked";
+          if (cmd === "snapshot") throw "supervisor did not start: database locked";
           return invoke(cmd, a);
         };
         Object.defineProperty(window, "__TAURI_INTERNALS__", { value: v, configurable: true, writable: true });

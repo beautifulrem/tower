@@ -18,7 +18,7 @@ import { LookStrip } from "../../components/Look";
 import { Button, Empty, IconButton, Loading, Overlay, Prose } from "../../components/ui";
 import type { CriterionView } from "../../gen/CriterionView";
 import type { GoalDetail } from "../../gen/GoalDetail";
-import { api } from "../../lib/api";
+import { api } from "../../data/api";
 import { ago, duration, short } from "../../lib/format";
 import { caveatList, caveats, heldOrTampered, notEvidence, wasAccepted } from "../../lib/discounted";
 import { locale, t } from "../../lib/i18n";
@@ -27,7 +27,8 @@ import { atWork, hasIssue } from "../../lib/labels";
 import { back } from "../../lib/nav";
 import type { Draft } from "../../lib/reviewState";
 import { suggestionOf, withoutSuggestion } from "../../lib/suggest";
-import { act, state, toast } from "../../lib/store";
+import { now } from "../../data/clock";
+import { act, state, toast } from "../../data/store";
 import { qualifiers } from "../goal/ext";
 import { toComment } from "./types";
 
@@ -122,7 +123,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
                           <span class="col-pin">
                             <Icon name="harness" size={10} />@{short(v().pin)}
                           </span>
-                          <span class="col-age">{ago(v().at, state.now)}</span>
+                          <span class="col-age">{ago(v().at, now())}</span>
                         </>
                       )}
                     </Show>
@@ -145,7 +146,7 @@ export function VerifyPanel(props: { id: string; detail: GoalDetail | undefined;
                       <span class="col-span">
                         <ObsChip title={t("goal.observedTitle")} />
                         <span>{c.observed!.passed ? t("common.passed") : t("common.failed")}</span>
-                        <span class="col-age">{ago(c.observed!.at, state.now)}</span>
+                        <span class="col-age">{ago(c.observed!.at, now())}</span>
                       </span>
                     </div>
                   </Show>
@@ -200,7 +201,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const humans = () => props.detail?.criteria.filter((c) => c.criterion.kind.type !== "exec") ?? [];
   const working = () => atWork(g()?.state);
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
-  const identityMissing = () => hasIssue(state.env, "git_identity_missing");
+  const identityMissing = () => hasIssue(state.desk.env, "git_identity_missing");
   // The pin is there only when this very snapshot was verified. A goal without machine criteria has none to wait for.
   const unverified = () => !!g()?.progress.machine && !g()?.verified_pin;
   const verifyAgain = () => void act(() => api.retryVerify(props.id)).then((done) => done !== undefined && props.onClose());
@@ -212,6 +213,7 @@ export function AcceptPanel(props: AcceptPanelProps) {
       ...(ready ? [] : [{ text: t("review.notInReview"), short: t("review.notInReview") }]),
       ...(props.detail ? [] : [{ text: unread, short: unread, verb: props.loading ? undefined : t("common.retry"), run: props.onRetry }]),
       ...(ready && unverified() ? [{ text: t("honesty.notMachineVerified"), short: t("honesty.notMachineVerified"), verb: t("goal.reverify"), run: verifyAgain }] : []),
+      ...(!state.desk.env ? [{ text: t("settings.testCheckRunning"), short: t("settings.testCheckRunning") }] : []),
       ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
     ];
   };

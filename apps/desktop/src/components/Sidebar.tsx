@@ -13,7 +13,7 @@ import { type Group, groupLabel, groupOf, isBlocking, statusWord } from "../lib/
 import { reviewEach, toReviewIds } from "../lib/reviewQueue";
 import { t } from "../lib/i18n";
 import { go, route } from "../lib/nav";
-import { goalList, state } from "../lib/store";
+import { goalList, state } from "../data/store";
 import { Icon, LifecycleGlyph, NoticeMark } from "./Glyph";
 import { Kbd } from "./ui";
 
@@ -116,22 +116,22 @@ export function Sidebar() {
             <Icon name="learning" size={14} />
           </span>
           <span class="grow">{t("app.learning")}</span>
-          <Show when={state.pendingProposals > 0} fallback={<Kbd k="mod+3" />}>
-            <span class="num side-count">{state.pendingProposals}</span>
+          <Show when={state.counts.proposals > 0} fallback={<Kbd k="mod+3" />}>
+            <span class="num side-count">{state.counts.proposals}</span>
           </Show>
         </button>
         <button class="side-row" classList={{ active: route().name === "operations" }} aria-current={route().name === "operations" ? "page" : undefined} onClick={() => go({ name: "operations" })}>
           {/* A merge conflict, observed (git's word, not the verifier's): the row's icon gives way to the notice mark, in ink,
               named for what it is, beside the conflicts' count; never red (docs/12 §12.4.3). A shape of its own, not only a
               darker ink, which hover and the row you are on give every icon (review 19, record only). */}
-          <span class="side-icon" classList={{ "side-icon-notice": state.mergeConflicts > 0 }}>
-            <Show when={state.mergeConflicts > 0} fallback={<Icon name="operations" size={14} />}>
+          <span class="side-icon" classList={{ "side-icon-notice": state.counts.conflicts > 0 }}>
+            <Show when={state.counts.conflicts > 0} fallback={<Icon name="operations" size={14} />}>
               <NoticeMark title={t("sidebar.mergeConflict")} />
             </Show>
           </span>
           <span class="grow">{t("app.operations")}</span>
-          <Show when={state.mergeConflicts > 0 || state.activeSchedules > 0} fallback={<Kbd k="mod+4" />}>
-            <span class="num side-count" classList={{ t1: state.mergeConflicts > 0 }}>{state.mergeConflicts > 0 ? state.mergeConflicts : state.activeSchedules}</span>
+          <Show when={state.counts.conflicts > 0} fallback={<Kbd k="mod+4" />}>
+            <span class="num side-count t1">{state.counts.conflicts}</span>
           </Show>
         </button>
       </div>

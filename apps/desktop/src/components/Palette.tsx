@@ -7,7 +7,7 @@
  */
 import { For, Show, createMemo, createSignal } from "solid-js";
 
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { type Match, fuzzy, matchText, segments } from "../lib/fuzzy";
 import { t } from "../lib/i18n";
 import { ime } from "../lib/keys";
@@ -16,7 +16,7 @@ import { closePalette, openActivity, openShortcuts, paletteOpen } from "../lib/l
 import { go, route } from "../lib/nav";
 import { bumpRecent, recentIds } from "../lib/recent";
 import { reviewEach, toReviewIds } from "../lib/reviewQueue";
-import { act, goalList, patchSettings, quietNow, state } from "../lib/store";
+import { act, goalList, patchSettings, quietNow, state } from "../data/store";
 import { snoozeMenu } from "./DecisionCard";
 import { Icon, type IconName, LifecycleGlyph, NeedsYouMark } from "./Glyph";
 import { Button, Kbd, Overlay } from "./ui";

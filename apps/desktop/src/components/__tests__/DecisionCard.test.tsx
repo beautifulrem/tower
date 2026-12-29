@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InboxItem } from "../../gen/InboxItem";
 import { invoked } from "../../test/setup";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -41,7 +41,6 @@ vi.mock("../../lib/store", async () => {
       },
     } as Record<string, unknown>,
     inbox: [] as InboxItem[],
-    now: Date.now(),
   });
   return {
     state,

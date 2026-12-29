@@ -1,23 +1,28 @@
 /**
- * The renderer's read-only replica (ADR-005): loaded once, then kept current
- * by supervisor updates. Nothing here is authoritative.
+ * The renderer's read-only replica (ADR-005): one snapshot of the supervisor,
+ * then its updates in the order of their numbers. Nothing here is
+ * authoritative, and nothing but this file writes it.
  */
-import { createStore, produce, reconcile } from "solid-js/store";
+import { batch } from "solid-js";
 
-import type { EngineDescriptor } from "../gen/EngineDescriptor";
-import type { EnvironmentStatus } from "../gen/EnvironmentStatus";
+import type { Counts } from "../gen/Counts";
+import type { Desk } from "../gen/Desk";
+import type { Envelope } from "../gen/Envelope";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import type { ProjectView } from "../gen/ProjectView";
 import type { QuietHours } from "../gen/QuietHours";
-import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { Settings } from "../gen/Settings";
+import type { Snapshot } from "../gen/Snapshot";
 import type { ToastLevel } from "../gen/ToastLevel";
 import type { TraceEntry } from "../gen/TraceEntry";
-import { api, errorText, onOpen, onUpdate } from "./api";
-import { ensureLocale, localeOf } from "./i18n";
-import { go, route } from "./nav";
-import { setThemeChoice } from "./theme";
+import type { UiUpdate } from "../gen/UiUpdate";
+import { ensureLocale, localeOf } from "../lib/i18n";
+import { go, route } from "../lib/nav";
+import { setThemeChoice } from "../lib/theme";
+import { api, errorText, onGoalGone, onOpen, onUpdate } from "./api";
+import { now } from "./clock";
+import { createStore, produce, reconcile } from "./solid";
 
 export interface ToastAction {
   label: string;
@@ -59,8 +64,11 @@ export interface Pulse {
 interface State {
   loaded: boolean;
   loadError: string | null;
-  env: EnvironmentStatus | null;
   settings: Settings | null;
+  /** What the supervisor found on this Mac, as it was last sent. */
+  desk: Desk;
+  /** What waits in the lists only their own page keeps. */
+  counts: Counts;
   projects: ProjectView[];
   goals: Record<string, GoalSummary>;
   inbox: InboxItem[];
@@ -83,31 +91,16 @@ interface State {
   activity: ActivityEntry[];
   /** Errors and warnings logged since the activity panel was last opened. */
   unseenActivity: number;
-  /**
-   * Why the phone page is not being served although it is switched on
-   * (Tailscale disconnected, the port taken), in the supervisor's words;
-   * null when it is served or off. Read with the settings, so the title bar
-   * can say it and Settings can show the way out.
-   */
-  remoteProblem: string | null;
-  /** The OS sandbox in use. */
-  sandboxPosture: SandboxPosture | null;
-  /** Engine descriptors with trust tiers from backend. */
-  engines: EngineDescriptor[];
-  /** Pending memory proposals awaiting human ratification. */
-  pendingProposals: number;
-  /** Enabled scheduled goals & merge queue conflicts for the sidebar rail. */
-  activeSchedules: number;
-  mergeConflicts: number;
-  /** Ticks so relative times stay fresh without per-component timers. */
-  now: number;
+  /** How many times updates were lost and the replica read again: a view then reads again what it follows by itself. */
+  lost: number;
 }
 
 const [state, setState] = createStore<State>({
   loaded: false,
   loadError: null,
-  env: null,
   settings: null,
+  desk: { env: null, sandbox: null, engines: [], phone: null, push: null },
+  counts: { rev: 0, proposals: 0, conflicts: 0, missed: 0 },
   projects: [],
   goals: {},
   inbox: [],
@@ -117,13 +110,7 @@ const [state, setState] = createStore<State>({
   toasts: [],
   activity: [],
   unseenActivity: 0,
-  remoteProblem: null,
-  sandboxPosture: null,
-  engines: [],
-  pendingProposals: 0,
-  activeSchedules: 0,
-  mergeConflicts: 0,
-  now: Date.now(),
+  lost: 0,
 });
 
 export { state };
@@ -192,40 +179,35 @@ export async function act<T>(fn: () => Promise<T>, success?: string): Promise<T 
   }
 }
 
-export async function refreshEnvironment() {
-  const [env, settings] = await Promise.all([api.environment(), api.settings()]);
-  setState({ env, settings });
-  // The phone page's problem is part of the environment's truth: read it whenever the settings are, so it is never stale.
-  const [remoteProblem, sandboxPosture, engines] = await Promise.all([
-    settings.remote_enabled ? api.remoteInfo().then((i) => i?.problem ?? null, () => null) : Promise.resolve(null),
-    api.sandboxPosture().catch(() => null),
-    api.engines().catch(() => null),
-  ]);
-  setState({ remoteProblem, sandboxPosture: sandboxPosture ?? null, engines: Array.isArray(engines) ? engines : [] });
+// The receipt and the event carry the same reading. Either one can arrive first. A receipt
+// advances only settings, so an unrelated event still in transit is never skipped.
+let settingsRev = -1;
+function applySettings(rev: number, settings: Settings) {
+  if (rev <= settingsRev) return;
+  settingsRev = rev;
+  setState("settings", reconcile(settings));
 }
 
-/** Refreshes lightweight console counters (ratification queue, schedules, merge conflicts) without blocking first paint. */
-export async function refreshConsoleMeta() {
-  const [proposals, schedules, queue] = await Promise.all([
-    api.memoryProposals("pending").catch(() => null),
-    api.scheduledGoals().catch(() => null),
-    api.mergeQueue(null).catch(() => null),
-  ]);
-  setState({
-    pendingProposals: Array.isArray(proposals) ? proposals.length : 0,
-    activeSchedules: Array.isArray(schedules) ? schedules.filter((s) => s.enabled).length : 0,
-    mergeConflicts: Array.isArray(queue) ? queue.filter((e) => e.status === "conflict").length : 0,
+// The backend saves the whole object. Build each write only after its predecessor
+// has updated the store, including across page changes and pairing resets.
+let writing: Promise<unknown> = Promise.resolve();
+function writeSettings(write: () => Promise<[number, Settings]>) {
+  const saved = writing.then(async () => {
+    const receipt = await act(write);
+    if (!receipt) return;
+    applySettings(...receipt);
+    return receipt[1];
   });
+  writing = saved.catch(() => {});
+  return saved;
 }
 
-/** Saves a partial change to the settings (quiet hours, muted goals) and reloads them. */
-export async function patchSettings(patch: Partial<Settings>): Promise<boolean> {
-  const current = state.settings ?? (await api.settings());
-  const ok = await act(() => api.saveSettings({ ...current, ...patch }));
-  if (ok === undefined) return false;
-  await refreshEnvironment();
-  return true;
-}
+export const pendingSettings = () => writing;
+export const saveSettings = (patch: Partial<Settings> | (() => Partial<Settings>)) =>
+  writeSettings(() => api.saveSettings({ ...state.settings!, ...(typeof patch === "function" ? patch() : patch) }));
+export const resetRemoteToken = () => writeSettings(api.resetRemoteToken);
+
+export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings(patch));
 
 const MINUTE = 60_000;
 const DAY_MINUTES = 24 * 60;
@@ -247,15 +229,15 @@ export function inQuietHours(q: QuietHours | null | undefined, minute: number): 
  * is silenced: the later of a "quiet until" and today's quiet hours, so the
  * bell reads one time whichever rule is the reason.
  */
-export function quietUntil(now = state.now): number | null {
+export function quietUntil(at = now()): number | null {
   const s = state.settings;
   if (!s) return null;
-  const until = s.quiet_until && s.quiet_until > now ? s.quiet_until : null;
+  const until = s.quiet_until && s.quiet_until > at ? s.quiet_until : null;
   let hours: number | null = null;
-  if (inQuietHours(s.quiet_hours, minuteOfDay(now))) {
-    const minute = minuteOfDay(now);
+  if (inQuietHours(s.quiet_hours, minuteOfDay(at))) {
+    const minute = minuteOfDay(at);
     const left = (s.quiet_hours!.end - minute + DAY_MINUTES) % DAY_MINUTES || DAY_MINUTES;
-    hours = now - (now % MINUTE) + left * MINUTE;
+    hours = at - (at % MINUTE) + left * MINUTE;
   }
   return until === null ? hours : hours === null ? until : Math.max(until, hours);
 }
@@ -267,27 +249,18 @@ export function quietNow(): boolean {
 
 /** Mutes or unmutes one goal's notifications. */
 export async function setGoalMuted(id: string, muted: boolean): Promise<boolean> {
-  const list = state.settings?.muted_goals ?? [];
-  const next = muted ? [...new Set([...list, id])] : list.filter((g) => g !== id);
-  return patchSettings({ muted_goals: next });
+  return !!(await saveSettings(() => {
+    const list = state.settings?.muted_goals ?? [];
+    return { muted_goals: muted ? [...new Set([...list, id])] : list.filter((g) => g !== id) };
+  }));
 }
-
-export async function refreshProjects() {
-  setState("projects", reconcile(await api.projects()));
-}
-
-let subscribed: Promise<unknown> | null = null;
-
-/** What live updates set while the first snapshot was still loading: newer than the snapshot, so it must not overwrite them. */
-const fresh = { goals: new Set<string>(), inbox: false, projects: false };
 
 /**
  * What you typed in a card and have not sent, by item (`DecisionCard`): it outlives the card (another view) while the app
  * is open, and goes once an answer to the item is sent. An item that leaves takes it along (answered on the phone,
  * withdrawn), unless a new item of its goal, kind and words comes in its place in the same update (D259 replaces one so):
  * that one finds it. Two such items open at once (two dialogs asking the same) each have their own (review 24, record
- * only 4). Put aside, an item is still open, and so is what you typed in it. Only live updates carry drafts: a card is
- * first shown after the first snapshot, and a snapshot is loaded again only after it failed (Retry), with none shown.
+ * only 4). Put aside, an item is still open, and so is what you typed in it.
  */
 export const drafts: Record<string, string> = {};
 function carryDrafts(now: InboxItem[]) {
@@ -302,49 +275,122 @@ function carryDrafts(now: InboxItem[]) {
     }
 }
 
-function subscribe() {
-  if (subscribed) return subscribed;
-  subscribed = onUpdate((u) => {
-    switch (u.type) {
-      case "goal":
-        fresh.goals.add(u.goal.id);
-        setState("goals", u.goal.id, reconcile(u.goal));
-        break;
-      case "inbox":
-        fresh.inbox = true;
-        // Before the cards: a new one reads its draft as it is made.
-        carryDrafts([...u.items, ...(u.snoozed ?? [])]);
-        setState("inbox", reconcile(u.items, { key: "id" }));
-        setState("snoozed", reconcile(u.snoozed ?? [], { key: "id" }));
-        break;
-      case "projects":
-        fresh.projects = true;
-        setState("projects", reconcile(u.projects, { key: "id" }));
-        break;
-      case "stream":
-        setState("streams", u.goal_id, u.text);
-        beat(u.goal_id, null);
-        break;
-      case "traces":
-        for (const entry of u.entries) {
-          traceListeners.get(entry.goal_id)?.forEach((fn) => fn(entry));
-          if (entry.event.kind === "assistant_message") setState("streams", entry.goal_id, "");
-          beat(entry.goal_id, entry.event);
-        }
-        break;
-      case "toast": {
-        // The goal's own page already shows what the toast says: log it, stay quiet.
-        const r = route();
-        if (u.goal_id && (r.name === "goal" || r.name === "review") && r.id === u.goal_id) {
-          logActivity(u.level, u.text, u.goal_id);
-          break;
-        }
-        toast(u.level, u.text, { goalId: u.goal_id });
+/** The numbers of the last update that came and of the last snapshot. Updates come in order; a snapshot may overtake some. */
+let last = 0;
+let base = 0;
+const have = () => Math.max(last, base);
+/** A snapshot is in and no other is on its way. Until then updates wait. */
+let ready = false;
+let waiting: Envelope[] = [];
+/** The snapshot could not be read last time: what was lost before that is no longer to be seen from the numbers. */
+let failed = false;
+/** What a snapshot holds. A toast, a trace entry or text being written is in none: it counts even below the snapshot's number. */
+const held = new Set<UiUpdate["type"]>(["goal", "inbox", "projects", "settings", "desk", "counts"]);
+const RETRY_MS = 2_000;
+
+/** The one way in for the supervisor's updates. Numbers follow each other: one missing means an update was lost. */
+function take(e: Envelope) {
+  if (!ready || e.rev > have() + 1) {
+    waiting.push(e);
+    return void resync();
+  }
+  accept(e);
+}
+
+function accept(e: Envelope) {
+  if (e.rev <= last) return;
+  last = e.rev;
+  if (e.rev > base || !held.has(e.update.type)) apply(e.update, e.rev);
+}
+
+/** Puts a snapshot in, then what waited for it. */
+function put(s: Snapshot) {
+  const came = waiting;
+  waiting = [];
+  const lost = failed || s.rev - have() > came.filter((e) => e.rev > have() && e.rev <= s.rev).length;
+  failed = false;
+  base = s.rev;
+  ready = true;
+  batch(() => {
+    apply({ type: "inbox", items: s.inbox, snoozed: s.snoozed });
+    apply({ type: "projects", projects: s.projects });
+    applySettings(s.rev, s.settings);
+    apply({ type: "desk", desk: s.desk });
+    apply({ type: "counts", counts: s.counts });
+    setState("goals", reconcile(Object.fromEntries(s.goals.map((g) => [g.id, g]))));
+    if (lost) setState({ streams: {}, pulse: {}, lost: state.lost + 1 });
+    came.forEach(take);
+  });
+}
+
+/** Reads the whole replica again. The old picture stays until the new one is there. */
+async function resync() {
+  if (!ready) return;
+  ready = false;
+  const s = await api.snapshot().catch(() => null);
+  if (s) return put(s);
+  // Not this time. What came meanwhile is shown all the same, each a whole object and right by itself.
+  failed = ready = true;
+  waiting.splice(0).forEach(accept);
+  setTimeout(resync, RETRY_MS);
+}
+
+function apply(u: UiUpdate, rev = base) {
+  switch (u.type) {
+    case "goal":
+      setState("goals", u.goal.id, reconcile(u.goal));
+      break;
+    case "inbox":
+      // Before the cards: a new one reads its draft as it is made.
+      carryDrafts([...u.items, ...(u.snoozed ?? [])]);
+      setState("inbox", reconcile(u.items, { key: "id" }));
+      setState("snoozed", reconcile(u.snoozed ?? [], { key: "id" }));
+      break;
+    case "projects":
+      setState("projects", reconcile(u.projects, { key: "id" }));
+      break;
+    case "settings":
+      applySettings(rev, u.settings);
+      break;
+    case "desk":
+      setState("desk", reconcile(u.desk));
+      break;
+    case "counts":
+      setState("counts", u.counts);
+      break;
+    case "stream":
+      setState("streams", u.goal_id, u.text);
+      beat(u.goal_id, null);
+      break;
+    case "traces":
+      for (const entry of u.entries) {
+        traceListeners.get(entry.goal_id)?.forEach((fn) => fn(entry));
+        if (entry.event.kind === "assistant_message") setState("streams", entry.goal_id, "");
+        beat(entry.goal_id, entry.event);
+      }
+      break;
+    case "toast": {
+      // The goal's own page already shows what the toast says: log it, stay quiet.
+      const r = route();
+      if (u.goal_id && (r.name === "goal" || r.name === "review") && r.id === u.goal_id) {
+        logActivity(u.level, u.text, u.goal_id);
         break;
       }
+      toast(u.level, u.text, { goalId: u.goal_id });
+      break;
     }
-  });
-  return subscribed;
+  }
+}
+
+let subscribed: Promise<unknown> | null = null;
+function subscribe() {
+  if (subscribed) return subscribed;
+  // Out of sight for some minutes, the page is frozen by the system.
+  document.addEventListener("visibilitychange", () => document.hidden || void resync());
+  onGoalGone((id) => id in state.goals && void resync());
+  // Tower brought to the front by a notification: open what it was about.
+  void onOpen((r) => openStartupRoute(r));
+  return (subscribed = onUpdate(take));
 }
 
 /** Records that a goal's event stream moved; tool starts and ends keep the in-flight tool. */
@@ -383,50 +429,25 @@ export function livenessOf(g: GoalSummary): { at: number; tool: Pulse["tool"] } 
 export async function init() {
   // A retry starts from the boot screen, not from a shell with nothing in it (which would read as a first run).
   setState({ loadError: null, loaded: false });
-  fresh.goals.clear();
-  fresh.inbox = fresh.projects = false;
+  ready = false;
   try {
-    const sub = subscribe();
-    const [goals, inbox, projects, snoozed, startup] = await Promise.all([
-      api.goals(),
-      api.inbox(),
-      api.projects(),
-      api.snoozedInbox().catch(() => [] as InboxItem[]),
-      api.startupRoute().catch(() => null),
-    ]);
-    await refreshEnvironment();
+    // The stream before the snapshot: what changes between the two waits, and nothing falls through.
+    await subscribe();
+    const [snapshot, startup] = await Promise.all([api.snapshot(), api.startupRoute().catch(() => null)]);
     // The setting's language may not be the system's: its words come before the replica is shown, so no frame reads in the wrong one.
-    await ensureLocale(localeOf(state.settings?.language));
+    await ensureLocale(localeOf(snapshot.settings.language));
     // Opened by a notification: the first frame is the view it was about, not the board crossfading into it.
     openStartupRoute(startup, false);
-    setState(
-      produce((s) => {
-        const live = s.goals;
-        s.goals = Object.fromEntries(goals.map((g) => [g.id, fresh.goals.has(g.id) ? live[g.id] : g]));
-        for (const id of fresh.goals) if (!s.goals[id] && live[id]) s.goals[id] = live[id];
-        if (!fresh.inbox) {
-          s.inbox = inbox;
-          s.snoozed = snoozed;
-        }
-        if (!fresh.projects) s.projects = projects;
-        s.loaded = true;
-      }),
-    );
-    if (!ticking) {
-      ticking = true;
-      setInterval(() => setState("now", Date.now()), 15_000);
-      // Tower brought to the front by a notification: open what it was about.
-      void onOpen((r) => openStartupRoute(r));
-    }
-    await sub;
-    void refreshConsoleMeta();
+    batch(() => {
+      put(snapshot);
+      setState("loaded", true);
+    });
   } catch (e) {
     // The data directory is still worth knowing when the rest failed.
-    void api.environment().then((env) => setState({ env })).catch(() => {});
+    void api.environment().then((env) => setState("desk", "env", env)).catch(() => {});
     setState({ loadError: errorText(e), loaded: true });
   }
 }
-let ticking = false;
 
 /**
  * `goal/G-0001`, `review/G-0001`, `inbox`, `settings`, `new`. A trailing

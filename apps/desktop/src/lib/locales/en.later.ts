@@ -162,7 +162,6 @@ export const enLater: DictLater = {
     sizeCompact: "Compact",
     sizeLarge: "Large",
     sizeHint: "Scales text and spacing together; applies at once.",
-    loading: "Reading settings…",
     noProjectsBody: "Add a git repository and goals run in its private clone.",
     removeTitle: "Remove project",
     removeConfirm: "Remove project {name}? Your repository is not deleted.",
@@ -244,7 +243,6 @@ export const enLater: DictLater = {
     escalationOff: "Off",
     sandboxBackend: "Sandbox tier",
     sandboxBackendHint: "Every run uses the OS kernel sandbox.",
-    sandboxAuto: "OS default (Seatbelt)",
     flakyRerun: "Retry failed criteria once (flaky check)",
     flakyRerunHint: "Marks pass-on-rerun as Flaky; it counts only if the base passed.",
   },
@@ -308,6 +306,7 @@ export const enLater: DictLater = {
     wallClock: "Wall clock, all runs",
     maxRework: "Automatic rework limit",
     dependsOn: "Depends on goals",
+    dependsOnCleared: (p) => `Cleared ${p.n} ${plural(p.n, "dependency", "dependencies")} from the previous project`,
     noneActive: "None active",
     network: "Allow network",
     networkHint:

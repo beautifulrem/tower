@@ -13,9 +13,9 @@
 import { Show, createSignal } from "solid-js";
 
 import type { ProjectView } from "../gen/ProjectView";
-import { api } from "../lib/api";
+import { api } from "../data/api";
 import { t } from "../lib/i18n";
-import { act, refreshEnvironment, toast } from "../lib/store";
+import { act, toast } from "../data/store";
 import { Button, Select } from "./ui";
 
 export function GitIdentityForm(props: {
@@ -40,7 +40,6 @@ export function GitIdentityForm(props: {
     setBusy(false);
     if (ok === undefined) return;
     toast("success", scope() ? t("settings.gitIdentitySetIn", { name: name().trim(), project: scopeName() }) : t("settings.gitIdentitySet", { name: name().trim() }));
-    await refreshEnvironment();
   };
   return (
     <form class="identity-form" onSubmit={(e) => void submit(e)}>

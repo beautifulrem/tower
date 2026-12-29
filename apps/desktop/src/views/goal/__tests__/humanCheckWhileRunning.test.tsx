@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { GoalDetail } from "../../../gen/GoalDetail";
 
 const goal = vi.hoisted(() => ({ id: "G-1", state: "running", verified_pin: null, progress: { verified: 0, observed: 0, machine: 0, human: 1, human_done: 0 } }));
-vi.mock("../../../lib/store", () => ({
-  state: { settings: { language: "en" }, goals: { "G-1": goal }, inbox: [], env: { issues: [] }, now: 0 },
+vi.mock("../../../data/store", () => ({
+  state: { settings: { language: "en" }, goals: { "G-1": goal }, inbox: [], desk: { env: { issues: [] }, engines: [] }, now: 0 },
   toast: vi.fn(),
   act: async <T,>(fn: () => Promise<T>) => fn(),
 }));

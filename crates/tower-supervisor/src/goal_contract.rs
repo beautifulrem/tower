@@ -3,12 +3,38 @@
 
 use tower_core::contract::{Contract, ContractIssue};
 use tower_core::lifecycle::Transition;
-use tower_core::view::InboxKind;
+use tower_core::view::{BeforeStart, InboxKind};
 use tower_core::{EventKind, LifecycleState, tr};
 
-use crate::{Result, Supervisor, invalid, run, verify};
+use crate::{Result, Supervisor, invalid, project_check, run, verify};
 
 impl Supervisor {
+    /// Reads the proposed contract and existing evidence without saving, scheduling or running anything.
+    pub async fn before_start(&self, project: &str, goal: Option<&str>, contract: &Contract) -> Result<BeforeStart> {
+        let (project, day, lang) = self.inner.read_store(|s| {
+            let project = s.project(project)?;
+            let day = project.test_check.as_ref().map(|c| s.test_check_day(c.at)).transpose()?.flatten();
+            Ok((project, day, s.lang()))
+        })?;
+        let mut look = BeforeStart { errors: Vec::new(), notes: Vec::new() };
+        for issue in contract.validate(lang) {
+            match issue {
+                ContractIssue::Error { .. } => look.errors.push(issue),
+                ContractIssue::Warning { message, .. } => look.notes.push(message),
+            }
+        }
+        let circle = goal.map(|id| run::waits_for_itself(&self.inner, id, contract)).transpose()?.flatten();
+        look.errors.extend(circle.map(|message| ContractIssue::Error { field: "depends_on".into(), message }));
+        let git = self.inner.git.clone();
+        let contract = contract.clone();
+        tokio::task::spawn_blocking(move || {
+            project_check::before_start(&git, &project, day.as_deref(), &contract, lang, &mut look.notes);
+            look
+        })
+        .await
+        .map_err(|e| invalid(e.to_string()))
+    }
+
     pub fn update_draft(&self, id: &str, title: &str, contract: &Contract) -> Result<()> {
         self.inner.store(|s| s.update_draft(id, title, contract))?;
         self.inner.emit_goal_now(id);
@@ -103,5 +129,104 @@ impl Supervisor {
         )?;
         self.inner.emit_goal_now(id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower_core::Lang;
+    use tower_core::view::TestCheck;
+
+    #[tokio::test]
+    async fn the_look_before_a_start_says_what_would_change_the_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project) = crate::schedule::tests::supervisor(&tmp).await;
+        let root = tmp.path().join("repo");
+        let p = sup.inner.read_store(|s| s.project(&project)).unwrap();
+        let base = sup.inner.git.resolve(&root, &p.base_branch).unwrap();
+        let command = "printf ok > marker";
+        let mut check = TestCheck {
+            command: command.into(),
+            base: base.clone(),
+            at: 1_704_067_200_000,
+            passed: Some(true),
+            env_error: false,
+            duration_ms: 1,
+            output_tail: String::new(),
+        };
+        sup.inner
+            .store(|s| {
+                s.update_project(
+                    &project,
+                    &tower_store::ProjectPatch {
+                        base_branch: p.base_branch,
+                        test_command: Some(command.into()),
+                        local_files: vec![],
+                        memory: String::new(),
+                        setup_command: String::new(),
+                        holdout_files: vec![],
+                    },
+                )?;
+                s.set_test_check(&project, &check)
+            })
+            .unwrap();
+        let mut c = Contract::quick("Fix", Some(command.into()), Lang::En);
+        let mut other = Contract::quick("Fix", Some("printf other > marker".into()), Lang::En).criteria.remove(0);
+        other.id = "C2".into();
+        c.criteria.push(other);
+        let draft = sup
+            .create_goal(crate::NewGoalInput {
+                project_id: project.clone(),
+                title: "Fix".into(),
+                contract: c.clone(),
+                ratify: false,
+            })
+            .await
+            .unwrap();
+        c.depends_on = vec![draft.id.clone()];
+        std::fs::write(root.join("README.md"), "changed").unwrap();
+        std::fs::write(root.join("new file"), "untracked").unwrap();
+        let look = sup.before_start(&project, Some(&draft.id), &c).await.unwrap();
+        assert!(
+            matches!(&look.errors[..], [tower_core::ContractIssue::Error { field, message }] if field == "depends_on" && message.contains(&draft.id))
+        );
+        let notes = look.notes.join("\n");
+        assert!(
+            notes.contains("C1")
+                && notes.contains("already passes")
+                && notes.contains("2024-01-01")
+                && notes.contains(&base[..7]),
+            "{notes}"
+        );
+        assert!(notes.contains("C2") && notes.contains("not run"), "{notes}");
+        assert!(notes.contains("2 files") && notes.contains("uncommitted"), "{notes}");
+        assert!(!root.join("marker").exists());
+        assert_eq!(sup.goal(&draft.id).unwrap().contract.depends_on, Vec::<String>::new());
+        assert_eq!(sup.goal(&draft.id).unwrap().summary.state, LifecycleState::Draft);
+        check.passed = None;
+        sup.inner.store(|s| s.set_test_check(&project, &check)).unwrap();
+        c.depends_on.clear();
+        let pending = sup.before_start(&project, None, &c).await.unwrap();
+        assert!(pending.errors.is_empty());
+        assert!(pending.notes.iter().any(|n| n.contains("C1") && n.contains("no result yet")));
+        check.passed = Some(false);
+        check.env_error = true;
+        sup.inner.store(|s| s.set_test_check(&project, &check)).unwrap();
+        let failed = sup.before_start(&project, None, &c).await.unwrap();
+        assert!(failed.notes.iter().any(|n| n.contains("C1") && n.contains("could not run")));
+        check.passed = Some(true);
+        check.env_error = false;
+        check.base = "older".into();
+        sup.inner.store(|s| s.set_test_check(&project, &check)).unwrap();
+        let stale = sup.before_start(&project, None, &c).await.unwrap();
+        assert!(stale.notes.iter().any(|n| n.contains("C1") && n.contains("not run") && !n.contains("passes")));
+        let mut settings = sup.settings();
+        settings.language = "zh-CN".into();
+        sup.save_settings(settings).unwrap();
+        let zh = sup.before_start(&project, None, &c).await.unwrap();
+        assert!(zh.notes.iter().any(|n| n.contains("没有跑过")));
+        assert!(zh.notes.iter().any(|n| n.contains("2 个文件还没提交")));
+        assert!(!root.join("marker").exists());
     }
 }

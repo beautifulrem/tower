@@ -227,6 +227,12 @@ impl Git {
         Ok(PathBuf::from(root))
     }
 
+    /// Count paths, not status flags. Porcelain quotes newlines in names and keeps a rename on one line.
+    pub fn uncommitted_files(&self, root: &Path) -> Result<usize> {
+        let status = self.run(root, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"])?;
+        Ok(status.lines().count())
+    }
+
     pub fn current_branch(&self, root: &Path) -> Result<String> {
         let b = self.run_trim(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
         if b.is_empty() { Err(GitError::Invalid("HEAD is not on a branch".into())) } else { Ok(b) }

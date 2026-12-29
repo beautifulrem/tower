@@ -5,6 +5,7 @@
 import { invoke as call, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import type { BeforeStart } from "../gen/BeforeStart";
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Envelope } from "../gen/Envelope";
@@ -78,6 +79,8 @@ export const api = {
   checkProject: (id: string) => invoke<void>("check_project", { id }),
   models: () => invoke<ModelInfo[]>("models"),
   validateContract: (contract: Contract) => invoke<ContractIssue[]>("validate_contract", { contract }),
+  beforeStart: (project: string, goal: string | null, contract: Contract) =>
+    invoke<BeforeStart>("before_start", { project, goal, contract }),
 
   createGoal: (input: NewGoalInput) => invoke<GoalSummary>("create_goal", { input }),
   /** A demo repository and goal on the bundled demo engine; needs Node.js, no Pi or credentials. */

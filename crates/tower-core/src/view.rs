@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::Millis;
-use crate::contract::{AttachmentRef, Budget, Contract, Criterion, SandboxTier};
+use crate::contract::{AttachmentRef, Budget, Contract, ContractIssue, Criterion, SandboxTier};
 use crate::event::{EventKind, Source};
 use crate::honesty::{ClaimKind, Consistency, Progress};
 use crate::i18n::Lang;
@@ -65,6 +65,14 @@ pub struct TestCheck {
     pub duration_ms: i64,
     pub output_tail: String,
     pub at: Millis,
+}
+
+/// A read-only look at a proposed contract. Only errors block approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BeforeStart {
+    pub errors: Vec<ContractIssue>,
+    pub notes: Vec<String>,
 }
 
 /// One line telling you the goal is alive and what kind of thing it is doing.

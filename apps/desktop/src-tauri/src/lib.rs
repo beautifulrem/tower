@@ -18,8 +18,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_notification::NotificationExt;
 use tower_core::contract::{Contract, ContractIssue};
 use tower_core::view::{
-    EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, ModelInfo, ProjectView, RemoteInfo, ReviewView, Settings,
-    TraceEntry,
+    BeforeStart, EnvironmentStatus, GoalDetail, GoalSummary, InboxItem, ModelInfo, ProjectView, RemoteInfo, ReviewView,
+    Settings, TraceEntry,
 };
 use tower_store::ProjectPatch;
 use tower_supervisor::{
@@ -322,6 +322,11 @@ fn validate_contract(sup: Sup<'_>, contract: Contract) -> Vec<ContractIssue> {
 }
 
 #[tauri::command]
+async fn before_start(sup: Sup<'_>, project: String, goal: Option<String>, contract: Contract) -> Res<BeforeStart> {
+    sup.before_start(&project, goal.as_deref(), &contract).await
+}
+
+#[tauri::command]
 async fn create_goal(sup: Sup<'_>, input: NewGoalInput) -> Res<GoalSummary> {
     sup.create_goal(input).await
 }
@@ -538,6 +543,7 @@ pub fn run() {
             save_settings,
             models,
             validate_contract,
+            before_start,
             create_goal,
             quick_goal,
             update_draft,

@@ -10,7 +10,7 @@ use tower_core::lifecycle::Transition;
 use tower_core::ops::{Counts, Desk, MergeQueueStatus, ProposalStatus};
 use tower_core::reasons::PushError;
 use tower_core::view::{InboxItem, InboxKind, ModelInfo, PushStatus, Settings, TraceEntry};
-use tower_core::{EventKind, Lang, Mode, PauseReason, tr};
+use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason, tr};
 use tower_git::Git;
 use tower_store::{NewInboxItem, ReadPool, Store, StoreError};
 use tower_verify::Cancel;
@@ -67,6 +67,9 @@ pub(crate) struct Inner {
     pub(crate) keep_awake: Mutex<Option<std::process::Child>>,
     /// Goals whose run is being started right now.
     pub(crate) starting: Mutex<HashSet<String>>,
+    /// Per-goal async lock serializing workspace mutations, contract amendments,
+    /// and verification-sensitive override/accept commits for the same goal.
+    pub(crate) goal_mutations: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The phone page's server, when enabled.
     pub(crate) remote: crate::remote::Remote,
     /// When the current quiet period began (pushes waiting for a digest).
@@ -348,6 +351,43 @@ impl Inner {
             self.emit_inbox();
         }
         withdrawn
+    }
+
+    /// Per-goal async mutex serializing edits, contract amendments, and
+    /// sentinel-override / accept commits for the same goal.
+    pub(crate) async fn lock_goal_mutation(&self, goal: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self.goal_mutations.lock().unwrap_or_else(PoisonError::into_inner);
+            map.entry(goal.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+        };
+        lock.lock_owned().await
+    }
+
+    /// Captures the currently open `InboxKind::Paused` card IDs if `goal` is
+    /// paused for `PauseReason::SentinelHigh`, in a single store lock.
+    pub(crate) fn sentinel_pause_cards(&self, goal: &str) -> Result<Vec<String>> {
+        self.store(|s| {
+            let rec = s.goal(goal)?;
+            if rec.state == LifecycleState::Paused && rec.pause_reason == Some(PauseReason::SentinelHigh) {
+                s.open_inbox_ids(goal, InboxKind::Paused)
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
+    /// Atomically rechecks that `goal` is still `Paused(SentinelHigh)` and
+    /// withdraws only the specific `item_ids` captured before the mutation.
+    pub(crate) fn withdraw_sentinel_pause_cards(&self, goal: &str, item_ids: &[String], reason: &str) -> Result<bool> {
+        if item_ids.is_empty() {
+            return Ok(false);
+        }
+        let withdrawn = self.store(|s| s.withdraw_paused_cards(goal, PauseReason::SentinelHigh, item_ids, reason))? > 0;
+        if withdrawn {
+            self.emit_goal_now(goal);
+            self.emit_inbox();
+        }
+        Ok(withdrawn)
     }
 
     pub(crate) fn forget_models(&self) {

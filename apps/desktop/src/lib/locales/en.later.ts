@@ -447,6 +447,8 @@ export const enLater: DictLater = {
     composerPlaceholder: "What should change here? (sent to the agent as a steer)",
     addComment: "Add comment",
     notInReview: "The goal is not ready to accept",
+    snapshotUnverified: "The current snapshot is not verified for this contract; verify again so Tower can check it before accepting.",
+    snapshotUnverifiedShort: "Verify current snapshot first",
     identityMissing: "git has no name and email: the accepted commit would have no author. Set them here — for this repository only, unless you say otherwise.",
     humanUnchecked: "Tick {id} first",
     identityShort: "Set git's name and email first",

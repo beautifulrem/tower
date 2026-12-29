@@ -14,6 +14,7 @@ const { __goal } = (await import("../../../data/store")) as unknown as { __goal:
 
 const machine = { verified: 0, observed: 0, machine: 2, human: 0, human_done: 0 };
 const exec = (id: string, verified: unknown = null) => ({ criterion: { id, title: id, kind: { type: "exec", command: "true", timeout_secs: 1 } }, verified, passed_on_base: null, observed: null, human_checked: false });
+const human = (id: string, human_checked = false) => ({ criterion: { id, title: id, kind: { type: "human" } }, verified: null, passed_on_base: null, observed: null, human_checked });
 const details = (criteria: unknown[]) => ({ criteria, claims: [], sentinels: [], runs: [] }) as unknown as GoalDetail;
 const stale = { pin: "old", passed: true, exit_code: 0, duration_ms: 1, output_tail: "", at: 0, stale: true, held_out: false };
 
@@ -60,8 +61,24 @@ describe("a snapshot nothing vouches for is not accepted", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("without machine criteria there is nothing to verify: accepting is yours", () => {
-    __goal({ verified_pin: null, progress: { ...machine, machine: 0 } });
-    expect(open(details([])).primary.disabled).toBe(false);
+  it("a human-only goal whose checked snapshot is no longer current explains why verification is needed and offers Verify again without blaming a machine criterion", () => {
+    __goal({ verified_pin: null, progress: { verified: 0, observed: 0, machine: 0, human: 1, human_done: 1 } });
+    const { primary, words, reason } = open(details([human("H1", true)]));
+    expect([primary.disabled, reason]).toEqual([true, "Verify current snapshot first"]);
+    expect(words).toContain("The current snapshot is not verified for this contract; verify again so Tower can check it before accepting.");
+    expect(words).toContain("This goal has no machine criteria: accepting rests entirely on your judgement.");
+    expect(words).not.toMatch(/not machine-verified|fail(ed)?\b|pass(ed)?\b/i);
+    fireEvent.click(screen.getByRole("button", { name: "Verify again" }));
+    expect(invoked.map((i) => i.cmd)).toEqual(["retry_verify"]);
+  });
+
+  it("a fresh human-only goal with all human checks completed can be accepted", () => {
+    __goal({ verified_pin: "a4a90b2", progress: { verified: 0, observed: 0, machine: 0, human: 1, human_done: 1 } });
+    const { primary, words, reason } = open(details([human("H1", true)]));
+    expect([primary.disabled, reason]).toEqual([false, undefined]);
+    expect(screen.queryByRole("button", { name: "Verify again" })).toBeNull();
+    expect(words).toContain("This goal has no machine criteria: accepting rests entirely on your judgement.");
+    expect(words).toContain("Snapshot fresh");
+    expect(words).toContain("Human checks clear");
   });
 });

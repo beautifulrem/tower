@@ -212,6 +212,7 @@ impl Supervisor {
             counted: Default::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
+            goal_mutations: Mutex::default(),
             data_lock,
         });
         let sup = Self { inner };

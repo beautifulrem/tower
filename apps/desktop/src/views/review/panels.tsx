@@ -202,8 +202,9 @@ export function AcceptPanel(props: AcceptPanelProps) {
   const working = () => atWork(g()?.state);
   const unchecked = () => humans().filter((h) => !h.human_checked).length;
   const identityMissing = () => hasIssue(state.desk.env, "git_identity_missing");
-  // The pin is there only when this very snapshot was verified. A goal without machine criteria has none to wait for.
-  const unverified = () => !!g()?.progress.machine && !g()?.verified_pin;
+  const hasMachine = () => !!g()?.progress.machine;
+  // The pin is there only when this very snapshot was verified for the current contract, with or without machine criteria.
+  const unverified = () => !!g() && !g()?.verified_pin;
   const verifyAgain = () => void act(() => api.retryVerify(props.id)).then((done) => done !== undefined && props.onClose());
   /** What stands in the way: the sentence, a short one for beside the button, and what clears it. */
   const blockers = (): { text: string; short: string; verb?: string; run?: () => void }[] => {
@@ -212,7 +213,16 @@ export function AcceptPanel(props: AcceptPanelProps) {
     return [
       ...(ready ? [] : [{ text: t("review.notInReview"), short: t("review.notInReview") }]),
       ...(props.detail ? [] : [{ text: unread, short: unread, verb: props.loading ? undefined : t("common.retry"), run: props.onRetry }]),
-      ...(ready && unverified() ? [{ text: t("honesty.notMachineVerified"), short: t("honesty.notMachineVerified"), verb: t("goal.reverify"), run: verifyAgain }] : []),
+      ...(ready && unverified()
+        ? [
+            {
+              text: t(hasMachine() ? "honesty.notMachineVerified" : "review.snapshotUnverified"),
+              short: t(hasMachine() ? "honesty.notMachineVerified" : "review.snapshotUnverifiedShort"),
+              verb: t("goal.reverify"),
+              run: verifyAgain,
+            },
+          ]
+        : []),
       ...(!state.desk.env ? [{ text: t("settings.testCheckRunning"), short: t("settings.testCheckRunning") }] : []),
       ...(identityMissing() ? [{ text: t("review.identityMissing"), short: t("review.identityShort") }] : []),
     ];
@@ -341,10 +351,10 @@ export function AcceptPanel(props: AcceptPanelProps) {
         <div class="panel-section">
           <div class="accept-verdict">
             <Show
-              when={g()?.verified_pin && g()!.progress.machine}
+              when={g()?.verified_pin && hasMachine()}
               fallback={
                 <span class="meta accept-basis">
-                  {unverified() ? "" : t("review.noMachine")}
+                  {!g() || hasMachine() ? "" : t("review.noMachine")}
                   <Show when={props.total > 0 && props.viewed === props.total}>
                     <span class="num accept-viewed">{t("review.viewedAll", { n: props.total })}</span>
                   </Show>

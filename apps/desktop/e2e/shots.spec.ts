@@ -62,7 +62,7 @@ const firstRun = (F: F) => {
 /** The same first run with every environment check passing. */
 const firstRunClean = (F: F) => {
   firstRun(F);
-  F.environment = { ...F.environment, problems: [], issues: [], pi_version: "1.6.2" };
+  F.desk.env = { ...F.desk.env, problems: [], issues: [], pi_version: "1.6.2" };
   F.models = [
     { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, cost_input: 3, cost_output: 15, context_window: 200000 },
     { provider: "openai", id: "gpt-5", name: "GPT-5", reasoning: true, cost_input: 1.25, cost_output: 10, context_window: 400000 },

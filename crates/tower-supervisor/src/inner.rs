@@ -3,11 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use tower_core::lifecycle::Transition;
+use tower_core::ops::{Counts, Desk, MergeQueueStatus, ProposalStatus};
 use tower_core::reasons::PushError;
-use tower_core::view::{InboxItem, InboxKind, ModelInfo, Settings, TraceEntry};
+use tower_core::view::{InboxItem, InboxKind, ModelInfo, PushStatus, Settings, TraceEntry};
 use tower_core::{EventKind, Lang, Mode, PauseReason, tr};
 use tower_git::Git;
 use tower_store::{NewInboxItem, ReadPool, Store, StoreError};
@@ -19,7 +21,16 @@ use crate::paths::{self, Paths};
 use crate::run::Run;
 use crate::shell_env::ShellEnv;
 
+/// A model query begun before a change of Pi or its extensions must not repopulate the cleared cache.
+#[derive(Default)]
+pub(crate) struct ModelCache {
+    pub generation: u64,
+    pub saved: Option<(std::time::Instant, Vec<ModelInfo>)>,
+}
+
 pub(crate) struct Inner {
+    /// Itself, for a thread that may outlive the call that starts it.
+    pub(crate) me: Weak<Inner>,
     pub paths: Paths,
     pub env: ShellEnv,
     pub git: Git,
@@ -51,7 +62,7 @@ pub(crate) struct Inner {
     pub(crate) dirty: Mutex<HashSet<String>>,
     /// Trace entries not yet sent to the interface.
     pub(crate) traces: Mutex<Vec<TraceEntry>>,
-    pub(crate) models: Mutex<Option<(std::time::Instant, Vec<ModelInfo>)>>,
+    pub(crate) models: Mutex<ModelCache>,
     /// `caffeinate` while any engine runs, so a sleeping Mac does not stall goals.
     pub(crate) keep_awake: Mutex<Option<std::process::Child>>,
     /// Goals whose run is being started right now.
@@ -60,8 +71,14 @@ pub(crate) struct Inner {
     pub(crate) remote: crate::remote::Remote,
     /// When the current quiet period began (pushes waiting for a digest).
     pub(crate) quiet_since: Mutex<Option<tower_core::Millis>>,
-    /// The outcome of the last push.
-    pub(crate) push_status: Arc<Mutex<Option<tower_core::view::PushStatus>>>,
+    /// The outcome of the last push, its error not yet in words: `desk` has it in the interface's language.
+    pub(crate) push_status: Mutex<Option<PushStatus>>,
+    /// What the interface was last told about this Mac (`set_desk`).
+    pub(crate) desk: Mutex<Desk>,
+    /// Held while the environment is looked at (`environment::check`): of two looks the later one has the last word.
+    pub(crate) desk_check: tokio::sync::Mutex<()>,
+    /// `Counts::rev`.
+    pub(crate) counted: AtomicU64,
     /// What the phone page was last started with (`settings_api::remote_fields`).
     pub(crate) remote_applied: Mutex<Option<(bool, bool, u16, String)>>,
     /// Held while the phone page is started or stopped by the settings (`apply_remote`, F-143).
@@ -123,10 +140,18 @@ impl Inner {
     /// The one way out to the interface. `read` makes the update, if there is one to send, under the lock that numbers
     /// it: the numbers are in the order of the sending, and a later one never carries an earlier reading.
     pub(crate) fn emit(&self, read: impl FnOnce() -> Option<UiUpdate>) {
+        self.emit_reading(|| (read(), ()));
+    }
+
+    /// A command that also returns its reading uses the same number on both paths to the renderer.
+    fn emit_reading<T>(&self, read: impl FnOnce() -> (Option<UiUpdate>, T)) -> (u64, T) {
         let mut rev = self.rev.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(update) = read() else { return };
-        *rev += 1;
-        self.sink.emit(Envelope { rev: *rev, update });
+        let (update, reading) = read();
+        if let Some(update) = update {
+            *rev += 1;
+            self.sink.emit(Envelope { rev: *rev, update });
+        }
+        (*rev, reading)
     }
 
     pub(crate) fn emit_goal_now(&self, goal: &str) {
@@ -137,6 +162,42 @@ impl Inner {
 
     pub(crate) fn emit_projects(&self) {
         self.emit(|| Some(UiUpdate::Projects { projects: self.read_store(|s| s.projects()).ok()? }));
+    }
+
+    pub(crate) fn emit_settings(&self) -> (u64, Settings) {
+        self.emit_reading(|| {
+            let settings = self.settings();
+            (Some(UiUpdate::Settings { settings: settings.clone() }), settings)
+        })
+    }
+
+    /// Changes what the interface knows about this Mac, and tells it if that made a difference. Run no external programs
+    /// while holding the locks. Read mutable inputs such as the language in the numbered update.
+    pub(crate) fn set_desk(&self, change: impl FnOnce(&mut Desk)) {
+        self.emit(|| {
+            let mut desk = self.desk.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = desk.clone();
+            change(&mut desk);
+            (*desk != before).then(|| UiUpdate::Desk { desk: desk.clone() })
+        });
+    }
+
+    /// To be called after every write to proposals, calibration, the merge queue or the schedules.
+    pub(crate) fn recount(&self) {
+        self.emit(|| {
+            self.counted.fetch_add(1, Ordering::SeqCst);
+            Some(UiUpdate::Counts { counts: self.counts().ok()? })
+        });
+    }
+
+    pub(crate) fn counts(&self) -> Result<Counts> {
+        // Before the rest: a write between the two is then told of by its own number.
+        let rev = self.counted.load(Ordering::SeqCst);
+        self.read_store(|s| {
+            let conflicts = s.merge_queue(None)?.iter().filter(|e| e.status == MergeQueueStatus::Conflict).count();
+            let proposals = s.memory_proposals(Some(ProposalStatus::Pending))?.len();
+            Ok(Counts { rev, proposals: proposals as u32, conflicts: conflicts as u32, missed: 0 })
+        })
     }
 
     pub(crate) fn emit_inbox(&self) {
@@ -247,13 +308,36 @@ impl Inner {
             .into_iter()
             .find(|h| h != "127.0.0.1")
             .map(|addr| format!("http://{addr}:{}/", s.remote_port));
-        let status = self.push_status.clone();
+        self.push_in_background(url, title, body, click);
+    }
+
+    fn push_in_background(&self, url: String, title: String, body: String, click: Option<String>) {
+        let me = self.me.clone();
         std::thread::spawn(move || {
             let result = send_push(&url, &title, &body, click.as_deref());
             if let Err(e) = &result {
                 tracing::warn!(error = ?e, "push failed");
             }
-            record_push(&status, result);
+            if let Some(inner) = me.upgrade() {
+                inner.record_push(result);
+            }
+        });
+    }
+
+    pub(crate) fn record_push(&self, result: Result<(), PushError>) {
+        *self.push_status.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(PushStatus { at: tower_store::system_now(), error: result.err().map(|e| e.encode()) });
+        self.say_push();
+    }
+
+    /// The last push in the interface's language, which may have changed since.
+    pub(crate) fn say_push(&self) {
+        self.set_desk(|d| {
+            let lang = self.lang();
+            d.push = self.push_status.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(push) = &mut d.push {
+                push.error = push.error.take().map(|e| PushError::render(&e, lang));
+            }
         });
     }
 
@@ -264,6 +348,12 @@ impl Inner {
             self.emit_inbox();
         }
         withdrawn
+    }
+
+    pub(crate) fn forget_models(&self) {
+        let mut cache = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.generation += 1;
+        cache.saved = None;
     }
 
     pub(crate) fn settings(&self) -> Settings {
@@ -480,10 +570,7 @@ pub(crate) fn quiet_digest(inner: &Inner, s: &Settings) {
             let lang = s.lang();
             let body =
                 tr!(lang, "安静时段里有 {waited} 件事在等你", "{waited} item(s) waited for you while it was quiet");
-            let status = inner.push_status.clone();
-            std::thread::spawn(move || {
-                record_push(&status, send_push(&url, "Tower", &body, None));
-            });
+            inner.push_in_background(url, "Tower".into(), body, None);
         }
         _ => {}
     }
@@ -539,11 +626,6 @@ pub(crate) fn push_url_allowed(url: &str) -> bool {
 
 /// The outcome of a push, kept for Settings; a failure is kept without a
 /// language and worded when Settings reads it.
-pub(crate) fn record_push(status: &Mutex<Option<tower_core::view::PushStatus>>, result: Result<(), PushError>) {
-    *status.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(tower_core::view::PushStatus { at: tower_store::system_now(), error: result.err().map(|e| e.encode()) });
-}
-
 /// One push: the text goes to curl on standard input and the headers lose
 /// any line breaks, so nothing in them can become an option, a file
 /// reference or another header.
@@ -667,5 +749,76 @@ mod tests {
             "a snapshot has the latest number: {}",
             snapshot.rev
         );
+    }
+
+    /// Tailscale goes and the phone page with it, the base branch moves on and a queued goal conflicts with it: each is
+    /// told once, though nobody did anything in Tower, and looking again with nothing changed says nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_phone_page_and_the_queue_say_when_they_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Sent::default());
+        let (sup, project_id) = crate::schedule::tests::supervisor_with(&tmp, sink.clone()).await;
+        let (ip, tailscale) = (tmp.path().join("ip"), tmp.path().join("bin/tailscale"));
+        std::fs::create_dir_all(tailscale.parent().unwrap()).unwrap();
+        std::fs::write(&ip, "127.0.0.1").unwrap();
+        std::fs::write(&tailscale, format!("#!/bin/sh\ncat '{}'\n", ip.display())).unwrap();
+        std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::remote::tests::on_a_free_port(|remote_port| {
+            sup.save_settings(Settings { remote_enabled: true, remote_port, ..sup.settings() }).unwrap();
+            sup.snapshot().unwrap().desk.phone
+        });
+        // The saves look at the environment in the background: over once this look, behind them in line, is.
+        sup.environment().await.unwrap();
+
+        let sent = |from: usize| sink.0.lock().unwrap()[from..].to_vec();
+        let from = sent(0).len();
+        let _ = sup.apply_remote();
+        assert!(sent(from).is_empty(), "the page is served as before: {:?}", sent(from));
+        std::fs::remove_file(&ip).unwrap();
+        let _ = sup.apply_remote();
+        let _ = sup.apply_remote();
+        let told = sent(from);
+        assert!(
+            matches!(&told[..], [Envelope { update: UiUpdate::Desk { desk }, .. }] if desk.phone.is_some()),
+            "{told:?}"
+        );
+
+        let repo = tmp.path().join("repo");
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            assert!(
+                std::process::Command::new("git").args(who).args(args).current_dir(&repo).status().unwrap().success()
+            );
+        };
+        git(&["switch", "-q", "-c", "tower/x"]);
+        std::fs::write(repo.join("README.md"), "the goal's\n").unwrap();
+        git(&["commit", "-qam", "goal"]);
+        git(&["switch", "-q", "-"]);
+        let contract = tower_core::contract::Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+        use Transition::*;
+        for step in [Ratify, RunStarted, Submitted, VerifyStarted, VerifyPassed, Accept] {
+            inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+        inner.append(&goal, EventKind::BranchWritten { branch: "tower/x".into(), commit: "x".into() }).unwrap();
+        sup.enqueue_merge(&goal).await.unwrap();
+        let counted = |from: usize| -> Vec<u32> {
+            let counts = sent(from).into_iter().filter_map(|e| match e.update {
+                UiUpdate::Counts { counts } => Some(counts.conflicts),
+                _ => None,
+            });
+            counts.collect()
+        };
+        let from = sent(0).len();
+        crate::merge_queue::check_all(inner).await;
+        assert!(counted(from).is_empty(), "it merges cleanly, as when it was queued");
+        std::fs::write(repo.join("README.md"), "somebody else's\n").unwrap();
+        git(&["commit", "-qam", "base"]);
+        crate::merge_queue::check_all(inner).await;
+        crate::merge_queue::check_all(inner).await;
+        assert_eq!(counted(from), [1]);
     }
 }

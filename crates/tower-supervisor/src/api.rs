@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use tower_core::contract::Contract;
-use tower_core::view::{GoalSummary, InboxItem, ProjectView, TraceEntry};
+use tower_core::ops::{Counts, Desk};
+use tower_core::view::{GoalSummary, InboxItem, ProjectView, Settings, TraceEntry};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -86,6 +87,15 @@ pub enum UiUpdate {
     Projects {
         projects: Vec<ProjectView>,
     },
+    Settings {
+        settings: Settings,
+    },
+    Desk {
+        desk: Desk,
+    },
+    Counts {
+        counts: Counts,
+    },
     Toast {
         level: ToastLevel,
         text: String,
@@ -115,6 +125,9 @@ pub struct Snapshot {
     /// Open items put aside until later.
     pub snoozed: Vec<InboxItem>,
     pub projects: Vec<ProjectView>,
+    pub settings: Settings,
+    pub desk: Desk,
+    pub counts: Counts,
 }
 
 pub trait UiSink: Send + Sync + 'static {

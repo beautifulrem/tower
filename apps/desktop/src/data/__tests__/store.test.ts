@@ -9,8 +9,9 @@ import type { ProjectView } from "../../gen/ProjectView";
 import type { Snapshot } from "../../gen/Snapshot";
 import type { TraceEntry } from "../../gen/TraceEntry";
 import type { UiUpdate } from "../../gen/UiUpdate";
+import { emptySnapshot } from "../../test/snapshot";
 import { api } from "../api";
-import { clearActivity, goalList, init, onTrace, state } from "../store";
+import { clearActivity, goalList, init, onTrace, patchSettings, resetRemoteToken, saveSettings, setGoalMuted, state } from "../store";
 
 // Every update carries the next number, and a snapshot the number of the latest one it holds. The store follows the
 // numbers: one missing means something was lost on the way, and the whole replica is read again.
@@ -19,11 +20,9 @@ import { clearActivity, goalList, init, onTrace, state } from "../store";
 let from = 0;
 /** What the backend holds after its `n`th update: goals by title. */
 const at = (n: number, goals: Record<string, string>): Snapshot => ({
+  ...emptySnapshot(),
   rev: from + n,
   goals: Object.entries(goals).map(([id, title]) => ({ id, title }) as GoalSummary),
-  inbox: [],
-  snoozed: [],
-  projects: [],
 });
 const goal = (id: string, title: string): UiUpdate => ({ type: "goal", goal: { id, title } as GoalSummary });
 const inbox = (subject: string): UiUpdate => ({ type: "inbox", items: [{ id: "I-1", subject } as InboxItem], snoozed: [] });
@@ -57,12 +56,99 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     if (cmd === "snapshot") return snapshot();
     if (cmd === "goal") throw "goal G-1 not found";
-    return cmd === "environment" ? { problems: [] } : cmd === "settings" ? { language: "en" } : null;
+    return null;
   });
 });
 afterEach(() => vi.useRealTimers());
 
 describe("numbered updates", () => {
+  it("keeps the latest settings when an earlier save reply arrives last", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "first" };
+    const next = { ...first, editor: "next" };
+    let finish!: () => void;
+    const held = new Promise<[number, typeof first]>((resolve) => (finish = () => resolve([from + 2, first])));
+    const save = vi.spyOn(api, "saveSettings").mockReturnValueOnce(held);
+    try {
+      const saving = saveSettings(first);
+      deliver(2, { type: "settings", settings: first });
+      deliver(3, { type: "settings", settings: next });
+      finish();
+      expect((await saving)?.editor).toBe("first");
+      expect(state.settings?.editor).toBe("next");
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("uses a completed save for the next patch before its event arrives", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "first" };
+    const changed = { ...first, quiet_until: 15000 };
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValueOnce([from + 2, first]).mockResolvedValueOnce([from + 3, changed]);
+    try {
+      await saveSettings(first);
+      await patchSettings({ quiet_until: 15000 });
+      expect(save.mock.calls[1][0].editor).toBe("first");
+      deliver(2, { type: "settings", settings: first });
+      expect(state.settings?.quiet_until).toBe(15000);
+      deliver(3, { type: "settings", settings: changed });
+      expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("composes concurrent patches against the last save, even before its event", async () => {
+    await load(at(1, {}));
+    const first = { ...emptySnapshot().settings, editor: "zed" };
+    const changed = { ...first, user_memory: "note" };
+    let finish!: () => void;
+    const held = new Promise<[number, typeof first]>((resolve) => (finish = () => resolve([from + 2, first])));
+    const save = vi.spyOn(api, "saveSettings").mockReturnValueOnce(held).mockResolvedValueOnce([from + 3, changed]);
+    try {
+      const a = patchSettings({ editor: "zed" });
+      const b = patchSettings({ user_memory: "note" });
+      finish();
+      expect(await Promise.all([a, b])).toEqual([true, true]);
+      expect(save.mock.calls[1][0]).toEqual(changed);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("keeps both goals when muting two in one turn", async () => {
+    await load(at(1, {}));
+    let rev = from + 1;
+    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (settings) => [++rev, settings]);
+    try {
+      await Promise.all([setGoalMuted("G-1", true), setGoalMuted("G-2", true)]);
+      expect(state.settings?.muted_goals).toEqual(["G-1", "G-2"]);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("applies a reset immediately without skipping unrelated updates or reverting on an older snapshot", async () => {
+    await load(at(1, {}));
+    const current = { ...emptySnapshot().settings, remote_token: "fixture-after-reset" };
+    const reset = vi.spyOn(api, "resetRemoteToken").mockResolvedValueOnce([from + 4, current]);
+    try {
+      const release = held(at(3, { "G-1": "caught up" }));
+      deliver(3, warning("still delivered"));
+      await resetRemoteToken();
+      expect(state.settings?.remote_token).toBe(current.remote_token);
+      release();
+      await vi.waitFor(() => expect(titles()).toEqual({ "G-1": "caught up" }));
+      expect(state.settings?.remote_token).toBe(current.remote_token);
+      expect(warnings()).toContain("still delivered");
+      deliver(4, { type: "settings", settings: current });
+      expect(snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      reset.mockRestore();
+    }
+  });
+
   it("reads everything again when a number is missing", async () => {
     await load(at(3, { "G-1": "one" }));
     snapshot.mockResolvedValueOnce(at(5, { "G-1": "one", "G-2": "lost on the way", "G-3": "three" }));
@@ -181,11 +267,9 @@ describe("goalList", () => {
     ({ id, title, created_at, ...extra }) as GoalSummary;
 
   const snapWith = (n: number, goals: GoalSummary[]): Snapshot => ({
+    ...emptySnapshot(),
     rev: from + n,
     goals,
-    inbox: [],
-    snoozed: [],
-    projects: [],
   });
 
   it("orders goals by descending created_at and caches the array across in-place field updates", async () => {

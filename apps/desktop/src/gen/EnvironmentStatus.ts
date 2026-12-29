@@ -4,7 +4,7 @@ import type { EnvIssue } from "./EnvIssue";
 /**
  * Engine and environment health shown in the title bar and settings.
  */
-export type EnvironmentStatus = { pi_path: string | null, pi_version: string | null, git_version: string | null, data_dir: string, 
+export type EnvironmentStatus = { engine: string, pi_path: string | null, pi_version: string | null, git_version: string | null, data_dir: string, 
 /**
  * The oldest Pi version Tower supports, e.g. `1.4.0`.
  */

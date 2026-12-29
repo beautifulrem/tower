@@ -19,7 +19,7 @@ import { DangerMark, Icon, LifecycleGlyph, NoticeMark, ResultMark } from "./Glyp
 import { Claim } from "./HonestyCore";
 import { PrLine } from "./Pr";
 import { Empty, Failed } from "./ui";
-import { act, onTrace, refreshProjects, state } from "../data/store";
+import { act, onTrace, state } from "../data/store";
 
 type Filter = "all" | "anomalies" | "injections" | "decisions" | "tools" | "facts";
 
@@ -95,7 +95,6 @@ async function remember(goalId: string, text: string) {
       }),
     t("trace.savedToMemory"),
   );
-  await refreshProjects();
 }
 
 export function Trace(props: { id: string; live?: boolean }) {

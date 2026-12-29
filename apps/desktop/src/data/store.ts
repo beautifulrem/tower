@@ -5,14 +5,13 @@
  */
 import { batch, createMemo, createRoot } from "solid-js";
 
-import type { EngineDescriptor } from "../gen/EngineDescriptor";
+import type { Counts } from "../gen/Counts";
+import type { Desk } from "../gen/Desk";
 import type { Envelope } from "../gen/Envelope";
-import type { EnvironmentStatus } from "../gen/EnvironmentStatus";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import type { ProjectView } from "../gen/ProjectView";
 import type { QuietHours } from "../gen/QuietHours";
-import type { SandboxPosture } from "../gen/SandboxPosture";
 import type { Settings } from "../gen/Settings";
 import type { Snapshot } from "../gen/Snapshot";
 import type { ToastLevel } from "../gen/ToastLevel";
@@ -65,8 +64,11 @@ export interface Pulse {
 interface State {
   loaded: boolean;
   loadError: string | null;
-  env: EnvironmentStatus | null;
   settings: Settings | null;
+  /** What the supervisor found on this Mac, as it was last sent. */
+  desk: Desk;
+  /** What waits in the lists only their own page keeps. */
+  counts: Counts;
   projects: ProjectView[];
   goals: Record<string, GoalSummary>;
   inbox: InboxItem[];
@@ -89,22 +91,6 @@ interface State {
   activity: ActivityEntry[];
   /** Errors and warnings logged since the activity panel was last opened. */
   unseenActivity: number;
-  /**
-   * Why the phone page is not being served although it is switched on
-   * (Tailscale disconnected, the port taken), in the supervisor's words;
-   * null when it is served or off. Read with the settings, so the title bar
-   * can say it and Settings can show the way out.
-   */
-  remoteProblem: string | null;
-  /** The OS sandbox in use. */
-  sandboxPosture: SandboxPosture | null;
-  /** Engine descriptors with trust tiers from backend. */
-  engines: EngineDescriptor[];
-  /** Pending memory proposals awaiting human ratification. */
-  pendingProposals: number;
-  /** Enabled scheduled goals & merge queue conflicts for the sidebar rail. */
-  activeSchedules: number;
-  mergeConflicts: number;
   /** How many times updates were lost and the replica read again: a view then reads again what it follows by itself. */
   lost: number;
 }
@@ -112,8 +98,9 @@ interface State {
 const [state, setState] = createStore<State>({
   loaded: false,
   loadError: null,
-  env: null,
   settings: null,
+  desk: { env: null, sandbox: null, engines: [], phone: null, push: null },
+  counts: { rev: 0, proposals: 0, conflicts: 0, missed: 0 },
   projects: [],
   goals: {},
   inbox: [],
@@ -123,12 +110,6 @@ const [state, setState] = createStore<State>({
   toasts: [],
   activity: [],
   unseenActivity: 0,
-  remoteProblem: null,
-  sandboxPosture: null,
-  engines: [],
-  pendingProposals: 0,
-  activeSchedules: 0,
-  mergeConflicts: 0,
   lost: 0,
 });
 
@@ -198,40 +179,35 @@ export async function act<T>(fn: () => Promise<T>, success?: string): Promise<T 
   }
 }
 
-export async function refreshEnvironment() {
-  const [env, settings] = await Promise.all([api.environment(), api.settings()]);
-  setState({ env, settings });
-  // The phone page's problem is part of the environment's truth: read it whenever the settings are, so it is never stale.
-  const [remoteProblem, sandboxPosture, engines] = await Promise.all([
-    settings.remote_enabled ? api.remoteInfo().then((i) => i?.problem ?? null, () => null) : Promise.resolve(null),
-    api.sandboxPosture().catch(() => null),
-    api.engines().catch(() => null),
-  ]);
-  setState({ remoteProblem, sandboxPosture: sandboxPosture ?? null, engines: Array.isArray(engines) ? engines : [] });
+// The receipt and the event carry the same reading. Either one can arrive first. A receipt
+// advances only settings, so an unrelated event still in transit is never skipped.
+let settingsRev = -1;
+function applySettings(rev: number, settings: Settings) {
+  if (rev <= settingsRev) return;
+  settingsRev = rev;
+  setState("settings", reconcile(settings));
 }
 
-/** Refreshes lightweight console counters (ratification queue, schedules, merge conflicts) without blocking first paint. */
-export async function refreshConsoleMeta() {
-  const [proposals, schedules, queue] = await Promise.all([
-    api.memoryProposals("pending").catch(() => null),
-    api.scheduledGoals().catch(() => null),
-    api.mergeQueue(null).catch(() => null),
-  ]);
-  setState({
-    pendingProposals: Array.isArray(proposals) ? proposals.length : 0,
-    activeSchedules: Array.isArray(schedules) ? schedules.filter((s) => s.enabled).length : 0,
-    mergeConflicts: Array.isArray(queue) ? queue.filter((e) => e.status === "conflict").length : 0,
+// The backend saves the whole object. Build each write only after its predecessor
+// has updated the store, including across page changes and pairing resets.
+let writing: Promise<unknown> = Promise.resolve();
+function writeSettings(write: () => Promise<[number, Settings]>) {
+  const saved = writing.then(async () => {
+    const receipt = await act(write);
+    if (!receipt) return;
+    applySettings(...receipt);
+    return receipt[1];
   });
+  writing = saved.catch(() => {});
+  return saved;
 }
 
-/** Saves a partial change to the settings (quiet hours, muted goals) and reloads them. */
-export async function patchSettings(patch: Partial<Settings>): Promise<boolean> {
-  const current = state.settings ?? (await api.settings());
-  const ok = await act(() => api.saveSettings({ ...current, ...patch }));
-  if (ok === undefined) return false;
-  await refreshEnvironment();
-  return true;
-}
+export const pendingSettings = () => writing;
+export const saveSettings = (patch: Partial<Settings> | (() => Partial<Settings>)) =>
+  writeSettings(() => api.saveSettings({ ...state.settings!, ...(typeof patch === "function" ? patch() : patch) }));
+export const resetRemoteToken = () => writeSettings(api.resetRemoteToken);
+
+export const patchSettings = async (patch: Partial<Settings>) => !!(await saveSettings(patch));
 
 const MINUTE = 60_000;
 const DAY_MINUTES = 24 * 60;
@@ -273,13 +249,10 @@ export function quietNow(): boolean {
 
 /** Mutes or unmutes one goal's notifications. */
 export async function setGoalMuted(id: string, muted: boolean): Promise<boolean> {
-  const list = state.settings?.muted_goals ?? [];
-  const next = muted ? [...new Set([...list, id])] : list.filter((g) => g !== id);
-  return patchSettings({ muted_goals: next });
-}
-
-export async function refreshProjects() {
-  setState("projects", reconcile(await api.projects()));
+  return !!(await saveSettings(() => {
+    const list = state.settings?.muted_goals ?? [];
+    return { muted_goals: muted ? [...new Set([...list, id])] : list.filter((g) => g !== id) };
+  }));
 }
 
 /**
@@ -312,7 +285,7 @@ let waiting: Envelope[] = [];
 /** The snapshot could not be read last time: what was lost before that is no longer to be seen from the numbers. */
 let failed = false;
 /** What a snapshot holds. A toast, a trace entry or text being written is in none: it counts even below the snapshot's number. */
-const held = new Set<UiUpdate["type"]>(["goal", "inbox", "projects"]);
+const held = new Set<UiUpdate["type"]>(["goal", "inbox", "projects", "settings", "desk", "counts"]);
 const RETRY_MS = 2_000;
 
 /** The one way in for the supervisor's updates. Numbers follow each other: one missing means an update was lost. */
@@ -327,7 +300,7 @@ function take(e: Envelope) {
 function accept(e: Envelope) {
   if (e.rev <= last) return;
   last = e.rev;
-  if (e.rev > base || !held.has(e.update.type)) apply(e.update);
+  if (e.rev > base || !held.has(e.update.type)) apply(e.update, e.rev);
 }
 
 /** Puts a snapshot in, then what waited for it. */
@@ -341,6 +314,9 @@ function put(s: Snapshot) {
   batch(() => {
     apply({ type: "inbox", items: s.inbox, snoozed: s.snoozed });
     apply({ type: "projects", projects: s.projects });
+    applySettings(s.rev, s.settings);
+    apply({ type: "desk", desk: s.desk });
+    apply({ type: "counts", counts: s.counts });
     setState("goals", reconcile(Object.fromEntries(s.goals.map((g) => [g.id, g]))));
     if (lost) setState({ streams: {}, pulse: {}, lost: state.lost + 1 });
     came.forEach(take);
@@ -359,7 +335,7 @@ async function resync() {
   setTimeout(resync, RETRY_MS);
 }
 
-function apply(u: UiUpdate) {
+function apply(u: UiUpdate, rev = base) {
   switch (u.type) {
     case "goal":
       setState("goals", u.goal.id, reconcile(u.goal));
@@ -372,6 +348,15 @@ function apply(u: UiUpdate) {
       break;
     case "projects":
       setState("projects", reconcile(u.projects, { key: "id" }));
+      break;
+    case "settings":
+      applySettings(rev, u.settings);
+      break;
+    case "desk":
+      setState("desk", reconcile(u.desk));
+      break;
+    case "counts":
+      setState("counts", u.counts);
       break;
     case "stream":
       setState("streams", u.goal_id, u.text);
@@ -449,19 +434,17 @@ export async function init() {
     // The stream before the snapshot: what changes between the two waits, and nothing falls through.
     await subscribe();
     const [snapshot, startup] = await Promise.all([api.snapshot(), api.startupRoute().catch(() => null)]);
-    await refreshEnvironment();
     // The setting's language may not be the system's: its words come before the replica is shown, so no frame reads in the wrong one.
-    await ensureLocale(localeOf(state.settings?.language));
+    await ensureLocale(localeOf(snapshot.settings.language));
     // Opened by a notification: the first frame is the view it was about, not the board crossfading into it.
     openStartupRoute(startup, false);
     batch(() => {
       put(snapshot);
       setState("loaded", true);
     });
-    void refreshConsoleMeta();
   } catch (e) {
     // The data directory is still worth knowing when the rest failed.
-    void api.environment().then((env) => setState({ env })).catch(() => {});
+    void api.environment().then((env) => setState("desk", "env", env)).catch(() => {});
     setState({ loadError: errorText(e), loaded: true });
   }
 }

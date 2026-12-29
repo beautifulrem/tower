@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tower_core::ops::{EngineDescriptor, EngineHealth, EngineTrustTier};
 use tower_core::{Lang, tr};
 
 use crate::paths::Paths;
@@ -290,49 +291,40 @@ pub(crate) fn resolve_acp_command(inner: &Inner, engine_id: &str) -> Option<Stri
     None
 }
 
-/// Runtime availability snapshot for one engine (aligns with `EngineDescriptor`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct EngineStatus {
-    pub id: String,
-    pub label: String,
-    pub trust_tier: EngineTrustLevel,
-    pub installed: bool,
-    pub available: bool,
-    pub note: String,
-}
-
-/// Inspects all built-in engines against the local environment and bundled lockfiles.
-pub(crate) fn inspect_engines(inner: &Inner, lang: Lang) -> Vec<EngineStatus> {
-    let has_node = inner.env.which("node").is_some();
+/// The built-in engines and whether each can run here. `pi` is the health of Pi, which takes asking it.
+pub(crate) fn inspect_engines(inner: &Inner, pi: EngineHealth) -> Vec<EngineDescriptor> {
     let has_npm = inner.env.which("npm").is_some();
-    let bridge_ready = inner.paths.extension_dir().join("acp.ts").is_file() && has_node;
-
+    let bridge_ready = inner.paths.extension_dir().join("acp.ts").is_file() && inner.env.which("node").is_some();
+    let runs = |p: &EngineProfile| {
+        if p.id == "claude-code" {
+            if !inner.settings().claude_acp_command.trim().is_empty() {
+                return true;
+            }
+            if inner.env.which("claude").is_none() {
+                return false;
+            }
+        }
+        p.binary_candidates.iter().any(|b| inner.env.which(b).is_some())
+            || entry_for(&inner.paths, p.id).is_some_and(|e| e.is_file())
+            // The first run installs it.
+            || dir_for(&inner.paths, p.id).is_some_and(|d| d.join("package-lock.json").is_file()) && has_npm
+    };
     PROFILES
         .iter()
-        .map(|p| {
-            let (installed, available) = match p.transport {
-                EngineTransport::NativeRpc => {
-                    let ok = inner.pi_program().is_some();
-                    (ok, ok)
-                }
-                EngineTransport::Acp => {
-                    let has_override = p.id == "claude-code" && !inner.settings().claude_acp_command.trim().is_empty();
-                    let has_bin = p.binary_candidates.iter().any(|b| inner.env.which(b).is_some());
-                    let has_entry = entry_for(&inner.paths, p.id).is_some_and(|e| e.is_file());
-                    let can_install =
-                        dir_for(&inner.paths, p.id).is_some_and(|d| d.join("package-lock.json").is_file()) && has_npm;
-                    let inst = has_override || has_bin || has_entry;
-                    (inst, bridge_ready && (inst || can_install))
-                }
-            };
-            EngineStatus {
-                id: p.id.into(),
-                label: p.label.into(),
-                trust_tier: p.trust_level,
-                installed,
-                available,
-                note: p.trust_note(lang).into(),
-            }
+        .map(|p| EngineDescriptor {
+            id: p.id.into(),
+            label: p.label.into(),
+            trust_tier: match p.trust_level {
+                EngineTrustLevel::FullS2 => EngineTrustTier::FullS2,
+                EngineTrustLevel::RestrictedS2 => EngineTrustTier::RestrictedS2,
+                EngineTrustLevel::Experimental => EngineTrustTier::Experimental,
+            },
+            health: match p.transport {
+                EngineTransport::NativeRpc => pi,
+                EngineTransport::Acp if bridge_ready && runs(p) => EngineHealth::Ok,
+                EngineTransport::Acp => EngineHealth::Missing,
+            },
+            note: p.trust_note(inner.lang()).into(),
         })
         .collect()
 }

@@ -119,7 +119,7 @@ function BootFailed() {
           <Button variant="primary" onClick={() => void init()}>
             {t("common.retry")}
           </Button>
-          <Show when={state.env?.data_dir}>
+          <Show when={state.desk.env?.data_dir}>
             {(dir) => (
               <Button variant="ghost" onClick={() => void openPath(dir())}>
                 {t("app.openDataFolder")}
@@ -127,8 +127,8 @@ function BootFailed() {
             )}
           </Show>
           <span class="grow" />
-          <Show when={state.env?.data_dir}>
-            <span class="meta t3 code-val ellipsis">{state.env!.data_dir}</span>
+          <Show when={state.desk.env?.data_dir}>
+            <span class="meta t3 code-val ellipsis">{state.desk.env!.data_dir}</span>
           </Show>
         </div>
       </div>

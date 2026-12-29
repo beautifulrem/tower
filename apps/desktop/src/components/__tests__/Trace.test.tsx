@@ -19,7 +19,6 @@ vi.mock("../../data/store", async () => {
   return {
     act: async <T,>(fn: () => Promise<T>) => fn(),
     onTrace: (_id: string, fn: (e: unknown) => void) => ((trace.live = fn), () => {}),
-    refreshProjects: async () => {},
     state,
   };
 });

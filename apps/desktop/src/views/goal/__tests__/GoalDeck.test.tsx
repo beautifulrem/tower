@@ -7,7 +7,7 @@ vi.mock("../../../data/store", async () => {
     settings: { language: "en", muted_goals: [] as string[], default_model: "" },
     goals: {},
     inbox: [],
-    env: { issues: [] },
+    desk: { env: { issues: [] }, engines: [] },
   });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn() };
 });

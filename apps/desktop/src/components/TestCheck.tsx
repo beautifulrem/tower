@@ -13,7 +13,7 @@ import type { ProjectView } from "../gen/ProjectView";
 import { api } from "../data/api";
 import { duration } from "../lib/format";
 import { t } from "../lib/i18n";
-import { act, refreshProjects, state } from "../data/store";
+import { act, state } from "../data/store";
 import { Icon, NoticeMark, ResultMark } from "./Glyph";
 import { Button } from "./ui";
 
@@ -24,7 +24,6 @@ export function TestCheckLine(props: { p: ProjectView }) {
   const recheck = async () => {
     setBusy(true);
     await act(() => api.checkProject(props.p.id));
-    await refreshProjects();
     setBusy(false);
   };
   const text = () => {

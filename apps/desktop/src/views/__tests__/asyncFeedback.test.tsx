@@ -31,33 +31,43 @@ const baseSettings = vi.hoisted(() => ({
 }));
 
 const toastMock = vi.hoisted(() => vi.fn());
-const refreshEnvMock = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => {}));
+let resetSettingsState: () => void = () => {};
 
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({
+  const { invoke: tauriInvoke } = await import("@tauri-apps/api/core");
+  const [state, setState] = createStore({
     settings: structuredClone(baseSettings),
+    desk: { env: null, sandbox: null, engines: [], phone: null, push: null },
     projects: [],
     goals: {},
-    engines: [],
     inbox: [],
     snoozed: [],
     now: 0,
   });
+  resetSettingsState = () => setState("settings", structuredClone(baseSettings));
+  const act = async <T,>(fn: () => Promise<T>) => {
+    try {
+      return await fn();
+    } catch (e) {
+      toastMock("error", String(e));
+      return undefined;
+    }
+  };
   return {
     state,
     toast: toastMock,
-    act: async <T,>(fn: () => Promise<T>) => {
-      try {
-        return await fn();
-      } catch (e) {
-        toastMock("error", String(e));
-        return undefined;
-      }
+    act,
+    saveSettings: async (patch: Partial<typeof baseSettings> | (() => Partial<typeof baseSettings>)) => {
+      const next = { ...state.settings, ...(typeof patch === "function" ? patch() : patch) };
+      const res = await act(() => tauriInvoke("save_settings", { settings: next }));
+      if (res === undefined) return undefined;
+      setState("settings", next);
+      return next;
     },
+    pendingSettings: () => Promise.resolve(),
+    resetRemoteToken: async () => undefined,
     goalList: () => [],
-    refreshProjects: async () => {},
-    refreshEnvironment: refreshEnvMock,
     onTrace: () => () => {},
     setGoalMuted: () => {},
     quietNow: () => false,
@@ -94,7 +104,7 @@ async function flushMicrotasks(turns = 6) {
 
 beforeEach(() => {
   toastMock.mockClear();
-  refreshEnvMock.mockReset().mockResolvedValue(undefined);
+  resetSettingsState();
   vi.mocked(invoke).mockReset();
 });
 
@@ -335,11 +345,20 @@ describe("Settings section-scoped save stamps", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("shows Phone and Notifications save stamps before refreshEnvironment settles", async () => {
+  it("shows Phone and Notifications save stamps only after save_settings settles", async () => {
     vi.useFakeTimers();
-    mockSettingsApi();
-    const pendingRefresh = deferred<void>();
-    refreshEnvMock.mockImplementation(() => pendingRefresh.promise);
+    const phoneSave = deferred<[number, typeof baseSettings]>();
+    const pushSave = deferred<[number, typeof baseSettings]>();
+    let saveCall = 0;
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "save_settings") {
+        saveCall += 1;
+        return saveCall === 1 ? phoneSave.promise : pushSave.promise;
+      }
+      if (cmd === "models") return [];
+      if (cmd === "remote_info") return { links: [], kinds: [], qr_svg: "", tailscale: false, problem: null };
+      return null;
+    }) as typeof invoke);
 
     const { container } = render(() => <Settings />);
     await flushMicrotasks();
@@ -348,16 +367,21 @@ describe("Settings section-scoped save stamps", () => {
     fireEvent.input(port, { target: { value: "7401" } });
     fireEvent.focusOut(port);
     await flushMicrotasks();
+    expect(container.querySelector('#set-phone .clause-head .saved-stamp[role="status"]')).toBeNull();
+
+    phoneSave.resolve([1, { ...baseSettings, remote_port: 7401 }]);
+    await flushMicrotasks();
     expect(container.querySelector('#set-phone .clause-head .saved-stamp[role="status"]')).not.toBeNull();
 
     const pushUrl = screen.getByLabelText(/^Push to/) as HTMLInputElement;
     fireEvent.input(pushUrl, { target: { value: "https://ntfy.example.net/pending" } });
     fireEvent.focusOut(pushUrl);
     await flushMicrotasks();
-    expect(container.querySelector('#set-attention .clause-head .saved-stamp[role="status"]')).not.toBeNull();
+    expect(container.querySelector('#set-attention .clause-head .saved-stamp[role="status"]')).toBeNull();
 
-    pendingRefresh.resolve(undefined);
+    pushSave.resolve([2, { ...baseSettings, remote_port: 7401, push_url: "https://ntfy.example.net/pending" }]);
     await flushMicrotasks();
+    expect(container.querySelector('#set-attention .clause-head .saved-stamp[role="status"]')).not.toBeNull();
   });
 });
 

@@ -8,8 +8,8 @@ const goal = (over: object = {}) => ({
 });
 vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state, setState] = createStore({ settings: { language: "en", muted_goals: [] }, goals: {} as Record<string, unknown>, projects: [], engines: [], inbox: [], snoozed: [], now: 0 });
-  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), onTrace: () => () => {}, refreshProjects: async () => {}, goalList: () => [], __goal: (g: { id: string }) => setState("goals", g.id, g) };
+  const [state, setState] = createStore({ settings: { language: "en", muted_goals: [] }, goals: {} as Record<string, unknown>, projects: [], desk: { env: null, engines: [] }, inbox: [], snoozed: [], now: 0 });
+  return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), onTrace: () => () => {}, goalList: () => [], __goal: (g: { id: string }) => setState("goals", g.id, g) };
 });
 const { __goal } = (await import("../../data/store")) as unknown as { __goal: (g: object) => void };
 const { LifecycleGlyph } = await import("../Glyph");

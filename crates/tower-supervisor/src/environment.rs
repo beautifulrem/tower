@@ -1,16 +1,103 @@
 //! The environment check shown on the welcome screen and in Settings:
 //! typed issues with a fix, so the interface never parses sentences.
 
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tower_core::ops::{EngineHealth, SandboxPosture};
 use tower_core::tr;
 use tower_core::view::{EnvIssue, EnvIssueKind, EnvironmentStatus};
 
-use crate::{Inner, acp_adapter, sandbox};
+use crate::{Inner, Result, acp_adapter, actions, invalid, sandbox};
+
+/// Looks at this Mac again: the programs, the sandbox, and which engines can run. What changed is sent.
+///
+/// It starts Pi twice (its version, its models), so never on the way to something the interface waits for.
+pub(crate) async fn check(inner: &Arc<Inner>) -> Result<EnvironmentStatus> {
+    let _one_at_a_time = inner.desk_check.lock().await;
+    // The settings may name another Pi, and you may have logged in to it.
+    inner.forget_models();
+    let i = inner.clone();
+    let env = tokio::task::spawn_blocking(move || status(&i)).await.map_err(|e| invalid(e.to_string()))?;
+    let is = |kind| env.issues.iter().any(|i| i.kind == kind);
+    let pi = if is(EnvIssueKind::PiMissing) || is(EnvIssueKind::PiBroken) {
+        EngineHealth::Missing
+    } else if is(EnvIssueKind::PiTooOld) {
+        EngineHealth::TooOld
+    } else {
+        match actions::pi_models(inner).await {
+            Ok(models) if models.is_empty() => EngineHealth::NoModels,
+            Ok(_) => EngineHealth::Ok,
+            Err(_) => EngineHealth::Unknown,
+        }
+    };
+    let engines = acp_adapter::inspect_engines(inner, pi);
+    inner.set_desk(|d| {
+        d.env = Some(env.clone());
+        d.sandbox = Some(sandbox_posture());
+        d.engines = engines;
+    });
+    Ok(env)
+}
+
+/// The OS sandbox the agent's commands run in, or why there is none.
+fn sandbox_posture() -> SandboxPosture {
+    if sandbox::available() {
+        return SandboxPosture { backend_name: "macOS Seatbelt (S2)".into(), warnings: Vec::new() };
+    }
+    let why = if cfg!(target_os = "macos") {
+        "/usr/bin/sandbox-exec was not found on this Mac."
+    } else {
+        "No OS sandbox backend is active on this host; path fencing only."
+    };
+    SandboxPosture { backend_name: "None (path-only)".into(), warnings: vec![why.into()] }
+}
+
+/// A broken executable must not hold the desk check lock indefinitely. A version fits in a
+/// single small write. After the child exits, read only what it wrote, even if a child of its
+/// own still holds stdout open.
+fn read_version(mut cmd: Command, limit: Duration) -> Option<String> {
+    let (out, writer) = UnixStream::pair().ok()?;
+    out.set_nonblocking(true).ok()?;
+    let mut child =
+        cmd.arg("--version").stdin(Stdio::null()).stdout(OwnedFd::from(writer)).stderr(Stdio::null()).spawn().ok()?;
+    drop(cmd);
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    // A wrapper may leave a descendant holding stdout. Keep the bytes already available.
+    if let Err(e) = out.take(4097).read_to_end(&mut bytes)
+        && e.kind() != std::io::ErrorKind::WouldBlock
+    {
+        return None;
+    }
+    if bytes.is_empty() || bytes.len() > 4096 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).trim().to_string())
+}
 
 pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     let pi = inner.pi_program();
     let pi_version = pi.as_ref().and_then(|p| {
-        let out = std::process::Command::new(p).arg("--version").env_clear().envs(inner.env.pairs()).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let mut cmd = Command::new(p);
+        cmd.env_clear().envs(inner.env.pairs());
+        read_version(cmd, Duration::from_secs(5))
     });
     let git_version = inner.git.version().ok();
     let lang = inner.lang();
@@ -103,7 +190,9 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
         );
     }
     let no_node = inner.env.which("node").is_none();
-    if engine == "claude-code" && (inner.env.which("claude").is_none() || no_node) {
+    if engine == "claude-code"
+        && (no_node || (inner.settings().claude_acp_command.trim().is_empty() && inner.env.which("claude").is_none()))
+    {
         issue(
             EnvIssueKind::ClaudeMissing,
             true,
@@ -148,6 +237,7 @@ pub(crate) fn status(inner: &Inner) -> EnvironmentStatus {
     }
     let problems = issues.iter().map(|i| i.text.clone()).collect();
     EnvironmentStatus {
+        engine,
         pi_path: pi.map(|p| p.display().to_string()),
         pi_version,
         git_version,
@@ -177,5 +267,25 @@ pub(crate) fn usable(inner: &Inner, program: &str) -> bool {
                 .is_ok_and(|s| s.success())
         }
         Some(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_version_probe_does_not_block_the_next_check() {
+        let probe = |script: &str| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            read_version(cmd, Duration::from_millis(500))
+        };
+        let started = Instant::now();
+        assert_eq!(probe("exec sleep 30"), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(probe("printf '1.4.0\n'"), Some("1.4.0".into()));
+        assert_eq!(probe("sleep 1 & printf '1.4.0\n'"), Some("1.4.0".into()));
+        assert_eq!(probe("printf '1.4.0'; exit 1"), None);
     }
 }

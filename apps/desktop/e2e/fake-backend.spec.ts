@@ -36,11 +36,11 @@ test("fake-backend: neither side can change what the other holds", async ({ page
     const [first, second] = [await goals(), await goals()];
     const title = first[0].title;
     first[0].title = "changed by the page";
-    const settings = { ...(await invoke("settings")), max_concurrent: 7 };
+    const settings = { ...(await invoke("snapshot")).settings, max_concurrent: 7 };
     await invoke("save_settings", { settings });
     settings.max_concurrent = 99;
     const call = (window as any).__towerCalls.findLast(([cmd]: [string]) => cmd === "save_settings");
-    return { apart: first !== second, kept: (await goals())[0].title === title, saved: (await invoke("settings")).max_concurrent, sent: call[1].settings.max_concurrent };
+    return { apart: first !== second, kept: (await goals())[0].title === title, saved: (await invoke("snapshot")).settings.max_concurrent, sent: call[1].settings.max_concurrent };
   });
   expect(seen).toEqual({ apart: true, kept: true, saved: 7, sent: 7 });
 });

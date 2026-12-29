@@ -277,6 +277,7 @@ export function enrichPhoneProblem(F: F) {
     tailscale: false,
     problem: "Tailscale is not connected, so the phone page is off. Open Tailscale, or allow the local network below (the token then crosses it unencrypted).",
   };
+  F.desk.phone = F.remoteInfo.problem;
 }
 
 /**
@@ -424,7 +425,7 @@ export function enrichPushes(F: F) {
   F.settings = { ...F.settings, push_url: "https://ntfy.example.net/tower", push_ready: true, quiet_hours: { start: 22 * 60, end: 8 * 60 } };
   const at = new Date();
   at.setHours(21, 3, 0, 0);
-  F.pushStatus = { at: at.getTime(), error: "ntfy.example.net could not be reached" };
+  F.desk.push = { at: at.getTime(), error: "ntfy.example.net could not be reached" };
 }
 
 /**

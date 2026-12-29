@@ -6,17 +6,16 @@
  * the contract. Every field saves when you leave it and the clause says so —
  * no Save button.
  */
-import { For, Match, Show, Switch, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 
 import { pickQuiet } from "../components/Chrome";
 import { GitIdentityForm } from "../components/GitIdentity";
 import { DangerMark, Icon, NeedsYouMark, NoticeMark } from "../components/Glyph";
 import { TrustPill } from "../components/ProvenanceFrame";
 import { TestCheckLine } from "../components/TestCheck";
-import { Button, ClauseHead, Empty, Failed, Field, IconButton, LinesBox, Loading, Select, Toggle, lines } from "../components/ui";
+import { Button, ClauseHead, Empty, Field, IconButton, LinesBox, Loading, Select, Toggle, lines } from "../components/ui";
 import { SETTINGS_CLAUSES, SettingsIndex } from "./SettingsIndex";
 import type { ProjectView } from "../gen/ProjectView";
-import type { PushStatus } from "../gen/PushStatus";
 import type { QuietHours } from "../gen/QuietHours";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
 import type { Settings as SettingsT } from "../gen/Settings";
@@ -24,10 +23,10 @@ import { api, errorText } from "../data/api";
 import { useStatusStamp } from "../lib/async";
 import { clock } from "../lib/format";
 import { locale, t } from "../lib/i18n";
-import { engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
+import { engineHealth, engineLabel, engineTrustTier, envGauges, envIssueLabel, hasIssue, modelsFor } from "../lib/labels";
 import { ask } from "../lib/native";
 import { takeProjectField } from "../lib/nav";
-import { act, quietNow, quietUntil, refreshEnvironment, refreshProjects, state, toast } from "../data/store";
+import { act, pendingSettings, quietNow, quietUntil, resetRemoteToken, saveSettings, state, toast } from "../data/store";
 import { type SizeChoice, type ThemeChoice, setSizeChoice, setThemeChoice, sizeChoice, themeChoice } from "../lib/theme";
 import { openPiLogin, pickProject } from "../components/Demo";
 
@@ -39,13 +38,8 @@ export const thinkingOptions = () =>
   }));
 
 /** The engines a goal can run on (with trust tier surfaced beside the picker). */
-export const engineOptions = () => [
-  { value: "pi", label: "Pi" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "codex", label: "Codex" },
-  { value: "gemini-cli", label: "Gemini CLI" },
-  { value: "opencode", label: "OpenCode" },
-];
+export const engineOptions = () =>
+  ["pi", "claude-code", "codex", "gemini-cli", "opencode"].map((value) => ({ value, label: engineLabel(value) }));
 
 const MEMORY_MAX = 800;
 
@@ -79,7 +73,9 @@ function Segmented<T extends string>(props: { value: T; options: { value: T; lab
 }
 
 export function Settings() {
-  const [s, setS] = createSignal<SettingsT | null>(null);
+  // A save from the previous visit can land while we type. Overlay only our edits.
+  const [edits, setEdits] = createSignal<Partial<SettingsT>>({});
+  const s = createMemo(() => ({ ...state.settings!, ...edits() }));
   const [models] = createResource(() => api.models().catch(() => null));
   const [theme, setTheme] = createSignal<ThemeChoice>(themeChoice());
   const [size, setSize] = createSignal<SizeChoice>(sizeChoice());
@@ -88,14 +84,12 @@ export function Settings() {
   const [installing, setInstalling] = createSignal(false);
   const engineSaved = useSavedStamp();
   const memorySaved = useSavedStamp();
-  const [loadFailed, setLoadFailed] = createSignal<unknown>(null);
-  const load = () => (setLoadFailed(null), api.settings().then((v) => (setS(v), (last = JSON.stringify(s()))), setLoadFailed));
-  onMount(load);
   // Leaving by a key straight after typing: WebKit sends no focusout for a field that is removed, so save on the way out.
   onCleanup(() => void commit());
-  const noModels = () => !!state.env?.pi_version && !models.loading && models() !== null && models()!.length === 0;
-  const engine = () => s()?.engine || "pi";
-  const engineDesc = () => state.engines.find((d) => d.id === engine());
+  const engine = () => s().engine || "pi";
+  // A background reading can still belong to the previous engine.
+  const env = () => (state.desk.env?.engine || "pi") === engine() ? state.desk.env : null;
+  const engineDesc = () => state.desk.engines.find((d) => d.id === engine());
   const trustTier = () => engineTrustTier(engine());
   const modelOptions = () => [
     { value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) },
@@ -115,54 +109,43 @@ export function Settings() {
     setInstalling(false);
   };
 
-  let last = "";
-  /** Writes the form when a field is left; no-op when nothing changed. */
+  let sending: { form: Partial<SettingsT>; result: ReturnType<typeof saveSettings> } | undefined;
   const commit = async (stamp?: SavedStamp): Promise<boolean> => {
-    const form = s();
-    if (!form) return false;
-    // Quiet mode and muted goals are set from the title bar and the palette, not this form: the form's copy of them
-    // is from when the page opened, so the live values go with the save.
-    // `null` is a value here (quiet mode turned off), so it is taken as is, not replaced by the form's stale copy.
-    // So is the pairing token, which the form never edits: New pairing link replaces it, and the form's copy would
-    // put back the token you just revoked.
-    const live = state.settings;
-    const v = live ? { ...form, quiet_until: live.quiet_until, muted_goals: live.muted_goals, remote_token: live.remote_token } : form;
-    // Only the form's own edits count: the page left as it opened writes nothing.
-    const now = JSON.stringify(form);
-    if (now === last) return false;
-    // Taken at once, so a focusout and the page closing don't send it twice; only a save that went through stays the
-    // baseline: after a failure, leaving the field again retries it.
-    const prev = last;
-    last = now;
-    if ((await act(() => api.saveSettings(v))) === undefined) return ((last = prev), false);
+    const form = edits();
+    // A focusout and page cleanup can submit the same edits. Failed saves remain retryable.
+    if (!Object.keys(form).length) return false;
+    if (form === sending?.form) {
+      // An action following focusout needs the receipt too, without submitting twice.
+      await sending.result;
+      return false;
+    }
+    sending = { form, result: saveSettings(form) };
+    const kept = await sending.result;
+    if (sending?.form === form) {
+      sending = undefined;
+      if (kept) setEdits((cur) => {
+        const next = { ...cur };
+        for (const key of Object.keys(form) as (keyof SettingsT)[]) {
+          if (next[key] === form[key]) delete next[key];
+        }
+        return next;
+      });
+    }
+    if (!kept) return false;
     stamp?.mark();
-    await refreshEnvironment();
-    // The supervisor may have filled in what we left blank (a generated pairing token).
-    const fresh = state.settings;
-    if (fresh) setS((cur) => (cur ? { ...cur, remote_token: fresh.remote_token } : cur));
     return true;
   };
-  /**
-   * The language applies at once: only the language is saved (other unsaved
-   * edits stay in the form), and reloading the settings re-renders the
-   * interface in the new language. The environment is fetched again too,
-   * since the supervisor words its problems in the language it was asked in.
-   */
+  /** Apply the language at once, leaving unrelated typing in the form. */
   const setLanguage = async (language: string) => {
-    patch({ language });
-    const current = state.settings ?? (await api.settings());
-    const ok = await act(() => api.saveSettings({ ...current, language }));
-    if (ok !== undefined) engineSaved.mark();
-    await refreshEnvironment();
-    patch({ language: state.settings?.language ?? language });
+    if (await saveSettings({ language })) engineSaved.mark();
   };
   const [rechecking, setRechecking] = createSignal(false);
   const recheck = async () => {
     setRechecking(true);
-    await act(refreshEnvironment);
+    await act(api.environment);
     setRechecking(false);
   };
-  const patch = (p: Partial<SettingsT>) => setS((cur) => (cur ? { ...cur, ...p } : cur));
+  const patch = (p: Partial<SettingsT>) => setEdits((cur) => ({ ...cur, ...p }));
   const patchNow = (p: Partial<SettingsT>) => {
     patch(p);
     return commit(engineSaved);
@@ -201,8 +184,11 @@ export function Settings() {
         </Show>
         {/* The title bar's gauge cluster, brought down to the page: one line of readings — name, mark, value — and every problem
             spelled out under it in its check row, with its fix. The engine's path and the data folder are the quiet line between. */}
+        <Show when={!env()}>
+          <Loading text={t("settings.testCheckRunning")} />
+        </Show>
         <div class="env-gauges" role="list" aria-label={t("settings.environment")}>
-          <For each={envGauges(state.env, state.settings?.engine)}>
+          <For each={envGauges(env(), engine())}>
             {(g) => (
               <span class="gauge env-gauge" role="listitem" data-key={g.key} data-mark={g.mark} title={g.title}>
                 <span class="env-gauge-name">{g.label}</span>
@@ -228,14 +214,14 @@ export function Settings() {
           </For>
         </div>
         <p class="meta env-paths">
-          <Show when={state.env?.pi_path && engine() === "pi"}>
+          <Show when={env()?.pi_path && engine() === "pi"}>
             <span class="t3">Pi</span>
-            <span class="code-val t2 break">{state.env!.pi_path}</span>
+            <span class="code-val t2 break">{env()!.pi_path}</span>
           </Show>
           <span class="t3">{t("settings.dataDir")}</span>
-          <span class="code-val t2 break">{state.env?.data_dir}</span>
+          <span class="code-val t2 break">{env()?.data_dir}</span>
         </p>
-        <For each={state.env?.issues ?? []}>
+        <For each={env()?.issues ?? []}>
           {(i) => (
             <div class="check-row">
               <span class="check-mark">
@@ -243,7 +229,7 @@ export function Settings() {
                   <DangerMark />
                 </Show>
               </span>
-              <span class="grow meta t1">{envIssueLabel(i, state.env)}</span>
+              <span class="grow meta t1">{envIssueLabel(i, env())}</span>
               {/* A missing git identity is set here, in two fields, for every repository or one of them; the command stays beside them for a terminal. */}
               <Show when={i.kind === "git_identity_missing"}>
                 <div class="check-action">
@@ -265,7 +251,7 @@ export function Settings() {
             </div>
           )}
         </For>
-        <Show when={noModels()}>
+        <Show when={engineHealth("pi") === "no_models"}>
           <div class="check-row">
             <span class="check-mark">
               <DangerMark />
@@ -281,97 +267,95 @@ export function Settings() {
         </Show>
       </section>
 
-      <Show when={s()} fallback={<Failed error={loadFailed()} onRetry={() => void load()} pending={<Loading text={t("settings.loading")} />} />}>
-        <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit(engineSaved)}>
-          <ClauseHead title={t("settings.engineDefaults")}>
-            <engineSaved.Stamp />
-          </ClauseHead>
-          <div class="settings-form">
-            <Field label={t("settings.language")} hint={t("settings.languageHint")}>
-              <Select
-                value={s()!.language}
-                options={[
-                  { value: "zh-CN", label: "简体中文" },
-                  { value: "en", label: "English" },
-                ]}
-                onChange={(v) => void setLanguage(v)}
-              />
-            </Field>
-            {/* The engine: which agent new goals run on, paired with its explicit sandbox Trust Tier badge. */}
-            <Field label={t("chrome.engine")} hint={engineDesc()?.note || (engine() === "claude-code" ? t("settings.engineTrust") : t("settings.engineHintPi"))}>
-              <Select value={engine()} options={engineOptions()} onChange={(v) => void patchNow({ engine: v, default_model: "" })} />
-            </Field>
-            <div class="engine-trust-row meta-inline">
-              <TrustPill tier={trustTier()} label={t(`trust.${trustTier()}`)} />
-              <span class="field-hint">{t(`trust.hint_${trustTier()}` as Parameters<typeof t>[0])}</span>
-            </div>
-            <Show when={engine() === "claude-code"}>
-              <Field label={t("settings.claudeAcp")} hint={t("settings.claudeAcpHint")}>
-                <input class="mono" value={s()!.claude_acp_command} onInput={(e) => patch({ claude_acp_command: e.currentTarget.value })} placeholder={t("common.eg", { x: "claude-agent-acp" })} />
-              </Field>
-            </Show>
-            <Field label={t("settings.defaultModel")}>
-              <Select value={s()!.default_model} options={modelOptions()} onChange={(v) => void patchNow({ default_model: v })} />
-            </Field>
-            <Field label={t("settings.escalationModel")} hint={t("settings.escalationModelHint")}>
-              <Select
-                value={s()!.default_escalation_model ?? ""}
-                options={escalationOptions()}
-                onChange={(v) => void patchNow({ default_escalation_model: v })}
-              />
-            </Field>
-            {/* Stated, not chosen: no run reads the tier, so there is no default to pick (see the contract editor). */}
-            <div class="field">
-              <span class="field-label">{t("settings.sandboxBackend")}</span>
-              <span>{state.sandboxPosture?.backend_name ?? t("settings.sandboxAuto")}</span>
-              <span class="field-hint">{t(hasIssue(state.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span>
-            </div>
-            <Show when={engine() !== "claude-code"}>
-              <Field label={t("settings.defaultThinking")}>
-                <Select value={s()!.default_thinking} options={thinkingOptions()} onChange={(v) => void patchNow({ default_thinking: v })} />
-              </Field>
-            </Show>
-            <Toggle
-              checked={s()!.flaky_rerun ?? true}
-              onChange={(v) => void patchNow({ flaky_rerun: v })}
-              label={t("settings.flakyRerun")}
-              hint={t("settings.flakyRerunHint")}
+      <section class="settings-block" id={SETTINGS_CLAUSES[1].id} onFocusOut={() => void commit(engineSaved)}>
+        <ClauseHead title={t("settings.engineDefaults")}>
+          <engineSaved.Stamp />
+        </ClauseHead>
+        <div class="settings-form">
+          <Field label={t("settings.language")} hint={t("settings.languageHint")}>
+            <Select
+              value={s().language}
+              options={[
+                { value: "zh-CN", label: "简体中文" },
+                { value: "en", label: "English" },
+              ]}
+              onChange={(v) => void setLanguage(v)}
             />
-            {/* A count takes a measure word in Chinese and nothing in English. */}
-            <Field label={t("settings.maxConcurrent")} hint={t("settings.maxConcurrentHint")} unit={locale() === "zh-CN" ? "个" : undefined} class="field-narrow">
-              <input class="num narrow" type="number" min="1" max="10" value={s()!.max_concurrent} onInput={(e) => patch({ max_concurrent: Number(e.currentTarget.value) || 1 })} />
-            </Field>
-            <Field label={t("settings.piPath")} hint={t("settings.piPathHint")}>
-              <input class="mono" value={s()!.pi_path} onInput={(e) => patch({ pi_path: e.currentTarget.value })} placeholder={t("common.eg", { x: "/opt/homebrew/bin/pi" })} />
-            </Field>
-            <Field label={t("settings.editor")} hint={t("settings.editorHint")}>
-              <input class="mono" value={s()!.editor} onInput={(e) => patch({ editor: e.currentTarget.value })} placeholder={t("common.eg", { x: "code" })} />
-            </Field>
-            <Field label={t("settings.extraExtensions")} hint={t("settings.extraExtensionsHint")}>
-              <LinesBox
-                class="mono"
-                value={s()!.extra_extensions}
-                onLines={(extra_extensions) => patch({ extra_extensions })}
-                placeholder={t("common.eg", { x: "~/.pi/agent/npm/node_modules/pi-clinepass-provider/src/index.ts" })}
-              />
-            </Field>
-            <Toggle checked={s()!.load_user_extensions} onChange={(v) => void patchNow({ load_user_extensions: v })} label={t("settings.loadAll")} hint={t("settings.loadAllHint")} />
+          </Field>
+          {/* The engine: which agent new goals run on, paired with its explicit sandbox Trust Tier badge. */}
+          <Field label={t("chrome.engine")} hint={engineDesc()?.note || (engine() === "claude-code" ? t("settings.engineTrust") : t("settings.engineHintPi"))}>
+            <Select value={engine()} options={engineOptions()} onChange={(v) => void patchNow({ engine: v, default_model: "" })} />
+          </Field>
+          <div class="engine-trust-row meta-inline">
+            <TrustPill tier={trustTier()} label={t(`trust.${trustTier()}`)} />
+            <span class="field-hint">{t(`trust.hint_${trustTier()}` as Parameters<typeof t>[0])}</span>
           </div>
-        </section>
+          <Show when={engine() === "claude-code"}>
+            <Field label={t("settings.claudeAcp")} hint={t("settings.claudeAcpHint")}>
+              <input class="mono" value={s().claude_acp_command} onInput={(e) => patch({ claude_acp_command: e.currentTarget.value })} placeholder={t("common.eg", { x: "claude-agent-acp" })} />
+            </Field>
+          </Show>
+          <Field label={t("settings.defaultModel")}>
+            <Select value={s().default_model} options={modelOptions()} onChange={(v) => void patchNow({ default_model: v })} />
+          </Field>
+          <Field label={t("settings.escalationModel")} hint={t("settings.escalationModelHint")}>
+            <Select
+              value={s().default_escalation_model ?? ""}
+              options={escalationOptions()}
+              onChange={(v) => void patchNow({ default_escalation_model: v })}
+            />
+          </Field>
+          {/* Stated, not chosen: no run reads the tier, so there is no default to pick (see the contract editor). */}
+          <div class="field">
+            <span class="field-label">{t("settings.sandboxBackend")}</span>
+            <span>{state.desk.sandbox?.backend_name ?? t("settings.testCheckRunning")}</span>
+            <Show when={state.desk.env}><span class="field-hint">{t(hasIssue(state.desk.env, "no_sandbox") ? "envIssue.no_sandbox" : "settings.sandboxBackendHint")}</span></Show>
+          </div>
+          <Show when={engine() !== "claude-code"}>
+            <Field label={t("settings.defaultThinking")}>
+              <Select value={s().default_thinking} options={thinkingOptions()} onChange={(v) => void patchNow({ default_thinking: v })} />
+            </Field>
+          </Show>
+          <Toggle
+            checked={s().flaky_rerun ?? true}
+            onChange={(v) => void patchNow({ flaky_rerun: v })}
+            label={t("settings.flakyRerun")}
+            hint={t("settings.flakyRerunHint")}
+          />
+          {/* A count takes a measure word in Chinese and nothing in English. */}
+          <Field label={t("settings.maxConcurrent")} hint={t("settings.maxConcurrentHint")} unit={locale() === "zh-CN" ? "个" : undefined} class="field-narrow">
+            <input class="num narrow" type="number" min="1" max="10" value={s().max_concurrent} onInput={(e) => patch({ max_concurrent: Number(e.currentTarget.value) || 1 })} />
+          </Field>
+          <Field label={t("settings.piPath")} hint={t("settings.piPathHint")}>
+            <input class="mono" value={s().pi_path} onInput={(e) => patch({ pi_path: e.currentTarget.value })} placeholder={t("common.eg", { x: "/opt/homebrew/bin/pi" })} />
+          </Field>
+          <Field label={t("settings.editor")} hint={t("settings.editorHint")}>
+            <input class="mono" value={s().editor} onInput={(e) => patch({ editor: e.currentTarget.value })} placeholder={t("common.eg", { x: "code" })} />
+          </Field>
+          <Field label={t("settings.extraExtensions")} hint={t("settings.extraExtensionsHint")}>
+            <LinesBox
+              class="mono"
+              value={s().extra_extensions}
+              onLines={(extra_extensions) => patch({ extra_extensions })}
+              placeholder={t("common.eg", { x: "~/.pi/agent/npm/node_modules/pi-clinepass-provider/src/index.ts" })}
+            />
+          </Field>
+          <Toggle checked={s().load_user_extensions} onChange={(v) => void patchNow({ load_user_extensions: v })} label={t("settings.loadAll")} hint={t("settings.loadAllHint")} />
+        </div>
+      </section>
 
-        <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit(memorySaved)}>
-          <ClauseHead title={t("settings.memory")}>
-            <memorySaved.Stamp />
-          </ClauseHead>
-          <p class="field-hint" id="memory-hint" style={{ "margin-bottom": "8px" }}>
-            {t("settings.memoryHint")}
-          </p>
-          <textarea rows={4} aria-label={t("settings.memory")} aria-describedby="memory-hint" value={s()!.user_memory} onInput={(e) => patch({ user_memory: e.currentTarget.value })} placeholder={t("settings.memoryPlaceholder")} />
-          <span class="char-count num" classList={{ over: s()!.user_memory.length > MEMORY_MAX }} aria-live="polite">
-            {s()!.user_memory.length} / {MEMORY_MAX}
-          </span>
-        </section>
-      </Show>
+      <section class="settings-block" id={SETTINGS_CLAUSES[2].id} onFocusOut={() => void commit(memorySaved)}>
+        <ClauseHead title={t("settings.memory")}>
+          <memorySaved.Stamp />
+        </ClauseHead>
+        <p class="field-hint" id="memory-hint" style={{ "margin-bottom": "8px" }}>
+          {t("settings.memoryHint")}
+        </p>
+        <textarea rows={4} aria-label={t("settings.memory")} aria-describedby="memory-hint" value={s().user_memory} onInput={(e) => patch({ user_memory: e.currentTarget.value })} placeholder={t("settings.memoryPlaceholder")} />
+        <span class="char-count num" classList={{ over: s().user_memory.length > MEMORY_MAX }} aria-live="polite">
+          {s().user_memory.length} / {MEMORY_MAX}
+        </span>
+      </section>
 
       <section class="settings-block" id={SETTINGS_CLAUSES[3].id}>
         <ClauseHead title={t("settings.projects")}>
@@ -384,10 +368,8 @@ export function Settings() {
         </For>
       </section>
 
-      <Show when={s()}>
-        <PhoneBlock s={s()!} patch={patch} commit={commit} />
-        <AttentionBlock s={s()!} patch={patch} commit={commit} quietLabel={quietLabel()} />
-      </Show>
+      <PhoneBlock s={s()} patch={patch} commit={commit} />
+      <AttentionBlock s={s()} patch={patch} commit={commit} quietLabel={quietLabel()} />
 
       <section class="settings-block" id={SETTINGS_CLAUSES[6].id}>
         <ClauseHead title={t("settings.appearance")} />
@@ -445,8 +427,8 @@ export function Settings() {
  */
 function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean> }) {
   const [info, { refetch }] = createResource(
-    () => props.s.remote_enabled,
-    (on) => (on ? api.remoteInfo().catch(() => null) : Promise.resolve(null)),
+    () => props.s.remote_enabled && (state.desk.phone ?? true),
+    () => api.remoteInfo().catch(() => null),
   );
   const [busy, setBusy] = createSignal(false);
   const saved = useSavedStamp();
@@ -460,8 +442,7 @@ function PhoneBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => voi
     const ok = await ask(t("settings.phoneResetConfirm"), { title: t("settings.phoneReset"), ok: t("settings.phoneResetVerb"), cancel: t("common.cancel"), kind: "warning" });
     if (!ok) return;
     setBusy(true);
-    await act(() => api.resetRemoteToken(), t("settings.phoneResetDone"));
-    await refreshEnvironment();
+    if (await resetRemoteToken()) toast("success", t("settings.phoneResetDone"));
     await refetch();
     setBusy(false);
   };
@@ -594,17 +575,13 @@ export const DEFAULT_QUIET_HOURS: QuietHours = { start: 22 * 60, end: 8 * 60 };
 
 /**
  * Notifications and pushes: when Tower may interrupt you (now, and every
- * day), where pushes go, and what the last one did. The last push is read
- * when the block opens and after a test, so a push that fails silently in
- * the background has a line here.
+ * day), where pushes go, and what the last one did, so a push that fails
+ * silently in the background has a line here.
  */
 function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) => void; commit: (stamp?: SavedStamp) => Promise<boolean>; quietLabel: string }) {
-  const [status, setStatus] = createSignal<PushStatus | null | undefined>(undefined);
   const [sending, setSending] = createSignal(false);
   const saved = useSavedStamp();
   const save = () => props.commit(saved);
-  const readStatus = async () => setStatus(await api.pushStatus().catch(() => null));
-  onMount(() => void readStatus());
   const hours = () => props.s.quiet_hours;
   const setHours = (q: QuietHours | null) => {
     props.patch({ quiet_hours: q });
@@ -620,15 +597,11 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
   };
   const testPush = async () => {
     setSending(true);
-    // The URL in the field may not be saved yet: commit first, so the test sends where the field points.
+    const url = props.s.push_url;
     await save();
-    try {
-      await api.testPush();
-      toast("success", t("settings.pushTestSent"));
-    } catch (e) {
-      toast("error", errorText(e));
-    }
-    await readStatus();
+    // A write from a previous visit can still change the topic even if this form has no edits.
+    await pendingSettings();
+    if (url === props.s.push_url && url === state.settings?.push_url) await act(() => api.testPush(url), t("settings.pushTestSent"));
     setSending(false);
   };
   return (
@@ -672,24 +645,22 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
           <Button size="s" busy={sending()} disabled={!props.s.push_url.trim()} onClick={() => void testPush()}>
             {t("settings.testPush")}
           </Button>
-          <Show when={status() !== undefined}>
-            <span class="meta push-status" classList={{ t1: !!status()?.error }} role="status">
-              <Show when={status()} fallback={<span class="t3">{t("settings.pushNone")}</span>}>
-                {(st) => (
-                  <>
-                    <Show when={st().error} fallback={<Icon name="check" size={10} class="t3" />}>
-                      <DangerMark />
-                    </Show>
-                    <span class="num">{st().error ? t("settings.pushFailedAt", { time: clock(st().at) }) : t("settings.pushSentAt", { time: clock(st().at) })}</span>
-                    <Show when={st().error}>
-                      <span class="sep" />
-                      <span class="t2">{st().error}</span>
-                    </Show>
-                  </>
-                )}
-              </Show>
-            </span>
-          </Show>
+          <span class="meta push-status" classList={{ t1: !!state.desk.push?.error }} role="status">
+            <Show when={state.desk.push} fallback={<span class="t3">{t("settings.pushNone")}</span>}>
+              {(st) => (
+                <>
+                  <Show when={st().error} fallback={<Icon name="check" size={10} class="t3" />}>
+                    <DangerMark />
+                  </Show>
+                  <span class="num">{st().error ? t("settings.pushFailedAt", { time: clock(st().at) }) : t("settings.pushSentAt", { time: clock(st().at) })}</span>
+                  <Show when={st().error}>
+                    <span class="sep" />
+                    <span class="t2">{st().error}</span>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </span>
         </div>
       </div>
     </section>
@@ -732,10 +703,7 @@ function ProjectRow(props: { p: ProjectView }) {
         setup_command: setup(),
       }),
     );
-    if (ok !== undefined) {
-      saved.mark();
-      await refreshProjects();
-    }
+    if (ok !== undefined) saved.mark();
   };
   onCleanup(() => void save());
   const remove = async () => {
@@ -747,7 +715,6 @@ function ProjectRow(props: { p: ProjectView }) {
     });
     if (!ok) return;
     await act(() => api.removeProject(props.p.id), t("settings.removed"));
-    await refreshProjects();
   };
   return (
     <div ref={row} class="project" data-project-id={props.p.id} onFocusOut={() => void save()}>
@@ -780,7 +747,7 @@ function ProjectRow(props: { p: ProjectView }) {
         </Field>
         <Toggle
           checked={props.p.loopback_open}
-          onChange={(v) => void act(() => api.setProjectLoopback(props.p.id, v)).then(() => refreshProjects())}
+          onChange={(v) => void act(() => api.setProjectLoopback(props.p.id, v))}
           label={t("settings.loopbackOpen")}
           hint={t("settings.loopbackOpenHint")}
         />

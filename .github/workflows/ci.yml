@@ -227,6 +227,13 @@ jobs:
                 test = $(NF-1) " " $NF
                 if (!seen[test]++) print "::error::" $1 " " test
               }
+              # Report only source locations, never the potentially long panic payload.
+              /panicked at / && $NF ~ /^(crates|apps)\/[A-Za-z0-9_.\/-]+\.rs:[0-9]+:[0-9]+:$/ && $NF !~ /\.\./ {
+                if (!seen[$NF]++) {
+                  split($NF, loc, ":")
+                  print "::error file=" loc[1] ",line=" loc[2] ",col=" loc[3] "::Rust panic at " $NF
+                }
+              }
             ' "$log"
             exit "$status"
           }

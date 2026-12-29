@@ -29,6 +29,15 @@ pub struct NewScheduledGoalInput {
 
 #[derive(Debug, Clone, Deserialize, TS)]
 #[ts(export)]
+pub struct UpdateScheduledGoalInput {
+    pub title: String,
+    pub cron_expr: String,
+    pub contract_template: Contract,
+    pub unattended_strict: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export)]
 pub struct ReviewComment {
     pub path: String,
     /// A line of the new file.

@@ -475,7 +475,7 @@ async fn a_goal_sent_back_leaves_the_queue_at_the_next_check() {
     h.sup.request_changes(&id, "One more thing", Vec::new()).await.unwrap();
     // Reworked and back in review: not accepted until you accept it again.
     wait_for(&h, &id, |g| g.state == LifecycleState::InReview && g.run_no >= 2).await;
-    let queue = h.sup.check_merge_queue(&project).await.unwrap();
+    let queue = h.sup.check_merge_queue(Some(&project)).await.unwrap().entries;
 
     h.sup.shutdown().await;
     assert!(queue.iter().all(|e| e.goal_id != id), "{queue:?}");
@@ -710,7 +710,7 @@ async fn a_queue_check_while_a_goal_is_verified_again_leaves_it_retesting() {
     let project = summary(&h, &id).project_id;
 
     h.sup.reverify_merge_queue_entry(&id).await.unwrap();
-    let queue = h.sup.check_merge_queue(&project).await.unwrap();
+    let queue = h.sup.check_merge_queue(Some(&project)).await.unwrap().entries;
     let during = queue.iter().find(|e| e.goal_id == id).map(|e| e.status);
     wait_reverified(&h, &id).await;
 

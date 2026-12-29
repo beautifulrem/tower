@@ -16,8 +16,8 @@ use crate::mode::Mode;
 
 pub use crate::ops::{
     CalibrationRow, EngineDescriptor, EngineTrustTier, GoalDiskUsage, HoldoutDraft, MemoryProposal, MemoryScope,
-    MergeQueueEntry, MergeQueueStatus, ProposalStatus, SandboxPosture, ScheduledGoal, SnapshotPoint, StorageInventory,
-    TaintClass, TaintLevel, UpdateCheckResult,
+    MergeQueueCheckError, MergeQueueCheckResult, MergeQueueEntry, MergeQueueStatus, ProposalStatus, SandboxPosture,
+    ScheduledGoal, SnapshotPoint, StorageInventory, TaintClass, TaintLevel, UpdateCheckResult,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

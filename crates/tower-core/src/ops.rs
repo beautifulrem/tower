@@ -250,6 +250,24 @@ pub struct MergeQueueEntry {
     pub updated_at: Millis,
 }
 
+/// Per-project failure reported while running a multi-project merge queue check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeQueueCheckError {
+    pub project_id: String,
+    pub project_name: String,
+    pub error: String,
+}
+
+/// Outcome of checking merge queue conflicts across one or all queued projects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeQueueCheckResult {
+    pub entries: Vec<MergeQueueEntry>,
+    pub checked_projects: u32,
+    pub errors: Vec<MergeQueueCheckError>,
+}
+
 /// Disk footprint of one goal's Tower-owned directories (`docs/18` P1.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

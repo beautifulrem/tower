@@ -21,6 +21,7 @@ import type { AttachmentRef } from "../gen/AttachmentRef";
 import type { CalibrationRow } from "../gen/CalibrationRow";
 import type { HoldoutDraft } from "../gen/HoldoutDraft";
 import type { MemoryProposal } from "../gen/MemoryProposal";
+import type { MergeQueueCheckResult } from "../gen/MergeQueueCheckResult";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { NewScheduledGoalInput } from "../gen/NewScheduledGoalInput";
 import type { ProposalStatus } from "../gen/ProposalStatus";
@@ -29,6 +30,7 @@ import type { Snapshot } from "../gen/Snapshot";
 import type { SnapshotPoint } from "../gen/SnapshotPoint";
 import type { StorageInventory } from "../gen/StorageInventory";
 import type { UpdateCheckResult } from "../gen/UpdateCheckResult";
+import type { UpdateScheduledGoalInput } from "../gen/UpdateScheduledGoalInput";
 import { noteDetail } from "../lib/discounted";
 import type { ReviewComment } from "../gen/ReviewComment";
 import type { ReviewView } from "../gen/ReviewView";
@@ -159,6 +161,8 @@ export const api = {
   // ---- Operations: Scheduled goals, Merge queue & Storage ----
   scheduledGoals: () => invoke<ScheduledGoal[]>("scheduled_goals"),
   createScheduledGoal: (input: NewScheduledGoalInput) => invoke<ScheduledGoal>("create_scheduled_goal", { input }),
+  updateScheduledGoal: (id: string, input: UpdateScheduledGoalInput) =>
+    invoke<ScheduledGoal>("update_scheduled_goal", { id, input }),
   toggleScheduledGoal: (id: string, enabled: boolean) =>
     invoke<ScheduledGoal>("toggle_scheduled_goal", { id, enabled }),
   deleteScheduledGoal: (id: string) => invoke<void>("delete_scheduled_goal", { id }),
@@ -169,7 +173,8 @@ export const api = {
   reorderMergeQueue: (projectId: string, goalIds: string[]) =>
     invoke<MergeQueueEntry[]>("reorder_merge_queue", { projectId, goalIds }),
   removeFromMergeQueue: (goalId: string) => invoke<void>("remove_from_merge_queue", { goalId }),
-  checkMergeQueue: (projectId: string) => invoke<MergeQueueEntry[]>("check_merge_queue", { projectId }),
+  checkMergeQueue: (projectId: string | null = null) =>
+    invoke<MergeQueueCheckResult>("check_merge_queue", { projectId }),
   reverifyMergeQueueEntry: (goalId: string) => invoke<void>("reverify_merge_queue_entry", { goalId }),
 
   storageInventory: () => invoke<StorageInventory>("storage_inventory"),

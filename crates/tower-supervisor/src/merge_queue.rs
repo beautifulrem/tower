@@ -6,10 +6,11 @@
 //! comes back accepted and in the queue only when it passes on what was
 //! accepted; otherwise it goes to review or a pause, and out of the queue.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tower_core::view::{MergeQueueEntry, MergeQueueStatus};
+use tower_core::view::{MergeQueueCheckError, MergeQueueCheckResult, MergeQueueEntry, MergeQueueStatus};
 use tower_core::{LifecycleState, tr};
 
 use crate::{Inner, Result, Supervisor, invalid, verify};
@@ -36,7 +37,7 @@ impl Supervisor {
         }
         self.inner.store(|s| s.enqueue_merge(goal_id, &rec.project_id))?;
         self.inner.recount();
-        let _ = self.check_merge_queue(&rec.project_id).await;
+        let _ = check(&self.inner, &rec.project_id).await;
         self.inner.emit_goal_now(goal_id);
         self.inner.store(|s| s.merge_queue_entry(goal_id))
     }
@@ -45,7 +46,7 @@ impl Supervisor {
     pub async fn reorder_merge_queue(&self, project_id: &str, goal_ids: Vec<String>) -> Result<Vec<MergeQueueEntry>> {
         self.inner.store(|s| s.reorder_merge_queue(project_id, &goal_ids))?;
         self.inner.recount();
-        self.check_merge_queue(project_id).await
+        check(&self.inner, project_id).await
     }
 
     /// Removes a goal from its project's merge queue.
@@ -57,9 +58,33 @@ impl Supervisor {
     }
 
     /// Runs sequential `git merge-tree` conflict prediction across every queued
-    /// goal of `project_id` on top of the current `base_branch`.
-    pub async fn check_merge_queue(&self, project_id: &str) -> Result<Vec<MergeQueueEntry>> {
-        check(&self.inner, project_id).await
+    /// goal of `project_id`, or across every project that currently has queued
+    /// entries when `project_id` is `None`.
+    pub async fn check_merge_queue(&self, project_id: Option<&str>) -> Result<MergeQueueCheckResult> {
+        if let Some(pid) = project_id {
+            let entries = check(&self.inner, pid).await?;
+            return Ok(MergeQueueCheckResult { entries, checked_projects: 1, errors: Vec::new() });
+        }
+        let existing = self.inner.read_store(|s| s.merge_queue(None))?;
+        let project_ids: Vec<String> =
+            existing.into_iter().map(|e| e.project_id).collect::<BTreeSet<_>>().into_iter().collect();
+        if project_ids.is_empty() {
+            return Ok(MergeQueueCheckResult { entries: Vec::new(), checked_projects: 0, errors: Vec::new() });
+        }
+        let mut checked_projects = 0u32;
+        let mut errors = Vec::new();
+        for pid in project_ids {
+            match check(&self.inner, &pid).await {
+                Ok(_) => checked_projects += 1,
+                Err(e) => {
+                    let project_name =
+                        self.inner.read_store(|s| s.project(&pid)).ok().map(|p| p.name).unwrap_or_else(|| pid.clone());
+                    errors.push(MergeQueueCheckError { project_id: pid, project_name, error: e.to_string() });
+                }
+            }
+        }
+        let entries = self.inner.read_store(|s| s.merge_queue(None))?;
+        Ok(MergeQueueCheckResult { entries, checked_projects, errors })
     }
 
     /// Marks a queued entry as `retesting` and verifies the goal's accepted work again (F-031): the criteria run on
@@ -250,5 +275,92 @@ mod tests {
         inner.verifications().remove(&goal);
         after_verification(inner, &goal, false).await;
         assert_eq!(status(), MergeQueueStatus::Queued, "none runs now");
+    }
+
+    async fn accepted_goal_with_branch(
+        sup: &Supervisor,
+        project_id: &str,
+        repo: &std::path::Path,
+        branch: &str,
+        file: &str,
+        body: &str,
+    ) -> String {
+        let git = &sup.inner.git;
+        let base = git.resolve(repo, "HEAD").unwrap();
+        std::process::Command::new("git").args(["checkout", "-b", branch]).current_dir(repo).status().unwrap();
+        std::fs::write(repo.join(file), body).unwrap();
+        std::process::Command::new("git").args(["add", file]).current_dir(repo).status().unwrap();
+        std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", branch])
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        std::process::Command::new("git").args(["checkout", &base]).current_dir(repo).status().unwrap();
+        std::process::Command::new("git").args(["checkout", "-"]).current_dir(repo).status().unwrap();
+        // Ensure we are back on main
+        let main_branch = sup.inner.read_store(|s| s.project(project_id)).unwrap().base_branch;
+        std::process::Command::new("git").args(["checkout", &main_branch]).current_dir(repo).status().unwrap();
+
+        let contract = Contract::quick(branch, None, Lang::En);
+        let input =
+            crate::NewGoalInput { project_id: project_id.into(), title: branch.into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let steps = [
+            Transition::Ratify,
+            Transition::RunStarted,
+            Transition::Submitted,
+            Transition::VerifyStarted,
+            Transition::VerifyPassed,
+            Transition::Accept,
+        ];
+        for step in steps {
+            sup.inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+        let commit = sup.inner.git.resolve(repo, branch).unwrap();
+        sup.inner
+            .store(|s| s.append(&goal, tower_core::EventKind::BranchWritten { branch: branch.into(), commit }))
+            .unwrap();
+        sup.inner.store(|s| s.enqueue_merge(&goal, project_id)).unwrap();
+        goal
+    }
+
+    #[tokio::test]
+    async fn check_merge_queue_none_checks_every_queued_project_and_reports_partial_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, p1) = crate::schedule::tests::supervisor(&tmp).await;
+        let repo1 = tmp.path().join("repo");
+
+        // Second project with its own git repo.
+        let repo2 = tmp.path().join("repo2");
+        std::fs::create_dir_all(&repo2).unwrap();
+        std::fs::write(repo2.join("README.md"), "repo2\n").unwrap();
+        tower_git::Git::default().init_with_commit(&repo2, "init").unwrap();
+        let p2 = sup.add_project(repo2.to_str().unwrap()).await.unwrap().id;
+
+        // Empty queue returns 0 checked projects and no errors.
+        let empty = sup.check_merge_queue(None).await.unwrap();
+        assert_eq!(empty.checked_projects, 0);
+        assert!(empty.entries.is_empty());
+        assert!(empty.errors.is_empty());
+
+        let g1 = accepted_goal_with_branch(&sup, &p1, &repo1, "tower/g1", "a.txt", "one\n").await;
+        let g2 = accepted_goal_with_branch(&sup, &p2, &repo2, "tower/g2", "b.txt", "two\n").await;
+
+        // Checking with None checks both projects and marks both entries Ready.
+        let all = sup.check_merge_queue(None).await.unwrap();
+        assert_eq!(all.checked_projects, 2);
+        assert!(all.errors.is_empty(), "{:?}", all.errors);
+        assert_eq!(all.entries.len(), 2);
+        assert_eq!(all.entries.iter().find(|e| e.goal_id == g1).map(|e| e.status), Some(MergeQueueStatus::Ready));
+        assert_eq!(all.entries.iter().find(|e| e.goal_id == g2).map(|e| e.status), Some(MergeQueueStatus::Ready));
+
+        // Break repo2 so its check fails while repo1 still succeeds.
+        std::fs::remove_dir_all(&repo2).unwrap();
+        let partial = sup.check_merge_queue(None).await.unwrap();
+        assert_eq!(partial.checked_projects, 1);
+        assert_eq!(partial.errors.len(), 1);
+        assert_eq!(partial.errors[0].project_id, p2);
+        assert_eq!(partial.errors[0].project_name, "repo2");
+        assert!(!partial.errors[0].error.is_empty());
     }
 }

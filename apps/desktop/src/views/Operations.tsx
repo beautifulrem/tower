@@ -2,24 +2,25 @@
  * Operations console (docs/18 P1.3, P2.2, P2.3, docs/19 §19.5):
  * Single-layer Scheduled Goals, tabular Merge Queue, and Storage & Sandbox ledger.
  */
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { For, Index, Show, createMemo, createResource, createSignal } from "solid-js";
 
 import { ALL, DataTable, MeterCell, ProjectFilter, SecHead, SmBtn, inPlace } from "../components/Console";
 import { Icon, LifecycleGlyph, NoticeMark } from "../components/Glyph";
-import { Select, Toggle, settled } from "../components/ui";
+import { Field, Select, Toggle, settled } from "../components/ui";
 import type { Contract } from "../gen/Contract";
+import type { ContractIssue } from "../gen/ContractIssue";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { StorageInventory } from "../gen/StorageInventory";
 import { api } from "../data/api";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
-import { cronWords } from "../lib/cron";
+import { cronPreview, cronWords } from "../lib/cron";
 import { t } from "../lib/i18n";
 import { stateLabel, statusWord } from "../lib/labels";
 import { ask, toldFirst } from "../lib/native";
 import { go } from "../lib/nav";
-import { act, goalList, state } from "../data/store";
+import { act, goalList, state, toast } from "../data/store";
 import { blankContract } from "./ContractEditor";
 
 const ZERO_P = { verified: 0, observed: 0, machine: 0, human: 0, human_done: 0 };
@@ -34,6 +35,10 @@ export function Operations() {
   const [newTitle, setNewTitle] = createSignal("");
   const [newCron, setNewCron] = createSignal("0 2 * * 1-5");
   const [busy, setBusy] = createSignal(false);
+
+  const [edit, setEdit] = createSignal<{ id: string; title: string; cron: string; strict: boolean; contract: Contract } | null>(null);
+  const [editErrors, setEditErrors] = createSignal<ContractIssue[]>([]);
+  let valSeq = 0;
 
   // A failed read shows as a failure with Retry in its section, not as an empty list.
   const schedList = () => settled(schedules) ?? [];
@@ -57,22 +62,101 @@ export function Operations() {
   };
   const remove = (s: ScheduledGoal) =>
     once(s.id, async () => {
-      if (await ask(t("ops.deleteConfirm", { title: s.title }), { ok: t("ops.deleteSchedule"), cancel: t("common.cancel"), kind: "warning" })) await run(() => api.deleteScheduledGoal(s.id), rfSched);
+      if (await ask(t("ops.deleteConfirm", { title: s.title }), { ok: t("ops.deleteSchedule"), cancel: t("common.cancel"), kind: "warning" })) {
+        if (edit()?.id === s.id) setEdit(null);
+        await run(() => api.deleteScheduledGoal(s.id), rfSched);
+      }
     });
 
   const acceptedNotQueued = createMemo(() => {
     const q = new Set(mqList().map((e) => e.goal_id));
-    return goalList().filter((g) => g.state === "accepted" && !q.has(g.id));
+    const proj = mqProj();
+    return goalList().filter((g) => g.state === "accepted" && !q.has(g.id) && (proj === ALL || g.project_id === proj));
   });
+
+  const newCronPreview = () => cronPreview(newCron());
+  const editCronPreview = () => { const d = edit(); return d ? cronPreview(d.cron) : null; };
+  const editBadCron = () => editCronPreview()?.kind === "invalid";
+
+  const validateDraft = async (contract: Contract) => {
+    const seq = ++valSeq;
+    const errs = (await api.validateContract(contract).catch(() => [] as ContractIssue[])).filter((i) => i.level === "error");
+    if (seq === valSeq) setEditErrors(errs);
+    return errs;
+  };
+
+  const setE = (patch: Partial<NonNullable<ReturnType<typeof edit>>>) => setEdit((d) => (d ? { ...d, ...patch } : d));
+  const patchContract = (fn: (c: Contract) => Contract) => {
+    const cur = edit();
+    if (!cur) return;
+    const contract = fn(cur.contract);
+    setEdit({ ...cur, contract });
+    void validateDraft(contract);
+  };
+
+  const openEdit = (s: ScheduledGoal) => {
+    if (edit()?.id === s.id) return setEdit(null);
+    const contract = JSON.parse(JSON.stringify(s.contract_template)) as Contract;
+    setEdit({ id: s.id, title: s.title, cron: s.cron_expr, strict: s.unattended_strict, contract });
+    setEditErrors([]);
+    void validateDraft(contract);
+  };
+
+  const setC = (k: "intent" | "done_when", v: string) => patchContract((x) => ({ ...x, [k]: v }));
+  const setCrit = (i: number, key?: "title" | "command", val = "") =>
+    patchContract((c) => {
+      if (i < 0) {
+        let n = c.criteria.length + 1;
+        while (c.criteria.some((x) => x.id === `C${n}`)) n++;
+        return { ...c, criteria: [...c.criteria, { id: `C${n}`, title: "", kind: { type: "exec", command: "", timeout_secs: 600 } }] };
+      }
+      return {
+        ...c,
+        criteria: key
+          ? c.criteria.map((it, j) =>
+              j !== i ? it : key === "command" && it.kind.type === "exec" ? { ...it, kind: { ...it.kind, command: val } } : { ...it, title: val },
+            )
+          : c.criteria.filter((_, j) => j !== i),
+      };
+    });
+
+  const saveEdit = async (e: Event) => {
+    e.preventDefault();
+    const d = edit(), title = d?.title.trim(), cron = d?.cron.trim();
+    if (!d || !title || !cron || editBadCron() || busy()) return;
+    setBusy(true);
+    try {
+      if (!(await validateDraft(d.contract)).length && (await act(() => api.updateScheduledGoal(d.id, { title, cron_expr: cron, contract_template: d.contract, unattended_strict: d.strict }), t("common.save")))) {
+        if (edit() === d) setEdit(null);
+        void rfSched();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const addSchedule = async (e: Event) => {
     e.preventDefault();
     const pid = newProj() || state.projects[0]?.id, title = newTitle().trim(), cron = newCron().trim();
-    if (!pid || !title || !cron) return;
+    if (!pid || !title || !cron || newCronPreview()?.kind === "invalid") return;
     setBusy(true);
     const ok = await act(() => api.createScheduledGoal({ project_id: pid, title, cron_expr: cron, contract_template: blankContract(title, state.projects.find((p) => p.id === pid)?.test_command ?? null) as Contract, enabled: true, unattended_strict: true }), t("ops.addSchedule"));
     setBusy(false);
     if (ok) (setNewTitle(""), void rfSched());
+  };
+
+  const checkConflicts = async () => {
+    const pid = mqProj() === ALL ? null : mqProj();
+    const res = await act(() => api.checkMergeQueue(pid));
+    if (!res) return;
+    void rfQueue();
+    const { checked_projects: ok, errors } = res;
+    if (errors.length) {
+      const detail = errors.map((e) => `${e.project_name}: ${e.error}`).join("; ");
+      toast(ok ? "warning" : "error", ok ? `${t("chrome.checked")} (${ok}); ${detail}` : detail);
+    } else {
+      toast(ok ? "success" : "info", !ok ? t("ops.mergeQueueEmpty") : pid ? t("chrome.checked") : `${t("chrome.checked")} (${ok})`);
+    }
   };
 
   const moveQueue = (entry: MergeQueueEntry, dir: -1 | 1) => {
@@ -106,8 +190,7 @@ export function Operations() {
               <>
                 <span class="meta num t2">{schedList().filter((s) => s.enabled).length}</span>
                 <span class="meta t3">{t("ops.schedulesNote")}</span>
-                {/* The zone is said once: here only until the table's Cron column is there to say it. */}
-                <span class="meta t3" hidden={schedList().length > 0}>{t("ops.cronUtc")}</span>
+                <span class="meta t3">{t("ops.cronUtc")}</span>
               </>
             }
           />
@@ -116,7 +199,10 @@ export function Operations() {
               <Select label={t("contract.project")} value={newProj() || state.projects[0]?.id || ""} options={state.projects.map((p) => ({ value: p.id, label: p.name }))} onChange={setNewProj} />
               <input aria-label={t("ops.schedulesTitle")} placeholder={t("ops.schedulePlaceholder")} value={newTitle()} onInput={(e) => setNewTitle(e.currentTarget.value)} />
               <input class="mono" aria-label={t("ops.cronUtc")} placeholder="0 2 * * 1-5" value={newCron()} onInput={(e) => setNewCron(e.currentTarget.value)} />
-              <SmBtn type="submit" variant="primary" disabled={busy() || !newTitle().trim() || !newCron().trim()}>{t("ops.addSchedule")}</SmBtn>
+              <SmBtn type="submit" variant="primary" disabled={busy() || !newTitle().trim() || !newCron().trim() || newCronPreview()?.kind === "invalid"}>{t("ops.addSchedule")}</SmBtn>
+              <span class={`cron-preview meta ${newCronPreview()?.kind === "invalid" ? "field-error" : newCronPreview()?.kind === "words" ? "t2" : "t3"}`} hidden={!newCronPreview()}>
+                {newCronPreview()?.text}
+              </span>
             </form>
           </Show>
           <DataTable
@@ -126,31 +212,82 @@ export function Operations() {
             error={schedules.error}
             onRetry={rfSched}
             row={(s) => (
-              <tr>
-                <td>
-                  <div class="row row-g6">
-                    <span class="t1">{s.title}</span>
-                    <span class="meta t3" hidden={state.projects.length <= 1}>{projName(s.project_id)}</span>
-                  </div>
-                </td>
-                <td class="ops-when">
-                  {/* The words for a common shape, and always the expression as written (it is what you type and edit). */}
-                  <Show when={cronWords(s.cron_expr)}>{(w) => <><span class="t1">{w()}</span>{" "}</>}</Show>
-                  <code class="code-val" classList={{ t3: !!cronWords(s.cron_expr) }}>{s.cron_expr}</code>
-                </td>
-                <td class="meta t2">{t(s.unattended_strict ? "ops.unattendedStrict" : "contract.standard")}</td>
-                <td class="meta t2">
-                  {s.next_run_at ? dayClock(s.next_run_at) : "—"}
-                  <button type="button" class="link-quiet code-val ml-8" hidden={!s.last_goal_id} onClick={() => s.last_goal_id && go({ name: "goal", id: s.last_goal_id })}>{s.last_goal_id}</button>
-                </td>
-                <td class="col-r">
-                  <div class="row row-end">
-                    <Toggle checked={s.enabled} onChange={(v) => void run(() => api.toggleScheduledGoal(s.id, v), rfSched)} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
-                    <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void once(s.id, () => runNow(s.id))}>{t("ops.runNow")}</SmBtn>
-                    <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void remove(s)}>{t("common.delete")}</SmBtn>
-                  </div>
-                </td>
-              </tr>
+              <>
+                <tr>
+                  <td>
+                    <div class="row row-g6">
+                      <span class="t1">{s.title}</span>
+                      <span class="meta t3" hidden={state.projects.length <= 1}>{projName(s.project_id)}</span>
+                    </div>
+                  </td>
+                  <td class="ops-when">
+                    {/* The words for a common shape, and always the expression as written (it is what you type and edit). */}
+                    <Show when={cronWords(s.cron_expr)}>{(w) => <><span class="t1">{w()}</span>{" "}</>}</Show>
+                    <code class="code-val" classList={{ t3: !!cronWords(s.cron_expr) }}>{s.cron_expr}</code>
+                  </td>
+                  <td class="meta t2">{t(s.unattended_strict ? "ops.unattendedStrict" : "contract.standard")}</td>
+                  <td class="meta t2 ops-next">
+                    <div class="ops-next-cell">
+                      <span>{s.next_run_at ? dayClock(s.next_run_at) : "—"}</span>
+                      <button type="button" class="link-quiet code-val" hidden={!s.last_goal_id} onClick={() => s.last_goal_id && go({ name: "goal", id: s.last_goal_id })}>{s.last_goal_id}</button>
+                    </div>
+                  </td>
+                  <td class="col-r ops-actions">
+                    <div class="row row-end ops-sched-actions">
+                      <Toggle checked={s.enabled} onChange={(v) => void run(() => api.toggleScheduledGoal(s.id, v), rfSched)} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
+                      <SmBtn onClick={() => openEdit(s)}>{edit()?.id === s.id ? t("common.close") : t("common.edit")}</SmBtn>
+                      <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void once(s.id, () => runNow(s.id))}>{t("ops.runNow")}</SmBtn>
+                      <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void remove(s)}>{t("common.delete")}</SmBtn>
+                    </div>
+                  </td>
+                </tr>
+                <Show when={edit()?.id === s.id ? edit() : null}>
+                  {(d) => (
+                    <tr class="schedule-edit-row">
+                      <td colSpan={5}>
+                        <form class="schedule-edit-form" onSubmit={(e) => void saveEdit(e)}>
+                          <div class="schedule-edit-grid">
+                            <Field label={t("ops.scheduleTitle")}><input value={d().title} onInput={(e) => setE({ title: e.currentTarget.value })} /></Field>
+                            <Field label={t("ops.cronUtc")} error={editBadCron() ? editCronPreview()!.text : null} hint={!editBadCron() ? editCronPreview()?.text : undefined}>
+                              <input class="mono" value={d().cron} onInput={(e) => setE({ cron: e.currentTarget.value })} />
+                            </Field>
+                          </div>
+                          <Toggle checked={d().strict} onChange={(strict) => setE({ strict })} label={t("ops.unattendedStrict")} />
+                          <Field label={t("contract.intent")}>
+                            <textarea rows={2} value={d().contract.intent} onInput={(e) => setC("intent", e.currentTarget.value)} />
+                          </Field>
+                          <Field label={t("contract.doneWhen")}>
+                            <input value={d().contract.done_when} onInput={(e) => setC("done_when", e.currentTarget.value)} />
+                          </Field>
+                          <div class="field">
+                            <div class="row row-g6">
+                              <span class="field-label">{t("contract.criteriaBlock")}</span>
+                              <SmBtn onClick={() => setCrit(-1)}>+ {t("contract.addCommand")}</SmBtn>
+                            </div>
+                            <Index each={d().contract.criteria}>
+                              {(cr, i) => (
+                                <div class="schedule-edit-crit">
+                                  <span class="num meta t3">{cr().id}</span>
+                                  <input value={cr().title} placeholder={t("contract.criterionTitle")} onInput={(e) => setCrit(i, "title", e.currentTarget.value)} />
+                                  <Show when={cr().kind.type === "exec"} fallback={<span class="meta t3">{cr().kind.type}</span>}>
+                                    <input class="mono" value={(cr().kind as { command: string }).command} onInput={(e) => setCrit(i, "command", e.currentTarget.value)} />
+                                  </Show>
+                                  <SmBtn onClick={() => setCrit(i)}>{t("common.remove")}</SmBtn>
+                                </div>
+                              )}
+                            </Index>
+                            <p class="field-error" hidden={!editErrors().length}>{editErrors().map((e) => e.message).join("; ")}</p>
+                          </div>
+                          <div class="row row-end">
+                            <SmBtn onClick={() => setEdit(null)}>{t("common.cancel")}</SmBtn>
+                            <SmBtn type="submit" variant="primary" disabled={busy() || !d().title.trim() || !d().cron.trim() || editBadCron() || editErrors().length > 0}>{t("common.save")}</SmBtn>
+                          </div>
+                        </form>
+                      </td>
+                    </tr>
+                  )}
+                </Show>
+              </>
             )}
           />
         </section>
@@ -158,7 +295,7 @@ export function Operations() {
         <section class="console-sec">
           <SecHead title={t("ops.mergeQueueTitle")} meta={<span class="meta num t2">{mqList().length}</span>}>
             <ProjectFilter value={mqProj()} onChange={setMqProj} min={1} />
-            <SmBtn onClick={() => { const pid = mqProj() === ALL ? state.projects[0]?.id : mqProj(); if (pid) void run(() => api.checkMergeQueue(pid), rfQueue, t("chrome.checked")); }}>
+            <SmBtn onClick={() => void checkConflicts()}>
               {t("ops.checkConflicts")}
             </SmBtn>
           </SecHead>

@@ -63,7 +63,7 @@ use tower_store::{NewGoal, NewProject, ProjectPatch, ReadPool, Store, StoreError
 
 pub use api::{
     Envelope, NewGoalInput, NewScheduledGoalInput, NullSink, OpenTarget, ReviewComment, Snapshot, ToastLevel, UiSink,
-    UiUpdate,
+    UiUpdate, UpdateScheduledGoalInput,
 };
 pub(crate) use inner::Inner;
 pub use paths::Paths;

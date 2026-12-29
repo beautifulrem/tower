@@ -90,7 +90,7 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
         EventKind::RunStarted { run_no, purpose, start_pin } => {
             tx.execute(
                 "INSERT INTO runs (goal_id, run_no, purpose, started_at, start_pin) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (goal_id, run_no) DO UPDATE SET ended_at = NULL, outcome = NULL",
+                 ON CONFLICT (goal_id, run_no) DO UPDATE SET ended_at = NULL, outcome = NULL, end_pin = NULL",
                 params![goal_id, run_no, purpose, at, start_pin],
             )?;
             tx.execute(
@@ -103,10 +103,10 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
             tx.execute("UPDATE criterion_results SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
             tx.execute("UPDATE observations SET superseded = 1 WHERE goal_id = ?1", [goal_id])?;
         }
-        EventKind::RunEnded { run_no, outcome, ran_ms, .. } => {
+        EventKind::RunEnded { run_no, outcome, end_pin, ran_ms, .. } => {
             tx.execute(
-                "UPDATE runs SET ended_at = ?3, outcome = ?4 WHERE goal_id = ?1 AND run_no = ?2",
-                params![goal_id, run_no, at, outcome],
+                "UPDATE runs SET ended_at = ?3, outcome = ?4, end_pin = ?5 WHERE goal_id = ?1 AND run_no = ?2",
+                params![goal_id, run_no, at, outcome, end_pin],
             )?;
             // The goal's wall clock: every run, a continued one included, adds what it ran (F-039).
             if let Some(ms) = ran_ms {
@@ -160,18 +160,32 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 "UPDATE goals SET pin = ?2, diffstat = ?3 WHERE id = ?1",
                 params![goal_id, pin, serde_json::to_string(&stat)?],
             )?;
-            // Observations bound to another snapshot or from another run (including legacy rows without a run_no)
-            // are superseded when the snapshot moves; unpinned observations from the current run bind to it.
+            // Observations bound to another snapshot, from another run (including legacy rows without a run_no),
+            // or from an ended run whose recorded end snapshot does not match this pin are superseded; unpinned
+            // observations from the active run or matching its recorded end_pin bind to this snapshot.
             tx.execute(
                 "UPDATE observations SET superseded = 1
                  WHERE goal_id = ?1 AND superseded = 0
-                   AND ((pin IS NOT NULL AND pin != ?2) OR run_no IS NOT (SELECT run_no FROM goals WHERE id = ?1))",
+                   AND ((pin IS NOT NULL AND pin != ?2)
+                     OR run_no IS NOT (SELECT run_no FROM goals WHERE id = ?1)
+                     OR (pin IS NULL AND NOT EXISTS (
+                         SELECT 1 FROM runs r
+                         WHERE r.goal_id = observations.goal_id
+                           AND r.run_no = observations.run_no
+                           AND (r.ended_at IS NULL OR r.end_pin = ?2)
+                     )))",
                 params![goal_id, pin],
             )?;
             tx.execute(
                 "UPDATE observations SET pin = ?2
                  WHERE goal_id = ?1 AND superseded = 0 AND pin IS NULL
-                   AND run_no = (SELECT run_no FROM goals WHERE id = ?1)",
+                   AND run_no = (SELECT run_no FROM goals WHERE id = ?1)
+                   AND EXISTS (
+                       SELECT 1 FROM runs r
+                       WHERE r.goal_id = observations.goal_id
+                         AND r.run_no = observations.run_no
+                         AND (r.ended_at IS NULL OR r.end_pin = ?2)
+                   )",
                 params![goal_id, pin],
             )?;
         }
@@ -275,19 +289,26 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 params![goal_id, verified, contract_version, inputs],
             )?;
         }
-        EventKind::Observed { criterion, passed } => {
+        EventKind::Observed { criterion, passed, run_no, contract_version } => {
             tx.execute(
                 "INSERT OR REPLACE INTO observations
                     (goal_id, criterion, passed, at, pin, contract_version, run_no, superseded)
                  SELECT ?1, ?2, ?3, ?4,
                     CASE WHEN EXISTS(
-                        SELECT 1 FROM runs r WHERE r.goal_id = g.id AND r.run_no = g.run_no AND r.ended_at IS NULL
-                    ) THEN NULL ELSE g.pin END,
-                    json_extract(g.contract, '$.version'),
-                    g.run_no,
+                        SELECT 1 FROM runs r
+                        WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no) AND r.ended_at IS NULL
+                    ) THEN NULL ELSE COALESCE(
+                        (SELECT r.end_pin FROM runs r WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no)),
+                        g.pin
+                    ) END,
+                    COALESCE(?6, json_extract(g.contract, '$.version')),
+                    COALESCE(?5, g.run_no),
                     0
-                 FROM goals g WHERE g.id = ?1",
-                params![goal_id, criterion, passed, at],
+                 FROM goals g
+                 WHERE g.id = ?1
+                   AND (?5 IS NULL OR ?5 = g.run_no)
+                   AND (?6 IS NULL OR ?6 = json_extract(g.contract, '$.version'))",
+                params![goal_id, criterion, passed, at, run_no, contract_version],
             )?;
         }
         EventKind::HumanEdited { .. } | EventKind::RolledBack { .. } => {

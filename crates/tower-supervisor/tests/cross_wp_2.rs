@@ -1301,6 +1301,7 @@ fn back_to_schema_26(db: &Path) {
          ALTER TABLE observations DROP COLUMN contract_version;
          ALTER TABLE observations DROP COLUMN run_no;
          ALTER TABLE observations DROP COLUMN superseded;
+         ALTER TABLE runs DROP COLUMN end_pin;
          UPDATE events SET payload = json_remove(payload, '$.inputs', '$.tree', '$.ran_ms', '$.unmeasured')
           WHERE kind IN ('verify_finished', 'criterion_result', 'run_ended', 'cost_updated');
          PRAGMA user_version = 26;",

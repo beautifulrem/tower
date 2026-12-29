@@ -325,3 +325,101 @@ fn new_run_supersedes_observations_across_restart() {
     assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
     assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
 }
+
+/// Out-of-order completion replay: a late `Observed` from run N arriving after run N+1 has started must neither
+/// become active for run N+1 nor replace run N+1's own observation row, including across a database reopen.
+#[test]
+fn out_of_order_observation_from_older_run_does_not_replace_current_run_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tower.db");
+    let mut s = Store::open(&path).unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let mut c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    c.criteria.push(Criterion { id: "H1".into(), title: "the page looks right".into(), kind: CriterionKind::Human });
+    let id = s.create_goal(NewGoal { project_id: p.id, title: "checkout".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+
+    // Run 1 starts and ends; run 2 starts before run 1's queued tool completion is appended.
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 1, "purpose": "start", "start_pin": "p0"}))).unwrap();
+    s.append(&id, ev(json!({"kind": "run_ended", "run_no": 1, "outcome": "paused", "end_pin": "p1"}))).unwrap();
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 2, "purpose": "rework", "start_pin": "p1"}))).unwrap();
+
+    // Late pass from run 1 arrives while run 2 has not observed C1 yet: must not count for run 2.
+    s.append(
+        &id,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 0);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.is_none());
+
+    // Run 2 observes a failing C1; another late pass from run 1 must not overwrite run 2's own row.
+    s.append(
+        &id,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": false, "run_no": 2, "contract_version": 1})),
+    )
+    .unwrap();
+    s.append(
+        &id,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 0);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| !o.passed));
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| !o.passed));
+}
+
+/// First pin different from run-end snapshot replay: if the workspace changed after a run ended at `p1` so the first
+/// later `Pinned` records `p2`, run 1's pending observation is superseded instead of bound to `p2`, including after
+/// reopening the database.
+#[test]
+fn first_pin_different_from_run_end_snapshot_supersedes_observation_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tower.db");
+    let mut s = Store::open(&path).unwrap();
+    let p = s
+        .add_project(NewProject {
+            name: "web".into(),
+            root: "/r/web".into(),
+            base_branch: "main".into(),
+            test_command: None,
+        })
+        .unwrap();
+    let mut c = Contract::quick("fix the checkout", Some("pnpm test".into()), Lang::En);
+    c.criteria.push(Criterion { id: "H1".into(), title: "the page looks right".into(), kind: CriterionKind::Human });
+    let id = s.create_goal(NewGoal { project_id: p.id, title: "checkout".into(), contract: c.clone() }).unwrap().id;
+    s.append(&id, ev(json!({"kind": "contract_ratified", "contract": c}))).unwrap();
+
+    s.append(&id, ev(json!({"kind": "run_started", "run_no": 1, "purpose": "start", "start_pin": "p0"}))).unwrap();
+    s.append(
+        &id,
+        ev(json!({"kind": "observed", "criterion": "C1", "passed": true, "run_no": 1, "contract_version": 1})),
+    )
+    .unwrap();
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 1);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.as_ref().is_some_and(|o| o.passed));
+
+    s.append(&id, ev(json!({"kind": "submitted", "summary": "done"}))).unwrap();
+    s.append(&id, ev(json!({"kind": "run_ended", "run_no": 1, "outcome": "submitted", "end_pin": "p1"}))).unwrap();
+
+    // Workspace changed externally before verification pinned it: first pin is `p2`, not run 1's `end_pin` (`p1`).
+    pinned(&mut s, &id, "p2");
+    assert_eq!(s.summary(&id).unwrap().progress.observed, 0);
+    assert!(s.detail(&id).unwrap().criteria[0].observed.is_none());
+    drop(s);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.summary(&id).unwrap().progress.observed, 0);
+    assert!(reopened.detail(&id).unwrap().criteria[0].observed.is_none());
+}

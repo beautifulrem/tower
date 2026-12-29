@@ -404,12 +404,14 @@ const MIGRATIONS: &[&str] = &[
     "#,
     // 29: agent observations keep the same scope as verifier results and human checks (ADR-242): the snapshot pin,
     // contract version, run number, and whether a newer run, human edit, rollback, contract amendment, or snapshot
-    // has superseded them. Rows written before have none of these and are superseded on the next snapshot or amendment.
+    // has superseded them, and runs record their end_pin so later pins only bind matching observations. Rows written
+    // before have none of these and stay stale even on historically accepted goals.
     r#"
     ALTER TABLE observations ADD COLUMN pin TEXT;
     ALTER TABLE observations ADD COLUMN contract_version INTEGER;
     ALTER TABLE observations ADD COLUMN run_no INTEGER;
     ALTER TABLE observations ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN end_pin TEXT;
     "#,
 ];
 
@@ -804,6 +806,40 @@ mod tests {
             assert_eq!(superseded, 1, "legacy row marked superseded after {trigger}");
             assert_eq!(s.summary("G-0001").unwrap().progress.observed, 0, "{trigger}");
             assert!(s.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{trigger}");
+        }
+    }
+
+    /// Migration 29: a pre-migration accepted (or integrated) goal with `verified_pin` set and `verified_version`
+    /// unset still treats legacy unscoped observations as stale in both summary progress and detail, including after
+    /// reopening the database.
+    #[test]
+    fn pre_migration_accepted_goal_keeps_legacy_observations_stale_across_reopen() {
+        for state in ["accepted", "integrated"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tower.db");
+            v1_database(&path);
+            let mut conn = Connection::open(&path).unwrap();
+            migrate_to(&mut conn, 28);
+            conn.execute_batch(&format!(
+                "UPDATE goals SET state = '{state}', pause_reason = NULL, pin = 'p1', verified_pin = 'p1',
+                    verified_version = NULL WHERE id = 'G-0001';
+                 INSERT INTO criterion_results (goal_id, criterion, pin, passed, exit_code, duration_ms, output_tail, at)
+                    VALUES ('G-0001', 'C1', 'p1', 1, 0, 10, 'ok', 2500);
+                 INSERT INTO observations (goal_id, criterion, passed, at) VALUES ('G-0001', 'C1', 1, 3000);"
+            ))
+            .unwrap();
+            drop(conn);
+
+            let s = Store::open(&path).unwrap();
+            assert_eq!(s.summary("G-0001").unwrap().progress.verified, 1, "{state} keeps historical verified seal");
+            assert_eq!(s.summary("G-0001").unwrap().progress.observed, 0, "{state} legacy observation stays stale");
+            assert!(s.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{state}");
+            drop(s);
+
+            let reopened = Store::open(&path).unwrap();
+            assert_eq!(reopened.summary("G-0001").unwrap().progress.verified, 1, "{state} reopened verified");
+            assert_eq!(reopened.summary("G-0001").unwrap().progress.observed, 0, "{state} reopened observed");
+            assert!(reopened.detail("G-0001").unwrap().criteria[0].observed.is_none(), "{state} reopened detail");
         }
     }
 

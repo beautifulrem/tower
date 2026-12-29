@@ -137,7 +137,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
                 }
             }
             if let (Some(call), "bash") = (call, tool.as_str()) {
-                observe(inner, g, &call.args, !is_error)?;
+                observe(inner, run, &call.args, !is_error)?;
             }
             if !matches!(tool.as_str(), "ask_user") {
                 // A call still in flight (the engine ran tools in parallel) keeps the run at work on it.
@@ -425,15 +425,24 @@ pub(super) fn on_tool_start(
 
 /// A shell command in the agent's environment that runs a criterion's
 /// command is an observation for that criterion. Never a fact.
-fn observe(inner: &Inner, goal: &str, args: &Value, passed: bool) -> Result<()> {
+fn observe(inner: &Inner, run: &Run, args: &Value, passed: bool) -> Result<()> {
     let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+    let goal = run.goal_id.as_str();
     let contract = inner.store(|s| s.goal(goal))?.contract;
     for c in &contract.criteria {
         if let CriterionKind::Exec { command: crit, .. } = &c.kind
             && !crit.trim().is_empty()
             && same_command(command, crit)
         {
-            inner.append(goal, EventKind::Observed { criterion: c.id.clone(), passed })?;
+            inner.append(
+                goal,
+                EventKind::Observed {
+                    criterion: c.id.clone(),
+                    passed,
+                    run_no: Some(run.run_no),
+                    contract_version: Some(contract.version),
+                },
+            )?;
         }
     }
     Ok(())

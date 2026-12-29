@@ -311,6 +311,16 @@ pub enum EventKind {
     Observed {
         criterion: String,
         passed: bool,
+        /// The run that produced this observation, when known (ADR-242).
+        /// Absent in events written before observations carried their scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_no: Option<u32>,
+        /// The contract version whose criterion command matched, when known (ADR-242).
+        /// Absent in events written before observations carried their scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        contract_version: Option<u32>,
     },
     InboxOpened {
         item_id: String,

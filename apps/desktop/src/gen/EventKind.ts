@@ -122,7 +122,17 @@ inputs?: string, } | { "kind": "baseline_result", criterion: string, command: st
  * Why the criterion could not run on the base at all (then `passed`
  * means nothing).
  */
-error?: string, } | { "kind": "look_captured", criterion: string, side: string, pin: string, file: string | null, error: string | null, } | { "kind": "original_tests_result", criterion: string, pin: string, passed: boolean, } | { "kind": "canary_checked", criterion: string, pin: string, state: CanaryState, } | { "kind": "loopback_opened", criterion: string, command: string, why: string, } | { "kind": "observed", criterion: string, passed: boolean, } | { "kind": "inbox_opened", item_id: string, title: string, } | { "kind": "inbox_resolved", item_id: string, response: string, 
+error?: string, } | { "kind": "look_captured", criterion: string, side: string, pin: string, file: string | null, error: string | null, } | { "kind": "original_tests_result", criterion: string, pin: string, passed: boolean, } | { "kind": "canary_checked", criterion: string, pin: string, state: CanaryState, } | { "kind": "loopback_opened", criterion: string, command: string, why: string, } | { "kind": "observed", criterion: string, passed: boolean, 
+/**
+ * The run that produced this observation, when known (ADR-242).
+ * Absent in events written before observations carried their scope.
+ */
+run_no?: number, 
+/**
+ * The contract version whose criterion command matched, when known (ADR-242).
+ * Absent in events written before observations carried their scope.
+ */
+contract_version?: number, } | { "kind": "inbox_opened", item_id: string, title: string, } | { "kind": "inbox_resolved", item_id: string, response: string, 
 /**
  * Tower closed it (the asker stopped waiting, the run ended, a newer item replaced it): no person answered, and
  * the trace never says one did (review 22 follow-up: "Your answer: Replaced by a newer one").

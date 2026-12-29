@@ -99,10 +99,11 @@ impl GoalRecord {
             && !superseded
     }
 
-    /// Whether an agent-environment observation counts now: not superseded, of the contract as it is, and bound to
-    /// the current snapshot (or still unpinned while the producing run has not been pinned yet) (ADR-242).
+    /// Whether an agent-environment observation counts now: not superseded, recorded with an explicit matching
+    /// contract version (legacy rows without a version stay stale even on historically accepted goals), and bound
+    /// to the current snapshot (or still unpinned while the producing run has not been pinned yet) (ADR-242).
     pub(crate) fn observation_counts(&self, pin: Option<&str>, version: Option<u32>, superseded: bool) -> bool {
-        !superseded && self.of_this_contract(version) && pin.is_none_or(|p| self.pin.as_deref() == Some(p))
+        !superseded && version == Some(self.contract.version) && pin.is_none_or(|p| self.pin.as_deref() == Some(p))
     }
 
     /// The snapshot verified for the contract and the verification inputs as they are now: none once the contract

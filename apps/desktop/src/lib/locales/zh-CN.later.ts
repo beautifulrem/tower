@@ -157,7 +157,6 @@ export const zhLater = {
     sizeCompact: "紧凑",
     sizeLarge: "大",
     sizeHint: "整体缩放文字与间距；立即生效。",
-    loading: "正在读取设置…",
     noProjectsBody: "添加一个 git 仓库后，目标就在它的私有克隆里运行。",
     removeTitle: "移除项目",
     removeConfirm: "移除项目 {name}？不会删除你的仓库。",

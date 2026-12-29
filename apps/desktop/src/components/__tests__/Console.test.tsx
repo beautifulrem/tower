@@ -27,6 +27,7 @@ const mockSummary: GoalSummary = {
     diffstat: { files: 3, additions: 42, deletions: 10 },
     overlaps: [{ goal_id: "G-0002", title: "Cart refactor", files: ["src/cart.ts"], total: 1 }],
     needs_you: 0,
+    detail_rev: "1-0",
     branch: "tower/g-0001-retry",
     pr: null,
     verified_pin: null,

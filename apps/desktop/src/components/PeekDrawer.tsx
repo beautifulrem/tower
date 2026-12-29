@@ -2,10 +2,11 @@
  * Space-key Quick Peek slide-over instrument sheet (docs/19 §19.4):
  * Now (the live line), evidence (dual-track criteria + sentinels + latest claim), budget and next step.
  */
-import { For, Show, createEffect, createResource, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, onCleanup, onMount } from "solid-js";
 
 import type { GoalSummary } from "../gen/GoalSummary";
 import { api } from "../data/api";
+import { goalCell } from "../data/cell";
 import { ago, duration, short, usdLimit } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
@@ -21,13 +22,14 @@ import { ConsistencyBadge } from "./Honesty";
 import { CriteriaBar } from "./HonestyCore";
 import { LiveLine, liveDetail } from "./Live";
 import { TrustPill } from "./ProvenanceFrame";
-import { Button, trapTab } from "./ui";
+import { Button, Failed, trapTab } from "./ui";
 
 const pct = (v: number, m: number) => (m > 0 ? Math.min(100, (v / m) * 100) : 0);
 
 export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
   const g = (): GoalSummary | undefined => state.goals[props.goalId];
-  const [detail] = createResource(() => props.goalId, (id) => api.goal(id).catch(() => null));
+  const details = goalCell(() => props.goalId);
+  const detail = details.data;
   let panel!: HTMLDivElement;
   const focusPanel = () => panel?.focus({ preventScroll: true });
   onMount(focusPanel);
@@ -114,6 +116,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void }) {
               </header>
 
               <div class="peek-body">
+                <Failed inline error={details.error()} onRetry={details.reload} />
                 <section class="peek-band">
                   <h3 class="peek-band-head">{t("peek.l1")}</h3>
                   <LiveLine goal={s() as GoalSummary} large />

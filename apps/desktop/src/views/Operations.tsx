@@ -2,16 +2,17 @@
  * Operations console (docs/18 P1.3, P2.2, P2.3, docs/19 §19.5):
  * Single-layer Scheduled Goals, tabular Merge Queue, and Storage & Sandbox ledger.
  */
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 
-import { ALL, DataTable, MeterCell, ProjectFilter, SecHead, SmBtn, inPlace } from "../components/Console";
+import { ALL, DataTable, MeterCell, ProjectFilter, SecHead, SmBtn } from "../components/Console";
 import { Icon, LifecycleGlyph, NoticeMark } from "../components/Glyph";
-import { Select, Toggle, settled } from "../components/ui";
+import { Select, Toggle } from "../components/ui";
 import type { Contract } from "../gen/Contract";
 import type { MergeQueueEntry } from "../gen/MergeQueueEntry";
 import type { ScheduledGoal } from "../gen/ScheduledGoal";
 import type { StorageInventory } from "../gen/StorageInventory";
 import { api } from "../data/api";
+import { cell } from "../data/cell";
 import { notEvidence } from "../lib/discounted";
 import { bytes, dayClock } from "../lib/format";
 import { cronWords } from "../lib/cron";
@@ -25,23 +26,24 @@ import { blankContract } from "./ContractEditor";
 const ZERO_P = { verified: 0, observed: 0, machine: 0, human: 0, human_done: 0 };
 
 export function Operations() {
-  const [schedules, { refetch: rfSched }] = createResource(() => api.scheduledGoals(), { storage: inPlace() });
+  const counted = () => state.counts.rev;
+  const schedules = cell(() => "schedules", counted, api.scheduledGoals);
   const [mqProj, setMqProj] = createSignal(ALL);
-  const [queue, { refetch: rfQueue }] = createResource(mqProj, (p) => api.mergeQueue(p === ALL ? null : p), { storage: inPlace("goal_id") });
-  const [storage, { refetch: rfStore }] = createResource(() => api.storageInventory(), { storage: inPlace("goal_id") });
+  const queue = cell(mqProj, counted, () => api.mergeQueue(mqProj() === ALL ? null : mqProj()), { id: "goal_id" });
+  // The disk has to be measured for it: when the page opens and after cleaning up, not whenever something changed.
+  const storage = cell(() => "storage", () => null, api.storageInventory, { id: "goal_id" });
 
   const [newProj, setNewProj] = createSignal(state.projects[0]?.id ?? "");
   const [newTitle, setNewTitle] = createSignal("");
   const [newCron, setNewCron] = createSignal("0 2 * * 1-5");
   const [busy, setBusy] = createSignal(false);
 
-  // A failed read shows as a failure with Retry in its section, not as an empty list.
-  const schedList = () => settled(schedules) ?? [];
-  const mqList = () => settled(queue) ?? [];
-  const inv = (): StorageInventory => settled(storage) ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] };
+  const schedList = () => schedules.data() ?? [];
+  const mqList = () => queue.data() ?? [];
+  const inv = (): StorageInventory => storage.data() ?? { total_bytes: 0, reclaimable_bytes: 0, goals: [] };
   const projName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? id;
-  const run = async (fn: () => Promise<unknown>, rf: () => unknown, msg?: string) => {
-    if ((await act(fn, msg)) !== undefined) void rf();
+  const clean = async (fn: () => Promise<unknown>) => {
+    if ((await act(fn)) !== undefined) storage.reload();
   };
   // A schedule's Run and Delete: one at a time per row, so a second press can't start a goal twice.
   const [rowBusy, setRowBusy] = createSignal<string[]>([]);
@@ -50,14 +52,10 @@ export function Operations() {
     setRowBusy((b) => [...b, id]);
     await fn().finally(() => setRowBusy((b) => b.filter((x) => x !== id)));
   };
-  // A Run now that fails may still have made a draft (one that would not start): the row's last run moved either way.
-  const runNow = async (id: string) => {
-    await act(() => api.runScheduledGoalNow(id), t("ops.runNow"));
-    void rfSched();
-  };
+  const runNow = (id: string) => act(() => api.runScheduledGoalNow(id), t("ops.runNow"));
   const remove = (s: ScheduledGoal) =>
     once(s.id, async () => {
-      if (await ask(t("ops.deleteConfirm", { title: s.title }), { ok: t("ops.deleteSchedule"), cancel: t("common.cancel"), kind: "warning" })) await run(() => api.deleteScheduledGoal(s.id), rfSched);
+      if (await ask(t("ops.deleteConfirm", { title: s.title }), { ok: t("ops.deleteSchedule"), cancel: t("common.cancel"), kind: "warning" })) await act(() => api.deleteScheduledGoal(s.id));
     });
 
   const acceptedNotQueued = createMemo(() => {
@@ -72,7 +70,7 @@ export function Operations() {
     setBusy(true);
     const ok = await act(() => api.createScheduledGoal({ project_id: pid, title, cron_expr: cron, contract_template: blankContract(title, state.projects.find((p) => p.id === pid)?.test_command ?? null) as Contract, enabled: true, unattended_strict: true }), t("ops.addSchedule"));
     setBusy(false);
-    if (ok) (setNewTitle(""), void rfSched());
+    if (ok) setNewTitle("");
   };
 
   const moveQueue = (entry: MergeQueueEntry, dir: -1 | 1) => {
@@ -80,17 +78,17 @@ export function Operations() {
     const i = ids.indexOf(entry.goal_id), j = i + dir;
     if (i < 0 || j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
-    void run(() => api.reorderMergeQueue(entry.project_id, ids), rfQueue);
+    void act(() => api.reorderMergeQueue(entry.project_id, ids));
   };
 
   const cleanGoals = async (ids: string[]) => {
     if (ids.length && (await ask(t("ops.reclaimConfirm", { n: ids.length }), { title: t("ops.storageTitle"), ok: t("ops.clean"), cancel: t("common.cancel"), kind: "warning" }))) {
-      await run(() => api.reclaimStorage(ids), rfStore);
+      await clean(() => api.reclaimStorage(ids));
     }
   };
 
   // The only copy of work you have not accepted: "Clean all" leaves it, and alone it goes once you were told.
-  const cleanUnaccepted = (id: string) => run(() => toldFirst((u) => api.removeWorkspace(id, u), { ok: t("ops.clean"), cancel: t("common.cancel") }), rfStore);
+  const cleanUnaccepted = (id: string) => clean(() => toldFirst((u) => api.removeWorkspace(id, u), { ok: t("ops.clean"), cancel: t("common.cancel") }));
 
   // Each bar is the goal's share of everything Tower keeps, so two equal goals are two half bars, not two full ones.
   const maxBytes = createMemo(() => Math.max(1, inv().total_bytes));
@@ -123,8 +121,7 @@ export function Operations() {
             headers={[[t("ops.schedulesTitle")], [t("ops.colWhen")], [t("ops.colPosture")], [t("ops.colNextRun")], ["", true]]}
             empty={t("ops.schedulesEmpty")}
             items={schedList()}
-            error={schedules.error}
-            onRetry={rfSched}
+            of={schedules}
             row={(s) => (
               <tr>
                 <td>
@@ -145,7 +142,7 @@ export function Operations() {
                 </td>
                 <td class="col-r">
                   <div class="row row-end">
-                    <Toggle checked={s.enabled} onChange={(v) => void run(() => api.toggleScheduledGoal(s.id, v), rfSched)} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
+                    <Toggle checked={s.enabled} onChange={(v) => void act(() => api.toggleScheduledGoal(s.id, v))} label={t(s.enabled ? "quiet.on" : "settings.escalationOff")} />
                     <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void once(s.id, () => runNow(s.id))}>{t("ops.runNow")}</SmBtn>
                     <SmBtn disabled={rowBusy().includes(s.id)} onClick={() => void remove(s)}>{t("common.delete")}</SmBtn>
                   </div>
@@ -158,20 +155,19 @@ export function Operations() {
         <section class="console-sec">
           <SecHead title={t("ops.mergeQueueTitle")} meta={<span class="meta num t2">{mqList().length}</span>}>
             <ProjectFilter value={mqProj()} onChange={setMqProj} min={1} />
-            <SmBtn onClick={() => { const pid = mqProj() === ALL ? state.projects[0]?.id : mqProj(); if (pid) void run(() => api.checkMergeQueue(pid), rfQueue, t("chrome.checked")); }}>
+            <SmBtn onClick={() => { const pid = mqProj() === ALL ? state.projects[0]?.id : mqProj(); if (pid) void act(() => api.checkMergeQueue(pid), t("chrome.checked")); }}>
               {t("ops.checkConflicts")}
             </SmBtn>
           </SecHead>
           <div class="row meta row-wrap" hidden={!acceptedNotQueued().length}>
             <span class="t3">{t("ops.enqueueReady")}</span>
-            <For each={acceptedNotQueued()}>{(g) => <SmBtn onClick={() => void run(() => api.enqueueMerge(g.id), rfQueue)}>+ {g.id}</SmBtn>}</For>
+            <For each={acceptedNotQueued()}>{(g) => <SmBtn onClick={() => void act(() => api.enqueueMerge(g.id))}>+ {g.id}</SmBtn>}</For>
           </div>
           <DataTable
             headers={[["#"], [t("overview.colGoal")], [t("ops.colMerge")], ["", true]]}
             empty={t("ops.mergeQueueEmpty")}
             items={mqList()}
-            error={queue.error}
-            onRetry={rfQueue}
+            of={queue}
             row={(entry) => (
               <tr class="mq-row" classList={{ "mq-conflict": entry.status === "conflict", "mq-ready": entry.status === "ready" }}>
                 <td class="mq-pos">#{entry.position}</td>
@@ -207,8 +203,8 @@ export function Operations() {
                   <div class="row row-end">
                     <SmBtn label={t("ops.moveUp")} onClick={() => moveQueue(entry, -1)}><Icon name="arrow-up" size={10} /></SmBtn>
                     <SmBtn label={t("ops.moveDown")} onClick={() => moveQueue(entry, 1)}><Icon name="arrow-down" size={10} /></SmBtn>
-                    <SmBtn variant="default" onClick={() => void run(() => api.reverifyMergeQueueEntry(entry.goal_id), rfQueue, t("goal.reverify"))}>{t("goal.reverify")}</SmBtn>
-                    <SmBtn onClick={() => void run(() => api.removeFromMergeQueue(entry.goal_id), rfQueue)}>{t("common.remove")}</SmBtn>
+                    <SmBtn variant="default" onClick={() => void act(() => api.reverifyMergeQueueEntry(entry.goal_id), t("goal.reverify"))}>{t("goal.reverify")}</SmBtn>
+                    <SmBtn onClick={() => void act(() => api.removeFromMergeQueue(entry.goal_id))}>{t("common.remove")}</SmBtn>
                   </div>
                 </td>
               </tr>
@@ -238,8 +234,7 @@ export function Operations() {
             headers={[[t("overview.colGoal")], [t("ops.colWorkspace"), true], [t("ops.colVerify"), true], [t("ops.colCache"), true], [t("ops.colTotal"), true], ["", true]]}
             empty={t("ops.storageEmpty")}
             items={inv().goals}
-            error={storage.error}
-            onRetry={rfStore}
+            of={storage}
             row={(g) => (
               <tr>
                 <td>

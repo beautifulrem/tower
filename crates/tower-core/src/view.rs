@@ -121,6 +121,9 @@ pub struct GoalSummary {
     /// Open Needs-You items for this goal, those put aside until later left out.
     pub needs_you: u32,
     pub verified_pin: Option<String>,
+    /// Another one when the goal's details or its diff may read differently: when to fetch them again. Only ever
+    /// compared with the one before.
+    pub detail_rev: String,
     pub branch: Option<String>,
     pub created_at: Millis,
     pub updated_at: Millis,

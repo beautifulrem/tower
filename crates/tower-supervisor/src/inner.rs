@@ -137,6 +137,13 @@ impl Inner {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner).insert(goal.to_string());
     }
 
+    /// The project's goals: what their details show of it changed.
+    pub(crate) fn mark_project_dirty(&self, project: &str) {
+        for goal in self.read_store(|s| s.project_goals(project)).unwrap_or_default() {
+            self.mark_dirty(&goal);
+        }
+    }
+
     /// The one way out to the interface. `read` makes the update, if there is one to send, under the lock that numbers
     /// it: the numbers are in the order of the sending, and a later one never carries an earlier reading.
     pub(crate) fn emit(&self, read: impl FnOnce() -> Option<UiUpdate>) {

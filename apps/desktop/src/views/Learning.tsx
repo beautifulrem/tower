@@ -3,12 +3,13 @@
  * Single-layer Memory Ratification Ledger (with taint provenance & high-taint
  * CONFIRM gate) paired with the Model Calibration Scoreboard. Lazy-loaded via `withLater`.
  */
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 
 import { DangerMark, Icon, NoticeMark } from "../components/Glyph";
-import { ALL, DataTable, MeterCell, ProjectFilter, ProvBox, SecHead, SmBtn, inPlace } from "../components/Console";
-import { Empty, Failed, Prose, settled } from "../components/ui";
+import { ALL, DataTable, Listed, MeterCell, ProjectFilter, ProvBox, SecHead, SmBtn } from "../components/Console";
+import { Prose } from "../components/ui";
 import { api } from "../data/api";
+import { cell } from "../data/cell";
 import type { MemoryProposal } from "../gen/MemoryProposal";
 import type { ProposalStatus } from "../gen/ProposalStatus";
 import { ago, usd } from "../lib/format";
@@ -37,7 +38,7 @@ export { ask as askDialog, open as openDialog } from "@tauri-apps/plugin-dialog"
 const PHRASE = "CONFIRM";
 const pct = (v: number) => `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
 
-function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
+function ProposalRow(props: { p: MemoryProposal }) {
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal(props.p.text);
   const [phrase, setPhrase] = createSignal("");
@@ -49,9 +50,8 @@ function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
 
   const run = async (fn: () => Promise<unknown>, msg: string) => {
     setBusy(true);
-    const ok = await act(fn, msg);
+    await act(fn, msg);
     setBusy(false);
-    if (ok !== undefined) props.onChanged();
   };
 
   return (
@@ -112,12 +112,12 @@ function ProposalRow(props: { p: MemoryProposal; onChanged: () => void }) {
 export function Learning() {
   const [status, setStatus] = createSignal<ProposalStatus>("pending");
   const [project, setProject] = createSignal(ALL);
-  const [proposals, { refetch: rfProp }] = createResource(status, (st) => api.memoryProposals(st), { storage: inPlace() });
-  const [rows, { refetch: rfCal }] = createResource(project, (p) => api.calibrationRows(p === ALL ? null : p), { storage: inPlace() });
+  const counted = () => state.counts.rev;
+  const proposals = cell(status, counted, () => api.memoryProposals(status()));
+  const rows = cell(project, counted, () => api.calibrationRows(project() === ALL ? null : project()));
 
-  const onMutate = () => void rfProp();
-  const list = () => settled(proposals) ?? [];
-  const cal = () => settled(rows) ?? [];
+  const list = () => proposals.data() ?? [];
+  const cal = () => rows.data() ?? [];
   const pendingCount = () => (status() === "pending" ? list().length : state.counts.proposals);
   const avgPass = createMemo(() => {
     const r = cal().filter((x) => x.first_pass_rate !== null), tot = r.reduce((s, x) => s + x.goals_total, 0);
@@ -136,9 +136,9 @@ export function Learning() {
             ))}
           </div>
         </SecHead>
-        <Show when={list().length > 0} fallback={<Failed inline error={proposals.error} onRetry={() => void rfProp()} pending={<Empty title={t("learning.queueEmpty")} inline />} />}>
-          <div class="proposal-ledger"><For each={list()}>{(p) => <ProposalRow p={p} onChanged={onMutate} />}</For></div>
-        </Show>
+        <Listed of={proposals} any={list().length > 0} empty={t("learning.queueEmpty")}>
+          <div class="proposal-ledger"><For each={list()}>{(p) => <ProposalRow p={p} />}</For></div>
+        </Listed>
       </section>
 
       <section class="console-sec calibration-sec">
@@ -153,7 +153,7 @@ export function Learning() {
           }
         >
           <ProjectFilter value={project()} onChange={setProject} />
-          <SmBtn onClick={() => void rfCal()}>{t("common.retry")}</SmBtn>
+          <SmBtn onClick={rows.reload}>{t("common.retry")}</SmBtn>
         </SecHead>
 
         <DataTable
@@ -167,9 +167,8 @@ export function Learning() {
             [t("overview.colSpend"), true],
           ]}
           empty={t("learning.calEmpty")}
+          of={rows}
           items={cal()}
-          error={rows.error}
-          onRetry={rfCal}
           row={(r) => (
             <tr>
               <td>

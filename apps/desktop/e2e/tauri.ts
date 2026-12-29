@@ -120,6 +120,22 @@ export function fixtures(lang?: "en" | "zh-CN"): Record<string, unknown> {
 export const pi = (F: Record<string, any>) => F.desk.engines.find((e: { id: string }) => e.id === "pi");
 
 /**
+ * The goal's details may read differently, said as the supervisor says it: the goal again, with another number. What
+ * they read as by then a test puts in the fixtures; `pin` puts its changes on a new snapshot.
+ */
+export const detailMoved = (page: Page, id: string, pin?: string) =>
+  page.evaluate(
+    ([id, pin]) => {
+      const w = window as any;
+      const goal = w.__towerFixtures.goals.find((g: { id: string }) => g.id === id);
+      goal.detail_rev += "+";
+      if (pin) for (const it of [w.__towerFixtures[`goal-${id}`], w.__towerFixtures[`review-${id}`]]) it.pin = pin;
+      w.__towerEmit("tower://update", { type: "goal", goal: { ...goal } });
+    },
+    [id, pin] as const,
+  );
+
+/**
  * A demo goal's title as the views of that language dump it: the Chinese seed titles its goals in Chinese, so a test
  * that runs in both languages names a goal through this. Given the English title or its start; any other title (one an
  * enrichment adds) is returned as given.
@@ -215,7 +231,11 @@ export async function openTower(
           // A native menu's handlers are channels, called on this side: they stay themselves.
           const sent = cmd.startsWith("plugin:menu|") ? args : JSON.parse(JSON.stringify(args));
           calls.push([cmd, sent]);
-          return structuredClone(await answer(cmd, sent));
+          try {
+            return structuredClone(await answer(cmd, sent));
+          } finally {
+            if (/scheduled_goal(_now)?$|_proposal$|(enqueue|reorder|remove_from|reverify)_merge/.test(cmd)) send({ type: "counts", counts: (F.counts = { ...F.counts, rev: F.counts.rev + 1 }) });
+          }
         },
       };
       // What is stored or found goes out as an update too, after the command's own answer, as with the supervisor.
@@ -238,6 +258,7 @@ export async function openTower(
           case "snapshot":
             return Object.fromEntries(Object.keys(F.snapshot).map((part) => [part, F[part]]));
           case "goal":
+            if (F.goalError) throw F.goalError;
             // As the store answers for an id it has no row for.
             if (!F[`goal-${a.id}`]) throw `goal ${a.id} not found`;
             return F[`goal-${a.id}`];

@@ -7,7 +7,7 @@
  *   04 Engine, escalation & sandbox (trust tier, escalation_model, sandbox_tier, autonomy)
  *   05 Budget & dependencies (caps, wall clock, rework limit, depends_on picker)
  */
-import { For, Show, Suspense, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 
 import { Icon, LifecycleGlyph } from "../components/Glyph";
 import { LookStepsEdit as LookSteps } from "../components/LookSteps";
@@ -20,12 +20,12 @@ import type { Criterion } from "../gen/Criterion";
 import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
-import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
+import { effectiveEngine, engineLabel, engineTrustTier, hasIssue } from "../lib/labels";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
 import { createStore, produce, unwrap } from "../data/solid";
 import { act, goalList, state } from "../data/store";
-import { engineOptions, thinkingOptions } from "./Settings";
+import { engineOptions, thinkingOptions, useModelOptions } from "./Settings";
 import { HoldoutDrafts } from "./goal/HoldoutDrafts";
 import { AttachChips, collectImages, extractImages } from "./goal/SteerBox";
 import type { PreviewedAttachment } from "./goal/ext";
@@ -77,15 +77,11 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const [touched, setTouched] = createSignal(!!editingId);
   const [dragOver, setDragOver] = createSignal(false);
   const [holdoutOpen, setHoldoutOpen] = createSignal(false);
-  const [models] = createResource(() => api.models().catch(() => []));
   let fileInput!: HTMLInputElement;
 
   const engine = () => effectiveEngine(c.engine, state.settings?.engine);
   const sandbox = () => !state.desk.env ? t("settings.testCheckRunning") : t(hasIssue(state.desk.env, "no_sandbox") ? "chrome.sandboxOff" : "contract.sandboxDefault");
-  const defaultModel = () => ({ value: "", label: t("common.engineDefault", { engine: engineLabel(engine()) }) });
-  const mappedModels = () => modelsFor(models() ?? [], engine()).map((m) => ({ value: `${m.provider}/${m.id}`, label: engine() === "claude-code" ? m.name : `${m.provider}/${m.id}` }));
-  const modelOptions = Object.assign(() => [defaultModel(), ...mappedModels()], { base: () => [defaultModel()] });
-  const escOptions = () => [{ value: "", label: t("settings.escalationOff") }, ...mappedModels()];
+  const { modelOptions, escalationOptions } = useModelOptions(engine);
   const projectGoals = createMemo(() => goalList().filter((g) => g.project_id === projectId() && g.id !== editingId && !["archived", "abandoned"].includes(g.state)));
 
   let loaded = false;
@@ -402,17 +398,13 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                   <Select value={c.engine} options={[{ value: "", label: t("contract.engineDefault", { engine: engineLabel(effectiveEngine("", state.settings?.engine)) }) }, ...engineOptions()]} onChange={(v) => (setC("engine", v), setC("model", ""), setC("escalation_model", ""))} />
                 </Field>
                 <Field label={t("contract.model")}>
-                  <Suspense fallback={<Select value={c.model} options={modelOptions.base()} onChange={(v) => setC("model", v)} />}>
-                    <Select value={c.model} options={modelOptions()} onChange={(v) => setC("model", v)} />
-                  </Suspense>
+                  <Select value={c.model} options={modelOptions()} onChange={(v) => setC("model", v)} />
                 </Field>
                 <Show when={engine() !== "claude-code"}>
                   <Field label={t("contract.thinking")}><Select value={c.thinking} options={thinkingOptions()} onChange={(v) => setC("thinking", v)} /></Field>
                 </Show>
                 <Field label={t("settings.escalationModel")}>
-                  <Suspense fallback={<Select value={c.escalation_model ?? ""} options={[{ value: "", label: t("settings.escalationOff") }]} onChange={(v) => setC("escalation_model", v)} />}>
-                    <Select value={c.escalation_model ?? ""} options={escOptions()} onChange={(v) => setC("escalation_model", v)} />
-                  </Suspense>
+                  <Select value={c.escalation_model ?? ""} options={escalationOptions()} onChange={(v) => setC("escalation_model", v)} />
                 </Field>
                 <Show when={c.escalation_model}>
                   <Field label={t("contract.escalateAfter")} unit={t("contract.times")}>

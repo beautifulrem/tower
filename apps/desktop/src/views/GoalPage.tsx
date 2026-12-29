@@ -4,7 +4,7 @@
  * Honesty Ledger, precision Contract Rail, lazy-loaded Multimodal Steering
  * Console, and Flight Recorder escape hatch (W).
  */
-import { ErrorBoundary, For, Show, Suspense, createEffect, createMemo, createResource, createSignal, lazy, on, onCleanup, type JSX } from "solid-js";
+import { ErrorBoundary, For, Show, Suspense, createMemo, createSignal, lazy, onCleanup, type JSX } from "solid-js";
 
 import { DecisionCard, snoozeMenu } from "../components/DecisionCard";
 import { LifecycleGlyph, NoticeMark, Seal, Stamp } from "../components/Glyph";
@@ -12,8 +12,9 @@ import { Claim, CriteriaBar } from "../components/HonestyCore";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { LiveLine } from "../components/Live";
 import { PrLine } from "../components/Pr";
-import { Button, Empty, Failed, Loading, Section, settled } from "../components/ui";
+import { Button, Empty, Failed, Loading, Section } from "../components/ui";
 import { api, errorText } from "../data/api";
+import { goalCell } from "../data/cell";
 import { clock } from "../lib/format";
 import { t, withLater } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
@@ -22,7 +23,7 @@ import { linger } from "../lib/linger";
 import { useMenu } from "../lib/menu";
 import { go } from "../lib/nav";
 import { now } from "../data/clock";
-import { act, onTrace, state, toast } from "../data/store";
+import { act, state, toast } from "../data/store";
 import { ContractRail } from "./goal/ContractRail";
 import { GoalActions } from "./goal/GoalActions";
 import { GoalBlocks, HighSentinels } from "./goal/GoalBlocks";
@@ -32,41 +33,18 @@ import type { GoalSummary } from "../gen/GoalSummary";
 const Trace = lazy(withLater(() => import("./Learning").then((m) => ({ default: m.Trace }))));
 const SteerBox = lazy(() => import("./Learning").then((m) => ({ default: m.SteerBox })));
 
-const DETAIL_IRRELEVANT = new Set([
-  "tool_started", "tool_ended", "mode_changed", "assistant_message", "cost_updated",
-  "inbox_opened", "inbox_resolved", "steered", "injected", "note", "pr_checked",
-]);
-
 export function GoalPage(props: { id: string }) {
-  const [detail, { refetch, mutate }] = createResource(() => props.id, api.goal);
+  const detail = goalCell(() => props.id);
   const [watch, setWatch] = createSignal(false);
-  const detailOk = () => settled(detail);
-  const summary = () => state.goals[props.id] ?? detailOk()?.summary;
-
-  let timer: number | undefined;
-  const soon = () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(() => void refetch(), 800);
-  };
-  const off = onTrace(props.id, (e) => {
-    if (!DETAIL_IRRELEVANT.has(e.event.kind)) soon();
-  });
-  createEffect(on(() => [summary()?.state, state.lost], soon, { defer: true }));
-  onCleanup(() => {
-    off();
-    clearTimeout(timer);
-    void api.markViewed(props.id);
-    mutate(undefined);
-  });
+  const summary = () => state.goals[props.id] ?? (detail.error() ? undefined : detail.data()?.summary);
+  onCleanup(() => void api.markViewed(props.id));
 
   const inbox = createMemo(() => state.inbox.filter((i) => i.goal_id === props.id && i.kind !== "review_ready"));
   const shownInbox = linger(inbox, (i) => i.id);
   // The card at the top as it stands on the screen: a more urgent one that arrives joins below.
   const topCard = () => shownInbox.list().find((i) => !shownInbox.leaving(i.id));
 
-  const undoRollback = async () => {
-    if ((await act(() => api.undoRollback(props.id), t("goal.rollbackUndone"))) !== undefined) void refetch();
-  };
+  const undoRollback = () => act(() => api.undoRollback(props.id), t("goal.rollbackUndone"));
 
   const togglePause = async () => {
     const s = summary()?.state;
@@ -103,20 +81,20 @@ export function GoalPage(props: { id: string }) {
   const knownFiles = createMemo(() => {
     const out = new Set<string>();
     for (const o of summary()?.overlaps ?? []) for (const f of o.files) out.add(f);
-    for (const f of detailOk()?.local_files ?? []) out.add(f);
+    for (const f of detail.data()?.local_files ?? []) out.add(f);
     return [...out];
   });
 
-  const eng = () => effectiveEngine(detailOk()?.contract.engine || summary()?.engine, state.settings?.engine);
+  const eng = () => effectiveEngine(detail.data()?.contract.engine || summary()?.engine, state.settings?.engine);
 
   return (
     <Show
       when={summary()}
       fallback={
         <div class="page-loading">
-          <Show when={detail.error} fallback={<Loading text={t("goal.loading", { id: props.id })} />}>
+          <Show when={detail.error()} fallback={<Loading text={t("goal.loading", { id: props.id })} />}>
             <Empty title={t("goal.notFound", { id: props.id })} kind="error" action={<Button size="s" variant="ghost" onClick={() => go({ name: "overview" })}>{t("chrome.openOverview")}</Button>}>
-              {errorText(detail.error)}
+              {errorText(detail.error())}
             </Empty>
           </Show>
         </div>
@@ -139,10 +117,10 @@ export function GoalPage(props: { id: string }) {
                 {/* R is always here and always "Review n files", whatever the state: the changes, after what they rest on. The
                     bar and its button wrap together, so a narrow window never leaves the button on a line of its own. */}
                 <span class="goal-verdict-track">
-                  <CriteriaBar progress={g().progress} criteria={detailOk()?.criteria} />
+                  <CriteriaBar progress={g().progress} criteria={detail.data()?.criteria} />
                   <Show when={g().diffstat?.files}>
                     {/* Primary only when accepting is the next step: not over a decision, a pass that doesn't count, or a stale one (Verify again leads). */}
-                    <Button size="s" class="goal-verdict-act" variant={g().state !== "in_review" || inbox().length || !g().verified_pin || notEvidence(g()) || detailOk()?.criteria.some((c) => c.verified?.stale) ? "default" : "primary"} kbd="r" onClick={() => go({ name: "review", id: g().id })}>
+                    <Button size="s" class="goal-verdict-act" variant={g().state !== "in_review" || inbox().length || !g().verified_pin || notEvidence(g()) || detail.data()?.criteria.some((c) => c.verified?.stale) ? "default" : "primary"} kbd="r" onClick={() => go({ name: "review", id: g().id })}>
                       {t("goal.reviewUnits", { n: g().diffstat!.files })}
                     </Button>
                   </Show>
@@ -152,7 +130,7 @@ export function GoalPage(props: { id: string }) {
                 <div class="goal-identity">
                   <span class="code-val t2">{g().id}</span>
                   <span>{g().project_name}</span>
-                  <Show when={detailOk()?.contract}><span>{t("goal.contractV", { v: detailOk()!.contract.version })}</span></Show>
+                  <Show when={detail.data()?.contract}><span>{t("goal.contractV", { v: detail.data()!.contract.version })}</span></Show>
                   {/* The run, always: the live line below never repeats it (review 20, record only). */}
                   <Show when={g().run_no > 0}>
                     <span>
@@ -169,7 +147,7 @@ export function GoalPage(props: { id: string }) {
                   <Show when={state.settings?.muted_goals.includes(g().id)}><span class="t3">{t("quiet.muted")}</span></Show>
                   <Show when={engineTrustTier(eng()) === "experimental"}><Exception>{t("trust.experimental")}</Exception></Show>
                   <Show when={hasIssue(state.desk.env, "no_sandbox")}><Exception>{t("goal.noSandbox")}</Exception></Show>
-                  <Show when={detailOk()?.escalated_model}>{(m) => <Exception>{t("goal.escalatedTo", { model: m() })}</Exception>}</Show>
+                  <Show when={detail.data()?.escalated_model}>{(m) => <Exception>{t("goal.escalatedTo", { model: m() })}</Exception>}</Show>
                   <Show when={g().state === "running" && overWall(g())}><span class="over-wall">{t("goal.overWall")}</span></Show>
                 </div>
               </div>
@@ -202,10 +180,10 @@ export function GoalPage(props: { id: string }) {
 
           <div class="goal-body" classList={{ watching: watch() }}>
             <div class="goal-main">
-              <Show when={detailOk()?.briefing.length}>
+              <Show when={detail.data()?.briefing.length}>
                 <div class="briefing">
                   <span class="briefing-title">{t("goal.since", { time: clock(g().last_viewed_at ?? 0) })}</span>
-                  <For each={detailOk()!.briefing.slice(-6)}>
+                  <For each={detail.data()!.briefing.slice(-6)}>
                     {(b) => <span class="briefing-item" classList={{ "briefing-claim": b.source === "claim" }}>{b.text}</span>}
                   </For>
                 </div>
@@ -214,7 +192,7 @@ export function GoalPage(props: { id: string }) {
                 <div class="annunciator"><LiveLine goal={g()} large hideTarget={inbox().length > 0} /></div>
               </Show>
               {/* What makes the evidence itself doubtful comes before any decision: a high sentinel, with its lines. */}
-              <Show when={!watch() && detailOk()}>{(d) => <HighSentinels d={d()} />}</Show>
+              <Show when={!watch() && detail.data()}>{(d) => <HighSentinels d={d()} />}</Show>
               <Show when={shownInbox.list().length > 0}>
                 <div class="goal-decisions">
                   <For each={shownInbox.list()}>
@@ -222,8 +200,9 @@ export function GoalPage(props: { id: string }) {
                   </For>
                 </div>
               </Show>
-              <Show when={!watch()} fallback={<WatchPanel id={props.id} detail={detailOk()} g={g()} onExit={() => setWatch(false)} />}>
-                <Show when={detailOk()} fallback={<Failed error={!detail.loading && detail.error} onRetry={() => void refetch()} pending={<GoalSkeleton />} />}>
+              <Show when={!watch()} fallback={<WatchPanel id={props.id} detail={detail.data()} g={g()} onExit={() => setWatch(false)} />}>
+                <Failed inline={!!detail.data()} error={detail.error()} onRetry={detail.reload} />
+                <Show when={detail.data()} fallback={<Show when={!detail.error()}><GoalSkeleton /></Show>}>
                   {(d) => <GoalBlocks d={d()} hasDecision={inbox().length > 0} onUndoRollback={undoRollback} />}
                 </Show>
               </Show>
@@ -239,7 +218,7 @@ export function GoalPage(props: { id: string }) {
             </div>
             <Show when={!watch()}>
               <aside class="goal-rail">
-                <Show when={detailOk()}>{(d) => <ContractRail d={d()} />}</Show>
+                <Show when={detail.data()}>{(d) => <ContractRail d={d()} />}</Show>
               </aside>
             </Show>
           </div>

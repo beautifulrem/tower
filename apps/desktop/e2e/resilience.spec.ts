@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 
 import { enrichPhone } from "./rich";
-import { emit, openTower, settled } from "./tauri";
+import { calls, detailMoved, emit, openTower, pi, settled } from "./tauri";
 
 test("a view whose code fails to load says so, and the rest of the app still works", async ({ page }) => {
   // Settings lives in the console chunk; refuse to serve it.
@@ -47,6 +47,47 @@ test("in Chinese the failure is said in Chinese too", async ({ page }) => {
   await expect(page.getByText("没能加载")).toBeVisible();
   await expect(page.getByText("Tower 的这部分界面没有加载出来。请重试；一直失败的话，重启 Tower。")).toBeVisible();
   await expect(page.locator(".view")).not.toContainText(/module/i);
+});
+
+for (const where of ["peek", "review"] as const) {
+  test(`a failed detail refresh in the ${where} keeps content and offers its own retry`, async ({ page }) => {
+    const peek = where === "peek";
+    const id = peek ? "G-0002" : "G-0003";
+    await openTower(page, peek ? "overview" : `review/${id}`);
+    if (peek) {
+      await page.getByRole("main").getByRole("button", { name: /^Align discount rules/ }).focus();
+      await page.keyboard.press("Space");
+    }
+    const content = page.locator(peek ? ".peek-crit-item" : ".review-diff table").first();
+    await expect(content).toBeVisible();
+    await settled(page, where);
+    await page.evaluate(() => ((window as any).__towerFixtures.goalError = "detail is offline"));
+    await detailMoved(page, id);
+    const problem = page.getByText("detail is offline");
+    await expect(problem).toBeVisible();
+    await expect(content).toBeVisible();
+    await page.evaluate(() => delete (window as any).__towerFixtures.goalError);
+    const before = (await calls(page, "goal")).length;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect.poll(async () => (await calls(page, "goal")).length).toBe(before + 1);
+    await expect(problem).toHaveCount(0);
+    await expect(content).toBeVisible();
+  });
+}
+
+test("Check again updates available models even when Pi stays healthy", async ({ page }) => {
+  await openTower(page, "overview", {
+    enrich: (F) => {
+      F.projects = F.goals = F.inbox = [];
+      F.desk.env = { ...F.desk.env, issues: [], pi_version: "1.6.2" };
+      pi(F).health = "ok";
+      F.models = [{ provider: "local", id: "one", name: "One" }];
+    },
+  });
+  await expect(page.getByText("1 model available")).toBeVisible();
+  await page.evaluate(() => (window as any).__towerFixtures.models.push({ provider: "local", id: "two", name: "Two" }));
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByText("2 models available")).toBeVisible();
 });
 
 test("a section whose list could not be read says so instead of saying it is empty, and Retry reads it again", async ({ page }) => {
@@ -91,7 +132,7 @@ test("lost-update: made up for when the next one comes; the lists and the goal p
   const before = await title.textContent();
   await page.evaluate(() => {
     const F = (window as any).__towerFixtures;
-    F.goals = F.goals.map((g: { id: string }) => (g.id === "G-0001" ? { ...g, title: "Renamed, and nobody said so" } : g));
+    F.goals = F.goals.map((g: { id: string; detail_rev: string }) => (g.id === "G-0001" ? { ...g, title: "Renamed, and nobody said so", detail_rev: `${g.detail_rev}+` } : g));
     const detail = F["goal-G-0001"];
     F["goal-G-0001"] = { ...detail, contract: { ...detail.contract, version: 7 } };
     (window as any).__towerLose();
@@ -112,9 +153,9 @@ test("lost-update: an open review reads the goal and its diff again: the work ma
     const review = structuredClone(w.__towerFixtures["review-G-0003"]);
     review.files[0].hunks[0].lines[0].text = "// in the new pin";
     w.__towerFixtures["review-G-0003"] = review;
+    w.__towerFixtures.goals.find((g: { id: string }) => g.id === "G-0003").detail_rev += "+";
     w.__towerLose();
     w.__towerCalls.length = 0;
-    // What tells of the gap is itself a reason to read the goal again: the diff is read all the same.
     w.__towerEmit("tower://update", { type: "traces", entries: [{ seq: 1, goal_id: "G-0003", at: Date.now(), source: "tower", event: { kind: "sentinel_hit" } }] });
   });
   const reads = (cmd: string) => page.evaluate((cmd) => (window as any).__towerCalls.filter(([c]: [string]) => c === cmd).length, cmd);

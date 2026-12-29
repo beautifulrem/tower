@@ -7,7 +7,7 @@
  * Keyboard: the table is one tab stop. Focus lands on the first line number;
  * ↑↓ walk the lines, ↩ opens the comment composer on that line.
  */
-import { For, type JSX, Match, Show, Switch, createComputed, createEffect, createMemo, createResource, createSignal, createUniqueId, on, onCleanup, onMount } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createComputed, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount } from "solid-js";
 
 import { Icon } from "../../components/Glyph";
 import { Button, IconButton } from "../../components/ui";
@@ -699,20 +699,20 @@ function HunkRows(props: {
   // The code shows at once, in the plain foreground; its colours tint in when the worker sends them (120ms), so the
   // first frame is never line numbers without their code.
   const late = () => !!lang;
-  const [tokens] = createResource(
-    () => props.hunk,
-    async (h) => {
-      if (!lang) return null;
-      try {
-        const { newSide, oldSide } = hunkSides(h.lines);
-        const [n, o] = await Promise.all([highlight(lang, newSide), highlight(lang, oldSide)]);
-        if (!n || !o) return null;
+  const [tokens, setTokens] = createSignal<(Tokens[number] | undefined)[]>();
+  createEffect(
+    on(() => props.hunk, (h) => {
+      setTokens();
+      if (!lang) return;
+      let gone = false;
+      onCleanup(() => (gone = true));
+      const { newSide, oldSide } = hunkSides(h.lines);
+      Promise.all([highlight(lang, newSide), highlight(lang, oldSide)]).then(([n, o]) => {
+        if (gone || !n || !o) return;
         let i = 0, j = 0;
-        return h.lines.map((l) => (l.kind === "add" ? n[i++] : l.kind === "del" ? o[j++] : (j++, n[i++])));
-      } catch {
-        return null;
-      }
-    },
+        setTokens(h.lines.map((l) => (l.kind === "add" ? n[i++] : l.kind === "del" ? o[j++] : (j++, n[i++]))));
+      }, () => {});
+    }),
   );
   const io: LineIo = { path: () => props.path, onOpen: (n) => props.onOpen(n), onAnchor: (a) => props.onAnchor(a) };
   const aOf = (l: DiffLine) => lineAnchor(props.path, l);

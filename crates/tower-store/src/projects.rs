@@ -84,6 +84,12 @@ impl Store {
         Ok(())
     }
 
+    /// The ids of a project's goals, whatever their state.
+    pub fn project_goals(&self, id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM goals WHERE project_id = ?1 ORDER BY seq")?;
+        Ok(stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn update_project(&mut self, id: &str, patch: &ProjectPatch) -> Result<ProjectView> {
         let n = self.conn.execute(
             "UPDATE projects SET base_branch = ?2, test_command = ?3, local_files = ?4, memory = ?5, setup_command = ?6,
@@ -107,9 +113,12 @@ impl Store {
 
     /// Records the digest of the project's held-out tests' content as Tower just read it ([`crate::inputs`]): what
     /// the verification inputs of its goals are now (F-092).
-    pub fn set_held_out_digest(&mut self, id: &str, digest: Option<&str>) -> Result<()> {
-        self.conn.execute("UPDATE projects SET held_out_digest = ?2 WHERE id = ?1", params![id, digest])?;
-        Ok(())
+    /// Returns whether it changed.
+    pub fn set_held_out_digest(&mut self, id: &str, digest: Option<&str>) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE projects SET held_out_digest = ?2 WHERE id = ?1 AND held_out_digest IS NOT ?2",
+            params![id, digest],
+        )? > 0)
     }
 
     /// Opens (or closes) loopback for a project's goals.
@@ -144,11 +153,8 @@ impl Store {
             };
             return Err(StoreError::Conflict(message));
         }
+        let goals = self.project_goals(id)?;
         let tx = self.conn.transaction()?;
-        let goals: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT id FROM goals WHERE project_id = ?1 ORDER BY seq")?;
-            stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
         for table in [
             "events",
             "runs",

@@ -235,6 +235,18 @@ describe("Learning console (Memory Ratification + Calibration Scoreboard)", () =
 });
 
 describe("Learning console counts", () => {
+  it("drops pending actions as soon as the filter changes, even before the next list arrives", async () => {
+    const { container } = render(() => <Learning />);
+    await screen.findAllByRole("button", { name: "Approve" });
+    let answer!: (rows: MemoryProposal[]) => void;
+    apiMock.memoryProposals.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getAllByRole("tab")[1]);
+    expect(apiMock.memoryProposals).toHaveBeenLastCalledWith("approved");
+    expect(container.querySelectorAll(".proposal-card")).toHaveLength(0);
+    answer([]);
+    await Promise.resolve();
+  });
+
   it("say one model as one, and the pending count as a phrase", async () => {
     apiMock.calibrationRows.mockResolvedValueOnce([mockCalibration[0]]);
     const { container } = render(() => <Learning />);

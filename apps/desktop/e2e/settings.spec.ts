@@ -13,9 +13,13 @@ test("the Environment clause carries Check again on its head, and it reads the e
   await openTower(page, "settings");
   const head = page.locator(".settings-block").first().locator(".clause-head");
   await expect(head.getByRole("heading", { name: "Environment" })).toBeVisible();
+  const models = async () => (await calls(page)).filter(([cmd]) => cmd === "models").length;
+  await expect.poll(models).toBeGreaterThan(0);
+  const initialModels = await models();
   const before = (await calls(page)).filter(([cmd]) => cmd === "environment").length;
   await head.getByRole("button", { name: "Check again" }).click();
   await expect.poll(async () => (await calls(page)).filter(([cmd]) => cmd === "environment").length).toBeGreaterThan(before);
+  await expect.poll(models).toBeGreaterThan(initialModels);
 });
 
 test("Settings is set out like the contract: seven clauses, unnumbered since they are no sequence, an index beside them that follows the page, and every on/off a switch", async ({ page }) => {

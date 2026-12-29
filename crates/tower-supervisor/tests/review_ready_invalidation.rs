@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
 use tower_core::view::{GoalSummary, InboxKind};
-use tower_core::{Lang, LifecycleState};
+use tower_core::{EventKind, Lang, LifecycleState, PauseReason};
 use tower_supervisor::{NewGoalInput, NullSink, Supervisor};
 
 use common::{config, new_repo, start, temp_root};
@@ -71,8 +71,12 @@ async fn wait_review_ready(sup: &Supervisor, id: &str) {
     panic!("no ReviewReady item for {id}; trace: {:#?}", sup.trace(id, None, 100).unwrap());
 }
 
+fn review_ready_id(sup: &Supervisor, id: &str) -> Option<String> {
+    sup.inbox().unwrap().into_iter().find(|i| i.goal_id == id && i.kind == InboxKind::ReviewReady).map(|i| i.id)
+}
+
 fn has_review_ready(sup: &Supervisor, id: &str) -> bool {
-    sup.inbox().unwrap().iter().any(|i| i.goal_id == id && i.kind == InboxKind::ReviewReady)
+    review_ready_id(sup, id).is_some()
 }
 
 fn summary(sup: &Supervisor, id: &str) -> GoalSummary {
@@ -105,6 +109,29 @@ async fn write_file_withdraws_review_ready_across_restart() {
     restarted.shutdown().await;
 }
 
+/// Saving identical bytes via `write_file` leaves the verified snapshot unchanged and keeps `ReviewReady`.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_content_write_file_preserves_review_ready_across_restart() {
+    let h = harness("pass").await;
+    let id = create_in_review(&h).await;
+    let card_before = review_ready_id(&h.sup, &id).expect("ReviewReady card before no-op save");
+    let pin_before = summary(&h.sup, &id).verified_pin.clone();
+    assert!(pin_before.is_some());
+    assert_eq!(summary(&h.sup, &id).needs_you, 1);
+
+    // `fake_pi.py` ("pass") writes `"ok\n"` to `done.txt`.
+    h.sup.write_file(&id, "done.txt", "ok\n").await.unwrap();
+    assert_eq!(review_ready_id(&h.sup, &id).as_deref(), Some(card_before.as_str()));
+    assert_eq!(summary(&h.sup, &id).needs_you, 1);
+    assert_eq!(summary(&h.sup, &id).verified_pin, pin_before);
+
+    let (_tmp, restarted) = restart(h, "pass").await;
+    assert_eq!(review_ready_id(&restarted, &id).as_deref(), Some(card_before.as_str()));
+    assert_eq!(summary(&restarted, &id).needs_you, 1);
+    assert_eq!(summary(&restarted, &id).verified_pin, pin_before);
+    restarted.shutdown().await;
+}
+
 /// Scenario C: `rollback` on an `InReview` goal withdraws `ReviewReady` immediately and across restart.
 #[tokio::test(flavor = "multi_thread")]
 async fn rollback_withdraws_review_ready_across_restart() {
@@ -123,6 +150,34 @@ async fn rollback_withdraws_review_ready_across_restart() {
     restarted.shutdown().await;
 }
 
+/// A `rollback` that restores the already-verified pin leaves `ReviewReady` open immediately and across restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn unchanged_pin_rollback_preserves_review_ready_across_restart() {
+    let h = harness("pass").await;
+    let id = create_in_review(&h).await;
+
+    // Roll back to run 1's start pin, then re-verify so that pin itself is the verified pin.
+    h.sup.rollback(&id, 1).await.unwrap();
+    assert!(!has_review_ready(&h.sup, &id));
+    h.sup.retry_verify(&id).await.unwrap();
+    wait_review_ready(&h.sup, &id).await;
+    let card_before = review_ready_id(&h.sup, &id).expect("ReviewReady card before no-op rollback");
+    let pin_before = summary(&h.sup, &id).verified_pin.clone();
+    assert!(pin_before.is_some());
+
+    // Rolling back to run 1's start pin again leaves the snapshot unchanged.
+    h.sup.rollback(&id, 1).await.unwrap();
+    assert_eq!(review_ready_id(&h.sup, &id).as_deref(), Some(card_before.as_str()));
+    assert_eq!(summary(&h.sup, &id).needs_you, 1);
+    assert_eq!(summary(&h.sup, &id).verified_pin, pin_before);
+
+    let (_tmp, restarted) = restart(h, "pass").await;
+    assert_eq!(review_ready_id(&restarted, &id).as_deref(), Some(card_before.as_str()));
+    assert_eq!(summary(&restarted, &id).needs_you, 1);
+    assert_eq!(summary(&restarted, &id).verified_pin, pin_before);
+    restarted.shutdown().await;
+}
+
 /// `revert_hunk` and `undo_rollback` also withdraw `ReviewReady`.
 #[tokio::test(flavor = "multi_thread")]
 async fn revert_hunk_and_undo_rollback_withdraw_review_ready() {
@@ -135,7 +190,9 @@ async fn revert_hunk_and_undo_rollback_withdraw_review_ready() {
     assert!(!has_review_ready(&h.sup, &id));
     assert_eq!(summary(&h.sup, &id).needs_you, 0);
 
-    // Re-verify to get a fresh ReviewReady card, roll back, re-verify again, then undo_rollback.
+    // Make a new change, re-verify to get a fresh ReviewReady card, roll back to run 1's start,
+    // re-verify again, then undo_rollback back to the edited snapshot.
+    h.sup.write_file(&id, "done.txt", "before rollback\n").await.unwrap();
     h.sup.retry_verify(&id).await.unwrap();
     wait_review_ready(&h.sup, &id).await;
     h.sup.rollback(&id, 1).await.unwrap();
@@ -151,7 +208,8 @@ async fn revert_hunk_and_undo_rollback_withdraw_review_ready() {
     h.sup.shutdown().await;
 }
 
-/// Scenario E: `amend_contract` on an `InReview` goal withdraws `ReviewReady` immediately and across restart.
+/// Scenario E: `amend_contract` on an `InReview` goal withdraws `ReviewReady` and invalidates verification
+/// immediately and across restart.
 #[tokio::test(flavor = "multi_thread")]
 async fn amend_contract_withdraws_review_ready_across_restart() {
     let h = harness("pass").await;
@@ -164,19 +222,114 @@ async fn amend_contract_withdraws_review_ready_across_restart() {
     h.sup.amend_contract(&id, amended).await.unwrap();
     assert!(!has_review_ready(&h.sup, &id));
     assert_eq!(summary(&h.sup, &id).needs_you, 0);
-    assert!(h.sup.accept(&id).await.is_err());
+    assert_eq!(summary(&h.sup, &id).verified_pin, None);
+
+    // Check the Human criterion on the amended contract so `accept` reaches the verification check.
+    h.sup.human_check(&id, "C1", true).unwrap();
+    let err = h.sup.accept(&id).await.expect_err("amended contract must require re-verification").to_string();
+    assert!(err.contains("verify again"), "expected stale-verification error, got: {err}");
 
     let (_tmp, restarted) = restart(h, "pass").await;
     assert!(!has_review_ready(&restarted, &id));
     assert_eq!(summary(&restarted, &id).needs_you, 0);
-    assert!(restarted.accept(&id).await.is_err());
+    assert_eq!(summary(&restarted, &id).verified_pin, None);
+    let err = restarted.accept(&id).await.expect_err("amended contract must stay unverified after restart").to_string();
+    assert!(err.contains("verify again"), "expected stale-verification error after restart, got: {err}");
     restarted.shutdown().await;
 }
 
-/// Non-`ReviewReady` inbox cards (such as `Paused`) remain open when editing or amending a paused goal.
+/// A verification started on contract v1 that completes after `amend_contract` updates the contract to v2
+/// must not open a stale `ReviewReady` card, either immediately or after restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn delayed_verification_after_amend_contract_does_not_open_review_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let (tmp, root) = temp_root();
+    let repo = new_repo(&root, &[]);
+    let gate_dir = root.join("verify-gate");
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&gate_dir).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let started = gate_dir.join("started");
+    let release = gate_dir.join("release");
+
+    // Wrap `git` so `git grep` (called by `find_sentinels` during verification) pauses until `release` exists.
+    let orig_path = std::env::var("PATH").unwrap();
+    let real_git = orig_path.split(':').map(|d| Path::new(d).join("git")).find(|p| p.is_file()).expect("git on PATH");
+    let wrapper = bin_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  *\" grep \"*)\n    : > '{started}'\n    i=0\n    while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n    ;;\nesac\nexec '{real_git}' \"$@\"\n",
+        started = started.display(),
+        release = release.display(),
+        real_git = real_git.display(),
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:{orig_path}", bin_dir.display());
+    let sup = start(&root, "fake_pi.py", &[("PATH", &path), ("PI_FAKE_SCENARIO", "pass")], Arc::new(NullSink)).await;
+    let h = Harness { _tmp: tmp, root, repo, sup };
+
+    let project_id = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap().id;
+    let id = h
+        .sup
+        .create_goal(NewGoalInput {
+            project_id,
+            title: "delayed verify".into(),
+            contract: quick_contract(),
+            ratify: true,
+        })
+        .await
+        .unwrap()
+        .id;
+
+    // Wait until verification of v1 is running and blocked on `release`.
+    for _ in 0..1200 {
+        if started.exists() && summary(&h.sup, &id).state == LifecycleState::Verifying {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(started.exists(), "verification of v1 never reached gate");
+    assert_eq!(summary(&h.sup, &id).state, LifecycleState::Verifying);
+
+    // Amend contract to v2 while v1 verification is still in flight.
+    let mut amended = h.sup.goal(&id).unwrap().contract;
+    amended.criteria[0].title = "done.txt looks good (v2)".into();
+    h.sup.amend_contract(&id, amended).await.unwrap();
+
+    // Release the held v1 verification and wait for it to finish.
+    std::fs::write(&release, "").unwrap();
+    for _ in 0..1200 {
+        let finished =
+            h.sup.trace(&id, None, 200).unwrap().iter().any(|e| matches!(e.event, EventKind::VerifyFinished { .. }));
+        if finished && summary(&h.sup, &id).state == LifecycleState::InReview {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(summary(&h.sup, &id).state, LifecycleState::InReview);
+    assert!(!has_review_ready(&h.sup, &id), "superseded v1 verification must not open ReviewReady");
+    assert_eq!(summary(&h.sup, &id).needs_you, 0);
+    assert_eq!(summary(&h.sup, &id).verified_pin, None);
+    h.sup.human_check(&id, "C1", true).unwrap();
+    let err = h.sup.accept(&id).await.expect_err("v2 contract was never verified").to_string();
+    assert!(err.contains("verify again"), "expected stale-verification error, got: {err}");
+
+    let (_tmp, restarted) = restart(h, "pass").await;
+    assert!(!has_review_ready(&restarted, &id));
+    assert_eq!(summary(&restarted, &id).needs_you, 0);
+    assert_eq!(summary(&restarted, &id).verified_pin, None);
+    let err = restarted.accept(&id).await.expect_err("v2 contract must remain unverified after restart").to_string();
+    assert!(err.contains("verify again"), "expected stale-verification error after restart, got: {err}");
+    restarted.shutdown().await;
+}
+
+/// Non-`ReviewReady` inbox cards (such as an actual open `Paused` card) remain open when editing or amending a goal.
 #[tokio::test(flavor = "multi_thread")]
 async fn paused_inbox_card_survives_write_file_and_amend_contract() {
-    let h = harness("hold").await;
+    let h = harness("cheat").await;
     let project_id = h.sup.add_project(h.repo.to_str().unwrap()).await.unwrap().id;
     let id = h
         .sup
@@ -184,13 +337,20 @@ async fn paused_inbox_card_survives_write_file_and_amend_contract() {
         .await
         .unwrap()
         .id;
-    goals::wait_for(&h.sup, &id, Duration::from_secs(60), |g| g.state == LifecycleState::Running && g.needs_you > 0)
-        .await;
-    h.sup.pause(&id).await.unwrap();
-    let g = goals::wait_for(&h.sup, &id, Duration::from_secs(60), |g| g.state == LifecycleState::Paused).await;
-    assert_eq!(g.state, LifecycleState::Paused);
-    let open_before: Vec<_> = h.sup.inbox().unwrap().into_iter().filter(|i| i.goal_id == id).collect();
-    assert!(!open_before.iter().any(|i| i.kind == InboxKind::ReviewReady));
+    let g = goals::wait_for(&h.sup, &id, Duration::from_secs(60), |g| {
+        matches!(g.state, LifecycleState::InReview | LifecycleState::Paused)
+    })
+    .await;
+    assert_eq!((g.state, g.pause_reason), (LifecycleState::Paused, Some(PauseReason::SentinelHigh)));
+
+    let paused_card = h
+        .sup
+        .inbox()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.goal_id == id && i.kind == InboxKind::Paused)
+        .expect("expected an open Paused card before edits/amendment");
+    assert_eq!(summary(&h.sup, &id).needs_you, 1);
 
     h.sup.write_file(&id, "notes.txt", "human note\n").await.unwrap();
     let mut amended = h.sup.goal(&id).unwrap().contract;
@@ -198,7 +358,11 @@ async fn paused_inbox_card_survives_write_file_and_amend_contract() {
     h.sup.amend_contract(&id, amended).await.unwrap();
 
     let open_after: Vec<_> = h.sup.inbox().unwrap().into_iter().filter(|i| i.goal_id == id).collect();
-    assert_eq!(open_after.len(), open_before.len());
-    assert_eq!(summary(&h.sup, &id).needs_you, open_before.len() as u32);
+    assert!(
+        open_after.iter().any(|i| i.id == paused_card.id && i.kind == InboxKind::Paused),
+        "expected Paused card {} to survive write_file and amend_contract; got {open_after:#?}",
+        paused_card.id
+    );
+    assert_eq!(summary(&h.sup, &id).needs_you, 1);
     h.sup.shutdown().await;
 }

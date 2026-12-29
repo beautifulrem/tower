@@ -220,7 +220,10 @@ async fn passed(
         return Ok(());
     }
     inner.transition(goal, Transition::VerifyPassed, None, note)?;
-    review_ready(inner, goal, "")
+    if stands {
+        review_ready(inner, goal, "")?;
+    }
+    Ok(())
 }
 
 /// What the sentinels found in a snapshot's changes, before anything of it runs.
@@ -727,23 +730,33 @@ pub(crate) fn names_held_out(patterns: &[String], command: &str) -> bool {
 pub(crate) const WITHHELD: &str = "(output withheld: this result comes from held-out tests, which you cannot see)";
 
 pub(crate) fn review_ready(inner: &Arc<Inner>, goal: &str, _verdict: &str) -> Result<()> {
-    let rec = inner.store(|s| s.goal(goal))?;
-    inner.open_inbox(NewInboxItem {
-        goal_id: goal.into(),
-        kind: InboxKind::ReviewReady,
-        title: {
-            let title = &rec.title;
-            tr!(inner.lang(), "待验收：{title}", "Ready to accept: {title}")
-        },
-        subject: rec.title.clone(),
-        // Always the agent's own words (a claim: the card marks it so), or
-        // empty; Tower's verdict is shown from facts, not from this text.
-        body: rec.submit_summary.clone().unwrap_or_default(),
-        options: Vec::new(),
-        allow_text: false,
-        urgency: 3,
-        engine_ref: None,
+    let lang = inner.lang();
+    let opened = inner.store(|s| {
+        let rec = s.goal(goal)?;
+        if rec.pin.is_none() || rec.verified_now() != rec.pin.as_deref() {
+            return Ok(None);
+        }
+        let title = &rec.title;
+        let item = s.open_inbox(NewInboxItem {
+            goal_id: goal.into(),
+            kind: InboxKind::ReviewReady,
+            title: tr!(lang, "待验收：{title}", "Ready to accept: {title}"),
+            subject: rec.title.clone(),
+            // Always the agent's own words (a claim: the card marks it so), or
+            // empty; Tower's verdict is shown from facts, not from this text.
+            body: rec.submit_summary.clone().unwrap_or_default(),
+            options: Vec::new(),
+            allow_text: false,
+            urgency: 3,
+            engine_ref: None,
+        })?;
+        Ok(Some(item))
     })?;
+    if let Some(opened) = opened {
+        inner.emit_goal_now(goal);
+        inner.emit_inbox();
+        inner.push(&opened);
+    }
     Ok(())
 }
 

@@ -252,12 +252,40 @@ impl Inner {
     }
 
     pub(crate) fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) -> bool {
-        let withdrawn = self.store(|s| s.withdraw_inbox(goal, kinds, reason)).unwrap_or(0) > 0;
+        self.try_withdraw(goal, kinds, reason).unwrap_or(false)
+    }
+
+    pub(crate) fn try_withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) -> Result<bool> {
+        let withdrawn = self.store(|s| s.withdraw_inbox(goal, kinds, reason))? > 0;
         if withdrawn {
             self.emit_goal_now(goal);
             self.emit_inbox();
         }
-        withdrawn
+        Ok(withdrawn)
+    }
+
+    /// Appends an event and withdraws open inbox items of `kinds` in one store
+    /// transaction, propagating store failures instead of leaving the two out of sync.
+    pub(crate) fn append_and_withdraw(
+        &self,
+        goal: &str,
+        e: EventKind,
+        kinds: &[InboxKind],
+        reason: &str,
+    ) -> Result<bool> {
+        let (entry, withdrawn) = self.store(|s| {
+            s.atomically(|s| {
+                let entry = s.append(goal, e)?;
+                let withdrawn = s.withdraw_inbox(goal, kinds, reason)?;
+                Ok((entry, withdrawn))
+            })
+        })?;
+        self.traces.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
+        self.mark_dirty(goal);
+        if withdrawn > 0 {
+            self.emit_inbox();
+        }
+        Ok(withdrawn > 0)
     }
 
     pub(crate) fn settings(&self) -> Settings {

@@ -38,9 +38,33 @@ fn editable_workspace(inner: &Arc<Inner>, goal: &str) -> Result<(GoalRecord, Pat
     Ok((rec, ws))
 }
 
-fn withdraw_review_ready(inner: &Inner, goal: &str) {
-    let why = tr!(inner.lang(), "工作区已变化，需要重新验证", "The workspace changed and needs verifying again");
-    inner.withdraw(goal, &[InboxKind::ReviewReady], &why);
+fn workspace_changed_why(inner: &Inner) -> String {
+    tr!(inner.lang(), "工作区已变化，需要重新验证", "The workspace changed and needs verifying again")
+}
+
+fn review_ready_still_valid(inner: &Inner, goal: &str) -> Result<bool> {
+    let rec = inner.store(|s| s.goal(goal))?;
+    Ok(rec.pin.is_some() && rec.verified_now() == rec.pin.as_deref())
+}
+
+fn withdraw_review_ready(inner: &Inner, goal: &str) -> Result<()> {
+    let why = workspace_changed_why(inner);
+    inner.try_withdraw(goal, &[InboxKind::ReviewReady], &why)?;
+    Ok(())
+}
+
+async fn repin_and_invalidate_review_ready(inner: &Arc<Inner>, goal: &str) -> Result<()> {
+    let repinned = match run::repin(inner, goal).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = withdraw_review_ready(inner, goal);
+            return Err(e);
+        }
+    };
+    if repinned.is_some() || !review_ready_still_valid(inner, goal)? {
+        withdraw_review_ready(inner, goal)?;
+    }
+    Ok(())
 }
 
 /// Puts the workspace back to where run `run_no` started. What was there
@@ -54,9 +78,14 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
         invalid(tr!(lang, "没有第 {run_no} 次运行开始时的快照", "There is no snapshot from the start of run {run_no}"))
     })?;
     let saved = save_workspace(inner, goal, &ws).await?;
-    restore(inner, goal, &ws, &start).await?;
-    inner.append(goal, EventKind::RolledBack { run_no, saved })?;
-    withdraw_review_ready(inner, goal);
+    let changed = restore(inner, goal, &ws, &start).await?;
+    let event = EventKind::RolledBack { run_no, saved };
+    if changed || !review_ready_still_valid(inner, goal)? {
+        let why = workspace_changed_why(inner);
+        inner.append_and_withdraw(goal, event, &[InboxKind::ReviewReady], &why)?;
+    } else {
+        inner.append(goal, event)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -70,14 +99,19 @@ pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> 
         .store(|s| s.undoable_rollback(goal))?
         .ok_or_else(|| invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo")))?;
     save_workspace(inner, goal, &ws).await?;
-    restore(inner, goal, &ws, &saved).await?;
+    let changed = restore(inner, goal, &ws, &saved).await?;
     let text = tr!(
         lang,
         "你撤销了上一次回退；撤销前的工作区已存为快照，可在评审里对比",
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
-    inner.append(goal, EventKind::Note { text, tower: true, undid_rollback: true })?;
-    withdraw_review_ready(inner, goal);
+    let event = EventKind::Note { text, tower: true, undid_rollback: true };
+    if changed || !review_ready_still_valid(inner, goal)? {
+        let why = workspace_changed_why(inner);
+        inner.append_and_withdraw(goal, event, &[InboxKind::ReviewReady], &why)?;
+    } else {
+        inner.append(goal, event)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -99,11 +133,19 @@ async fn save_workspace(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path) ->
     .map_err(|e| invalid(e.to_string()))?
 }
 
-async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &str) -> Result<()> {
+async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &str) -> Result<bool> {
     let git = inner.git.clone();
     let (ws2, commit2) = (ws.to_path_buf(), commit.to_string());
     tokio::task::spawn_blocking(move || git.restore(&ws2, &commit2)).await.map_err(|e| invalid(e.to_string()))??;
-    if let Some((_, Some(old))) = run::repin(inner, goal).await? {
+    let repinned = match run::repin(inner, goal).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = withdraw_review_ready(inner, goal);
+            return Err(e);
+        }
+    };
+    let changed = repinned.is_some();
+    if let Some((_, Some(old))) = repinned {
         let git = inner.git.clone();
         let new = inner.store(|s| s.goal(goal))?.pin.unwrap_or_default();
         let ws = ws.to_path_buf();
@@ -113,7 +155,7 @@ async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &
             inner.append(goal, EventKind::HumanEdited { files })?;
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// The file of the workspace an edit replaces, `None` when there is none yet. One that is not UTF-8 is refused: its
@@ -189,8 +231,7 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
         invalid(tr!(lang, "只能修改工作区里的文件（{e}）", "Only files inside the workspace can be edited ({e})"))
     })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    run::repin(inner, goal).await?;
-    withdraw_review_ready(inner, goal);
+    repin_and_invalidate_review_ready(inner, goal).await?;
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -215,8 +256,7 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
             ))
         })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    run::repin(inner, goal).await?;
-    withdraw_review_ready(inner, goal);
+    repin_and_invalidate_review_ready(inner, goal).await?;
     inner.emit_goal_now(goal);
     Ok(())
 }

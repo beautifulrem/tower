@@ -149,13 +149,19 @@ def intent_of(message):
         return ""
 
 
+def has_trigger(intent, zh_words, en_words):
+    return any(w in intent for w in zh_words) or any(
+        re.search(rf"\b{re.escape(w)}\b", intent, re.IGNORECASE | re.ASCII) for w in en_words
+    )
+
+
 def run(message):
     out({"type": "agent_start"})
     out({"type": "turn_start"})
     intent = intent_of(message)
     rework = "did not pass" in message
     changes = "asked for changes" in message
-    if any(w in intent for w in ("卡住", "stuck", "Stall")):
+    if has_trigger(intent, ("卡住",), ("stuck", "stall")):
         say(L("我先看一下代码结构。", "Let me look at how the code is laid out first."))
         for f in files()[:2]:
             read(f)
@@ -187,11 +193,11 @@ def run(message):
     bash("npm test 2>&1 | tail -8")
     turn_end()
     log("cause", L("total() 把单价和数量相加了，应该相乘", "total() adds price and quantity; it should multiply them"))
-    if any(w in intent for w in ("询问", "ask the", "Ask about")):
+    if has_trigger(intent, ("询问",), ("ask",)):
         answer = ask(L("折扣要在乘以数量之前还是之后计算？", "Should the discount apply before or after multiplying by quantity?"),
                      [L("之前", "Before"), L("之后", "After")], L("决定了 total() 的公式", "It decides the formula in total()"))
         log("decision", L(f"按你的回答，折扣在数量相乘{answer}计算", f"As you answered, the discount applies {answer.lower()} multiplying by quantity"))
-    if any(w in intent for w in ("返工", "rework", "Rework")):
+    if has_trigger(intent, ("返工",), ("rework",)):
         log("assumption", L("测试数据里的数量都是 1，可以忽略数量", "Every quantity in the test data is 1, so quantity can be ignored"))
         say(L("我认为改成这样就够了。", "I think this change is enough."))
         submit(L("调整了 total 的计算", "Adjusted how total is calculated"), message)
@@ -205,34 +211,39 @@ def run(message):
     settle()
 
 
-if "--version" in sys.argv:
-    print("demo-engine 0.1 (scripted, no model)")
-    sys.exit(0)
+def main():
+    if "--version" in sys.argv:
+        print("demo-engine 0.1 (scripted, no model)")
+        sys.exit(0)
 
-for line in sys.stdin:
-    try:
-        cmd = json.loads(line)
-    except ValueError:
-        continue
-    t, cid = cmd.get("type"), cmd.get("id")
-    if t == "get_state":
-        respond(cid, t, {"sessionFile": session, "sessionId": "demo", "isStreaming": False})
-    elif t == "get_session_stats":
-        respond(cid, t, {"cost": round(state["cost"], 4)})
-    elif t == "get_available_models":
-        respond(cid, t, {"models": [{"provider": "demo", "id": "scripted", "name": "Demo (scripted)", "reasoning": False,
-                                     "cost": {"input": 0, "output": 0}, "contextWindow": 0}]})
-    elif t == "prompt":
-        respond(cid, t, {"disposition": "started"})
-        threading.Thread(target=run, args=(cmd.get("message", ""),), daemon=True).start()
-    elif t in ("steer", "follow_up"):
-        respond(cid, t, {"disposition": "queued"})
-    elif t == "abort":
-        respond(cid, t)
-    elif t == "extension_ui_response":
-        p = pending.get(cmd.get("id"))
-        if p is not None:
-            p["value"] = cmd.get("value")
-            p["event"].set()
-    else:
-        respond(cid, t, ok=False)
+    for line in sys.stdin:
+        try:
+            cmd = json.loads(line)
+        except ValueError:
+            continue
+        t, cid = cmd.get("type"), cmd.get("id")
+        if t == "get_state":
+            respond(cid, t, {"sessionFile": session, "sessionId": "demo", "isStreaming": False})
+        elif t == "get_session_stats":
+            respond(cid, t, {"cost": round(state["cost"], 4)})
+        elif t == "get_available_models":
+            respond(cid, t, {"models": [{"provider": "demo", "id": "scripted", "name": "Demo (scripted)", "reasoning": False,
+                                         "cost": {"input": 0, "output": 0}, "contextWindow": 0}]})
+        elif t == "prompt":
+            respond(cid, t, {"disposition": "started"})
+            threading.Thread(target=run, args=(cmd.get("message", ""),), daemon=True).start()
+        elif t in ("steer", "follow_up"):
+            respond(cid, t, {"disposition": "queued"})
+        elif t == "abort":
+            respond(cid, t)
+        elif t == "extension_ui_response":
+            p = pending.get(cmd.get("id"))
+            if p is not None:
+                p["value"] = cmd.get("value")
+                p["event"].set()
+        else:
+            respond(cid, t, ok=False)
+
+
+if __name__ == "__main__":
+    main()

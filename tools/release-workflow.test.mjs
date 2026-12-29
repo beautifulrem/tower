@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -88,6 +89,11 @@ test('workflow permission split, syntax, and signer invariants hold', () => {
   }
 
   const updaterStep = getStep(release, 'sign-and-package', 'Sign updater archive and generate latest.json');
+  assert.equal(
+    updaterStep.env?.TOWER_UPDATER_PUBKEY,
+    '${{ secrets.TOWER_UPDATER_PUBKEY }}',
+    'updater signing step must receive TOWER_UPDATER_PUBKEY',
+  );
   assert.match(
     updaterStep.run,
     /@tauri-apps\/cli@2\.12\.6 signer sign --app-version "\$VERSION" "\$dist_dir\/Tower\.app\.tar\.gz"/,
@@ -451,4 +457,289 @@ exit 99
 
   assert.notEqual(runBump('0.2.0$(id)', validSha).status, 0);
   assert.notEqual(runBump('0.2.0', 'not-a-sha').status, 0);
+});
+
+function makeMinisignKeypair(keyIdBytes = crypto.randomBytes(8)) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const rawPub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
+  const pubPayload = Buffer.concat([Buffer.from('Ed', 'ascii'), keyIdBytes, rawPub]).toString('base64');
+  const keyIdHex = Buffer.from(keyIdBytes).reverse().toString('hex').toUpperCase();
+  const pubBox = `untrusted comment: minisign public key: ${keyIdHex}\n${pubPayload}\n`;
+  return {
+    keyId: keyIdBytes,
+    privateKey,
+    pubkeyBase64: Buffer.from(pubBox, 'utf8').toString('base64'),
+    pubBox,
+  };
+}
+
+test('updater signing requires both keys and verifies signature against TOWER_UPDATER_PUBKEY', () => {
+  const release = loadWorkflow('release.yml');
+  const updaterStep = getStep(release, 'sign-and-package', 'Sign updater archive and generate latest.json');
+
+  const runUpdater = ({ privKey, pubKey, sigFactory = null }) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-updater-'));
+    try {
+      const binDir = path.join(tmp, 'bin');
+      const runnerTemp = path.join(tmp, 'runner-temp');
+      const npxLog = path.join(tmp, 'npx.log');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(path.join(tmp, 'dist'), { recursive: true });
+      fs.mkdirSync(path.join(runnerTemp, 'extracted-app/Tower.app/Contents'), { recursive: true });
+      fs.writeFileSync(path.join(runnerTemp, 'extracted-app/Tower.app/Contents/Info.plist'), buildInfoPlist('0.2.0'));
+
+      const sigHelper = path.join(tmp, 'sign-stub.mjs');
+      if (sigFactory) {
+        fs.writeFileSync(sigHelper, sigFactory);
+      }
+
+      const npxStub = `#!/usr/bin/env bash
+echo "$@" >> "${npxLog}"
+archive="\${@: -1}"
+if [ -f "${sigHelper}" ]; then
+  node "${sigHelper}" "$archive"
+fi
+`;
+      fs.writeFileSync(path.join(binDir, 'npx'), npxStub, { mode: 0o755 });
+
+      const res = spawnSync('bash', ['-e', '-c', updaterStep.run], {
+        cwd: tmp,
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: runnerTemp,
+          VERSION: '0.2.0',
+          REPO_URL: 'https://github.com/beautifulrem/tower',
+          TAURI_SIGNING_PRIVATE_KEY: privKey,
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '',
+          TOWER_UPDATER_PUBKEY: pubKey,
+        },
+        encoding: 'utf8',
+      });
+      const latestPath = path.join(tmp, 'dist/latest.json');
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        npxCalled: fs.existsSync(npxLog),
+        latest: fs.existsSync(latestPath) ? JSON.parse(fs.readFileSync(latestPath, 'utf8')) : null,
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // Both unset -> skip cleanly
+  const skipped = runUpdater({ privKey: '', pubKey: '' });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.equal(skipped.npxCalled, false);
+  assert.equal(skipped.latest, null);
+
+  // Partial config -> fail fast with ::error::
+  const onlyPriv = runUpdater({ privKey: 'secret-key', pubKey: '' });
+  assert.notEqual(onlyPriv.status, 0);
+  assert.match(onlyPriv.stderr, /::error::Partial updater signing configuration/);
+  assert.equal(onlyPriv.npxCalled, false);
+  assert.equal(onlyPriv.latest, null);
+
+  const onlyPub = runUpdater({ privKey: '', pubKey: 'dW50cnVzdGVk' });
+  assert.notEqual(onlyPub.status, 0);
+  assert.match(onlyPub.stderr, /::error::Partial updater signing configuration/);
+  assert.equal(onlyPub.npxCalled, false);
+  assert.equal(onlyPub.latest, null);
+
+  // Build helper script that signs the tarball with a specific private key
+  const makeStubScript = (keypair, opts = {}) => {
+    const privPem = keypair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const keyIdHex = (opts.keyIdOverride || keypair.keyId).toString('hex');
+    return `import crypto from 'node:crypto';
+import fs from 'node:fs';
+const archive = process.argv[2];
+const bytes = fs.readFileSync(archive);
+const alg = ${JSON.stringify(opts.alg || 'ED')};
+const data = alg === 'ED' ? crypto.createHash('blake2b512').update(bytes).digest() : bytes;
+const priv = crypto.createPrivateKey(${JSON.stringify(privPem)});
+const sigBytes = crypto.sign(null, data, priv);
+const sigLine = Buffer.concat([Buffer.from(alg, 'ascii'), Buffer.from(${JSON.stringify(keyIdHex)}, 'hex'), sigBytes]).toString('base64');
+const trusted = 'timestamp:1700000000\\tfile:Tower.app.tar.gz\\tprehashed';
+const globalData = Buffer.concat([sigBytes, Buffer.from(${opts.tamperGlobal ? 'trusted + "-bad"' : 'trusted'}, 'utf8')]);
+const globalSig = crypto.sign(null, globalData, priv).toString('base64');
+const box = ['untrusted comment: signature from tauri secret key', sigLine, 'trusted comment: ' + trusted, globalSig].join('\\n') + '\\n';
+fs.writeFileSync(archive + '.sig', Buffer.from(box, 'utf8').toString('base64'));
+`;
+  };
+
+  const kpA = makeMinisignKeypair();
+  const kpB = makeMinisignKeypair();
+
+  // Matching keypair succeeds and writes latest.json (ED prehashed)
+  const valid = runUpdater({
+    privKey: 'secret-key',
+    pubKey: kpA.pubkeyBase64,
+    sigFactory: makeStubScript(kpA),
+  });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(valid.npxCalled, true);
+  assert.equal(valid.latest?.version, '0.2.0');
+  assert.ok(valid.latest?.platforms['darwin-aarch64']?.signature);
+  assert.ok(valid.latest?.platforms['darwin-x86_64']?.signature);
+
+  // Mismatched keypair (different key ID) fails before writing latest.json
+  const mismatchId = runUpdater({
+    privKey: 'secret-key',
+    pubKey: kpB.pubkeyBase64,
+    sigFactory: makeStubScript(kpA),
+  });
+  assert.notEqual(mismatchId.status, 0);
+  assert.match(mismatchId.stderr, /::error::Updater signature key ID/);
+  assert.equal(mismatchId.latest, null);
+
+  // Mismatched keypair (same key ID, wrong Ed25519 key) fails cryptographic verify
+  const mismatchSig = runUpdater({
+    privKey: 'secret-key',
+    pubKey: kpB.pubkeyBase64,
+    sigFactory: makeStubScript(kpA, { keyIdOverride: kpB.keyId }),
+  });
+  assert.notEqual(mismatchSig.status, 0);
+  assert.match(mismatchSig.stderr, /::error::Updater archive signature verification failed/);
+  assert.equal(mismatchSig.latest, null);
+
+  // Tampered global signature fails before writing latest.json
+  const badGlobal = runUpdater({
+    privKey: 'secret-key',
+    pubKey: kpA.pubkeyBase64,
+    sigFactory: makeStubScript(kpA, { tamperGlobal: true }),
+  });
+  assert.notEqual(badGlobal.status, 0);
+  assert.match(badGlobal.stderr, /::error::Updater trusted comment global signature verification failed/);
+  assert.equal(badGlobal.latest, null);
+});
+
+test('sign-and-package staples Tower.app before copying into DMG stage when notarizing', () => {
+  const release = loadWorkflow('release.yml');
+  const signStep = getStep(release, 'sign-and-package', 'Sign, notarize, and package universal DMG');
+
+  const runSign = ({ withNotarization }) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tower-sign-'));
+    try {
+      const binDir = path.join(tmp, 'bin');
+      const runnerTemp = path.join(tmp, 'runner-temp');
+      const ghOutput = path.join(tmp, 'github_output');
+      const logFile = path.join(tmp, 'ops.log');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(path.join(runnerTemp, 'extracted-app/Tower.app/Contents'), { recursive: true });
+      fs.writeFileSync(path.join(runnerTemp, 'extracted-app/Tower.app/Contents/Info.plist'), buildInfoPlist('0.2.0'));
+      fs.writeFileSync(ghOutput, '');
+
+      const writeStub = (name, body) =>
+        fs.writeFileSync(path.join(binDir, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+
+      writeStub('security', `echo "security $*" >> "${logFile}"`);
+      writeStub(
+        'codesign',
+        `echo "codesign $*" >> "${logFile}"
+if [ "$1" = "-dv" ]; then
+  echo "Authority=Developer ID Application: Tower Test (TEAMID)" >&2
+fi`,
+      );
+      writeStub(
+        'ditto',
+        `echo "ditto $*" >> "${logFile}"
+touch "\${@: -1}"`,
+      );
+      writeStub(
+        'xcrun',
+        `echo "xcrun $*" >> "${logFile}"
+if [ "$1" = "stapler" ] && [ "$2" = "staple" ] && [ -d "$3" ]; then
+  echo "stapled" > "$3/Contents/CodeResources.stapled"
+fi`,
+      );
+      writeStub(
+        'hdiutil',
+        `echo "hdiutil $*" >> "${logFile}"
+src=""
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -srcfolder) src="$2"; shift 2 ;;
+    *) out="$1"; shift ;;
+  esac
+done
+if [ -f "$src/Tower.app/Contents/CodeResources.stapled" ]; then
+  echo "dmg-contains-stapled-app" >> "${logFile}"
+else
+  echo "dmg-contains-unstapled-app" >> "${logFile}"
+fi
+echo "fake-dmg" > "$out"`,
+      );
+      writeStub(
+        'shasum',
+        `echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Tower_0.2.0_universal.dmg"`,
+      );
+
+      const res = spawnSync('bash', ['-e', '-c', signStep.run], {
+        cwd: tmp,
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_OUTPUT: ghOutput,
+          VERSION: '0.2.0',
+          APPLE_CERTIFICATE: Buffer.from('fake-p12').toString('base64'),
+          APPLE_CERTIFICATE_PASSWORD: 'pw',
+          APPLE_SIGNING_IDENTITY: 'Developer ID Application: Tower Test (TEAMID)',
+          APPLE_API_KEY: withNotarization ? 'KEYID123' : '',
+          APPLE_API_ISSUER: withNotarization ? 'issuer-uuid' : '',
+          APPLE_API_KEY_PATH: withNotarization ? '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----' : '',
+          APPLE_TEAM_ID: 'TEAMID',
+        },
+        encoding: 'utf8',
+      });
+      const ops = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n') : [];
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        ops,
+        output: fs.readFileSync(ghOutput, 'utf8'),
+        appZipExists: fs.existsSync(path.join(runnerTemp, 'Tower.app.zip')),
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // With notarization credentials: zip -> notarize zip -> staple+validate app -> create DMG (with stapled app) -> codesign DMG -> notarize+staple+validate DMG
+  const notarized = runSign({ withNotarization: true });
+  assert.equal(notarized.status, 0, notarized.stderr);
+  assert.match(notarized.output, /^signed=true$/m);
+  assert.match(notarized.output, /^notarized=true$/m);
+  assert.equal(notarized.appZipExists, false, 'Tower.app.zip must be cleaned up on exit');
+  assert.ok(notarized.ops.includes('dmg-contains-stapled-app'), 'DMG must be built from the stapled Tower.app');
+
+  const idxDitto = notarized.ops.findIndex((l) => l.startsWith('ditto -c -k --keepParent ') && l.endsWith('Tower.app.zip'));
+  const idxNotaryApp = notarized.ops.findIndex((l) => l.startsWith('xcrun notarytool submit ') && l.includes('Tower.app.zip'));
+  const idxStapleApp = notarized.ops.findIndex((l) => l.startsWith('xcrun stapler staple ') && l.endsWith('/Tower.app'));
+  const idxValidateApp = notarized.ops.findIndex((l) => l.startsWith('xcrun stapler validate ') && l.endsWith('/Tower.app'));
+  const idxHdiutil = notarized.ops.findIndex((l) => l.startsWith('hdiutil create '));
+  const idxNotaryDmg = notarized.ops.findIndex((l) => l.startsWith('xcrun notarytool submit dist/Tower_0.2.0_universal.dmg'));
+  const idxStapleDmg = notarized.ops.findIndex((l) => l === 'xcrun stapler staple dist/Tower_0.2.0_universal.dmg');
+  const idxValidateDmg = notarized.ops.findIndex((l) => l === 'xcrun stapler validate dist/Tower_0.2.0_universal.dmg');
+
+  assert.ok(idxDitto >= 0, 'expected ditto to zip Tower.app');
+  assert.ok(idxDitto < idxNotaryApp, 'ditto must run before notarizing Tower.app.zip');
+  assert.ok(idxNotaryApp < idxStapleApp, 'notarytool submit app zip must run before stapling Tower.app');
+  assert.ok(idxStapleApp < idxValidateApp, 'stapler staple Tower.app must run before stapler validate Tower.app');
+  assert.ok(idxValidateApp < idxHdiutil, 'Tower.app must be stapled and validated before hdiutil creates DMG');
+  assert.ok(idxHdiutil < idxNotaryDmg, 'DMG must be created before notarizing DMG');
+  assert.ok(idxNotaryDmg < idxStapleDmg, 'DMG must be notarized before stapling DMG');
+  assert.ok(idxStapleDmg < idxValidateDmg, 'DMG must be stapled before validating DMG');
+
+  // Without notarization credentials: fallback creates & codesigns DMG without ditto/xcrun, signed=true, notarized=false
+  const signedOnly = runSign({ withNotarization: false });
+  assert.equal(signedOnly.status, 0, signedOnly.stderr);
+  assert.match(signedOnly.output, /^signed=true$/m);
+  assert.match(signedOnly.output, /^notarized=false$/m);
+  assert.ok(signedOnly.ops.includes('dmg-contains-unstapled-app'));
+  assert.equal(signedOnly.ops.some((l) => l.startsWith('ditto ')), false);
+  assert.equal(signedOnly.ops.some((l) => l.startsWith('xcrun ')), false);
 });

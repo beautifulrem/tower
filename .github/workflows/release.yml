@@ -263,6 +263,7 @@ jobs:
           keychain_path=""
           cert_path=""
           api_key_tmp=""
+          app_zip=""
           dmg_stage="$RUNNER_TEMP/dmg-stage"
           app_path="$RUNNER_TEMP/extracted-app/Tower.app"
           cleanup() {
@@ -271,6 +272,7 @@ jobs:
             fi
             [ -n "$cert_path" ] && rm -f "$cert_path" || true
             [ -n "$api_key_tmp" ] && rm -f "$api_key_tmp" || true
+            [ -n "$app_zip" ] && rm -f "$app_zip" || true
             rm -rf "$dmg_stage" || true
           }
           trap cleanup EXIT
@@ -302,16 +304,8 @@ jobs:
               exit 1
             fi
 
-            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
-            cp -R "$app_path" "$dmg_stage/Tower.app"
-            ln -s /Applications "$dmg_stage/Applications"
-            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
-
-            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
-            signed="true"
-
+            key_file=""
             if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ]; then
-              key_file=""
               if [ -n "$APPLE_API_KEY_PATH" ] && [ -f "$APPLE_API_KEY_PATH" ]; then
                 key_file="$APPLE_API_KEY_PATH"
               elif [ -n "$APPLE_API_KEY_PATH" ]; then
@@ -323,24 +317,43 @@ jobs:
                 fi
                 chmod 600 "$api_key_tmp"
                 key_file="$api_key_tmp"
-              fi
-
-              if [ -n "$key_file" ]; then
-                xcrun notarytool submit "$dmg" \
-                  --key "$key_file" \
-                  --key-id "$APPLE_API_KEY" \
-                  --issuer "$APPLE_API_ISSUER" \
-                  --wait
-                xcrun stapler staple "$dmg"
-                xcrun stapler validate "$dmg"
-                xcrun stapler staple "$app_path"
-                xcrun stapler validate "$app_path"
-                notarized="true"
               else
                 echo "::warning::APPLE_API_KEY and APPLE_API_ISSUER are set but APPLE_API_KEY_PATH is empty; skipping notarization."
               fi
             else
               echo "::warning::APPLE_API_KEY or APPLE_API_ISSUER is not set; skipping notarization."
+            fi
+
+            if [ -n "$key_file" ]; then
+              app_zip="$RUNNER_TEMP/Tower.app.zip"
+              rm -f "$app_zip"
+              ditto -c -k --keepParent "$app_path" "$app_zip"
+              xcrun notarytool submit "$app_zip" \
+                --key "$key_file" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              xcrun stapler staple "$app_path"
+              xcrun stapler validate "$app_path"
+            fi
+
+            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
+            cp -R "$app_path" "$dmg_stage/Tower.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
+
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+            signed="true"
+
+            if [ -n "$key_file" ]; then
+              xcrun notarytool submit "$dmg" \
+                --key "$key_file" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              xcrun stapler staple "$dmg"
+              xcrun stapler validate "$dmg"
+              notarized="true"
             fi
           else
             # Signed ad hoc: an Apple silicon Mac reports an app with no
@@ -384,12 +397,19 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TOWER_UPDATER_PUBKEY: ${{ secrets.TOWER_UPDATER_PUBKEY }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "Skipping updater artifacts: TAURI_SIGNING_PRIVATE_KEY is not configured."
+          has_priv="${TAURI_SIGNING_PRIVATE_KEY//[[:space:]]/}"
+          has_pub="${TOWER_UPDATER_PUBKEY//[[:space:]]/}"
+          if [ -z "$has_priv" ] && [ -z "$has_pub" ]; then
+            echo "Skipping updater artifacts: neither TAURI_SIGNING_PRIVATE_KEY nor TOWER_UPDATER_PUBKEY is configured."
             exit 0
+          fi
+          if [ -z "$has_priv" ] || [ -z "$has_pub" ]; then
+            echo "::error::Partial updater signing configuration: both TAURI_SIGNING_PRIVATE_KEY and TOWER_UPDATER_PUBKEY must be set together (or both left unset)." >&2
+            exit 1
           fi
 
           dist_dir="$(pwd)/dist"
@@ -403,30 +423,127 @@ jobs:
             NPM_CONFIG_USERCONFIG=/dev/null npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$VERSION" "$dist_dir/Tower.app.tar.gz"
           )
 
-          python3 - <<'PY'
-          import datetime
-          import json
-          import os
-          from pathlib import Path
+          node - <<'JS'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
 
-          version = os.environ["VERSION"]
-          repo_url = os.environ["REPO_URL"]
-          sig = Path("dist/Tower.app.tar.gz.sig").read_text(encoding="utf-8").strip()
-          if not sig:
-              raise SystemExit("Updater signature file is empty")
+          const version = process.env.VERSION;
+          const repoUrl = process.env.REPO_URL;
+          const rawPubkey = (process.env.TOWER_UPDATER_PUBKEY || '').trim();
+          const archivePath = 'dist/Tower.app.tar.gz';
+          const sigPath = 'dist/Tower.app.tar.gz.sig';
 
-          url = f"{repo_url}/releases/download/v{version}/Tower.app.tar.gz"
-          manifest = {
-              "version": version,
-              "notes": f"Tower v{version}",
-              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "platforms": {
-                  "darwin-aarch64": {"signature": sig, "url": url},
-                  "darwin-x86_64": {"signature": sig, "url": url},
-              },
+          function fail(msg) {
+            console.error(`::error::${msg}`);
+            process.exit(1);
           }
-          Path("dist/latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-          PY
+
+          const sigText = fs.readFileSync(sigPath, 'utf8').trim();
+          if (!sigText) {
+            fail('Updater signature file is empty');
+          }
+
+          function decodePubkey(input) {
+            let keyBytes;
+            if (input.startsWith('untrusted comment:')) {
+              const lines = input.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+              if (lines.length < 2) fail('Invalid TOWER_UPDATER_PUBKEY: missing key line');
+              keyBytes = Buffer.from(lines[1], 'base64');
+            } else {
+              const decoded = Buffer.from(input, 'base64');
+              if (decoded.length === 42 && decoded.subarray(0, 2).toString('ascii') === 'Ed') {
+                keyBytes = decoded;
+              } else {
+                const text = decoded.toString('utf8').trim();
+                const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                if (lines.length < 2 || !lines[0].startsWith('untrusted comment:')) {
+                  fail('Invalid TOWER_UPDATER_PUBKEY: expected minisign public key');
+                }
+                keyBytes = Buffer.from(lines[1], 'base64');
+              }
+            }
+            if (keyBytes.length !== 42 || keyBytes.subarray(0, 2).toString('ascii') !== 'Ed') {
+              fail('Invalid TOWER_UPDATER_PUBKEY: expected 42-byte Ed25519 minisign public key');
+            }
+            const keyId = keyBytes.subarray(2, 10);
+            const rawEd25519 = keyBytes.subarray(10, 42);
+            const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+            const publicKey = crypto.createPublicKey({
+              key: Buffer.concat([spkiPrefix, rawEd25519]),
+              format: 'der',
+              type: 'spki',
+            });
+            return { keyId, publicKey };
+          }
+
+          function decodeSignatureBox(input) {
+            const boxText = input.startsWith('untrusted comment:')
+              ? input
+              : Buffer.from(input, 'base64').toString('utf8');
+            const lines = boxText.replace(/\r\n/g, '\n').trimEnd().split('\n');
+            if (lines.length !== 4) {
+              fail(`Invalid updater signature box: expected 4 lines, got ${lines.length}`);
+            }
+            if (!lines[0].startsWith('untrusted comment:')) {
+              fail('Invalid updater signature box: missing untrusted comment header');
+            }
+            if (!lines[2].startsWith('trusted comment: ')) {
+              fail('Invalid updater signature box: missing trusted comment line');
+            }
+            const sigData = Buffer.from(lines[1].trim(), 'base64');
+            if (sigData.length !== 74) {
+              fail(`Invalid updater signature payload length: expected 74 bytes, got ${sigData.length}`);
+            }
+            const alg = sigData.subarray(0, 2).toString('ascii');
+            if (alg !== 'Ed' && alg !== 'ED') {
+              fail(`Unsupported minisign signature algorithm: ${JSON.stringify(alg)}`);
+            }
+            const keyId = sigData.subarray(2, 10);
+            const signature = sigData.subarray(10, 74);
+            const trustedComment = Buffer.from(lines[2].slice('trusted comment: '.length), 'utf8');
+            const globalSignature = Buffer.from(lines[3].trim(), 'base64');
+            if (globalSignature.length !== 64) {
+              fail(`Invalid updater global signature length: expected 64 bytes, got ${globalSignature.length}`);
+            }
+            return { alg, keyId, signature, trustedComment, globalSignature };
+          }
+
+          const pub = decodePubkey(rawPubkey);
+          const sig = decodeSignatureBox(sigText);
+
+          if (!pub.keyId.equals(Buffer.alloc(8)) && !sig.keyId.equals(pub.keyId)) {
+            fail(
+              `Updater signature key ID (${sig.keyId.toString('hex')}) does not match TOWER_UPDATER_PUBKEY (${pub.keyId.toString('hex')})`,
+            );
+          }
+
+          const archiveBytes = fs.readFileSync(archivePath);
+          const dataToVerify =
+            sig.alg === 'ED'
+              ? crypto.createHash('blake2b512').update(archiveBytes).digest()
+              : archiveBytes;
+
+          if (!crypto.verify(null, dataToVerify, pub.publicKey, sig.signature)) {
+            fail('Updater archive signature verification failed against TOWER_UPDATER_PUBKEY');
+          }
+
+          const globalData = Buffer.concat([sig.signature, sig.trustedComment]);
+          if (!crypto.verify(null, globalData, pub.publicKey, sig.globalSignature)) {
+            fail('Updater trusted comment global signature verification failed against TOWER_UPDATER_PUBKEY');
+          }
+
+          const url = `${repoUrl}/releases/download/v${version}/Tower.app.tar.gz`;
+          const manifest = {
+            version,
+            notes: `Tower v${version}`,
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            platforms: {
+              'darwin-aarch64': { signature: sigText, url },
+              'darwin-x86_64': { signature: sigText, url },
+            },
+          };
+          fs.writeFileSync('dist/latest.json', JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+          JS
       - uses: actions/upload-artifact@v7
         with:
           name: release-artifacts

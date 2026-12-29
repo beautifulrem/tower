@@ -34,7 +34,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
 globset = "0.4"

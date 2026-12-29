@@ -43,11 +43,12 @@ vi.mock("../../data/store", async () => {
       },
     } as Record<string, Record<string, unknown>>,
     inbox: [],
-    engines: [],
+    desk: { env: { issues: [] } as { issues: { kind: string }[] } | null, engines: [] },
   });
   return {
     state,
     setState,
+    setEnv: (env: typeof state.desk.env) => setState("desk", "env", env),
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => {
       try {
@@ -108,7 +109,6 @@ vi.mock("../../data/api", async () => {
         await draft.createGate;
         return { id: "G-0100" };
       },
-      sandboxPosture: () => invoke("sandbox_posture"),
       generateHoldoutDrafts: async (projectId: string, intent: string) => {
         await invoke("generate_holdout_drafts", { projectId, intent });
         if (draft.holdout === "none") throw "the project is gone";
@@ -240,6 +240,21 @@ describe("the contract studio", () => {
       expect(latest?.sandbox_tier).toBe("default");
       expect(latest?.escalation_after_reworks).toBe(2);
     });
+  });
+
+  it("claims no sandbox protection until the environment has been checked", async () => {
+    const { setEnv } = (await import("../../data/store")) as unknown as { setEnv: (env: { issues: { kind: string }[] } | null) => void };
+    setEnv(null);
+    try {
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      expect(container.querySelector(".clause-summary-items")!.textContent).toContain("Checking…");
+      expect(container.textContent).not.toContain("Every run uses the OS kernel sandbox.");
+      setEnv({ issues: [{ kind: "no_sandbox" }] });
+      expect(container.textContent).toContain("No macOS sandbox");
+      expect(container.textContent).not.toContain("Default OS Sandbox");
+    } finally {
+      setEnv({ issues: [] });
+    }
   });
 
   it("offers no MicroVM tier, even for a contract stored with it: every run is under the OS sandbox, and the clause says so", async () => {

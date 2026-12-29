@@ -41,13 +41,13 @@ resumed session counts what earlier runs spent); without it, the cost of
 this process. Like Pi 1.5, it
 exits 1 at start when `--session` names a file that is not a Pi session.
 While `$HOME/reject_prompt` exists it refuses every prompt (an RPC error).
-While `$HOME/fake_pi_starts` exists, each start (`--mode`) appends a line to it.
+While `$HOME/fake_pi_starts` exists, each start for a goal (`--mode`) appends a line to it.
 """
 import json, os, sys, threading
 
 scenario = os.environ.get("PI_FAKE_SCENARIO", "pass")
 starts = os.path.join(os.environ.get("HOME", "/nonexistent"), "fake_pi_starts")
-if "--mode" in sys.argv and os.path.exists(starts):
+if "--mode" in sys.argv and "TOWER_GOAL_ID" in os.environ and os.path.exists(starts):
     with open(starts, "a") as f:
         f.write("start\n")
 lock = threading.Lock()

@@ -16,7 +16,7 @@ import { t } from "../lib/i18n";
 import { engineLabel } from "../lib/labels";
 import { go } from "../lib/nav";
 import { now } from "../data/clock";
-import { act, refreshConsoleMeta, state } from "../data/store";
+import { act, state } from "../data/store";
 
 // Co-locate lazy desktop views so Vite shares one gzip dictionary across on-demand surfaces (GoalPage stays its own chunk).
 export { Operations } from "./Operations";
@@ -115,10 +115,10 @@ export function Learning() {
   const [proposals, { refetch: rfProp }] = createResource(status, (st) => api.memoryProposals(st), { storage: inPlace() });
   const [rows, { refetch: rfCal }] = createResource(project, (p) => api.calibrationRows(p === ALL ? null : p), { storage: inPlace() });
 
-  const onMutate = () => (void rfProp(), void refreshConsoleMeta());
+  const onMutate = () => void rfProp();
   const list = () => settled(proposals) ?? [];
   const cal = () => settled(rows) ?? [];
-  const pendingCount = () => (status() === "pending" ? list().length : state.pendingProposals);
+  const pendingCount = () => (status() === "pending" ? list().length : state.counts.proposals);
   const avgPass = createMemo(() => {
     const r = cal().filter((x) => x.first_pass_rate !== null), tot = r.reduce((s, x) => s + x.goals_total, 0);
     return tot ? pct(r.reduce((s, x) => s + x.first_pass_rate! * x.goals_total, 0) / tot) : "—";

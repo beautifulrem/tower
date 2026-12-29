@@ -709,13 +709,8 @@ fn slug(title: &str) -> Option<String> {
     (out.len() >= 3).then_some(out)
 }
 
-/// Lists the models the user's Pi can use, cached for ten minutes.
+/// The models the installed engines offer.
 pub(crate) async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
-    if let Some((at, list)) = inner.models.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
-        && at.elapsed() < Duration::from_secs(600)
-    {
-        return Ok(list.clone());
-    }
     // Claude Code's models, by the aliases its SDK accepts, when it is installed.
     let claude: Vec<ModelInfo> = if inner.env.which("claude").is_some() {
         [("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku")]
@@ -733,11 +728,25 @@ pub(crate) async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
     } else {
         Vec::new()
     };
-    let Some(program) = inner.pi_program() else {
-        if claude.is_empty() {
-            return Err(invalid(tr!(inner.lang(), "没有找到 pi", "Pi was not found")));
-        }
+    if inner.pi_program().is_none() && !claude.is_empty() {
         return Ok(claude);
+    }
+    Ok(pi_models(inner).await?.into_iter().chain(claude).collect())
+}
+
+/// The models the user's Pi lists, cached for ten minutes.
+pub(crate) async fn pi_models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
+    let generation = {
+        let cache = inner.models.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, list)) = &cache.saved
+            && at.elapsed() < Duration::from_secs(600)
+        {
+            return Ok(list.clone());
+        }
+        cache.generation
+    };
+    let Some(program) = inner.pi_program() else {
+        return Err(invalid(tr!(inner.lang(), "没有找到 pi", "Pi was not found")));
     };
     let tmp = inner.paths.tmp("_models");
     std::fs::create_dir_all(&tmp)?;
@@ -776,8 +785,10 @@ pub(crate) async fn models(inner: &Arc<Inner>) -> Result<Vec<ModelInfo>> {
                 .collect()
         })
         .unwrap_or_default();
-    let list: Vec<ModelInfo> = list.into_iter().chain(claude).collect();
-    *inner.models.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), list.clone()));
+    let mut cache = inner.models.lock().unwrap_or_else(PoisonError::into_inner);
+    if generation == cache.generation {
+        cache.saved = Some((Instant::now(), list.clone()));
+    }
     Ok(list)
 }
 

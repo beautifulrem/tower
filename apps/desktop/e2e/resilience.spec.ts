@@ -4,6 +4,7 @@
  */
 import { expect, test } from "@playwright/test";
 
+import { enrichPhone } from "./rich";
 import { emit, openTower, settled } from "./tauri";
 
 test("a view whose code fails to load says so, and the rest of the app still works", async ({ page }) => {
@@ -135,6 +136,31 @@ test("lost-update: an open trace gets the entries that never arrived", async ({ 
   await expect(page.getByText("nobody heard this")).toHaveCount(0);
   await emit(page, "tower://update", { type: "toast", level: "info", text: "next", goal_id: null });
   await expect(page.locator(".trace-row").last()).toContainText("nobody heard this");
+});
+
+test("desk-updates: the phone page stops and the queue finds a conflict: the title bar and the sidebar say so by themselves", async ({ page }) => {
+  await openTower(page, "overview", { enrich: enrichPhone });
+  const operations = page.locator(".side-row", { hasText: "Operations" });
+  await expect(page.locator(".gauge-phone-ok")).toBeVisible();
+  await expect(operations.locator(".side-count")).toHaveCount(0);
+  await page.evaluate(() => {
+    const w = window as any, F = w.__towerFixtures;
+    w.__towerCalls.length = 0;
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...F.desk, phone: "Tailscale is not connected." } });
+    w.__towerEmit("tower://update", { type: "counts", counts: { rev: 1, proposals: 0, conflicts: 2, missed: 0 } });
+  });
+  await expect(page.getByRole("button", { name: "Phone page off" })).toHaveAttribute("title", "Tailscale is not connected.");
+  await expect(operations.getByRole("img", { name: "Merge conflict" })).toBeVisible();
+  await expect(operations.locator(".side-count")).toHaveText("2");
+  // Told, not asked for.
+  expect(await page.evaluate(() => (window as any).__towerCalls)).toEqual([]);
+});
+
+test("desk-updates: before the first look at this Mac nothing is said to be missing", async ({ page }) => {
+  await openTower(page, "settings", { enrich: (F) => (F.desk = { env: null, sandbox: null, engines: [], phone: null, push: null }) });
+  await settled(page, "settings");
+  await expect(page.getByText("Checking…").first()).toBeVisible();
+  await expect(page.getByText(/not found|not ready|no sandbox/i)).toHaveCount(0);
 });
 
 test("the review of a goal that no longer exists says so and offers the overview, not a Retry that cannot work", async ({ page }) => {

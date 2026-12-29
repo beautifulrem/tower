@@ -8,7 +8,7 @@ import { api } from "../data/api";
 import { t } from "../lib/i18n";
 import { installHint } from "../lib/labels";
 import { go } from "../lib/nav";
-import { act, refreshProjects, state, toast } from "../data/store";
+import { act, state, toast } from "../data/store";
 import { Button } from "./ui";
 
 /**
@@ -23,12 +23,11 @@ export async function pickProject() {
   if (typeof dir !== "string") return;
   const p = await act(() => api.addProject(dir));
   if (!p) return;
-  await refreshProjects();
   toast("success", t("welcome.projectAdded"), {
     ttl: 8000,
     action: {
       label: t("settings.checkTests", { base: p.base_branch }),
-      run: () => void act(() => api.checkProject(p.id)).then(() => refreshProjects()),
+      run: () => void act(() => api.checkProject(p.id)),
     },
   });
 }
@@ -37,7 +36,6 @@ export async function pickProject() {
 async function startDemo() {
   const g = await act(api.startDemo);
   if (!g) return;
-  await refreshProjects();
   go({ name: "goal", id: g.id });
 }
 
@@ -45,7 +43,7 @@ async function startDemo() {
 export const openPiLogin = () => void act(api.openPiLogin);
 
 /** Programs the demo needs and does not find (`EnvironmentStatus.demo_missing`). */
-export const demoMissing = () => state.env?.demo_missing ?? [];
+export const demoMissing = () => state.desk.env?.demo_missing ?? [];
 
 /**
  * The demo button, disabled with the reason and the install command when a

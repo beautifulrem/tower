@@ -90,7 +90,7 @@ const qualified = (F: Record<string, any>) => {
     p.qualified = { test_machinery: true, assertions_unchecked: false, flaky: true };
   }
   for (const c of F["goal-G-0003"].criteria) c.human_checked = true;
-  F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+  F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
 };
 
 // D58, the owner's rule (docs/07 §7.10.3): a counted pass with caveats is "Verified, with caveats" wherever its seal is —

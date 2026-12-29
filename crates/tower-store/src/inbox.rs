@@ -4,7 +4,7 @@
 use rusqlite::{OptionalExtension, Row, params};
 use tower_core::i18n::{Choice, pause_label};
 use tower_core::view::{InboxItem, InboxKind};
-use tower_core::{EventKind, Lang, PauseReason, tr};
+use tower_core::{EventKind, Lang, LifecycleState, PauseReason, tr};
 
 use crate::goals::{enum_col, enum_str, json_col, opt_enum_col};
 use crate::{Result, Store, StoreError, new_id};
@@ -266,6 +266,61 @@ impl Store {
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("inbox item {id}")))?;
         Ok(if item.title.is_empty() { item.subject } else { item.title })
+    }
+
+    /// IDs of currently open inbox items of `kind` for `goal_id`.
+    pub fn open_inbox_ids(&self, goal_id: &str, kind: InboxKind) -> Result<Vec<String>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id FROM inbox WHERE goal_id = ?1 AND kind = ?2 AND resolved_at IS NULL")?;
+        let rows = stmt.query_map(params![goal_id, enum_str(&kind)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Atomically rechecks that `goal_id` is still paused for `expected_reason`
+    /// and withdraws only the specific still-open `InboxKind::Paused` items in
+    /// `item_ids`. A newer pause (for a different reason or with a new card ID)
+    /// is left untouched. Returns how many items were withdrawn.
+    pub fn withdraw_paused_cards(
+        &mut self,
+        goal_id: &str,
+        expected_reason: PauseReason,
+        item_ids: &[String],
+        reason: &str,
+    ) -> Result<usize> {
+        if item_ids.is_empty() {
+            return Ok(0);
+        }
+        self.atomically(|s| {
+            let rec = s.goal(goal_id)?;
+            if rec.state != LifecycleState::Paused || rec.pause_reason != Some(expected_reason) {
+                return Ok(0);
+            }
+            let paused_kind = enum_str(&InboxKind::Paused);
+            let lang = s.lang();
+            let mut n = 0;
+            for id in item_ids {
+                let is_open: bool = s
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM inbox WHERE id = ?1 AND goal_id = ?2 AND kind = ?3 AND resolved_at IS NULL",
+                        params![id, goal_id, paused_kind],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if is_open {
+                    let response = s.closed_by_tower(id, reason)?;
+                    let now = s.now();
+                    s.conn.execute(
+                        "UPDATE inbox SET resolved_at = ?2, response = ?3 WHERE id = ?1 AND resolved_at IS NULL",
+                        params![id, now, tr!(lang, "（撤回：{reason}）", "(withdrawn: {reason})")],
+                    )?;
+                    s.append(goal_id, EventKind::InboxResolved { item_id: id.clone(), response, auto: true })?;
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })
     }
 
     /// Withdraws open items of the given kinds for a goal, e.g. engine
@@ -577,5 +632,50 @@ mod tests {
 
         assert_eq!(s.withdraw_inbox(&g.id, &[InboxKind::ReviewReady], "引擎退出").unwrap(), 1);
         assert!(s.open_inbox_items().unwrap().is_empty());
+    }
+
+    #[test]
+    fn withdraw_paused_cards_rechecks_reason_and_specific_card_ids() {
+        use tower_core::lifecycle::Transition;
+        let (mut s, _, id) = crate::goals::tests::seeded();
+        s.transition(&id, Transition::Ratify, None, "").unwrap();
+        s.transition(&id, Transition::RunStarted, None, "").unwrap();
+        s.transition(&id, Transition::Pause { reason: PauseReason::SentinelHigh }, Some(PauseReason::SentinelHigh), "")
+            .unwrap();
+        let mut first = item(&id, InboxKind::Paused, 4);
+        first.engine_ref = None;
+        first.subject = "sentinel-1".into();
+        let card1 = s.open_inbox(first).unwrap();
+
+        // A newer pause card for a different pause reason must survive withdrawal of card1.
+        s.transition(&id, Transition::Resume, None, "").unwrap();
+        s.transition(
+            &id,
+            Transition::Pause { reason: PauseReason::VerifyFailedLimit },
+            Some(PauseReason::VerifyFailedLimit),
+            "",
+        )
+        .unwrap();
+        let mut second = item(&id, InboxKind::Paused, 4);
+        second.engine_ref = None;
+        second.subject = "limit-1".into();
+        let card2 = s.open_inbox(second).unwrap();
+
+        let withdrawn =
+            s.withdraw_paused_cards(&id, PauseReason::SentinelHigh, std::slice::from_ref(&card1.id), "edited").unwrap();
+        assert_eq!(withdrawn, 0, "reason mismatch must not withdraw any card");
+        let open = s.open_inbox_ids(&id, InboxKind::Paused).unwrap();
+        assert!(open.contains(&card2.id));
+
+        // Even if the goal is Paused(SentinelHigh) again, only the explicitly named card ID is withdrawn.
+        s.transition(&id, Transition::Resume, None, "").unwrap();
+        s.transition(&id, Transition::Pause { reason: PauseReason::SentinelHigh }, Some(PauseReason::SentinelHigh), "")
+            .unwrap();
+        let withdrawn =
+            s.withdraw_paused_cards(&id, PauseReason::SentinelHigh, std::slice::from_ref(&card1.id), "edited").unwrap();
+        assert_eq!(withdrawn, 1);
+        let open = s.open_inbox_ids(&id, InboxKind::Paused).unwrap();
+        assert!(!open.contains(&card1.id));
+        assert!(open.contains(&card2.id), "newer card not in target list must survive");
     }
 }

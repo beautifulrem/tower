@@ -208,6 +208,7 @@ impl Supervisor {
             push_status: Arc::default(),
             quiet_since: Mutex::default(),
             starting: Mutex::default(),
+            goal_mutations: Mutex::default(),
             data_lock,
         });
         let sup = Self { inner };

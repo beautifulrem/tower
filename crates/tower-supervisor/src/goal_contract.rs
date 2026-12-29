@@ -41,28 +41,48 @@ impl Supervisor {
     /// Amends a ratified contract (new version). Tower goes by it at once (the
     /// caps, the next verification); the agent gets it with its next run.
     pub async fn amend_contract(&self, id: &str, mut contract: Contract) -> Result<()> {
-        let rec = self.inner.store(|s| s.goal(id))?;
-        if rec.state == LifecycleState::Draft {
-            return self.update_draft(id, &rec.title, &contract);
+        {
+            let _guard = self.inner.lock_goal_mutation(id).await;
+            let rec = self.inner.store(|s| s.goal(id))?;
+            if rec.state == LifecycleState::Draft {
+                return self.update_draft(id, &rec.title, &contract);
+            }
+            let lang = self.inner.lang();
+            if rec.state.is_terminal() {
+                return Err(invalid(tr!(
+                    lang,
+                    "已结束的目标不能修订合同",
+                    "An ended goal's contract cannot be amended"
+                )));
+            }
+            if !contract.is_ratifiable() {
+                return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
+            }
+            run::refuse_circle(&self.inner, id, &contract)?;
+            let why = tr!(lang, "合同已修订，需重新验证", "Contract amended; verify again");
+            let (entry, withdrawn) = self.inner.store(|s| {
+                s.atomically(|s| {
+                    let current = s.goal(id)?;
+                    contract.version = current.contract.version + 1;
+                    let entry = s.append(id, EventKind::ContractRatified { contract })?;
+                    let withdrawn = if current.state == LifecycleState::Paused
+                        && current.pause_reason == Some(PauseReason::SentinelHigh)
+                    {
+                        let ids = s.open_inbox_ids(id, InboxKind::Paused)?;
+                        s.withdraw_paused_cards(id, PauseReason::SentinelHigh, &ids, &why)?
+                    } else {
+                        0
+                    };
+                    Ok((entry, withdrawn))
+                })
+            })?;
+            self.inner.traces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(entry);
+            self.inner.mark_dirty(id);
+            self.inner.emit_goal_now(id);
+            if withdrawn > 0 {
+                self.inner.emit_inbox();
+            }
         }
-        let lang = self.inner.lang();
-        if rec.state.is_terminal() {
-            return Err(invalid(tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended")));
-        }
-        if !contract.is_ratifiable() {
-            return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
-        }
-        run::refuse_circle(&self.inner, id, &contract)?;
-        contract.version = rec.contract.version + 1;
-        self.inner.append(id, EventKind::ContractRatified { contract })?;
-        if rec.state == LifecycleState::Paused && rec.pause_reason == Some(PauseReason::SentinelHigh) {
-            self.inner.withdraw(
-                id,
-                &[InboxKind::Paused],
-                &tr!(lang, "合同已修订，需重新验证", "Contract amended; verify again"),
-            );
-        }
-        self.inner.emit_goal_now(id);
         // It may no longer depend on what held it back.
         run::schedule(&self.inner).await;
         Ok(())

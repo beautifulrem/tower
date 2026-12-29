@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use tower_core::review::{HunkIndices, attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
-use tower_core::view::{DiffLine, DiffStat, InboxKind, LineKind, ReviewView, SnapshotPoint};
-use tower_core::{EventKind, Lang, LifecycleState, PauseReason, tr};
+use tower_core::view::{DiffLine, DiffStat, LineKind, ReviewView, SnapshotPoint};
+use tower_core::{EventKind, Lang, LifecycleState, tr};
 use tower_store::GoalRecord;
 
 use crate::{Inner, Result, invalid, run};
@@ -38,13 +38,15 @@ fn editable_workspace(inner: &Arc<Inner>, goal: &str) -> Result<(GoalRecord, Pat
     Ok((rec, ws))
 }
 
-/// Withdraws an open `SentinelHigh` pause card after the human modifies the
-/// workspace, so stale sentinel findings cannot be overridden onto an unverified snapshot.
-fn withdraw_sentinel_pause(inner: &Inner, rec: &GoalRecord, goal: &str) {
-    if rec.state == LifecycleState::Paused && rec.pause_reason == Some(PauseReason::SentinelHigh) {
-        let reason = tr!(inner.lang(), "工作区已修改，需重新验证", "Workspace edited; verify again");
-        inner.withdraw(goal, &[InboxKind::Paused], &reason);
+/// Atomically rechecks that `goal` is still paused for `SentinelHigh` and withdraws
+/// only the specific pause card IDs captured before the workspace mutation.
+fn withdraw_sentinel_pause(inner: &Inner, goal: &str, card_ids: &[String]) -> Result<()> {
+    if card_ids.is_empty() {
+        return Ok(());
     }
+    let reason = tr!(inner.lang(), "工作区已修改，需重新验证", "Workspace edited; verify again");
+    inner.withdraw_sentinel_pause_cards(goal, card_ids, &reason)?;
+    Ok(())
 }
 
 /// Puts the workspace back to where run `run_no` started. What was there
@@ -52,15 +54,25 @@ fn withdraw_sentinel_pause(inner: &Inner, rec: &GoalRecord, goal: &str) {
 /// also stays in the trace and that run's snapshots. The change is the
 /// human's, recorded as such, and needs verifying again.
 pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Result<()> {
-    let (rec, ws) = editable_workspace(inner, goal)?;
+    let _guard = inner.lock_goal_mutation(goal).await;
+    let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let start = inner.store(|s| s.run_start_pin(goal, run_no))?.ok_or_else(|| {
         invalid(tr!(lang, "没有第 {run_no} 次运行开始时的快照", "There is no snapshot from the start of run {run_no}"))
     })?;
+    let sentinel_cards = inner.sentinel_pause_cards(goal)?;
     let saved = save_workspace(inner, goal, &ws).await?;
-    restore(inner, goal, &ws, &start).await?;
+    let changed = match restore(inner, goal, &ws, &start).await {
+        Ok(changed) => changed,
+        Err(e) => {
+            let _ = withdraw_sentinel_pause(inner, goal, &sentinel_cards);
+            return Err(e);
+        }
+    };
     inner.append(goal, EventKind::RolledBack { run_no, saved })?;
-    withdraw_sentinel_pause(inner, &rec, goal);
+    if changed {
+        withdraw_sentinel_pause(inner, goal, &sentinel_cards)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -68,20 +80,30 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
 /// Undoes the latest rollback: the workspace is as it was just before it.
 /// What it holds now (you may have edited it since) is saved first.
 pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
-    let (rec, ws) = editable_workspace(inner, goal)?;
+    let _guard = inner.lock_goal_mutation(goal).await;
+    let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let saved = inner
         .store(|s| s.undoable_rollback(goal))?
         .ok_or_else(|| invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo")))?;
+    let sentinel_cards = inner.sentinel_pause_cards(goal)?;
     save_workspace(inner, goal, &ws).await?;
-    restore(inner, goal, &ws, &saved).await?;
+    let changed = match restore(inner, goal, &ws, &saved).await {
+        Ok(changed) => changed,
+        Err(e) => {
+            let _ = withdraw_sentinel_pause(inner, goal, &sentinel_cards);
+            return Err(e);
+        }
+    };
     let text = tr!(
         lang,
         "你撤销了上一次回退；撤销前的工作区已存为快照，可在评审里对比",
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
     inner.append(goal, EventKind::Note { text, tower: true, undid_rollback: true })?;
-    withdraw_sentinel_pause(inner, &rec, goal);
+    if changed {
+        withdraw_sentinel_pause(inner, goal, &sentinel_cards)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -103,21 +125,23 @@ async fn save_workspace(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path) ->
     .map_err(|e| invalid(e.to_string()))?
 }
 
-async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &str) -> Result<()> {
+async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &str) -> Result<bool> {
     let git = inner.git.clone();
     let (ws2, commit2) = (ws.to_path_buf(), commit.to_string());
     tokio::task::spawn_blocking(move || git.restore(&ws2, &commit2)).await.map_err(|e| invalid(e.to_string()))??;
-    if let Some((_, Some(old))) = run::repin(inner, goal).await? {
+    let repinned = run::repin(inner, goal).await?;
+    if let Some((_, Some(old))) = &repinned {
         let git = inner.git.clone();
         let new = inner.store(|s| s.goal(goal))?.pin.unwrap_or_default();
         let ws = ws.to_path_buf();
+        let old = old.clone();
         if let Ok(Ok(files)) = tokio::task::spawn_blocking(move || git.changed_between(&ws, &old, &new)).await
             && !files.is_empty()
         {
             inner.append(goal, EventKind::HumanEdited { files })?;
         }
     }
-    Ok(())
+    Ok(repinned.is_some())
 }
 
 /// The file of the workspace an edit replaces, `None` when there is none yet. One that is not UTF-8 is refused: its
@@ -178,7 +202,21 @@ fn with_endings_of(before: &str, edited: &str) -> String {
 /// edit made in the review), keeping the line endings it has. Recorded as
 /// the human's edit.
 pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
-    let (rec, ws) = editable_workspace(inner, goal)?;
+    write_file_with_handoff(inner, goal, path, text, std::future::ready(())).await
+}
+
+pub(crate) async fn write_file_with_handoff<F>(
+    inner: &Arc<Inner>,
+    goal: &str,
+    path: &str,
+    text: &str,
+    before_withdraw: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()>,
+{
+    let _guard = inner.lock_goal_mutation(goal).await;
+    let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     // Git's own directory, at any depth and in any case (macOS ignores it); `.gitignore` and `.github/` are files like
     // any other.
@@ -189,23 +227,35 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
         Some(before) => with_endings_of(&before, text),
         None => text.to_string(),
     };
+    let sentinel_cards = inner.sentinel_pause_cards(goal)?;
     tower_git::write_inside(&ws, path, text.as_bytes()).map_err(|e| {
         invalid(tr!(lang, "只能修改工作区里的文件（{e}）", "Only files inside the workspace can be edited ({e})"))
     })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    run::repin(inner, goal).await?;
-    withdraw_sentinel_pause(inner, &rec, goal);
+    let repinned = match run::repin(inner, goal).await {
+        Ok(repinned) => repinned,
+        Err(e) => {
+            let _ = withdraw_sentinel_pause(inner, goal, &sentinel_cards);
+            return Err(e);
+        }
+    };
+    before_withdraw.await;
+    if repinned.is_some() {
+        withdraw_sentinel_pause(inner, goal, &sentinel_cards)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }
 
 /// Undoes one hunk of the reviewed change in the workspace.
 pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk: usize) -> Result<()> {
+    let _guard = inner.lock_goal_mutation(goal).await;
     let (rec, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let (Some(base), Some(pin)) = (rec.base_commit.clone(), rec.pin.clone()) else {
         return Err(invalid(tr!(lang, "没有可撤销的改动", "There is no change to undo")));
     };
+    let sentinel_cards = inner.sentinel_pause_cards(goal)?;
     let git = inner.git.clone();
     let (ws2, p) = (ws.clone(), path.to_string());
     tokio::task::spawn_blocking(move || git.revert_hunk(&ws2, &base, &pin, &p, hunk))
@@ -219,8 +269,16 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
             ))
         })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    run::repin(inner, goal).await?;
-    withdraw_sentinel_pause(inner, &rec, goal);
+    let repinned = match run::repin(inner, goal).await {
+        Ok(repinned) => repinned,
+        Err(e) => {
+            let _ = withdraw_sentinel_pause(inner, goal, &sentinel_cards);
+            return Err(e);
+        }
+    };
+    if repinned.is_some() {
+        withdraw_sentinel_pause(inner, goal, &sentinel_cards)?;
+    }
     inner.emit_goal_now(goal);
     Ok(())
 }

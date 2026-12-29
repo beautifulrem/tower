@@ -197,6 +197,8 @@ impl Flags {
 pub(crate) struct Run {
     pub goal_id: String,
     pub run_no: u32,
+    /// The contract version in effect when this run started (and was briefed).
+    pub contract_version: u32,
     pub started: Instant,
     pub engine: Engine,
     pub workspace: String,
@@ -459,6 +461,7 @@ async fn start_run_inner(
     let run = Arc::new(Run {
         goal_id: goal_id.into(),
         run_no,
+        contract_version: goal.contract.version,
         started: Instant::now(),
         engine,
         workspace: real(&ws).display().to_string(),
@@ -990,6 +993,7 @@ done"#;
         let run = Arc::new(Run {
             goal_id: id.clone(),
             run_no: 1,
+            contract_version: goal.contract.version,
             started: Instant::now(),
             engine,
             workspace: repo.display().to_string(),

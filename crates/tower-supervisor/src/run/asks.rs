@@ -306,6 +306,7 @@ done"#;
         let run = Arc::new(Run {
             goal_id: id,
             run_no: 1,
+            contract_version: goal.contract.version,
             started: Instant::now(),
             engine,
             workspace: repo.display().to_string(),

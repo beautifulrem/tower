@@ -429,6 +429,11 @@ fn observe(inner: &Inner, run: &Run, args: &Value, passed: bool) -> Result<()> {
     let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
     let goal = run.goal_id.as_str();
     let contract = inner.store(|s| s.goal(goal))?.contract;
+    // A contract amended while this run continues on its earlier version must not receive
+    // observations from commands produced under the old contract.
+    if contract.version != run.contract_version {
+        return Ok(());
+    }
     for c in &contract.criteria {
         if let CriterionKind::Exec { command: crit, .. } = &c.kind
             && !crit.trim().is_empty()
@@ -440,7 +445,7 @@ fn observe(inner: &Inner, run: &Run, args: &Value, passed: bool) -> Result<()> {
                     criterion: c.id.clone(),
                     passed,
                     run_no: Some(run.run_no),
-                    contract_version: Some(contract.version),
+                    contract_version: Some(run.contract_version),
                 },
             )?;
         }

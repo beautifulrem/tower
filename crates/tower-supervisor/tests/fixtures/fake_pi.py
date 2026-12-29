@@ -425,6 +425,22 @@ def run(message):
         out({"type": "tool_execution_end", "toolCallId": "tb", "toolName": "bash",
              "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ls 看到了"}]})
+    elif scenario == "hold_bash":
+        # Starts a bash command matching C1 (`test -f done.txt`), waits for `$HOME/release`
+        # so the test can amend the contract while the command is in progress, then finishes
+        # the command and waits on a question before submitting.
+        import time
+        out({"type": "tool_execution_start", "toolCallId": "hb", "toolName": "bash", "args": {"command": "test -f done.txt"}})
+        open("done.txt", "w").write("ok\n")
+        release = os.path.join(os.environ.get("HOME", "/tmp"), "release")
+        for _ in range(600):
+            if os.path.exists(release):
+                break
+            time.sleep(0.05)
+        out({"type": "tool_execution_end", "toolCallId": "hb", "toolName": "bash",
+             "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
+        dialog('tower:' + json.dumps({"tower": "question", "question": "继续？", "options": ["a"], "why": ""}), wait=60)
+        tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})
     elif scenario == "submit_linger":
         open("done.txt", "w").write("ok\n")
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ok"}]})

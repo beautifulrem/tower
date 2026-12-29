@@ -9,6 +9,7 @@ import { ErrorBoundary, For, Show, Suspense, createEffect, createMemo, createRes
 import { DecisionCard, snoozeMenu } from "../components/DecisionCard";
 import { LifecycleGlyph, NoticeMark, Seal, Stamp } from "../components/Glyph";
 import { Claim, CriteriaBar } from "../components/HonestyCore";
+import { DETAIL_IRRELEVANT, DETAIL_RELOAD_DEBOUNCE_MS } from "../lib/detailReload";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { LiveLine } from "../components/Live";
 import { PrLine } from "../components/Pr";
@@ -32,11 +33,6 @@ import type { GoalSummary } from "../gen/GoalSummary";
 const Trace = lazy(withLater(() => import("./Learning").then((m) => ({ default: m.Trace }))));
 const SteerBox = lazy(() => import("./Learning").then((m) => ({ default: m.SteerBox })));
 
-const DETAIL_IRRELEVANT = new Set([
-  "tool_started", "tool_ended", "mode_changed", "assistant_message", "cost_updated",
-  "inbox_opened", "inbox_resolved", "steered", "injected", "note", "pr_checked",
-]);
-
 export function GoalPage(props: { id: string }) {
   const [detail, { refetch, mutate }] = createResource(() => props.id, api.goal);
   const [watch, setWatch] = createSignal(false);
@@ -46,7 +42,7 @@ export function GoalPage(props: { id: string }) {
   let timer: number | undefined;
   const soon = () => {
     clearTimeout(timer);
-    timer = window.setTimeout(() => void refetch(), 800);
+    timer = window.setTimeout(() => void refetch(), DETAIL_RELOAD_DEBOUNCE_MS);
   };
   const off = onTrace(props.id, (e) => {
     if (!DETAIL_IRRELEVANT.has(e.event.kind)) soon();

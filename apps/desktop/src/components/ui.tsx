@@ -4,6 +4,7 @@ import { type JSX, type Resource, Show, batch, createSignal, createUniqueId, onC
 import { errorText } from "../data/api";
 import { t } from "../lib/i18n";
 import { type Binding, KeyLayer, keyHint, useKeys } from "../lib/keys";
+import { popupChoice } from "../lib/native";
 import { DangerMark, Icon, type IconName, Spinner } from "./Glyph";
 
 type ButtonProps = JSX.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -347,7 +348,6 @@ export function Select<T extends string>(props: {
       aria-haspopup="menu"
       aria-label={props.label ? `${props.label}: ${label()}` : undefined}
       onClick={async () => {
-        const { popupChoice } = await import("../lib/native");
         const v = await popupChoice(props.options, props.value);
         if (v !== null && v !== props.value) props.onChange(v);
       }}
@@ -431,8 +431,6 @@ export function Overlay(props: {
     changed.observe(panel, { childList: true, subtree: true, characterData: true });
     measure();
     onCleanup(() => (resized.disconnect(), changed.disconnect(), cancelAnimationFrame(frame)));
-  });
-  onMount(() => {
     props.panelRef?.(panel);
     const first = props.initialFocus === "panel" ? null : panel.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? panel).focus({ preventScroll: true });
@@ -462,6 +460,18 @@ export function Overlay(props: {
         </Show>
         <KeyLayer.Provider value={layer}>{props.children}</KeyLayer.Provider>
       </div>
+    </div>
+  );
+}
+
+/** Shared backdrop and modal drawer shell for Quick Peek (while loading and once open). */
+export function PeekFrame(props: { label: string; onClose: () => void; instant?: boolean; panelRef?: (el: HTMLElement) => void; children: JSX.Element }) {
+  let panel!: HTMLElement;
+  return (
+    <div class={props.instant ? "peek-backdrop instant" : "peek-backdrop"} onMouseDown={(e) => e.target === e.currentTarget && props.onClose()} onKeyDown={trapTab(() => panel)}>
+      <aside ref={(el) => { panel = el; props.panelRef?.(el); }} class="peek-drawer" role="dialog" aria-modal="true" aria-label={props.label} tabindex="-1">
+        {props.children}
+      </aside>
     </div>
   );
 }

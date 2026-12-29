@@ -17,7 +17,7 @@ import { DecisionCard, DecisionLine, pressOption } from "../components/DecisionC
 import { DemoButton } from "../components/Demo";
 import { GoalRow } from "../components/GoalRow";
 import { BaseTestsNotice } from "../components/TestCheck";
-import { Button, Empty, Kbd, Loading, Select, trapTab } from "../components/ui";
+import { Button, Empty, Kbd, Loading, PeekFrame, Select } from "../components/ui";
 import type { GoalSummary } from "../gen/GoalSummary";
 import type { InboxItem } from "../gen/InboxItem";
 import { api } from "../data/api";
@@ -43,17 +43,15 @@ function OpeningPeek(props: { goalId: string; onClose: () => void; onTab: () => 
   let pending!: HTMLElement;
   onMount(() => pending.focus({ preventScroll: true }));
   return (
-    <div class="peek-backdrop instant" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <aside class="peek-drawer" role="dialog" aria-modal="true" aria-label={t("peek.scope")} tabindex="-1" ref={pending} onKeyDown={trapTab(() => pending)}>
-        <div class="peek-head">
-          <div class="peek-head-top">
-            <Loading />
-            <span class="grow" />
-            <Button size="s" onFocus={props.onTab} onClick={props.onClose}>{t("common.close")}</Button>
-          </div>
+    <PeekFrame label={t("peek.scope")} onClose={props.onClose} instant panelRef={(el) => (pending = el)}>
+      <div class="peek-head">
+        <div class="peek-head-top">
+          <Loading />
+          <span class="grow" />
+          <Button size="s" onFocus={props.onTab} onClick={props.onClose}>{t("common.close")}</Button>
         </div>
-      </aside>
-    </div>
+      </div>
+    </PeekFrame>
   );
 }
 

@@ -19,14 +19,14 @@ import { ConsistencyBadge } from "./Honesty";
 import { CriteriaBar } from "./HonestyCore";
 import { LiveLine, liveDetail } from "./Live";
 import { TrustPill } from "./ProvenanceFrame";
-import { Button, trapTab } from "./ui";
+import { Button, PeekFrame } from "./ui";
 
 const pct = (v: number, m: number) => (m > 0 ? Math.min(100, (v / m) * 100) : 0);
 
 export function PeekDrawer(props: { goalId: string; onClose: () => void; focusClose?: () => boolean }) {
   const g = (): GoalSummary | undefined => state.goals[props.goalId];
   const [detail] = createResource(() => props.goalId, (id) => api.goal(id).catch(() => null));
-  let panel!: HTMLDivElement;
+  let panel!: HTMLElement;
   const focusPanel = () => {
     const close = props.focusClose?.() && panel?.querySelector<HTMLElement>(".peek-close");
     (close || panel)?.focus({ preventScroll: true });
@@ -56,8 +56,7 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void; focusCl
   };
 
   return (
-    <div class="peek-backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()} onKeyDown={trapTab(() => panel)}>
-      <aside ref={panel} class="peek-drawer" role="dialog" aria-modal="true" aria-label={g() ? `${g()!.id} ${g()!.title}` : props.goalId} tabindex="-1">
+    <PeekFrame label={g() ? `${g()!.id} ${g()!.title}` : props.goalId} onClose={props.onClose} panelRef={(el) => (panel = el)}>
         <Show when={g()}>
           {(s) => (
             <>
@@ -167,7 +166,6 @@ export function PeekDrawer(props: { goalId: string; onClose: () => void; focusCl
             </>
           )}
         </Show>
-      </aside>
-    </div>
+    </PeekFrame>
   );
 }

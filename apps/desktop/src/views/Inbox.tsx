@@ -46,11 +46,11 @@ export function Inbox() {
   // The keys' card is held by its id. When it goes, the one in its place takes over, and you have not read it yet.
   // Several decisions may share one goal. Prefer the exact card if it still belongs to the last goal.
   const initialList = shown();
-  const exact = initialList.findIndex((x) => x.id === lastCard && x.goal_id === lastGoal);
-  const restoredIdx = exact >= 0 ? exact : initialList.findIndex((x) => x.goal_id === lastGoal);
-  const restored = restoredIdx >= 0 ? initialList[restoredIdx] : undefined;
+  let place = initialList.findIndex((x) => x.id === lastCard && x.goal_id === lastGoal);
+  if (place < 0) place = initialList.findIndex((x) => x.goal_id === lastGoal);
+  const restored = initialList[place];
   const [focus, setFocus] = createSignal<string | undefined>(restored?.id);
-  let place = restoredIdx >= 0 ? restoredIdx : 0;
+  if (place < 0) place = 0;
   let swappedAt = 0;
   // A shell shortcut can open Inbox under the palette. Keep its input focused until the last modal leaves.
   let waiting = !!initialList.length;
@@ -60,9 +60,7 @@ export function Inbox() {
     const id = focus();
     if (id) focusCard(id, !!restored);
   });
-  onCleanup(() => {
-    lastCard = focus();
-  });
+  onCleanup(() => void (lastCard = focus()));
   // Where the pointer was last seen. WebKit sends a resting pointer a move when the page scrolls under it, so the first
   // move after j, k or a change of the list only says where it is; one to another place points at a card.
   let pointer: string | undefined;

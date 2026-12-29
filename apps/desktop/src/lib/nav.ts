@@ -57,8 +57,8 @@ export function onLeaveReview(cb: () => void): () => void {
   return () => void leaveReviewListeners.delete(cb);
 }
 
-function notifyLeaveReview() {
-  for (const cb of leaveReviewListeners) cb();
+function leftReview(from: Route, to: Route) {
+  if (from.name === "review" && to.name !== "review") for (const cb of leaveReviewListeners) cb();
 }
 
 function place(r: Route, replace = false) {
@@ -70,7 +70,7 @@ function place(r: Route, replace = false) {
     setStack([{ name: "overview" }, r]);
   else if (replace) setStack((s) => [...s.slice(0, -1), r]);
   else setStack((s) => [...s, r].slice(-12));
-  if (from.name === "review" && r.name !== "review") notifyLeaveReview();
+  leftReview(from, r);
 }
 
 /** Whether the view may be left now: true or false at once, or a question (unsaved work) answered later. */
@@ -132,9 +132,8 @@ export function back() {
     // Several Back requests can be waiting for their transition callbacks at once.
     const current = stack();
     if (current.length <= 1) return;
-    const leaving = current[current.length - 1].name === "review" && current[current.length - 2].name !== "review";
     setStack(current.slice(0, -1));
-    if (leaving) notifyLeaveReview();
+    leftReview(current[current.length - 1], current[current.length - 2]);
   });
 }
 

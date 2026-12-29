@@ -1,6 +1,6 @@
 // @ts-expect-error -- the app's tsconfig has no Node types; vitest runs on Node.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 // Vitest runs from apps/desktop.
 const boot = readFileSync("public/theme-boot.js", "utf8") as string;
@@ -21,9 +21,18 @@ describe("the first frame's theme", () => {
       new Function(boot)();
       return [document.documentElement.dataset.theme, document.documentElement.dataset.size];
     };
-    expect(run("light", "large")).toEqual(["light", "large"]);
-    expect(run("dark", "compact")).toEqual(["dark", "compact"]);
-    // jsdom's matchMedia (test setup) says not light: the system is dark.
-    expect(run(null, "huge")).toEqual(["dark", "standard"]);
+    // jsdom now implements matchMedia. Exercise both system preferences explicitly.
+    const media = vi.spyOn(window, "matchMedia");
+    try {
+      media.mockReturnValue({ matches: false } as MediaQueryList);
+      expect(run("light", "large")).toEqual(["light", "large"]);
+      expect(run(null, "huge")).toEqual(["dark", "standard"]);
+      expect(media).toHaveBeenCalledWith("(prefers-color-scheme: light)");
+      media.mockReturnValue({ matches: true } as MediaQueryList);
+      expect(run("dark", "compact")).toEqual(["dark", "compact"]);
+      expect(run("system", null)).toEqual(["light", "standard"]);
+    } finally {
+      media.mockRestore();
+    }
   });
 });

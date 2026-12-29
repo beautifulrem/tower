@@ -92,7 +92,7 @@ export function ContractRail(props: { d: GoalDetail }) {
         <dl class="rail-dl">
           <dt>{t("goal.autonomyLevel")}</dt><dd>{t(`contract.${c().autonomy}`)}</dd>
           <dt>{t("goal.oneWayShort")}</dt><dd title={t("goal.oneWayDoors")}>{t("goal.askFirst")}</dd>
-          <dt>{t("settings.gaugeSandbox")}</dt><dd>{sandboxTag(hasIssue(state.env, "no_sandbox"))}<span class="sep" />{c().network ? t("goal.networkOn") : t("goal.networkOff")}</dd>
+          <dt>{t("settings.gaugeSandbox")}</dt><dd>{state.desk.env ? sandboxTag(hasIssue(state.desk.env, "no_sandbox")) : t("settings.testCheckRunning")}<span class="sep" />{c().network ? t("goal.networkOn") : t("goal.networkOff")}</dd>
         </dl>
       </div>
 

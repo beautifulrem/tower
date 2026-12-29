@@ -149,6 +149,8 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Continuing a paused goal while every slot is taken no longer loses why it stopped and which files you edited: the agent is told both when its turn comes.
 - An agent that stops without handing in, and whose engine then refuses the reminder, pauses its goal with a card at once instead of leaving it "running" until its time ran out.
 - Goals that would wait for each other for ever are refused when you ratify or amend the contract that closes the circle, and a goal whose dependency you abandoned or deleted pauses with a card that says so (Retry starts it without waiting). Both stayed "ready" for ever with no word.
+- The title bar says when the phone page stops being served, and the sidebar when a queued goal no longer merges, without a click: Tower looks at the merge queue every minute.
+- The welcome page and Settings say “Checking…” until Tower has looked at this Mac, and tell a Pi that is too old, or not logged in, from one that is not installed. The number beside Operations counts conflicts only, no longer schedules.
 
 ### Removed
 - The Linux (`bubblewrap`, Landlock) and Apple Containerization MicroVM sandbox backends, which no run ever used. Runs on macOS stay under Seatbelt, and Linux and Windows still have no OS sandbox; contracts and settings saved with the MicroVM tier still load.

@@ -40,8 +40,8 @@ test("Settings is set out like the contract: seven clauses, unnumbered since the
 test("git's scope picker in Settings shows its whole choice, never cut off", async ({ page }) => {
   await openTower(page, "settings", {
     enrich: (F) => {
-      F.environment.issues = F.environment.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
-      F.environment.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
+      F.desk.env.issues = F.desk.env.issues.filter((i: { kind: string }) => i.kind !== "git_identity_missing");
+      F.desk.env.issues.push({ kind: "git_identity_missing", blocking: false, text: "git has no name and email set.", fix: 'git config --global user.name "Your Name"' });
     },
   });
   const label = page.locator(".identity-scope .ellipsis").first();
@@ -152,4 +152,115 @@ test("a field saved after New pairing link keeps the new token, never puts back 
   await expect.poll(async () => (await saves()).length).toBeGreaterThan(0);
   const last = (await saves()).at(-1)![1].settings;
   expect(last.remote_token).toMatch(/^fresh-/);
+});
+
+/** A save from the field being left may still be waiting on the supervisor. */
+async function holdSave(page: import("@playwright/test").Page, fails = false) {
+  await page.evaluate((fails) => {
+    const w = window as any, bridge = w.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const gate = new Promise<void>((resolve) => (w.releaseSave = resolve));
+    w.testTopics = [];
+    bridge.invoke = async (cmd: string, args: unknown) => {
+      if (cmd === "save_settings") {
+        await gate;
+        if (fails) throw "Could not save";
+      }
+      if (cmd === "test_push") w.testTopics.push(w.__towerFixtures.settings.push_url);
+      return invoke(cmd, args);
+    };
+  }, fails);
+  return () => page.evaluate(() => (window as any).releaseSave());
+}
+
+test("a reopened form follows a late save and keeps the field being typed", async ({ page }) => {
+  await openTower(page, "settings");
+  const editor = page.getByLabel("Editor command");
+  await editor.fill("zed");
+  const release = await holdSave(page);
+  await page.keyboard.press("Meta+1");
+  await expect(page.locator(".view .overview")).toBeVisible();
+  await page.keyboard.press("Meta+,");
+  const memory = page.getByLabel("Your memory", { exact: true });
+  await memory.fill("keep typing");
+  await release();
+  await expect(editor).toHaveValue("zed");
+  await expect(memory).toHaveValue("keep typing");
+  await memory.blur();
+  const saves = async () => (await calls(page)).filter(([cmd]) => cmd === "save_settings");
+  await expect.poll(saves).toHaveLength(2);
+  expect((await saves())[1][1]).toMatchObject({ settings: { editor: "zed", user_memory: "keep typing" } });
+});
+
+test("the engine gauge waits for the new engine's own check", async ({ page }) => {
+  await openTower(page, "settings");
+  await expect(page.locator('.env-gauge[data-key="pi"]')).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    const settings = { ...w.__towerFixtures.settings, engine: "claude-code" };
+    w.__towerEmit("tower://update", { type: "settings", settings });
+  });
+  await expect(page.locator(".env-gauge")).toHaveCount(0);
+  await page.evaluate(() => {
+    const w = window as any, desk = w.__towerFixtures.desk;
+    const env = { ...desk.env, engine: "claude-code", issues: [{ kind: "claude_missing", blocking: true, text: "", fix: null }] };
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...desk, env } });
+  });
+  await expect(page.locator('.env-gauge[data-key="claude-code"]')).toHaveAttribute("data-mark", "danger");
+});
+
+for (const fails of [false, true]) {
+  test(`a test push waits for the changed topic and skips a failed save (fails=${fails})`, async ({ page }) => {
+    await openTower(page, "settings", { enrich: (F) => (F.settings.push_url = "https://example.org/previous") });
+    const topic = page.getByLabel("Push to (ntfy topic URL)");
+    const send = page.getByRole("button", { name: "Send a test push" });
+    await topic.fill("https://example.org/current");
+    const release = await holdSave(page, fails);
+    await topic.blur();
+    await send.click();
+    expect(await page.evaluate(() => (window as any).testTopics)).toEqual([]);
+    await release();
+    await expect(send).toBeEnabled();
+    expect(await page.evaluate(() => (window as any).testTopics)).toEqual(fails ? [] : ["https://example.org/current"]);
+  });
+}
+
+test("a test push waits for a save from the previous visit and skips a stale topic", async ({ page }) => {
+  await openTower(page, "settings", { enrich: (F) => (F.settings.push_url = "https://example.org/previous") });
+  const topic = page.getByLabel("Push to (ntfy topic URL)");
+  const send = page.getByRole("button", { name: "Send a test push" });
+  const topics = () => page.evaluate(() => (window as any).testTopics);
+  const release = await holdSave(page);
+  await topic.fill("https://example.org/current");
+  await page.keyboard.press("Meta+1");
+  await expect(page.locator(".view .overview")).toBeVisible();
+  await page.keyboard.press("Meta+,");
+  await expect(topic).toHaveValue("https://example.org/previous");
+  await send.click();
+  expect(await topics()).toEqual([]);
+  await release();
+  await expect(topic).toHaveValue("https://example.org/current");
+  await expect(send).toBeEnabled();
+  expect(await topics()).toEqual([]);
+  await send.click();
+  await expect.poll(topics).toEqual(["https://example.org/current"]);
+  expect((await calls(page)).find(([cmd]) => cmd === "test_push")).toEqual(["test_push", { url: "https://example.org/current" }]);
+});
+
+test("phone links refresh on a changed reading but not on unrelated edits", async ({ page }) => {
+  await openTower(page, "settings", { enrich: enrichPhone });
+  await expect(page.locator(".phone-link")).toHaveCount(2);
+  const reads = async () => (await calls(page)).filter(([cmd]) => cmd === "remote_info").length;
+  const before = await reads();
+  const editor = page.getByLabel("Editor command");
+  await editor.fill("zed");
+  await editor.blur();
+  await expect.poll(async () => (await calls(page)).some(([cmd]) => cmd === "save_settings")).toBe(true);
+  expect(await reads()).toBe(before);
+  await page.evaluate(() => {
+    const w = window as any, f = w.__towerFixtures;
+    f.remoteInfo.problem = "Phone page unavailable";
+    w.__towerEmit("tower://update", { type: "desk", desk: { ...f.desk, phone: f.remoteInfo.problem } });
+  });
+  await expect(page.locator(".phone-problem")).toHaveText("Phone page unavailable");
+  expect(await reads()).toBe(before + 1);
 });

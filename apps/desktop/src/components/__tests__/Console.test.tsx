@@ -136,7 +136,6 @@ vi.mock("../../data/store", async () => {
   };
   const [state, setState] = createStore({
     settings: { language: "en", max_concurrent: 4, engine: "pi", remote_enabled: true, muted_goals: [] as string[], quiet_until: null },
-    env: { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [] },
     goals: { "G-0001": g1, "G-0009": gBlocked } as Record<string, GoalSummary>,
     inbox: [
       {
@@ -157,9 +156,12 @@ vi.mock("../../data/store", async () => {
     ] as InboxItem[],
     pulse: {},
     unseenActivity: 0,
-    remoteProblem: null,
-    sandboxPosture: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] },
-    engines: [{ id: "pi", label: "Pi", trust_tier: "full_s2", installed: true, available: true, note: "" }],
+    desk: {
+      env: { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [] },
+      phone: null,
+      sandbox: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] },
+      engines: [{ id: "pi", label: "Pi", trust_tier: "full_s2", health: "ok", note: "" }],
+    },
   });
   return {
     state,
@@ -228,8 +230,7 @@ describe("TelemetryStrip", () => {
 
   it("says the sandbox is off in ink with the uncoloured hint mark, never the amber ! (review 15: S0 is no decision of yours)", async () => {
     const set = ((await import("../../data/store")) as unknown as { __setState: (k: string, v: unknown) => void }).__setState;
-    set("env", { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [{ kind: "no_sandbox", blocking: false, text: "", fix: null }] });
-    set("sandboxPosture", null);
+    set("desk", { env: { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [{ kind: "no_sandbox", blocking: false, text: "", fix: null }] }, sandbox: null });
     try {
       const { container } = render(() => <TelemetryStrip />);
       const gauge = container.querySelector(".gauge-sandbox.warn")!;
@@ -237,8 +238,7 @@ describe("TelemetryStrip", () => {
       expect(gauge.querySelector("svg.mark-notice")).not.toBeNull();
       expect(gauge.querySelector(".mark-attention")).toBeNull();
     } finally {
-      set("env", { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [] });
-      set("sandboxPosture", { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] });
+      set("desk", { env: { pi_version: "1.0.0", pi_path: "/opt/bin/pi", issues: [] }, sandbox: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: [] } });
     }
   });
 

@@ -5,7 +5,7 @@
  * No Pi imports, so it can be tested directly with `node --test`.
  */
 
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 
 import { type Pipeline, type SimpleCommand, parseShell } from "./shell_parse.ts";
 
@@ -192,6 +192,39 @@ export function normalize(p: string): string {
 		else out.push(seg);
 	}
 	return `/${out.join("/")}`;
+}
+
+/** Resolves symlinks segment-by-segment (including dangling links); fails closed on loops, ENOTDIR, or unreadable links. */
+export function resolveThroughLinks(absPath: string, maxHops = 40, followFinalLink = true): string {
+	const resolved: string[] = [];
+	const stack = (absPath.startsWith("/") ? absPath : `${process.cwd()}/${absPath}`).split("/").reverse();
+	let hops = 0;
+	while (stack.length > 0) {
+		const seg = stack.pop() as string;
+		if (seg === "" || seg === ".") continue;
+		if (seg === "..") { resolved.pop(); continue; }
+		const candidate = `/${resolved.length ? `${resolved.join("/")}/${seg}` : seg}`;
+		let st: ReturnType<typeof lstatSync>;
+		try {
+			st = lstatSync(candidate);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code === "ENOENT") { resolved.push(seg); continue; }
+			throw e;
+		}
+		if (!st.isSymbolicLink()) {
+			if (!st.isDirectory() && stack.length > 0) {
+				throw Object.assign(new Error(`ENOTDIR: not a directory, lstat '${candidate}'`), { code: "ENOTDIR" });
+			}
+			resolved.push(seg);
+			continue;
+		}
+		if (!followFinalLink && stack.length === 0) { resolved.push(seg); continue; }
+		if (++hops > maxHops) throw Object.assign(new Error(`too many symbolic links while resolving ${absPath}`), { code: "ELOOP" });
+		const target = readlinkSync(candidate);
+		if (target.startsWith("/")) resolved.length = 0;
+		for (const p of target.split("/").reverse()) stack.push(p);
+	}
+	return `/${resolved.join("/")}`;
 }
 
 export type BashVerdict = { action: "allow" } | { action: "ask"; reason: Text };

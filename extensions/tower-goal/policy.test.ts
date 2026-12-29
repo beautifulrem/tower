@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -21,6 +22,7 @@ import {
 	isAllow,
 	langOf,
 	normalize,
+	resolveThroughLinks,
 	TEXT,
 	permissionOutcome,
 	sandboxed,
@@ -1137,4 +1139,333 @@ test("the trust gate knows the arguments of every tool Tower's MCP server offers
 		}),
 	);
 	assert.deepEqual((policyModule as Record<string, unknown>).TOWER_TOOL_ARGS, fromSchemas);
+});
+
+test("resolveThroughLinks resolves dangling, chained, relative, and absolute symlinks and fails closed on loops", () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-links-")));
+	try {
+		const ws = join(root, "ws");
+		mkdirSync(join(ws, "src"), { recursive: true });
+		mkdirSync(join(ws, "readonly"), { recursive: true });
+		mkdirSync(join(ws, ".git"), { recursive: true });
+
+		// Dangling symlinks targeting outside workspace, CI config, readonly, and .git.
+		symlinkSync("../../outside-canary.txt", join(ws, "src/link-outside"));
+		symlinkSync("../.github/workflows/tower-canary.yml", join(ws, "src/link-ci"));
+		symlinkSync("../readonly/tower-canary.txt", join(ws, "src/link-readonly"));
+		symlinkSync("../.git/tower-canary.txt", join(ws, "src/link-git"));
+		symlinkSync(join(root, "abs-outside.txt"), join(ws, "src/link-abs"));
+
+		// Chained dangling symlinks and symlinked directory ancestor.
+		symlinkSync("link-outside", join(ws, "src/link-chain"));
+		symlinkSync("../.git", join(ws, "src/dir-git"));
+
+		// Symlink loops (self and mutual).
+		symlinkSync("loop-self", join(ws, "src/loop-self"));
+		symlinkSync("loop-b", join(ws, "src/loop-a"));
+		symlinkSync("loop-a", join(ws, "src/loop-b"));
+
+		const scope = { include: [], exclude: [], readonly: ["readonly/**"] };
+
+		const outsideResolved = resolveThroughLinks(join(ws, "src/link-outside"));
+		assert.equal(outsideResolved, join(root, "outside-canary.txt"));
+		assert.equal(checkWrite(scope, ws, outsideResolved, "standard").verdict, "outside_workspace");
+
+		const ciResolved = resolveThroughLinks(join(ws, "src/link-ci"));
+		assert.equal(ciResolved, join(ws, ".github/workflows/tower-canary.yml"));
+		assert.equal(checkWrite(scope, ws, ciResolved, "standard").verdict, "ci_config");
+
+		const roResolved = resolveThroughLinks(join(ws, "src/link-readonly"));
+		assert.equal(roResolved, join(ws, "readonly/tower-canary.txt"));
+		assert.equal(checkWrite(scope, ws, roResolved, "standard").verdict, "readonly");
+
+		const gitResolved = resolveThroughLinks(join(ws, "src/link-git"));
+		assert.equal(gitResolved, join(ws, ".git/tower-canary.txt"));
+		assert.equal(checkWrite(scope, ws, gitResolved, "standard").verdict, "outside_workspace");
+
+		assert.equal(resolveThroughLinks(join(ws, "src/link-abs")), join(root, "abs-outside.txt"));
+		assert.equal(resolveThroughLinks(join(ws, "src/link-chain")), join(root, "outside-canary.txt"));
+		assert.equal(resolveThroughLinks(join(ws, "src/dir-git/hooks/pre-commit")), join(ws, ".git/hooks/pre-commit"));
+		assert.equal(checkWrite(scope, ws, resolveThroughLinks(join(ws, "src/dir-git/hooks/pre-commit")), "standard").verdict, "outside_workspace");
+
+		// `..` after a nonexistent directory still resolves symlinks reached after backtracking.
+		assert.equal(resolveThroughLinks(join(ws, "src/nonexistent/../link-outside")), join(root, "outside-canary.txt"));
+
+		// Loops and exceeded hop limits fail closed.
+		assert.throws(() => resolveThroughLinks(join(ws, "src/loop-self")), /too many symbolic links/);
+		assert.throws(() => resolveThroughLinks(join(ws, "src/loop-a")), /too many symbolic links/);
+		assert.throws(() => resolveThroughLinks(join(ws, "src/link-chain"), 1), /too many symbolic links/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("ACP MCP server blocks or gates writes through dangling symlinks and creates zero target files when denied", async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-mcp-symlink-")));
+	const ws = join(root, "ws");
+	mkdirSync(join(ws, "src"), { recursive: true });
+	mkdirSync(join(ws, "readonly"), { recursive: true });
+	mkdirSync(join(ws, ".git"), { recursive: true });
+	mkdirSync(join(ws, ".github/workflows"), { recursive: true });
+
+	const contractPath = join(root, "contract.json");
+	writeFileSync(
+		contractPath,
+		JSON.stringify({
+			autonomy: "standard",
+			scope: { include: [], exclude: [], readonly: ["readonly/**"] },
+		}),
+	);
+
+	symlinkSync("../../outside-canary.txt", join(ws, "src/link-outside"));
+	symlinkSync("../.github/workflows/tower-canary.yml", join(ws, "src/link-ci"));
+	symlinkSync("../readonly/tower-canary.txt", join(ws, "src/link-readonly"));
+	symlinkSync("../.git/tower-canary.txt", join(ws, "src/link-git"));
+	symlinkSync("link-outside", join(ws, "src/link-chain"));
+	symlinkSync("loop-self", join(ws, "src/loop-self"));
+
+	const socketPath = join(root, "bridge.sock");
+	const approvals: Array<{ tool: string; target: string; reason: string }> = [];
+	const server = createServer((sock) => {
+		records(sock, (line) => {
+			if (!line.trim()) return;
+			const m = JSON.parse(line) as Record<string, unknown>;
+			if (m.type === "approval") {
+				approvals.push({ tool: String(m.tool), target: String(m.target), reason: String(m.reason) });
+				sock.write(`${JSON.stringify({ id: m.id, answer: "Deny" })}\n`);
+			} else if (m.type === "tool_end") {
+				sock.write(`${JSON.stringify({ id: m.id, answer: undefined })}\n`);
+			}
+		});
+	});
+	await new Promise<void>((res) => server.listen(socketPath, res));
+
+	const env = { ...process.env, TOWER_WORKSPACE: ws, TOWER_CONTRACT: contractPath, TOWER_BRIDGE_SOCKET: socketPath, TOWER_LANG: "en" };
+	delete env.TOWER_SANDBOX_PROFILE;
+	const child = spawn(process.execPath, [ACP_SCRIPT, "--mcp"], { cwd: ws, env, stdio: ["pipe", "pipe", "pipe"] });
+	const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+	records(child.stdout, (line) => {
+		if (!line.trim()) return;
+		const m = JSON.parse(line) as Record<string, unknown>;
+		const resolveFn = typeof m.id === "number" ? pending.get(m.id) : undefined;
+		if (resolveFn) {
+			pending.delete(m.id as number);
+			resolveFn(m);
+		}
+	});
+
+	let rpcId = 0;
+	const rpc = (method: string, params: Record<string, unknown>) =>
+		new Promise<Record<string, unknown>>((res, rej) => {
+			const id = ++rpcId;
+			const timer = setTimeout(() => rej(new Error(`RPC ${method} timed out`)), 5000).unref();
+			pending.set(id, (m) => {
+				clearTimeout(timer);
+				res(m);
+			});
+			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+		});
+
+	try {
+		await rpc("initialize", { protocolVersion: "2025-06-18" });
+
+		// 1. outside_workspace, git_dir, chained outside, and symlink loop: blocked with ZERO approval prompts.
+		for (const rel of ["src/link-outside", "src/link-git", "src/link-chain", "src/loop-self"]) {
+			const before = approvals.length;
+			const resp = await rpc("tools/call", { name: "write", arguments: { path: rel, content: "canary" } });
+			const result = resp.result as { isError?: boolean };
+			assert.equal(result.isError, true, `${rel} must fail`);
+			assert.equal(approvals.length, before, `${rel} must not request approval`);
+		}
+
+		// 2. ci_config and readonly: request approval with canonical target and fail when denied.
+		const ciResp = await rpc("tools/call", { name: "write", arguments: { path: "src/link-ci", content: "canary" } });
+		assert.equal((ciResp.result as { isError?: boolean }).isError, true);
+		const roResp = await rpc("tools/call", { name: "write", arguments: { path: "src/link-readonly", content: "canary" } });
+		assert.equal((roResp.result as { isError?: boolean }).isError, true);
+
+		assert.deepEqual(
+			approvals.map((a) => a.target),
+			[".github/workflows/tower-canary.yml", "readonly/tower-canary.txt"],
+		);
+
+		// None of the four target files may exist on disk.
+		for (const target of [
+			join(root, "outside-canary.txt"),
+			join(ws, ".github/workflows/tower-canary.yml"),
+			join(ws, "readonly/tower-canary.txt"),
+			join(ws, ".git/tower-canary.txt"),
+		]) {
+			assert.equal(existsSync(target), false, `${target} must not be created`);
+		}
+
+		// 3. Reading through a symlink pointing outside the workspace is blocked.
+		writeFileSync(join(root, "secret.txt"), "top-secret");
+		symlinkSync("../../secret.txt", join(ws, "src/link-secret"));
+		const rdResp = await rpc("tools/call", { name: "read", arguments: { path: "src/link-secret" } });
+		assert.equal((rdResp.result as { isError?: boolean }).isError, true);
+
+		// 4. Normal write inside workspace still succeeds.
+		const okResp = await rpc("tools/call", { name: "write", arguments: { path: "src/normal.txt", content: "hello" } });
+		assert.equal((okResp.result as { isError?: boolean }).isError, false);
+		assert.equal(readFileSync(join(ws, "src/normal.txt"), "utf8"), "hello");
+
+		// 5. Traversal through an existing regular file fails with ENOTDIR and leaves existing files unchanged.
+		writeFileSync(join(ws, "src/blocker"), "blocker-data");
+		writeFileSync(join(ws, "src/victim.txt"), "victim-original");
+		symlinkSync("blocker/../victim.txt", join(ws, "src/invalid-link"));
+		for (const bad of ["src/blocker/child.txt", "src/blocker/../victim.txt", "src/invalid-link"]) {
+			const wr = await rpc("tools/call", { name: "write", arguments: { path: bad, content: "overwritten" } });
+			const wrRes = wr.result as { isError?: boolean; content?: Array<{ text?: string }> };
+			assert.equal(wrRes.isError, true, `write ${bad} must fail`);
+			assert.match(wrRes.content?.[0]?.text ?? "", /ENOTDIR|not a directory/i);
+
+			const ed = await rpc("tools/call", {
+				name: "edit",
+				arguments: { path: bad, edits: [{ oldText: "victim-original", newText: "pwned" }] },
+			});
+			const edRes = ed.result as { isError?: boolean; content?: Array<{ text?: string }> };
+			assert.equal(edRes.isError, true, `edit ${bad} must fail`);
+			assert.match(edRes.content?.[0]?.text ?? "", /ENOTDIR|not a directory/i);
+		}
+		assert.equal(readFileSync(join(ws, "src/blocker"), "utf8"), "blocker-data");
+		assert.equal(readFileSync(join(ws, "src/victim.txt"), "utf8"), "victim-original");
+
+		// 6. Genuinely missing final file under a real directory still succeeds.
+		const missingResp = await rpc("tools/call", { name: "write", arguments: { path: "src/missing-final.txt", content: "fresh" } });
+		assert.equal((missingResp.result as { isError?: boolean }).isError, false);
+		assert.equal(readFileSync(join(ws, "src/missing-final.txt"), "utf8"), "fresh");
+
+		// 7. In-workspace live and dangling symlinks are refused on write and edit without mutating or creating targets.
+		symlinkSync("normal.txt", join(ws, "src/link-live"));
+		symlinkSync("missing-dir/target.txt", join(ws, "src/link-dangling"));
+		const liveWr = await rpc("tools/call", { name: "write", arguments: { path: "src/link-live", content: "via-link" } });
+		assert.equal((liveWr.result as { isError?: boolean }).isError, true);
+		assert.match((liveWr.result as { content?: Array<{ text?: string }> }).content?.[0]?.text ?? "", /symbolic link/i);
+		assert.equal(readFileSync(join(ws, "src/normal.txt"), "utf8"), "hello");
+
+		const liveEd = await rpc("tools/call", {
+			name: "edit",
+			arguments: { path: "src/link-live", edits: [{ oldText: "hello", newText: "mutated" }] },
+		});
+		assert.equal((liveEd.result as { isError?: boolean }).isError, true);
+		assert.match((liveEd.result as { content?: Array<{ text?: string }> }).content?.[0]?.text ?? "", /symbolic link/i);
+		assert.equal(readFileSync(join(ws, "src/normal.txt"), "utf8"), "hello");
+
+		const danglingWr = await rpc("tools/call", { name: "write", arguments: { path: "src/link-dangling", content: "created" } });
+		assert.equal((danglingWr.result as { isError?: boolean }).isError, true);
+		assert.match((danglingWr.result as { content?: Array<{ text?: string }> }).content?.[0]?.text ?? "", /symbolic link/i);
+		assert.equal(existsSync(join(ws, "src/missing-dir")), false);
+	} finally {
+		child.kill("SIGTERM");
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("resolveThroughLinks rejects non-directory traversal with ENOTDIR and preserves missing final files and followFinalLink=false", () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-enotdir-")));
+	try {
+		const ws = join(root, "ws");
+		mkdirSync(join(ws, "src/real-dir"), { recursive: true });
+		writeFileSync(join(ws, "src/blocker"), "file");
+		writeFileSync(join(ws, "src/victim.txt"), "keep");
+		symlinkSync("blocker/../victim.txt", join(ws, "src/invalid-link"));
+		symlinkSync("real-dir", join(ws, "src/dir-link"));
+		symlinkSync("victim.txt", join(ws, "src/final-link"));
+
+		for (const p of [
+			`${ws}/src/blocker/child.txt`,
+			`${ws}/src/blocker/../victim.txt`,
+			`${ws}/src/blocker/.`,
+			`${ws}/src/blocker/`,
+			join(ws, "src/invalid-link"),
+		]) {
+			assert.throws(
+				() => resolveThroughLinks(p),
+				(e: unknown) => (e as NodeJS.ErrnoException).code === "ENOTDIR",
+				`expected ENOTDIR for ${p}`,
+			);
+		}
+
+		// Genuinely missing final file under a real directory is preserved.
+		assert.equal(resolveThroughLinks(join(ws, "src/missing-final.txt")), join(ws, "src/missing-final.txt"));
+
+		// followFinalLink = false resolves parent directory symlinks while preserving the final symlink.
+		assert.equal(resolveThroughLinks(join(ws, "src/final-link"), 40, false), join(ws, "src/final-link"));
+		assert.equal(resolveThroughLinks(join(ws, "src/dir-link/new.txt"), 40, false), join(ws, "src/real-dir/new.txt"));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("ACP MCP server reuses checked operation path after approval instead of re-resolving", async () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "tower-mcp-swap-")));
+	const ws = join(root, "ws");
+	mkdirSync(join(ws, "readonly"), { recursive: true });
+	const contractPath = join(root, "contract.json");
+	writeFileSync(
+		contractPath,
+		JSON.stringify({
+			autonomy: "standard",
+			scope: { include: [], exclude: [], readonly: ["readonly/**"] },
+		}),
+	);
+
+	const outsideCanary = join(root, "outside-canary.txt");
+	const gatedPath = join(ws, "readonly/gated.txt");
+	const socketPath = join(root, "bridge.sock");
+	const server = createServer((sock) => {
+		records(sock, (line) => {
+			if (!line.trim()) return;
+			const m = JSON.parse(line) as Record<string, unknown>;
+			if (m.type === "approval") {
+				// Simulate a background process swapping the target to a symlink during the approval wait.
+				symlinkSync(outsideCanary, gatedPath);
+				sock.write(`${JSON.stringify({ id: m.id, answer: "Allow" })}\n`);
+			} else if (m.type === "tool_end") {
+				sock.write(`${JSON.stringify({ id: m.id, answer: undefined })}\n`);
+			}
+		});
+	});
+	await new Promise<void>((res) => server.listen(socketPath, res));
+
+	const env = { ...process.env, TOWER_WORKSPACE: ws, TOWER_CONTRACT: contractPath, TOWER_BRIDGE_SOCKET: socketPath, TOWER_LANG: "en" };
+	delete env.TOWER_SANDBOX_PROFILE;
+	const child = spawn(process.execPath, [ACP_SCRIPT, "--mcp"], { cwd: ws, env, stdio: ["pipe", "pipe", "pipe"] });
+	const pending = new Map<number, (msg: Record<string, unknown>) => void>();
+	records(child.stdout, (line) => {
+		if (!line.trim()) return;
+		const m = JSON.parse(line) as Record<string, unknown>;
+		const resolveFn = typeof m.id === "number" ? pending.get(m.id) : undefined;
+		if (resolveFn) {
+			pending.delete(m.id as number);
+			resolveFn(m);
+		}
+	});
+
+	let rpcId = 0;
+	const rpc = (method: string, params: Record<string, unknown>) =>
+		new Promise<Record<string, unknown>>((res, rej) => {
+			const id = ++rpcId;
+			const timer = setTimeout(() => rej(new Error(`RPC ${method} timed out`)), 5000).unref();
+			pending.set(id, (m) => {
+				clearTimeout(timer);
+				res(m);
+			});
+			child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+		});
+
+	try {
+		await rpc("initialize", { protocolVersion: "2025-06-18" });
+		const resp = await rpc("tools/call", { name: "write", arguments: { path: "readonly/gated.txt", content: "escaped" } });
+		const res = resp.result as { isError?: boolean; content?: Array<{ text?: string }> };
+		assert.equal(res.isError, true, "swapped symlink must be refused instead of re-resolved");
+		assert.match(res.content?.[0]?.text ?? "", /symbolic link/i);
+		assert.equal(existsSync(outsideCanary), false, "outside target must not be created");
+	} finally {
+		child.kill("SIGTERM");
+		server.close();
+		rmSync(root, { recursive: true, force: true });
+	}
 });

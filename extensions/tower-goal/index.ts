@@ -29,8 +29,8 @@
  * with exactly these 7 tools enabled.
  */
 
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
@@ -46,6 +46,7 @@ import {
 	isAllow,
 	langOf,
 	loadContract,
+	resolveThroughLinks,
 	sandboxed,
 	scrubEnv,
 	withDefaultTimeout,
@@ -65,20 +66,6 @@ function realOrSelf(p: string): string {
 	} catch {
 		return p;
 	}
-}
-
-/**
- * Resolves symlinks in the deepest existing ancestor so a link planted inside
- * the workspace cannot route a write outside it.
- */
-function resolveThroughLinks(abs: string): string {
-	let existing = abs;
-	const rest: string[] = [];
-	while (!existsSync(existing) && dirname(existing) !== existing) {
-		rest.unshift(existing.slice(dirname(existing).length + 1));
-		existing = dirname(existing);
-	}
-	return [realOrSelf(existing), ...rest].join("/");
 }
 
 function dialogTitle(payload: Record<string, unknown>): string {
@@ -205,7 +192,12 @@ export default function towerGoal(pi: ExtensionAPI) {
 		// Without a sandbox (not macOS), reads are fenced by path instead.
 		if (name === "read" && !SANDBOX_PROFILE) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
-			const abs = resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
+			let abs: string;
+			try {
+				abs = resolveThroughLinks(isAbsolute(raw) ? raw : `${WORKSPACE}/${raw}`);
+			} catch (e) {
+				return { block: true, reason: `Tower: cannot resolve ${raw}: ${e instanceof Error ? e.message : String(e)}` };
+			}
 			const roots = [
 				WORKSPACE,
 				...(AGENT_TMP ? [realOrSelf(AGENT_TMP)] : []),
@@ -219,7 +211,12 @@ export default function towerGoal(pi: ExtensionAPI) {
 
 		if (name === "edit" || name === "write") {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
-			const abs = resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
+			let abs: string;
+			try {
+				abs = resolveThroughLinks(isAbsolute(raw) ? raw : `${WORKSPACE}/${raw}`);
+			} catch (e) {
+				return { block: true, reason: `Tower: cannot resolve ${raw}: ${e instanceof Error ? e.message : String(e)}` };
+			}
 			const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs, contract.autonomy);
 			if (verdict === "allowed") return undefined;
 			if (verdict === "outside_workspace") {

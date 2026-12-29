@@ -101,22 +101,19 @@ function openRegular(p) {
 }
 
 function writeAtomic(target, buf) {
-  let isLink = false;
-  try { isLink = fs.lstatSync(target).isSymbolicLink(); } catch {}
-  if (isLink) {
-    let st = null;
-    try { st = fs.statSync(target); } catch {}
-    if (st && !st.isFile()) throw notRegular();
-    fs.writeFileSync(target, buf);
-    return;
+  let st = null;
+  try { st = fs.lstatSync(target); } catch (e) {
+    if (!e || e.code !== "ENOENT") throw e;
+  }
+  if (st) {
+    if (st.isSymbolicLink()) throw Object.assign(new Error("refusing to write through symbolic link"), { code: "ELOOP" });
+    if (!st.isFile()) throw notRegular();
   }
   const dir = path.dirname(target);
   const tmp = path.join(dir, ".tower-fs-tmp-" + process.pid + "-" + (++seq));
   try {
-    let mode;
-    try { mode = fs.statSync(target).mode; } catch {}
     fs.writeFileSync(tmp, buf, { flag: "wx" });
-    if (mode !== undefined) { try { fs.chmodSync(tmp, mode); } catch {} }
+    if (st) { try { fs.chmodSync(tmp, st.mode); } catch {} }
     fs.renameSync(tmp, target);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
@@ -548,7 +545,14 @@ export function sandboxedOperations(profile: string, options?: SandboxFsOptions)
 				if (!resp.ok) throw new Error(resp.error || resp.code || "write failed");
 				return;
 			}
-			await runFallback(sandboxBin, profile, ["/bin/sh", "-c", 'cat > "$1"', "tower-write", path], maxFileBytes, content, helper.timeoutMs);
+			await runFallback(
+				sandboxBin,
+				profile,
+				["/bin/sh", "-c", 'if [ -L "$1" ]; then echo "refusing to write through symbolic link" >&2; exit 1; fi; cat > "$1"', "tower-write", path],
+				maxFileBytes,
+				content,
+				helper.timeoutMs,
+			);
 		});
 
 	const mkdir = (dir: string) =>

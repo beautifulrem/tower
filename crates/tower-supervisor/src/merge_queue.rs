@@ -251,4 +251,120 @@ mod tests {
         after_verification(inner, &goal, false).await;
         assert_eq!(status(), MergeQueueStatus::Queued, "none runs now");
     }
+
+    /// A `Retesting` queue entry left by a previous exit must be recovered and re-verified on `Supervisor::start`
+    /// before the background integration loop runs `merge_queue::check_all` and marks it `Ready`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn startup_recovery_retests_before_background_merge_queue_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+        let repo = tmp.path().join("repo");
+        let git_rev = |dir: &std::path::Path| -> String {
+            let out = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let base_commit = git_rev(&repo);
+        let branch = "tower/G-0001";
+        let run_git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        run_git(&repo, &["checkout", "-b", branch]);
+        std::fs::write(repo.join("done.txt"), "ok\n").unwrap();
+        run_git(&repo, &["add", "done.txt"]);
+        run_git(&repo, &["-c", "user.name=Tower", "-c", "user.email=tower@localhost", "commit", "-m", "done"]);
+        let branch_commit = git_rev(&repo);
+        run_git(&repo, &["checkout", "-"]);
+
+        let contract = Contract::quick("x", Some("true".into()), Lang::En);
+        let input = crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let ws = sup.inner.paths.workspace(&goal);
+        std::fs::create_dir_all(ws.parent().unwrap()).unwrap();
+        run_git(&repo, &["clone", "--branch", branch, repo.to_str().unwrap(), ws.to_str().unwrap()]);
+        let pin = git_rev(&ws);
+
+        let inner = &sup.inner;
+        inner
+            .store(|s| {
+                s.append(
+                    &goal,
+                    tower_core::EventKind::WorkspacePrepared {
+                        workspace: ws.display().to_string(),
+                        base_commit: base_commit.clone(),
+                    },
+                )?;
+                s.append(
+                    &goal,
+                    tower_core::EventKind::Pinned { pin: pin.clone(), files: 1, additions: 1, deletions: 0 },
+                )?;
+                for step in [
+                    Transition::Ratify,
+                    Transition::RunStarted,
+                    Transition::Submitted,
+                    Transition::VerifyStarted,
+                    Transition::VerifyPassed,
+                ] {
+                    s.transition(&goal, step, None, "")?;
+                }
+                s.transition(&goal, Transition::Accept, None, "")?;
+                s.append(
+                    &goal,
+                    tower_core::EventKind::BranchWritten { branch: branch.into(), commit: branch_commit.clone() },
+                )?;
+                s.enqueue_merge(&goal, &project_id)?;
+                s.update_merge_queue_status(&goal, MergeQueueStatus::Retesting, &[])
+            })
+            .unwrap();
+        sup.shutdown().await;
+        drop(sup);
+
+        // Give startup's `sweep()` work to do (as `stop_all_leftovers` does on macOS) so any background loop spawned
+        // before `recover()` gets scheduled while startup is still in progress.
+        let stale = tmp.path().join("tower-home/verify/stale");
+        std::fs::create_dir_all(&stale).unwrap();
+        for i in 0..4000 {
+            std::fs::write(stale.join(format!("f{i}")), b"x").unwrap();
+        }
+
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let env = crate::shell_env::ShellEnv::from_pairs([
+            ("PATH".to_string(), format!("{}:{}", tmp.path().join("bin").display(), std::env::var("PATH").unwrap())),
+            ("HOME".to_string(), tmp.path().join("home").display().to_string()),
+        ]);
+        let sup = Supervisor::start(
+            crate::Config {
+                paths: crate::Paths::new(tmp.path().join("tower-home")),
+                extension_source: manifest.join("../../extensions/tower-goal"),
+                env: Some(env),
+                demo_engine: None,
+            },
+            Arc::new(crate::NullSink),
+        )
+        .await
+        .unwrap();
+
+        let mut saw_verify = false;
+        for _ in 0..200 {
+            let events = sup.trace(&goal, None, 200).unwrap();
+            if events.iter().any(|e| e.event.name() == "verify_started") {
+                saw_verify = true;
+                break;
+            }
+            let status = sup.inner.store(|s| s.merge_queue_entry(&goal)).map(|e| e.status).ok();
+            let verifying = sup.inner.verifications().contains_key(&goal);
+            if status != Some(MergeQueueStatus::Retesting) && !verifying {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let status = sup.inner.store(|s| s.merge_queue_entry(&goal)).map(|e| e.status).ok();
+        let trace = sup.trace(&goal, None, 200).unwrap();
+        sup.shutdown().await;
+        assert!(
+            saw_verify,
+            "recovery must spawn re-verification before merge_queue::check_all marks it {status:?}; trace={trace:#?}"
+        );
+    }
 }

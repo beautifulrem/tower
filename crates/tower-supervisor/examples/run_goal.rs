@@ -6,14 +6,38 @@
 //!   <repo> "<intent>" "<criterion command>" [model] [extension...]
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tower_core::contract::{Contract, Criterion, CriterionKind};
-use tower_core::view::{InboxKind, Settings};
-use tower_core::{EventKind, LifecycleState};
+use tower_core::view::{InboxKind, ProjectView, Settings};
+use tower_core::{EventKind, Lang, LifecycleState};
 use tower_supervisor::{Config, NewGoalInput, NullSink, Paths, Supervisor};
+
+fn canonical_path(path: &str) -> PathBuf {
+    let path = Path::new(path);
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) async fn ensure_project(sup: &Supervisor, repo: &str) -> tower_supervisor::Result<ProjectView> {
+    let target = canonical_path(repo);
+    if let Some(project) = sup.projects()?.into_iter().find(|p| canonical_path(&p.root) == target) {
+        return Ok(project);
+    }
+    sup.add_project(repo).await
+}
+
+pub(crate) fn build_contract(intent: &str, command: &str, model: String, lang: Lang) -> Contract {
+    let mut contract = Contract::quick(intent, None, lang);
+    contract.model = model;
+    contract.criteria = vec![Criterion {
+        id: "C1".into(),
+        title: lang.pick("验收命令通过", "The acceptance command passes").into(),
+        kind: CriterionKind::Exec { command: command.to_string(), timeout_secs: 300 },
+    }];
+    contract
+}
 
 #[tokio::main]
 async fn main() {
@@ -43,17 +67,9 @@ async fn main() {
     let engine = std::env::var("TOWER_ENGINE").unwrap_or_else(|_| "pi".into());
     sup.save_settings(Settings { extra_extensions: extensions, engine, ..sup.settings() }).expect("settings");
 
-    let project = match sup.projects().unwrap().into_iter().find(|p| p.root.ends_with(repo.trim_end_matches('/'))) {
-        Some(p) => p,
-        None => sup.add_project(repo).await.expect("add project"),
-    };
-    let mut contract = Contract::quick(intent.as_str(), None, tower_core::Lang::En);
-    contract.model = model;
-    contract.criteria = vec![Criterion {
-        id: "C1".into(),
-        title: "The acceptance command passes".into(),
-        kind: CriterionKind::Exec { command: command.clone(), timeout_secs: 300 },
-    }];
+    let project = ensure_project(&sup, repo).await.expect("add project");
+    let lang = sup.settings().lang();
+    let contract = build_contract(intent, command, model, lang);
     let goal = sup
         .create_goal(NewGoalInput {
             project_id: project.id,

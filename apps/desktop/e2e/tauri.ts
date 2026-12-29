@@ -103,6 +103,8 @@ export function fixtures(lang?: "en" | "zh-CN"): Record<string, unknown> {
   for (const f of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
     out[f.replace(/\.json$/, "")] = JSON.parse(readFileSync(join(dir, f), "utf8"));
   }
+  // The parts of the start-up's snapshot by their own names, for the enrichments to edit; `openTower` puts them together.
+  Object.assign(out, out.snapshot);
   // The demo's G-0002 is still at work while its views are dumped, so a dump may or may not catch one of its calls in
   // flight, in the list, in the goal's own view, in one language and not the other (review 25). A call in flight is
   // busy, never silent (D151), so what a test or a screenshot shows would follow the dump's timing. Every test opens on
@@ -181,11 +183,14 @@ export async function openTower(
       const calls: Array<[string, unknown]> = [];
       (window as any).__towerCalls = calls;
       (window as any).__towerFixtures = F;
-      // Delivers an event to everyone listening for it, as Tauri does: a handler is a registered callback id.
+      // Delivers an event to everyone listening for it, as Tauri does: a handler is a registered callback id. An update
+      // goes in its numbered envelope, as the supervisor sends it; `__towerLose` is one that never arrived.
       const listeners = new Map<number, { event: string; handler: number }>();
-      (window as any).__towerEmit = (event: string, payload: unknown) => {
+      (window as any).__towerEmit = (event: string, sent: unknown) => {
+        const payload = event === "tower://update" ? { rev: ++F.rev, update: sent } : sent;
         for (const [id, l] of [...listeners]) if (l.event === event) (window as any)[`_${l.handler}`]?.({ event, id, payload: structuredClone(payload) });
       };
+      (window as any).__towerLose = () => void F.rev++;
       (window as any).__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
         transformCallback(cb: unknown) {
@@ -219,15 +224,11 @@ export async function openTower(
             // Saved settings are what the next read returns, as with the supervisor.
             F.settings = a.settings;
             return null;
-          case "goals":
-            return F.goals;
-          case "inbox":
-            return F.inbox;
-          case "snoozed_inbox":
-            return F.snoozed ?? [];
+          case "snapshot":
+            return Object.fromEntries(Object.keys(F.snapshot).map((part) => [part, F[part]]));
           case "goal":
             // As the store answers for an id it has no row for.
-            if (!F[`goal-${a.id}`]) throw `not found: goal ${a.id}`;
+            if (!F[`goal-${a.id}`]) throw `goal ${a.id} not found`;
             return F[`goal-${a.id}`];
           // Newest first, a page at a time. An earlier page takes a few frames, as over real IPC.
           case "trace":

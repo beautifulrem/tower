@@ -16,13 +16,14 @@ import { t } from "../lib/i18n";
 import { caveats, notEvidence, wasAccepted } from "../lib/discounted";
 import { isEngineTool, modeLabel, modeNeedsYou, moving, pauseLabel, silent, stateLabel, statusWord, toolLabel } from "../lib/labels";
 import { refit } from "../lib/refit";
-import { livenessOf, state } from "../lib/store";
+import { now } from "../data/clock";
+import { livenessOf, state } from "../data/store";
 import { NeedsYouMark, NoticeMark, Seal } from "./Glyph";
 
 /** `mode`: the mode a board row holds while a call's words linger (`LiveLine`), so the row changes as one. */
 function ModeBadge(props: { goal: GoalSummary; mode?: GoalSummary["mode"] }) {
   const attention = () => modeNeedsYou(props.goal.mode) || (props.goal.needs_you > 0 && props.goal.state === "running");
-  const isSilent = () => !attention() && silent(props.goal, state.now);
+  const isSilent = () => !attention() && silent(props.goal, now());
   const text = () => {
     const g = props.goal;
     if (g.state === "running") return attention() ? modeLabel("waiting_on_you") : isSilent() ? t("chrome.silent") : modeLabel(props.mode ?? g.mode);
@@ -83,12 +84,12 @@ export function liveDetail(g: GoalSummary, lingering = false, large = false): Li
     }
   }
   // The run's elapsed time rides with the live detail, so the board's age column means one thing: last update.
-  const ran = g.state === "running" && g.run_started_at ? t("live.runningFor", { d: duration(Math.max(0, state.now - g.run_started_at), false) }) : "";
+  const ran = g.state === "running" && g.run_started_at ? t("live.runningFor", { d: duration(Math.max(0, now() - g.run_started_at), false) }) : "";
   // The call in flight, or the last one once the run has gone quiet (what it went quiet after). A call that has ended
   // is not what the run is doing: the detail then says which run, and no shimmer runs over a finished command (review 19).
   // On the board a call that has just ended keeps its words a beat (`lingering`), so a run reading file after file
   // changes its detail once a call, not twice (review 20).
-  if (g.live_line && g.state === "running" && (g.live_line.running !== false || lingering || silent(g, state.now))) {
+  if (g.live_line && g.state === "running" && (g.live_line.running !== false || lingering || silent(g, now()))) {
     const tool = g.live_line.action;
     const label = toolLabel(tool);
     return {
@@ -107,7 +108,7 @@ export function liveDetail(g: GoalSummary, lingering = false, large = false): Li
       // getting started until its first call, unless it has gone quiet before one (review 20: silent for 22 hours,
       // "Silent  Getting started").
       return {
-        action: g.mode === "starting" || g.run_no > 1 || g.live_line || silent(g, state.now) ? (large ? ran : t("live.runN", { n: g.run_no })) : t("live.getStarted"),
+        action: g.mode === "starting" || g.run_no > 1 || g.live_line || silent(g, now()) ? (large ? ran : t("live.runN", { n: g.run_no })) : t("live.getStarted"),
         target: "",
         elapsed: ran,
       };
@@ -177,7 +178,7 @@ export function LiveLine(props: { goal: GoalSummary; large?: boolean; hideTarget
   // The agent at work and moving (labels `moving`, as its mark turns): on the goal in view (the goal page, the peek) its
   // words shimmer (app.css `.live-moving`); a board row keeps still words beside its turning mark, so a board of
   // running goals stays quiet.
-  const shimmer = () => props.goal.state === "running" && moving(props.goal, state.now);
+  const shimmer = () => props.goal.state === "running" && moving(props.goal, now());
   return (
     <div class="live-line" classList={{ "live-line-large": !!props.large, "live-moving": !!props.large && shimmer() && !!d().action }}>
       <ModeBadge goal={props.goal} mode={held()} />
@@ -213,13 +214,13 @@ export function LiveLine(props: { goal: GoalSummary; large?: boolean; hideTarget
           lifted to text-1 beside the hint mark: worth a look, not a failure (docs/08 §8.6.3). */}
       <Show when={props.large && props.goal.state === "running"}>
         <Show
-          when={!silent(props.goal, state.now)}
-          fallback={<span class="live-age live-age-silent meta num"><NoticeMark />{t("live.lastMove", { d: ago(livenessOf(props.goal).at, state.now) })}</span>}
+          when={!silent(props.goal, now())}
+          fallback={<span class="live-age live-age-silent meta num"><NoticeMark />{t("live.lastMove", { d: ago(livenessOf(props.goal).at, now()) })}</span>}
         >
           {/* A call at work: since it started. Ended, the line names the run, and the time is its last movement, not when the
               finished call began (review 20, record only). */}
           <Show when={props.goal.live_line}>
-            {(l) => <span class="live-age meta num">{ago(l().running === false ? livenessOf(props.goal).at : l().at, state.now)}</span>}
+            {(l) => <span class="live-age meta num">{ago(l().running === false ? livenessOf(props.goal).at : l().at, now())}</span>}
           </Show>
         </Show>
       </Show>

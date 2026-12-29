@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CriterionView } from "../../gen/CriterionView";
 
-vi.mock("../../lib/store", async () => {
+vi.mock("../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
-  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [], now: Date.now() });
+  const [state] = createStore({ settings: { language: "en" }, goals: {}, inbox: [] });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn() };
 });
 

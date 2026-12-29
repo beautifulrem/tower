@@ -10,7 +10,7 @@ import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
 import { closeActivity } from "../lib/layers";
 import { go } from "../lib/nav";
-import { ACTIVITY_MAX, type ActivityEntry, clearActivity, state, toast } from "../lib/store";
+import { ACTIVITY_MAX, type ActivityEntry, clearActivity, state, toast } from "../data/store";
 import { DangerMark, NeedsYouMark } from "./Glyph";
 import { Button, Empty, IconButton, Overlay } from "./ui";
 

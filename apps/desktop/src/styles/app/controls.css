@@ -138,6 +138,13 @@
   color: var(--text-3);
   opacity: 1;
 }
+/* On a row or a button that is tinted, the keycap's own tint takes text-3 under 4.5:1. */
+.btn-ghost:hover .kbd,
+.side-row:is(:hover, .active) .kbd,
+.palette-item.selected .kbd,
+.run-row-back:focus-visible .kbd {
+  color: var(--text-2);
+}
 
 .kbd {
   display: inline-flex;
@@ -272,7 +279,7 @@ input[type="radio"]:focus-visible {
   outline: 1.5px solid var(--focus);
   outline-offset: 1px;
 }
-/* An example is not a value: placeholders sit in the quietest legible grey (text-4, about 4.6:1 light and 5.2:1 dark)
+/* An example is not a value: placeholders sit in the quietest legible grey (text-4)
    and examples say "e.g.", so an empty contract never reads as one already written. */
 input::placeholder,
 textarea::placeholder {

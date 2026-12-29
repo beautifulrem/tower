@@ -19,7 +19,7 @@ import { isBlocking } from "../lib/labels";
 import { type Lingering, linger } from "../lib/linger";
 import { go } from "../lib/nav";
 import { reviewEach } from "../lib/reviewQueue";
-import { goalList, state } from "../lib/store";
+import { goalList, state } from "../data/store";
 
 /** How long a card that took the focused one's place ignores its keys. */
 const SWAP_MS = 600;

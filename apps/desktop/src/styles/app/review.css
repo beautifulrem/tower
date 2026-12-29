@@ -184,7 +184,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Small text on the sidebar ground: text-2, since text-3 on it is 4.44:1 in the light theme — under the line for 12px. */
+/* Small text on the sidebar ground: text-2. */
 .unit-dir {
   color: var(--text-2);
 }
@@ -332,7 +332,8 @@
   border-radius: var(--radius-m);
   /* Not hidden: that makes a scroller of the card, and its head would stick to the card instead of the pane. */
   overflow: clip;
-  background: var(--bg-raised);
+  /* The page's own ground: the card's is a step lighter in the dark, where a keyword on a changed word falls under 4.6:1. */
+  background: var(--bg-app);
   box-shadow: var(--card-lift);
 }
 .file-head {
@@ -344,7 +345,7 @@
   gap: var(--sp-2);
   height: 32px;
   padding: 0 8px 0 12px;
-  background: var(--bg-raised);
+  background: var(--bg-app);
   border-bottom: 1px solid var(--border-subtle);
   font-size: 12.5px;
 }

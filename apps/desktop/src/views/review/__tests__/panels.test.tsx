@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GoalDetail } from "../../../gen/GoalDetail";
 
-vi.mock("../../../lib/store", async () => {
+vi.mock("../../../data/store", async () => {
   const { createStore } = await import("solid-js/store");
   const [state, setState] = createStore({
     settings: { language: "en", muted_goals: [] as string[], quiet_until: null },
@@ -12,13 +12,12 @@ vi.mock("../../../lib/store", async () => {
     } as Record<string, unknown>,
     inbox: [],
     env: { issues: [] as Array<{ kind: string }> },
-    now: Date.now(),
   });
   return { state, toast: vi.fn(), act: async <T,>(fn: () => Promise<T>) => fn(), refreshEnvironment: async () => {}, __setEnvIssues: (issues: Array<{ kind: string }>) => setState("env", "issues", issues), __setProgress: (p: unknown) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "progress", p), __setPin: (pin: string | null) => (setState as (...path: unknown[]) => void)("goals", "G-0001", "verified_pin", pin) };
 });
 
 const { AcceptPanel, VerifyPanel } = await import("../panels");
-const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../lib/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
+const { __setEnvIssues, __setProgress, __setPin } = (await import("../../../data/store")) as unknown as { __setEnvIssues: (issues: Array<{ kind: string }>) => void; __setProgress: (p: unknown) => void; __setPin: (pin: string | null) => void };
 
 const detail = {
   criteria: [

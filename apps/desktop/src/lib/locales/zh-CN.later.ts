@@ -441,6 +441,8 @@ export const zhLater = {
     composerPlaceholder: "这一处要怎么改？（会作为转向指令发给 Agent）",
     addComment: "添加批注",
     notInReview: "目标不在待验收状态",
+    snapshotUnverified: "当前快照尚未按这份合同完成验证；验收前请重新验证，让 Tower 检查当前快照。",
+    snapshotUnverifiedShort: "请先验证当前快照",
     identityMissing: "git 没有设置姓名和邮箱：验收的提交会没有作者。在这里填上——默认只写进这个仓库，除非你另选。",
     humanUnchecked: "先勾选 {id}",
     identityShort: "先设置 git 的姓名和邮箱",

@@ -28,7 +28,7 @@ pub(crate) fn detect_image_type(bytes: &[u8]) -> Option<(&'static str, &'static 
     None
 }
 
-/// Decodes standard base64 (stripping an optional `data:...;base64,` prefix and whitespace).
+/// Decodes standard or URL-safe base64 (stripping an optional `data:...;base64,` prefix and whitespace).
 pub(crate) fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
     let raw = input.trim();
     let payload = match raw.split_once(";base64,") {
@@ -40,75 +40,11 @@ pub(crate) fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String>
     if approx > MAX_ATTACHMENT_BYTES + 1024 {
         return Err("attachment exceeds 10 MB limit".into());
     }
-    let mut out = Vec::with_capacity(approx);
-    let mut buf = [0u8; 4];
-    let mut n = 0usize;
-    let mut pad = 0usize;
-    for b in payload.bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => {
-                pad += 1;
-                0
-            }
-            _ => return Err("invalid base64 character".into()),
-        };
-        if pad > 0 && b != b'=' {
-            return Err("invalid base64 padding".into());
-        }
-        buf[n] = val;
-        n += 1;
-        if n == 4 {
-            out.push((buf[0] << 2) | (buf[1] >> 4));
-            if pad < 2 {
-                out.push((buf[1] << 4) | (buf[2] >> 2));
-            }
-            if pad == 0 {
-                out.push((buf[2] << 6) | buf[3]);
-            }
-            n = 0;
-            pad = 0;
-        }
-    }
-    if n == 2 {
-        out.push((buf[0] << 2) | (buf[1] >> 4));
-    } else if n == 3 {
-        out.push((buf[0] << 2) | (buf[1] >> 4));
-        out.push((buf[1] << 4) | (buf[2] >> 2));
-    } else if n != 0 {
-        return Err("truncated base64 payload".into());
-    }
-    Ok(out)
-}
-
-pub(crate) fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    tower_core::base64::decode_with_url_safe(payload).map_err(|e| match e {
+        tower_core::base64::DecodeError::InvalidCharacter => "invalid base64 character".into(),
+        tower_core::base64::DecodeError::InvalidPadding => "invalid base64 padding".into(),
+        tower_core::base64::DecodeError::InvalidLength => "truncated base64 payload".into(),
+    })
 }
 
 fn sanitize_label(name: &str, fallback_ext: &str) -> String {
@@ -195,7 +131,7 @@ impl Supervisor {
             return None;
         }
         let (mime, _) = detect_image_type(&bytes)?;
-        Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+        Some(format!("data:{mime};base64,{}", tower_core::base64::encode(&bytes)))
     }
 
     /// Removes an attachment record and deletes its file from `<goal_dir>/attachments/`.
@@ -242,7 +178,7 @@ mod tests {
     #[test]
     fn base64_round_trips_and_strips_data_url_prefix() {
         let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
-        let b64 = encode_base64(&png);
+        let b64 = tower_core::base64::encode(&png);
         assert_eq!(decode_base64(&b64).unwrap(), png);
         let prefixed = format!("data:image/png;base64,{b64}");
         assert_eq!(decode_base64(&prefixed).unwrap(), png);

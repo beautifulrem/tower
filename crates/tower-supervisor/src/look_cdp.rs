@@ -154,7 +154,8 @@ impl Session {
         if let Some(parent) = out.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(out, decode_base64(data).ok_or("the picture was not readable")?).map_err(|e| e.to_string())
+        std::fs::write(out, tower_core::base64::decode(data).map_err(|_| "the picture was not readable")?)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -337,46 +338,11 @@ pub(crate) fn drive(
     Ok(DriveResult { console_errors: s.console_errors, mobile_written })
 }
 
-fn decode_base64(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        } as u32)
-    };
-    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        let mut n = 0u32;
-        for (i, c) in chunk.iter().enumerate() {
-            n |= val(*c)? << (18 - 6 * i);
-        }
-        out.push((n >> 16) as u8);
-        if chunk.len() > 2 {
-            out.push((n >> 8) as u8);
-        }
-        if chunk.len() > 3 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
 
     use super::*;
-
-    #[test]
-    fn base64_round_trips() {
-        assert_eq!(decode_base64("aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
-        assert_eq!(decode_base64("iVBORw==").unwrap(), [0x89, b'P', b'N', b'G']);
-    }
 
     #[test]
     fn parses_cdp_runtime_console_and_log_errors() {

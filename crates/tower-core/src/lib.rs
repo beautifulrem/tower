@@ -9,6 +9,7 @@
 //! Design references: `docs/02-domain-model.md`, `docs/03-goal-lifecycle.md`,
 //! `docs/07-verification-and-honesty.md`.
 
+pub mod base64;
 pub mod briefing;
 pub mod contract;
 pub mod env_cause;

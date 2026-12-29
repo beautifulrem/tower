@@ -214,7 +214,7 @@ fn op_read(id: u64, path: &Path) -> FsResponse {
         return FsResponse::err(id, FsErrorCode::TooLarge, format!("file exceeds {MAX_FILE_BYTES} byte limit"));
     }
     let mut resp = FsResponse::ok(id);
-    resp.data_b64 = Some(encode_base64(&data));
+    resp.data_b64 = Some(tower_core::base64::encode(&data));
     resp
 }
 
@@ -239,9 +239,9 @@ fn op_write(req: &FsRequest) -> FsResponse {
         return FsResponse::err(req.id, FsErrorCode::InvalidRequest, "path is required");
     }
     let bytes = match (&req.data_b64, &req.content) {
-        (Some(b64), _) => match decode_base64(b64) {
-            Some(b) => b,
-            None => return FsResponse::err(req.id, FsErrorCode::InvalidRequest, "invalid base64 payload"),
+        (Some(b64), _) => match tower_core::base64::decode(b64) {
+            Ok(b) => b,
+            Err(_) => return FsResponse::err(req.id, FsErrorCode::InvalidRequest, "invalid base64 payload"),
         },
         (None, Some(text)) => text.as_bytes().to_vec(),
         (None, None) => Vec::new(),
@@ -369,52 +369,6 @@ fn write_frame<W: Write>(writer: &mut W, resp: &FsResponse) -> io::Result<()> {
     writer.flush()
 }
 
-pub(crate) fn encode_base64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-pub(crate) fn decode_base64(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        } as u32)
-    };
-    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
-    if bytes.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        let mut n = 0u32;
-        for (i, c) in chunk.iter().enumerate() {
-            n |= val(*c)? << (18 - 6 * i);
-        }
-        out.push((n >> 16) as u8);
-        if chunk.len() > 2 {
-            out.push((n >> 8) as u8);
-        }
-        if chunk.len() > 3 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,7 +398,7 @@ mod tests {
                 op: FsOp::Write,
                 path: img.display().to_string(),
                 content: None,
-                data_b64: Some(encode_base64(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1])),
+                data_b64: Some(tower_core::base64::encode(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1])),
             },
             FsRequest { id: 7, op: FsOp::Mime, path: img.display().to_string(), content: None, data_b64: None },
             FsRequest {
@@ -463,7 +417,7 @@ mod tests {
             String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(resps.len(), reqs.len());
         assert!(resps[0].ok && resps[1].ok && resps[2].ok && resps[3].ok);
-        let decoded = decode_base64(resps[4].data_b64.as_deref().unwrap()).unwrap();
+        let decoded = tower_core::base64::decode(resps[4].data_b64.as_deref().unwrap()).unwrap();
         assert_eq!(decoded, b"hello atomic\n");
         assert!(resps[5].ok);
         assert_eq!(resps[6].mime.as_deref(), Some("image/png"));
@@ -487,7 +441,7 @@ mod tests {
             op: FsOp::Write,
             path: big.display().to_string(),
             content: None,
-            data_b64: Some(encode_base64(&over)),
+            data_b64: Some(tower_core::base64::encode(&over)),
         });
         assert!(!wr.ok && wr.code == Some(FsErrorCode::TooLarge));
         assert!(!big.exists());

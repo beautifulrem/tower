@@ -3,22 +3,79 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
+
+permissions: {}
 
 jobs:
-  macos:
-    runs-on: macos-latest
+  # Fast preflight check: validates tag format and verifies the tag matches
+  # Cargo.toml, tauri.conf.json, and apps/desktop/package.json before building.
+  preflight:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      dmg_sha256: ${{ steps.checksum.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
-      - name: Release metadata
+        with:
+          persist-credentials: false
+      - name: Validate tag and manifest versions
         id: meta
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ "$GITHUB_REF_NAME" != v* ]] || [[ ! "$version" =~ $semver_re ]]; then
+            echo "::error::Invalid release tag '$GITHUB_REF_NAME': expected v<semver> matching $semver_re" >&2
+            exit 1
+          fi
+
+          TAG="$GITHUB_REF_NAME" VERSION="$version" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import tomllib
+
+          tag = os.environ["TAG"]
+          expected = os.environ["VERSION"]
+
+          cargo_path = pathlib.Path("Cargo.toml")
+          tauri_path = pathlib.Path("apps/desktop/src-tauri/tauri.conf.json")
+          pkg_path = pathlib.Path("apps/desktop/package.json")
+
+          cargo_data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
+          cargo_ver = cargo_data.get("workspace", {}).get("package", {}).get("version")
+          tauri_ver = json.loads(tauri_path.read_text(encoding="utf-8")).get("version")
+          pkg_ver = json.loads(pkg_path.read_text(encoding="utf-8")).get("version")
+
+          if cargo_ver != expected or tauri_ver != expected or pkg_ver != expected:
+              raise SystemExit(
+                  f"::error::Version mismatch for tag {tag}: expected {expected}, "
+                  f"got Cargo.toml={cargo_ver!r}, {tauri_path}={tauri_ver!r}, {pkg_path}={pkg_ver!r}"
+              )
+          print(f"Verified tag {tag} matches all manifests ({expected}).")
+          PY
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # Compiles the universal app without private signing secrets or write tokens.
+  build:
+    needs: preflight
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Rust toolchain and both macOS targets
         run: |
           rustup show active-toolchain
@@ -31,45 +88,169 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Release notes from CHANGELOG.md
-        id: notes
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
-          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
-            printf '\n\n> This build is not signed or notarized: on first launch, right-click Tower.app and choose Open.\n' >> notes.md
-          fi
-          { echo "body<<NOTES"; cat notes.md; echo "NOTES"; } >> "$GITHUB_OUTPUT"
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+      - name: Build unsigned universal Tower.app
+        # Only the non-secret Ed25519 public key is passed here so updater.rs
+        # can embed it via option_env!("TOWER_UPDATER_PUBKEY").
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      - name: Prepare updater bundle args
-        id: updater
-        run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TOWER_UPDATER_PUBKEY" ]; then
-            cat > apps/desktop/src-tauri/tauri.updater.json <<EOF
-          {
-            "bundle": { "createUpdaterArtifacts": true },
-            "plugins": {
-              "updater": {
-                "pubkey": "$TOWER_UPDATER_PUBKEY",
-                "endpoints": ["https://github.com/beautifulrem/tower/releases/latest/download/latest.json"]
-              }
-            }
-          }
-          EOF
-            echo 'args=--target universal-apple-darwin --config src-tauri/tauri.updater.json' >> "$GITHUB_OUTPUT"
-            echo 'include_json=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'args=--target universal-apple-darwin' >> "$GITHUB_OUTPUT"
-            echo 'include_json=false' >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TOWER_UPDATER_PUBKEY: ${{ secrets.TOWER_UPDATER_PUBKEY }}
-      # Signing, Apple notarization, and Tauri Ed25519 updater manifests
-      # (`latest.json` + `.sig`) run automatically when secrets exist (RELEASING.md).
-      - uses: tauri-apps/tauri-action@v1
+        run: |
+          pnpm --dir apps/desktop tauri build --target universal-apple-darwin --bundles app
+      - name: Archive unsigned Tower.app
+        run: |
+          set -euo pipefail
+          app=target/universal-apple-darwin/release/bundle/macos/Tower.app
+          if [ ! -d "$app" ]; then
+            echo "Tower.app bundle was not produced at $app" >&2
+            exit 1
+          fi
+          got=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::Built Tower.app CFBundleShortVersionString '$got' does not match verified release version '$VERSION'" >&2
+            exit 1
+          fi
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          lipo -archs "$app/Contents/MacOS/$exe"
+          mkdir -p unsigned
+          tar -C target/universal-apple-darwin/release/bundle/macos -cf unsigned/Tower.app.tar Tower.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-app
+          path: unsigned/Tower.app.tar
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          retention-days: 3
+          if-no-files-found: error
+
+  # Isolated signing and packaging job: no repository checkout, no build scripts,
+  # and no GitHub token permissions.
+  sign-and-package:
+    needs: [preflight, build]
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions: {}
+    outputs:
+      dmg_sha256: ${{ steps.sign.outputs.sha256 }}
+      signed: ${{ steps.sign.outputs.signed }}
+      notarized: ${{ steps.sign.outputs.notarized }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-app
+          path: unsigned
+      - name: Validate and extract Tower.app
+        run: |
+          set -euo pipefail
+          extract_dir="$RUNNER_TEMP/extracted-app"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+
+          python3 - unsigned/Tower.app.tar <<'PY'
+          import posixpath
+          import sys
+          import tarfile
+
+          archive_path = sys.argv[1]
+          with tarfile.open(archive_path, "r:*") as tf:
+              members = tf.getmembers()
+              if not members:
+                  raise SystemExit("Archive is empty")
+
+              symlink_paths = set()
+              parsed = []
+              for m in members:
+                  raw_name = m.name
+                  if not raw_name or "\x00" in raw_name or raw_name.startswith("/"):
+                      raise SystemExit(f"Unsafe archive entry path: {raw_name!r}")
+                  norm_name = raw_name.rstrip("/")
+                  if not norm_name:
+                      raise SystemExit(f"Unsafe empty archive entry path: {raw_name!r}")
+                  parts = norm_name.split("/")
+                  if any(p in ("", ".", "..") for p in parts):
+                      raise SystemExit(f"Path traversal or invalid segment in archive entry: {raw_name!r}")
+                  if parts[0] != "Tower.app":
+                      raise SystemExit(f"Archive entry outside Tower.app: {raw_name!r}")
+                  if len(parts) == 1 and not m.isdir():
+                      raise SystemExit(f"Root Tower.app entry must be a directory: {raw_name!r}")
+                  if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                      raise SystemExit(f"Disallowed special file type in archive: {raw_name!r} (type={m.type!r})")
+                  if m.issym():
+                      symlink_paths.add(norm_name)
+                  parsed.append((m, norm_name, parts))
+
+              for m, norm_name, parts in parsed:
+                  for i in range(1, len(parts)):
+                      ancestor = "/".join(parts[:i])
+                      if ancestor in symlink_paths:
+                          raise SystemExit(f"Archive entry traverses symlink ancestor {ancestor!r}: {m.name!r}")
+
+                  if m.issym():
+                      linkname = m.linkname
+                      if not linkname or "\x00" in linkname or linkname.startswith("/"):
+                          raise SystemExit(f"Unsafe symlink target in archive: {m.name!r} -> {linkname!r}")
+                      resolved = posixpath.normpath(posixpath.join(posixpath.dirname(norm_name), linkname))
+                      if resolved != "Tower.app" and not resolved.startswith("Tower.app/"):
+                          raise SystemExit(f"Symlink escapes Tower.app: {m.name!r} -> {linkname!r} (resolved={resolved!r})")
+                  elif m.islnk():
+                      linkname = m.linkname.rstrip("/")
+                      if not linkname or "\x00" in linkname or linkname.startswith("/"):
+                          raise SystemExit(f"Unsafe hardlink target in archive: {m.name!r} -> {m.linkname!r}")
+                      link_parts = linkname.split("/")
+                      if any(p in ("", ".", "..") for p in link_parts) or link_parts[0] != "Tower.app":
+                          raise SystemExit(f"Hardlink escapes Tower.app: {m.name!r} -> {m.linkname!r}")
+                      if linkname in symlink_paths:
+                          raise SystemExit(f"Hardlink targets symlink in archive: {m.name!r} -> {m.linkname!r}")
+                      for i in range(1, len(link_parts)):
+                          ancestor = "/".join(link_parts[:i])
+                          if ancestor in symlink_paths:
+                              raise SystemExit(f"Hardlink target traverses symlink ancestor {ancestor!r}: {m.name!r} -> {m.linkname!r}")
+          PY
+
+          tar -xf unsigned/Tower.app.tar -C "$extract_dir"
+          if [ ! -d "$extract_dir/Tower.app" ] || [ -L "$extract_dir/Tower.app" ]; then
+            echo "Tower.app missing from release-app artifact" >&2
+            exit 1
+          fi
+
+          python3 - "$extract_dir/Tower.app" <<'PY'
+          import os
+          import plistlib
+          import sys
+
+          app_root = os.path.realpath(sys.argv[1])
+          for dirpath, dirnames, filenames in os.walk(app_root, followlinks=False):
+              for name in dirnames + filenames:
+                  full = os.path.join(dirpath, name)
+                  if os.path.islink(full):
+                      resolved = os.path.realpath(full)
+                      if resolved != app_root and not resolved.startswith(app_root + os.sep):
+                          raise SystemExit(f"Extracted symlink escapes Tower.app: {full!r} -> {resolved!r}")
+
+          expected_version = os.environ["VERSION"]
+          plist_path = os.path.join(app_root, "Contents", "Info.plist")
+          if not os.path.isfile(plist_path):
+              raise SystemExit(f"Missing Info.plist in extracted bundle: {plist_path!r}")
+          with open(plist_path, "rb") as fh:
+              plist = plistlib.load(fh)
+          bundle_version = plist.get("CFBundleShortVersionString")
+          if bundle_version != expected_version:
+              raise SystemExit(
+                  f"::error::Extracted Tower.app version {bundle_version!r} does not match verified release version {expected_version!r}; aborting before signing"
+              )
+          PY
+      # Signing and Apple notarization run when Apple secrets exist (RELEASING.md);
+      # otherwise falls back to ad-hoc signing so Apple silicon Macs can open it.
+      - name: Sign, notarize, and package universal DMG
+        id: sign
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -77,67 +258,595 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          keychain_path=""
+          cert_path=""
+          api_key_tmp=""
+          app_zip=""
+          dmg_stage="$RUNNER_TEMP/dmg-stage"
+          app_path="$RUNNER_TEMP/extracted-app/Tower.app"
+          cleanup() {
+            if [ -n "$keychain_path" ] && [ -f "$keychain_path" ]; then
+              security delete-keychain "$keychain_path" || true
+            fi
+            [ -n "$cert_path" ] && rm -f "$cert_path" || true
+            [ -n "$api_key_tmp" ] && rm -f "$api_key_tmp" || true
+            [ -n "$app_zip" ] && rm -f "$app_zip" || true
+            rm -rf "$dmg_stage" || true
+          }
+          trap cleanup EXIT
+
+          mkdir -p dist
+          dmg="dist/Tower_${VERSION}_universal.dmg"
+          signed="false"
+          notarized="false"
+
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            keychain_path="$RUNNER_TEMP/tower-signing.keychain-db"
+            keychain_pass=$(openssl rand -hex 24)
+            cert_path="$RUNNER_TEMP/certificate.p12"
+
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert_path"
+            chmod 600 "$cert_path"
+
+            security create-keychain -p "$keychain_pass" "$keychain_path"
+            security set-keychain-settings -lut 21600 "$keychain_path"
+            security unlock-keychain -p "$keychain_pass" "$keychain_path"
+            security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+            security list-keychains -d user -s "$keychain_path" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+
+            codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_path"
+            codesign --verify --deep --strict "$app_path"
+            if ! codesign -dv --verbose=4 "$app_path" 2>&1 | grep -Fq "Authority=Developer ID Application:"; then
+              echo "::error::APPLE_SIGNING_IDENTITY was set, but $app_path is not signed with a Developer ID Application certificate" >&2
+              exit 1
+            fi
+
+            key_file=""
+            if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ]; then
+              if [ -n "$APPLE_API_KEY_PATH" ] && [ -f "$APPLE_API_KEY_PATH" ]; then
+                key_file="$APPLE_API_KEY_PATH"
+              elif [ -n "$APPLE_API_KEY_PATH" ]; then
+                api_key_tmp="$RUNNER_TEMP/AuthKey.p8"
+                if printf '%s' "$APPLE_API_KEY_PATH" | grep -q "BEGIN PRIVATE KEY"; then
+                  printf '%s\n' "$APPLE_API_KEY_PATH" > "$api_key_tmp"
+                else
+                  printf '%s' "$APPLE_API_KEY_PATH" | base64 --decode > "$api_key_tmp"
+                fi
+                chmod 600 "$api_key_tmp"
+                key_file="$api_key_tmp"
+              else
+                echo "::warning::APPLE_API_KEY and APPLE_API_ISSUER are set but APPLE_API_KEY_PATH is empty; skipping notarization."
+              fi
+            else
+              echo "::warning::APPLE_API_KEY or APPLE_API_ISSUER is not set; skipping notarization."
+            fi
+
+            if [ -n "$key_file" ]; then
+              app_zip="$RUNNER_TEMP/Tower.app.zip"
+              rm -f "$app_zip"
+              ditto -c -k --keepParent "$app_path" "$app_zip"
+              xcrun notarytool submit "$app_zip" \
+                --key "$key_file" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              xcrun stapler staple "$app_path"
+              xcrun stapler validate "$app_path"
+            fi
+
+            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
+            cp -R "$app_path" "$dmg_stage/Tower.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
+
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+            signed="true"
+
+            if [ -n "$key_file" ]; then
+              xcrun notarytool submit "$dmg" \
+                --key "$key_file" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              xcrun stapler staple "$dmg"
+              xcrun stapler validate "$dmg"
+              notarized="true"
+            fi
+          else
+            # Signed ad hoc: an Apple silicon Mac reports an app with no
+            # signature at all as damaged, with no way to open it.
+            codesign --force --deep --sign - "$app_path"
+            codesign --verify --deep --strict "$app_path"
+
+            rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
+            cp -R "$app_path" "$dmg_stage/Tower.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "Tower" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg"
+          fi
+
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
+          dmg_file="Tower_${VERSION}_universal.dmg"
+          (cd dist && shasum -a 256 -- "$dmg_file" > SHA256SUMS && cat SHA256SUMS)
+          sha=$(awk '{print $1}' dist/SHA256SUMS)
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "Universal DMG SHA256: $sha"
+
+          DMG_FILE="$dmg_file" DMG_SHA="$sha" SIGNED="$signed" NOTARIZED="$notarized" TAG="v$VERSION" \
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          doc = {
+              "schema": 1,
+              "tag": os.environ["TAG"],
+              "file": os.environ["DMG_FILE"],
+              "sha256": os.environ["DMG_SHA"],
+              "signed": os.environ["SIGNED"] == "true",
+              "notarized": os.environ["NOTARIZED"] == "true",
+          }
+          Path("dist/SIGNING_EVIDENCE.json").write_text(
+              json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+      - name: Sign updater archive and generate latest.json
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TOWER_UPDATER_PUBKEY: ${{ secrets.TOWER_UPDATER_PUBKEY }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Tower ${{ github.ref_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          includeUpdaterJson: ${{ steps.updater.outputs.include_json == 'true' }}
-          args: ${{ steps.updater.outputs.args }}
-      - name: Compute universal DMG SHA256
-        id: checksum
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
-          if [ -n "$dmg" ]; then
-            sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
-            echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-            echo "Universal DMG SHA256: $sha"
+          set -euo pipefail
+          has_priv="${TAURI_SIGNING_PRIVATE_KEY//[[:space:]]/}"
+          has_pub="${TOWER_UPDATER_PUBKEY//[[:space:]]/}"
+          if [ -z "$has_priv" ] && [ -z "$has_pub" ]; then
+            echo "Skipping updater artifacts: neither TAURI_SIGNING_PRIVATE_KEY nor TOWER_UPDATER_PUBKEY is configured."
+            exit 0
+          fi
+          if [ -z "$has_priv" ] || [ -z "$has_pub" ]; then
+            echo "::error::Partial updater signing configuration: both TAURI_SIGNING_PRIVATE_KEY and TOWER_UPDATER_PUBKEY must be set together (or both left unset)." >&2
+            exit 1
           fi
 
-  homebrew-cask:
-    needs: macos
+          dist_dir="$(pwd)/dist"
+          tar -C "$RUNNER_TEMP/extracted-app" -czf "$dist_dir/Tower.app.tar.gz" Tower.app
+
+          signer_dir="$RUNNER_TEMP/signer-workdir"
+          rm -rf "$signer_dir"
+          mkdir -p "$signer_dir"
+          (
+            cd "$signer_dir"
+            NPM_CONFIG_USERCONFIG=/dev/null npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$VERSION" "$dist_dir/Tower.app.tar.gz"
+          )
+
+          node - <<'JS'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+
+          const version = process.env.VERSION;
+          const repoUrl = process.env.REPO_URL;
+          const rawPubkey = (process.env.TOWER_UPDATER_PUBKEY || '').trim();
+          const archivePath = 'dist/Tower.app.tar.gz';
+          const sigPath = 'dist/Tower.app.tar.gz.sig';
+
+          function fail(msg) {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          }
+
+          const sigText = fs.readFileSync(sigPath, 'utf8').trim();
+          if (!sigText) {
+            fail('Updater signature file is empty');
+          }
+
+          function decodePubkey(input) {
+            let keyBytes;
+            if (input.startsWith('untrusted comment:')) {
+              const lines = input.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+              if (lines.length < 2) fail('Invalid TOWER_UPDATER_PUBKEY: missing key line');
+              keyBytes = Buffer.from(lines[1], 'base64');
+            } else {
+              const decoded = Buffer.from(input, 'base64');
+              if (decoded.length === 42 && decoded.subarray(0, 2).toString('ascii') === 'Ed') {
+                keyBytes = decoded;
+              } else {
+                const text = decoded.toString('utf8').trim();
+                const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                if (lines.length < 2 || !lines[0].startsWith('untrusted comment:')) {
+                  fail('Invalid TOWER_UPDATER_PUBKEY: expected minisign public key');
+                }
+                keyBytes = Buffer.from(lines[1], 'base64');
+              }
+            }
+            if (keyBytes.length !== 42 || keyBytes.subarray(0, 2).toString('ascii') !== 'Ed') {
+              fail('Invalid TOWER_UPDATER_PUBKEY: expected 42-byte Ed25519 minisign public key');
+            }
+            const keyId = keyBytes.subarray(2, 10);
+            const rawEd25519 = keyBytes.subarray(10, 42);
+            const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+            const publicKey = crypto.createPublicKey({
+              key: Buffer.concat([spkiPrefix, rawEd25519]),
+              format: 'der',
+              type: 'spki',
+            });
+            return { keyId, publicKey };
+          }
+
+          function decodeSignatureBox(input) {
+            const boxText = input.startsWith('untrusted comment:')
+              ? input
+              : Buffer.from(input, 'base64').toString('utf8');
+            const lines = boxText.replace(/\r\n/g, '\n').trimEnd().split('\n');
+            if (lines.length !== 4) {
+              fail(`Invalid updater signature box: expected 4 lines, got ${lines.length}`);
+            }
+            if (!lines[0].startsWith('untrusted comment:')) {
+              fail('Invalid updater signature box: missing untrusted comment header');
+            }
+            if (!lines[2].startsWith('trusted comment: ')) {
+              fail('Invalid updater signature box: missing trusted comment line');
+            }
+            const sigData = Buffer.from(lines[1].trim(), 'base64');
+            if (sigData.length !== 74) {
+              fail(`Invalid updater signature payload length: expected 74 bytes, got ${sigData.length}`);
+            }
+            const alg = sigData.subarray(0, 2).toString('ascii');
+            if (alg !== 'Ed' && alg !== 'ED') {
+              fail(`Unsupported minisign signature algorithm: ${JSON.stringify(alg)}`);
+            }
+            const keyId = sigData.subarray(2, 10);
+            const signature = sigData.subarray(10, 74);
+            const trustedComment = Buffer.from(lines[2].slice('trusted comment: '.length), 'utf8');
+            const globalSignature = Buffer.from(lines[3].trim(), 'base64');
+            if (globalSignature.length !== 64) {
+              fail(`Invalid updater global signature length: expected 64 bytes, got ${globalSignature.length}`);
+            }
+            return { alg, keyId, signature, trustedComment, globalSignature };
+          }
+
+          const pub = decodePubkey(rawPubkey);
+          const sig = decodeSignatureBox(sigText);
+
+          if (!pub.keyId.equals(Buffer.alloc(8)) && !sig.keyId.equals(pub.keyId)) {
+            fail(
+              `Updater signature key ID (${sig.keyId.toString('hex')}) does not match TOWER_UPDATER_PUBKEY (${pub.keyId.toString('hex')})`,
+            );
+          }
+
+          const archiveBytes = fs.readFileSync(archivePath);
+          const dataToVerify =
+            sig.alg === 'ED'
+              ? crypto.createHash('blake2b512').update(archiveBytes).digest()
+              : archiveBytes;
+
+          if (!crypto.verify(null, dataToVerify, pub.publicKey, sig.signature)) {
+            fail('Updater archive signature verification failed against TOWER_UPDATER_PUBKEY');
+          }
+
+          const globalData = Buffer.concat([sig.signature, sig.trustedComment]);
+          if (!crypto.verify(null, globalData, pub.publicKey, sig.globalSignature)) {
+            fail('Updater trusted comment global signature verification failed against TOWER_UPDATER_PUBKEY');
+          }
+
+          const url = `${repoUrl}/releases/download/v${version}/Tower.app.tar.gz`;
+          const manifest = {
+            version,
+            notes: `Tower v${version}`,
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            platforms: {
+              'darwin-aarch64': { signature: sigText, url },
+              'darwin-x86_64': { signature: sigText, url },
+            },
+          };
+          fs.writeFileSync('dist/latest.json', JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+          JS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Isolated publish job: holds contents: write with no signing secrets and no
+  # repository checkout or code execution.
+  publish:
+    needs: [preflight, build, sign-and-package]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    if: ${{ needs.macos.outputs.dmg_sha256 != '' }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ needs.preflight.outputs.version }}
+      dmg_sha256: ${{ needs.sign-and-package.outputs.dmg_sha256 }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SIGNED: ${{ needs.sign-and-package.outputs.signed }}
+      NOTARIZED: ${{ needs.sign-and-package.outputs.notarized }}
     steps:
-      - name: Check Homebrew tap token
-        id: tap-auth
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: notes
+      - name: Create draft GitHub release
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if [ "$SIGNED" != "true" ]; then
+            printf '\n\n> This build is not signed or notarized: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
+          elif [ "$NOTARIZED" != "true" ]; then
+            printf '\n\n> This build is code-signed but not notarized by Apple: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
+          fi
+
+          if release_json=$(gh release view "$tag" --json isDraft,url 2>&1); then
+            is_draft=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("isDraft", False)).lower())')
+            release_url=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("url", ""))')
+            if [ "$is_draft" = "true" ]; then
+              echo "::error::Draft release for $tag already exists (${release_url:-$tag}). Refusing to delete or overwrite it so maintainer-edited notes and attached assets are preserved. Review or back up any edits, delete the existing draft (gh release delete $tag), and re-run this workflow." >&2
+              exit 1
+            fi
+            echo "::error::Published release for $tag already exists (${release_url:-$tag}). Refusing to modify an already-published release." >&2
+            exit 1
+          elif ! printf '%s' "$release_json" | grep -qi "release not found"; then
+            echo "::error::Failed to query existing release for $tag: $release_json" >&2
+            exit 1
+          fi
+
+          gh release create "$tag" --draft \
+            --target "$GITHUB_SHA" \
+            --title "Tower $tag" \
+            --notes-file notes/notes.md \
+            dist/*
+
+  homebrew-cask:
+    if: >-
+      github.event_name == 'release' &&
+      github.event.release.draft == false &&
+      github.event.release.prerelease == false &&
+      startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check release eligibility, signing evidence, and tap token
+        id: gate
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: tag '$TAG' is not a stable vX.Y.Z release."
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+          dmg_name="Tower_${version}_universal.dmg"
+
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "Skipping Homebrew tap bump: HOMEBREW_TAP_TOKEN secret is not configured."
+            exit 0
           fi
+
+          assets=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          if ! grep -Fxq "SIGNING_EVIDENCE.json" <<< "$assets"; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: release $TAG has no SIGNING_EVIDENCE.json asset."
+            exit 0
+          fi
+
+          gh release download "$TAG" --pattern SIGNING_EVIDENCE.json --output SIGNING_EVIDENCE.json --clobber
+          evidence_result=$(TAG="$TAG" DMG_NAME="$dmg_name" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          try:
+              doc = json.loads(pathlib.Path("SIGNING_EVIDENCE.json").read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"invalid SIGNING_EVIDENCE.json: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(doc, dict):
+              print("invalid SIGNING_EVIDENCE.json: expected JSON object", file=sys.stderr)
+              sys.exit(1)
+
+          signed = doc.get("signed")
+          if signed is False:
+              print("UNSIGNED")
+              sys.exit(0)
+          if signed is not True:
+              print(f"invalid SIGNING_EVIDENCE.json: unexpected signed value {signed!r}", file=sys.stderr)
+              sys.exit(1)
+
+          if doc.get("schema") != 1:
+              print(f"invalid SIGNING_EVIDENCE.json: unsupported schema {doc.get('schema')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("tag") != os.environ["TAG"]:
+              print(f"SIGNING_EVIDENCE.json tag mismatch: expected {os.environ['TAG']!r}, got {doc.get('tag')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("file") != os.environ["DMG_NAME"]:
+              print(f"SIGNING_EVIDENCE.json file mismatch: expected {os.environ['DMG_NAME']!r}, got {doc.get('file')!r}", file=sys.stderr)
+              sys.exit(1)
+          sha = doc.get("sha256")
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid SIGNING_EVIDENCE.json: invalid sha256 {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"SIGNED:{sha}")
+          PY
+          )
+
+          if [ "$evidence_result" = "UNSIGNED" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: SIGNING_EVIDENCE.json reports release $TAG is unsigned."
+            exit 0
+          fi
+
+          evidence_sha="${evidence_result#SIGNED:}"
+          if ! [[ "$evidence_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Unexpected signing evidence result: $evidence_result" >&2
+            exit 1
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "evidence_sha256=$evidence_sha" >> "$GITHUB_OUTPUT"
+      - name: Download published DMG and verify SHA256SUMS and signing evidence
+        id: checksum
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.gate.outputs.version }}
+          EVIDENCE_SHA: ${{ steps.gate.outputs.evidence_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dmg_name="Tower_${VERSION}_universal.dmg"
+          gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS --clobber
+          sums_sha=$(DMG_NAME="$dmg_name" python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          dmg_name = os.environ["DMG_NAME"]
+          lines = pathlib.Path("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+          matches = []
+          for line in lines:
+              if not line.strip():
+                  continue
+              m = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+              if not m:
+                  print(f"Malformed line in SHA256SUMS: {line!r}", file=sys.stderr)
+                  sys.exit(1)
+              sha, filename = m.groups()
+              if filename == dmg_name:
+                  matches.append(sha)
+
+          if len(matches) != 1:
+              print(f"Expected exactly 1 SHA256SUMS entry for {dmg_name}, found {len(matches)}", file=sys.stderr)
+              sys.exit(1)
+
+          print(matches[0])
+          PY
+          )
+
+          dmg_url="https://github.com/${GH_REPO}/releases/download/${TAG}/${dmg_name}"
+          curl -fsSL -o "$dmg_name" "$dmg_url"
+          actual_sha=$(sha256sum "$dmg_name" | awk '{print $1}')
+
+          if [ "$actual_sha" != "$sums_sha" ]; then
+            echo "Published DMG SHA256 mismatch against SHA256SUMS: downloaded=$actual_sha, SHA256SUMS=$sums_sha" >&2
+            exit 1
+          fi
+          if [ "$actual_sha" != "$EVIDENCE_SHA" ]; then
+            echo "Published DMG SHA256 mismatch against SIGNING_EVIDENCE.json: downloaded=$actual_sha, evidence=$EVIDENCE_SHA" >&2
+            exit 1
+          fi
+
+          rm -f "$dmg_name" SHA256SUMS SIGNING_EVIDENCE.json
+          echo "sha256=$actual_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified published $dmg_name ($dmg_url) matches SHA256SUMS and SIGNING_EVIDENCE.json ($actual_sha)"
       - uses: actions/checkout@v7
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
       - name: Checkout Homebrew Tap
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
         uses: actions/checkout@v7
         with:
           repository: beautifulrem/homebrew-tower
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - name: Bump Casks/tower.rb
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
+          DMG_SHA256: ${{ steps.checksum.outputs.sha256 }}
         run: |
-          version="${{ needs.macos.outputs.version }}"
-          sha="${{ needs.macos.outputs.dmg_sha256 }}"
+          set -euo pipefail
+          semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          sha_re='^[0-9a-f]{64}$'
+          if [[ ! "$RELEASE_VERSION" =~ $semver_re ]]; then
+            echo "::error::Invalid RELEASE_VERSION: '$RELEASE_VERSION'" >&2
+            exit 1
+          fi
+          if [[ ! "$DMG_SHA256" =~ $sha_re ]]; then
+            echo "::error::Invalid DMG_SHA256: '$DMG_SHA256'" >&2
+            exit 1
+          fi
+
           mkdir -p tap/Casks
-          sed \
-            -e "s/^  version \".*\"/  version \"$version\"/" \
-            -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
-            packaging/homebrew/tower.rb > tap/Casks/tower.rb
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["RELEASE_VERSION"]
+          sha256 = os.environ["DMG_SHA256"]
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Invalid RELEASE_VERSION: {version!r}")
+          if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+              raise SystemExit(f"Invalid DMG_SHA256: {sha256!r}")
+
+          template_path = Path("packaging/homebrew/tower.rb")
+          target_path = Path("tap/Casks/tower.rb")
+          content = template_path.read_text(encoding="utf-8")
+
+          version_line = f'  version "{version}"'
+          sha_line = f'  sha256 "{sha256}"'
+
+          updated, version_count = re.subn(
+              r'^  version "[^"]*"$',
+              lambda _m: version_line,
+              content,
+              flags=re.MULTILINE,
+          )
+          updated, sha_count = re.subn(
+              r'^  sha256 "[^"]*"$',
+              lambda _m: sha_line,
+              updated,
+              flags=re.MULTILINE,
+          )
+
+          if version_count != 1:
+              raise SystemExit(f"Expected 1 version line in {template_path}, matched {version_count}")
+          if sha_count != 1:
+              raise SystemExit(f"Expected 1 sha256 line in {template_path}, matched {sha_count}")
+          if f"{version_line}\n" not in updated or f"{sha_line}\n" not in updated:
+              raise SystemExit("Failed to apply version and sha256 updates")
+          if updated == content:
+              raise SystemExit("Cask template was not modified by update")
+
+          target_path.write_text(updated, encoding="utf-8")
+          PY
+
           cd tap
           git config user.name "tower-release-bot"
           git config user.email "release-bot@tower.dev"
           if ! git diff --quiet Casks/tower.rb; then
             git add Casks/tower.rb
-            git commit -m "tower $version"
+            git commit -m "tower $RELEASE_VERSION"
             git push origin HEAD
           fi

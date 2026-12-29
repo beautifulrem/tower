@@ -9,6 +9,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions: {}
+
 env:
   # Enough for a backtrace's line numbers; the full debug information only makes building and linking slower.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -17,8 +19,12 @@ jobs:
   # What needs no Mac runs on Linux: GitHub gives an account five macOS jobs at a time, and the jobs below take them all.
   fast:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v6
 
@@ -38,22 +44,27 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain
 
-      - name: Rust formatting, no source file over 800 lines, and every test SECURITY.md names exists and runs
+      - name: Rust formatting, no source file over 800 lines, and workflow/security checks
         run: |
           cargo fmt --all --check
           tools/line-limit.sh
           node tools/security-tests.mjs
+          node tools/release-workflow.test.mjs
 
   # Two runners take half of the Rust tests each. The first also runs Clippy, the second the few checks beside them.
   rust:
     # macOS: the sandbox (Seatbelt) tests and the Tauri shell target it first.
     runs-on: macos-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain
@@ -134,12 +145,16 @@ jobs:
   # Shared out over three runners: together the parts are every test, once (apps/desktop/e2e/shards.ts).
   interface:
     runs-on: macos-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain
@@ -189,6 +204,7 @@ jobs:
     needs: [fast, rust, interface]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Every job passed
         env:

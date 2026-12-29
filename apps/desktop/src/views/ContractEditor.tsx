@@ -21,7 +21,6 @@ import { api, errorText } from "../data/api";
 import { t } from "../lib/i18n";
 import { useKeys } from "../lib/keys";
 import { effectiveEngine, engineLabel, engineTrustTier, hasIssue, modelsFor } from "../lib/labels";
-import { lookStepOk } from "../lib/lookSteps";
 import { ask } from "../lib/native";
 import { back, go, guardLeave } from "../lib/nav";
 import { createStore, produce, unwrap } from "../data/solid";
@@ -172,35 +171,25 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     ),
   );
 
-  const issueFor = (field: string) => (touched() ? (issues().find((i) => i.field === field)?.message ?? null) : null);
+  const inField = (issue: ContractIssue, field: string) => issue.field === field || issue.field.startsWith(field + ".");
+  const issueFor = (field: string) => (touched() ? (issues().find((i) => inField(i, field))?.message ?? null) : null);
 
   let intentEl: HTMLTextAreaElement | undefined;
-  const focusInvalid = (f: string, s: Contract) => {
+  const focusInvalid = (field: string, s: Contract) => {
+    const nth = (p: ParentNode | null | undefined, sel: string, i = 0) => p?.querySelectorAll<HTMLElement>(sel)[i];
     const ed = intentEl?.closest(".editor");
-    const qa = (p: ParentNode | null | undefined, sel: string) => p?.querySelectorAll<HTMLElement>(sel);
-    const rows = qa(ed, ".criterion-edit");
-    let el: HTMLElement | null | undefined;
-    if (f === "intent") el = intentEl;
-    else if (f.endsWith(".steps")) {
-      const ci = s.criteria.findIndex((x) => x.id === f.slice(9, -6));
-      const k = s.criteria[ci]?.kind;
-      const si = k?.type === "look" ? (k.steps ?? []).findIndex((l) => !lookStepOk(l)) : -1;
-      el = qa(rows?.[ci], ".look-step input")?.[si < 0 ? 0 : si];
-    } else if (f === "criteria") {
-      const seen = new Set<string>();
-      for (let i = 0; i < s.criteria.length && !el; i++) {
-        const cr = s.criteria[i], r = rows?.[i], k = cr.kind;
-        if (!r) continue;
-        if (seen.has(cr.id) || (seen.add(cr.id), !cr.title.trim())) el = qa(r, "input")?.[0];
-        else if (k.type === "exec") el = !k.command.trim() ? qa(r, ".criterion-cmd-row")?.[0] : k.timeout_secs <= 0 ? qa(r, ".timeout input")?.[0] : null;
-        else if (k.type === "look") el = !k.start.trim() ? qa(r, ".look-fields input")?.[0] : !/^http:\/\/(localhost|127\.0\.0\.1)/.test(k.url) ? qa(r, ".look-fields input")?.[1] : null;
-      }
-      el ??= qa(ed, ".criterion-edit input")?.[0];
-    } else if (f === "budget") el = qa(ed, ".editor-grid2 input")?.[s.budget.soft_usd > 0 && !(s.budget.hard_usd > 0) ? 1 : 0];
-    else if (f.startsWith("scope.")) {
-      const si = ["include", "exclude", "readonly"].indexOf(f.slice(6));
-      if (si >= 0) el = qa(ed, ".editor-grid3 textarea")?.[si];
-    }
+    const [part, name = "", what = "", line = "1"] = field.split(".");
+    let el: HTMLElement | undefined;
+    if (part === "criteria") {
+      const ids = s.criteria.map((c) => c.id);
+      const row = nth(ed, ".criterion-edit", what === "id" ? ids.lastIndexOf(name) : ids.indexOf(name));
+      if (what === "steps") el = nth(row, ".look-step input", +line - 1);
+      else if (what === "timeout_secs") el = nth(row, ".timeout input");
+      else if (what === "command") el = nth(row, ".criterion-cmd-row");
+      else if (what === "start" || what === "url") el = nth(row, ".look-fields input", what === "url" ? 1 : 0);
+      el ??= nth(row, "input");
+    } else if (part === "budget") el = nth(ed, ".editor-grid2 input", name === "hard_usd" ? 1 : 0);
+    else if (part === "scope") el = nth(ed, ".editor-grid3 textarea", ["include", "exclude", "readonly"].indexOf(name));
     (el ?? intentEl)?.focus();
   };
   // A criterion you add is one you are about to name: its title takes the focus.
@@ -404,7 +393,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                         <input class="mono" aria-label={`${cr.id} ${t("contract.lookUrl")}`} value={(cr.kind as { url: string }).url} placeholder={t("common.eg", { x: "http://localhost:3000/checkout" })} onInput={(e) => setKind(i(), (k) => k.type === "look" && (k.url = e.currentTarget.value))} />
                       </div>
                       <span class="criterion-cmd-row field-hint">{t("contract.lookHint")}</span>
-                      <LookSteps id={cr.id} steps={(cr.kind as { steps?: string[] }).steps ?? []} issues={touched() ? issues().filter((x) => x.field === `criteria.${cr.id}.steps`).map((x) => x.message) : []} onChange={(steps) => setKind(i(), (k) => k.type === "look" && (steps.length ? (k.steps = steps) : delete k.steps))} />
+                      <LookSteps id={cr.id} steps={(cr.kind as { steps?: string[] }).steps ?? []} issues={touched() ? issues().filter((x) => inField(x, `criteria.${cr.id}.steps`)).map((x) => x.message) : []} onChange={(steps) => setKind(i(), (k) => k.type === "look" && (steps.length ? (k.steps = steps) : delete k.steps))} />
                     </Show>
                   </div>
                 )}

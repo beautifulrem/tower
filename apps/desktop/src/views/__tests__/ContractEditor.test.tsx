@@ -193,6 +193,22 @@ describe("a look criterion's steps", () => {
 });
 
 describe("the contract studio", () => {
+  it("shows field errors inside their clauses when the paths name a command, cap and line", async () => {
+    const { api } = await import("../../data/api");
+    const validation = vi.spyOn(api, "validateContract").mockResolvedValue([
+      { level: "error", field: "criteria.C1.command", message: "Missing command" },
+      { level: "error", field: "budget.soft_usd", message: "Soft cap too high" },
+      { level: "error", field: "scope.include.3", message: "Invalid pattern" },
+    ]);
+    try {
+      const { container } = render(() => <ContractEditor amendId="G-0001" />);
+      await waitFor(() => expect(container.querySelector(".field-warn")?.textContent).toBe("Missing command"));
+      expect(container.querySelector(".editor-grid3 + .field-error")?.textContent).toBe("Invalid pattern");
+      expect(container.querySelector(".editor-grid2 .field-error")?.textContent).toBe("Soft cap too high");
+    } finally {
+      validation.mockRestore();
+    }
+  });
   it("reads as a 5-clause contract with masthead, numbered clauses, and schedule", () => {
     const { container } = render(() => <ContractEditor projectId="p1" />);
     const mast = container.querySelector(".contract-mast")!;
@@ -803,7 +819,7 @@ describe("validation feedback on submit", () => {
     try {
       // Empty look step (2nd step) within criterion C4.
       draft.criteria = [{ ...look, kind: { ...look.kind, steps: ["click #buy", ""] } }];
-      draft.validate = () => [{ level: "error", field: "criteria.C4.steps", message: "step cannot be empty" }];
+      draft.validate = () => [{ level: "error", field: "criteria.C4.steps.2", message: "step cannot be empty" }];
       render(() => <ContractEditor amendId="G-0001" />);
       const step2 = await waitFor(() => screen.getByLabelText("C4 step 2"));
       fireEvent.click(screen.getByRole("button", { name: /Approve the change/ }));
@@ -815,7 +831,7 @@ describe("validation feedback on submit", () => {
         { ...look, kind: { ...look.kind, timeout_secs: 0 } },
         { id: "C2", title: "Tests", kind: { type: "exec", command: "pnpm test", timeout_secs: 0 } },
       ];
-      draft.validate = () => [{ level: "error", field: "criteria", message: "Criterion C2 needs a timeout above 0" }];
+      draft.validate = () => [{ level: "error", field: "criteria.C2.timeout_secs", message: "Criterion C2 needs a timeout above 0" }];
       const v2 = render(() => <ContractEditor amendId="G-0001" />);
       const c2Timeout = await waitFor(() => {
         const el = v2.container.querySelectorAll<HTMLInputElement>(".criterion-edit .timeout input")[1];
@@ -828,14 +844,14 @@ describe("validation feedback on submit", () => {
 
       // Hard cap <= 0 targets the second budget input, and scope.readonly targets the third scope textarea.
       draft.criteria = null;
-      draft.validate = () => [{ level: "error", field: "budget", message: "The budget must be above 0" }];
+      draft.validate = () => [{ level: "error", field: "budget.hard_usd", message: "The budget must be above 0" }];
       const v3 = render(() => <ContractEditor projectId="p1" />);
       const hardCap = v3.container.querySelectorAll<HTMLInputElement>(".editor-grid2 input")[1];
       fireEvent.input(hardCap, { target: { value: "0" } });
       fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
       await waitFor(() => expect(document.activeElement).toBe(hardCap));
 
-      draft.validate = () => [{ level: "error", field: "scope.readonly", message: "Invalid path pattern" }];
+      draft.validate = () => [{ level: "error", field: "scope.readonly.1", message: "Invalid path pattern" }];
       const readonlyBox = v3.container.querySelectorAll<HTMLTextAreaElement>(".editor-grid3 textarea")[2];
       fireEvent.input(readonlyBox, { target: { value: "[" } });
       fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));

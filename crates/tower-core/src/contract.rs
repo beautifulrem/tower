@@ -97,11 +97,10 @@ pub struct Contract {
     /// or `opencode`. Empty means the default from the settings.
     #[serde(default)]
     pub engine: String,
-    /// Optional stronger `provider/model` used automatically once failed
-    /// reworks reach `escalation_after_reworks` (`docs/18` P1.2).
+    /// Stronger `provider/model` for rework. Empty follows both settings unless switching is off.
     #[serde(default)]
     pub escalation_model: String,
-    /// Number of failed rework cycles before switching to `escalation_model`.
+    /// Zero disables switching. Older contracts default to two.
     #[serde(default = "default_escalation_after_reworks")]
     pub escalation_after_reworks: u32,
     /// Multimodal image attachments stored in the goal's private directory.
@@ -248,6 +247,77 @@ pub enum ContractIssue {
     Warning { field: String, message: String },
 }
 
+impl Criterion {
+    fn validate(&self, lang: Lang, issues: &mut Vec<ContractIssue>) {
+        let id = &self.id;
+        let err = |field: &str, message: String| ContractIssue::Error { field: field.into(), message };
+        let warn = |field: &str, message: String| ContractIssue::Warning { field: field.into(), message };
+        if self.title.trim().is_empty() {
+            issues.push(err(
+                &format!("criteria.{id}.title"),
+                tr!(lang, "标准 {id} 缺少说明", "Criterion {id} needs a description"),
+            ));
+        }
+        if let CriterionKind::Look { start, url, steps, .. } = &self.kind {
+            for (line, step) in steps.iter().flatten().enumerate() {
+                if let Err(e) = LookStep::parse(step) {
+                    issues.push(err(&format!("criteria.{id}.steps.{}", line + 1), e));
+                }
+            }
+            if start.trim().is_empty() {
+                issues.push(err(
+                    &format!("criteria.{id}.start"),
+                    tr!(lang, "标准 {id} 缺少启动命令", "Criterion {id} needs a command that starts the app"),
+                ));
+            }
+            let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| url.starts_with(p));
+            if !local {
+                issues.push(err(
+                    &format!("criteria.{id}.url"),
+                    tr!(
+                        lang,
+                        "标准 {id} 的地址必须在本机（http://localhost:…）",
+                        "Criterion {id} must look at this machine (http://localhost:…)"
+                    ),
+                ));
+            }
+        } else if let CriterionKind::Exec { command, timeout_secs } = &self.kind {
+            if command.trim().is_empty() {
+                issues.push(err(
+                    &format!("criteria.{id}.command"),
+                    tr!(lang, "标准 {id} 缺少命令", "Criterion {id} needs a command"),
+                ));
+            }
+            if *timeout_secs == 0 {
+                issues.push(err(
+                    &format!("criteria.{id}.timeout_secs"),
+                    tr!(lang, "标准 {id} 的超时必须大于 0", "Criterion {id} needs a timeout above 0"),
+                ));
+            }
+            if pipes_output(command) {
+                issues.push(warn(
+                    "criteria",
+                    tr!(
+                        lang,
+                        "标准 {id} 的命令用管道传递输出：管道里每个命令都决定结果（pipefail），提前停止读取的命令（`head`、`grep -q`）会让它失败；shell 没有 pipefail 时只由最后一个命令决定",
+                        "In criterion {id}, the command pipes its output: every command in the pipe decides the verdict (pipefail), so one that stops reading early (`head`, `grep -q`) can fail it; where the shell has no pipefail, only the last command decides"
+                    ),
+                ));
+            }
+            if let Some(part) = text_only_check(command) {
+                issues.push(warn(
+                    "criteria",
+                    tr!(
+                        lang,
+                        "标准 {id} 中的 `{part}` 只检查文本或文件是否存在，不检查行为：Agent 写一行注释就能满足",
+                        "In criterion {id}, `{part}` checks text or a file's existence, not behaviour: a comment would satisfy it"
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 impl Contract {
     /// The minimal contract the quick path ratifies in one keystroke: the
     /// intent plus whatever test command the project already declares. The
@@ -288,6 +358,27 @@ impl Contract {
         }
     }
 
+    /// The path back to this goal through the proposed dependencies. A cycle elsewhere
+    /// does not make this goal wait for itself. The caller supplies the edges that count.
+    pub fn circle<E>(
+        &self,
+        goal: &str,
+        mut dependencies: impl FnMut(&str) -> Result<Vec<String>, E>,
+    ) -> Result<Option<String>, E> {
+        let mut seen = std::collections::HashSet::new();
+        let mut paths: Vec<_> = self.depends_on.iter().map(|d| vec![goal.to_string(), d.clone()]).collect();
+        while let Some(path) = paths.pop() {
+            let last = &path[path.len() - 1];
+            if last == goal {
+                return Ok(Some(path.join(" → ")));
+            }
+            if seen.insert(last.clone()) {
+                paths.extend(dependencies(last)?.into_iter().map(|d| [path.as_slice(), &[d]].concat()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Picks the model for a run given the rework count (`docs/18` P1.2).
     /// Returns `(model, escalated)`: once `rework_cycles >= threshold` and an
     /// escalation model is configured (on the contract or globally), switches
@@ -306,23 +397,16 @@ impl Contract {
         } else {
             None
         };
-        let esc = if !self.escalation_model.trim().is_empty() {
-            Some(self.escalation_model.trim().to_string())
-        } else if !default_escalation_model.trim().is_empty() {
-            Some(default_escalation_model.trim().to_string())
+        if self.escalation_after_reworks == 0 {
+            return (base, false);
+        }
+        let (target, threshold) = if self.escalation_model.trim().is_empty() {
+            (default_escalation_model.trim(), default_escalation_after.max(1))
         } else {
-            None
+            (self.escalation_model.trim(), self.escalation_after_reworks)
         };
-        let threshold = if self.escalation_after_reworks > 0 {
-            self.escalation_after_reworks
-        } else {
-            default_escalation_after.max(1)
-        };
-        if let Some(target) = esc
-            && rework_cycles >= threshold
-            && base.as_deref() != Some(target.as_str())
-        {
-            return (Some(target), true);
+        if !target.is_empty() && rework_cycles >= threshold && base.as_deref() != Some(target) {
+            return (Some(target.to_string()), true);
         }
         (base, false)
     }
@@ -358,68 +442,12 @@ impl Contract {
         for c in &self.criteria {
             let id = &c.id;
             if !seen.insert(c.id.as_str()) {
-                issues.push(err("criteria", tr!(lang, "标准编号 {id} 重复", "Criterion id {id} is used twice")));
+                issues.push(err(
+                    &format!("criteria.{id}.id"),
+                    tr!(lang, "标准编号 {id} 重复", "Criterion id {id} is used twice"),
+                ));
             }
-            if c.title.trim().is_empty() {
-                issues.push(err("criteria", tr!(lang, "标准 {id} 缺少说明", "Criterion {id} needs a description")));
-            }
-            if let CriterionKind::Look { steps: Some(steps), .. } = &c.kind {
-                for step in steps {
-                    if let Err(e) = LookStep::parse(step) {
-                        issues.push(err(&format!("criteria.{}.steps", c.id), e));
-                    }
-                }
-            }
-            if let CriterionKind::Look { start, url, .. } = &c.kind {
-                if start.trim().is_empty() {
-                    issues.push(err(
-                        "criteria",
-                        tr!(lang, "标准 {id} 缺少启动命令", "Criterion {id} needs a command that starts the app"),
-                    ));
-                }
-                let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| url.starts_with(p));
-                if !local {
-                    issues.push(err(
-                        "criteria",
-                        tr!(
-                            lang,
-                            "标准 {id} 的地址必须在本机（http://localhost:…）",
-                            "Criterion {id} must look at this machine (http://localhost:…)"
-                        ),
-                    ));
-                }
-            }
-            if let CriterionKind::Exec { command, timeout_secs } = &c.kind {
-                if command.trim().is_empty() {
-                    issues.push(err("criteria", tr!(lang, "标准 {id} 缺少命令", "Criterion {id} needs a command")));
-                }
-                if *timeout_secs == 0 {
-                    issues.push(err(
-                        "criteria",
-                        tr!(lang, "标准 {id} 的超时必须大于 0", "Criterion {id} needs a timeout above 0"),
-                    ));
-                }
-                if pipes_output(command) {
-                    issues.push(warn(
-                        "criteria",
-                        tr!(
-                            lang,
-                            "标准 {id} 的命令用管道传递输出：管道里每个命令都决定结果（pipefail），提前停止读取的命令（`head`、`grep -q`）会让它失败；shell 没有 pipefail 时只由最后一个命令决定",
-                            "In criterion {id}, the command pipes its output: every command in the pipe decides the verdict (pipefail), so one that stops reading early (`head`, `grep -q`) can fail it; where the shell has no pipefail, only the last command decides"
-                        ),
-                    ));
-                }
-                if let Some(part) = text_only_check(command) {
-                    issues.push(warn(
-                        "criteria",
-                        tr!(
-                            lang,
-                            "标准 {id} 中的 `{part}` 只检查文本或文件是否存在，不检查行为：Agent 写一行注释就能满足",
-                            "In criterion {id}, `{part}` checks text or a file's existence, not behaviour: a comment would satisfy it"
-                        ),
-                    ));
-                }
-            }
+            c.validate(lang, &mut issues);
         }
         if self.machine_criteria().next().is_none() {
             issues.push(warn(
@@ -433,19 +461,30 @@ impl Contract {
         }
         // Written so that NaN also fails.
         let positive = |v: f64| v.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
-        if !positive(self.budget.soft_usd) || !positive(self.budget.hard_usd) {
-            issues.push(err("budget", tr!(lang, "预算必须大于 0", "The budget must be above 0")));
-        } else if self.budget.soft_usd > self.budget.hard_usd {
-            issues.push(err("budget", tr!(lang, "软上限不能高于硬上限", "The soft cap cannot be above the hard cap")));
+        let invalid_caps = [("budget.soft_usd", self.budget.soft_usd), ("budget.hard_usd", self.budget.hard_usd)]
+            .into_iter()
+            .filter(|(_, v)| !positive(*v));
+        let before = issues.len();
+        for (field, _) in invalid_caps {
+            issues.push(err(field, tr!(lang, "预算必须大于 0", "The budget must be above 0")));
+        }
+        if before == issues.len() && self.budget.soft_usd > self.budget.hard_usd {
+            issues.push(err(
+                "budget.soft_usd",
+                tr!(lang, "软上限不能高于硬上限", "The soft cap cannot be above the hard cap"),
+            ));
         }
         for (field, globs) in [
             ("scope.include", &self.scope.include),
             ("scope.exclude", &self.scope.exclude),
             ("scope.readonly", &self.scope.readonly),
         ] {
-            for g in globs {
+            for (line, g) in globs.iter().enumerate() {
                 if Glob::new(g).is_err() {
-                    issues.push(err(field, tr!(lang, "无效的路径模式：{g}", "Invalid path pattern: {g}")));
+                    issues.push(err(
+                        &format!("{field}.{}", line + 1),
+                        tr!(lang, "无效的路径模式：{g}", "Invalid path pattern: {g}"),
+                    ));
                 }
             }
         }
@@ -596,6 +635,44 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_is_found_before_the_start() {
+        let mut c = Contract::quick("Fix", None, Lang::En);
+        c.depends_on = vec!["B".into(), "D".into()];
+        let dependencies = |id: &str| -> Result<Vec<String>, ()> {
+            Ok(match id {
+                "B" => vec!["C".into()],
+                "C" => vec!["A".into()],
+                "D" => vec!["E".into()],
+                "E" => vec!["D".into()],
+                _ => vec![],
+            })
+        };
+        assert_eq!(c.circle("A", dependencies).unwrap().as_deref(), Some("A → B → C → A"));
+        assert_eq!(c.circle("Z", dependencies).unwrap(), None);
+        c.depends_on = vec!["A".into()];
+        assert_eq!(c.circle("A", dependencies).unwrap().as_deref(), Some("A → A"));
+        assert!(c.circle("B", |_| Err("unreadable")).is_err());
+    }
+
+    #[test]
+    fn each_problem_names_its_field() {
+        let mut c = Contract::quick("Fix", Some(" ".into()), Lang::En);
+        c.budget.soft_usd = c.budget.hard_usd + 1.0;
+        c.scope.include = vec!["src/**".into(), "test/**".into(), "[".into()];
+        for lang in Lang::ALL {
+            let errors: Vec<_> = c
+                .validate(lang)
+                .into_iter()
+                .filter_map(|issue| match issue {
+                    ContractIssue::Error { field, .. } => Some(field),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(errors, ["criteria.C1.command", "budget.soft_usd", "scope.include.3"]);
+        }
+    }
+
+    #[test]
     fn invalid_contracts_are_rejected() {
         let mut c = Contract::quick("  ", Some(" ".into()), Lang::En);
         c.budget.soft_usd = 10.0;
@@ -609,7 +686,7 @@ mod tests {
         let mut c = Contract::quick("x", Some("pnpm test".into()), Lang::En);
         c.budget.soft_usd = 10.0;
         let message = |lang| match &c.validate(lang)[..] {
-            [ContractIssue::Error { field, message }] if field == "budget" => message.clone(),
+            [ContractIssue::Error { field, message }] if field == "budget.soft_usd" => message.clone(),
             other => panic!("unexpected issues: {other:?}"),
         };
         assert_eq!(message(Lang::Zh), "软上限不能高于硬上限");
@@ -678,6 +755,35 @@ mod tests {
         let c: Contract = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(c.sandbox_tier, SandboxTier::MicroVm);
         assert_eq!(serde_json::to_value(&c).unwrap(), saved);
+    }
+
+    #[test]
+    fn never_switching_models_is_a_choice() {
+        let pick = |model: &str, after| {
+            let mut c = Contract::quick("Fix", None, Lang::En);
+            c.escalation_model = model.into();
+            c.escalation_after_reworks = after;
+            let saved = serde_json::to_string(&c).unwrap();
+            let loaded: Contract = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded, c);
+            loaded
+        };
+        let run = |c: &Contract, n| c.effective_model("base", "global", 4, n);
+        let base = (Some("base".to_string()), false);
+        assert_eq!(run(&pick("", 0), 10), base);
+        assert_eq!(run(&pick("own", 0), 10), base);
+        let follow = pick("", 2);
+        assert_eq!(run(&follow, 2), base);
+        assert_eq!(run(&follow, 4), (Some("global".into()), true));
+        let own = pick("own", 1);
+        assert_eq!(run(&own, 1), (Some("own".into()), true));
+        let mut old = serde_json::to_value(&follow).unwrap();
+        old.as_object_mut().unwrap().remove("escalation_after_reworks");
+        old.as_object_mut().unwrap().remove("escalation_model");
+        let old: Contract = serde_json::from_value(old).unwrap();
+        assert_eq!(old.escalation_after_reworks, 2);
+        assert_eq!(run(&old, 2), base);
+        assert_eq!(run(&old, 4), (Some("global".into()), true));
     }
 
     #[test]

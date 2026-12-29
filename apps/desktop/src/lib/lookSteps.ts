@@ -32,10 +32,6 @@ export function lookStepProblem(line: string): StepProblem | null {
   }
 }
 
-export function lookStepOk(line: string): boolean {
-  return line.trim() !== "" && lookStepProblem(line) === null;
-}
-
 /** The five verbs, as the steps' column head lists them. */
 export const STEP_VERBS = ["click", "type", "press", "wait", "wait for"];
 

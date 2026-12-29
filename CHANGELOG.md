@@ -8,6 +8,7 @@ All notable changes are recorded here. The project follows [Semantic Versioning]
 - Nightly builds: commits on `main` that pass CI are published as prereleases (`0.1.1-nightly.N`, a higher N for each later commit) with a universal `.dmg`, so Tower can be installed without building it. When several land close together, usually only the newest is built. A nightly is not a stable release: it is signed ad hoc, not notarized, and the update check does not offer it; its notes say how to open it and how to go back to an earlier one. The newest 30 are kept (`RELEASING.md`).
 
 ### Changed
+- A contract can now keep its model through every rework. When it leaves the choice to Settings, both the model and the number of reworks before switching follow Settings.
 - Reviews group whole files into about 200 lines to read. Deleted files, lockfiles, moved blocks and formatting changes no longer fill up a group. Groups in the same folder have distinct names.
 
 ### Fixed

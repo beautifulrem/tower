@@ -1,7 +1,5 @@
 //! The goals a goal waits for (`Contract::depends_on`, `docs/03` §3.5).
 
-use std::collections::HashSet;
-
 use tower_core::Contract;
 use tower_store::{GoalRecord, StoreError};
 
@@ -48,7 +46,7 @@ pub(super) fn waits(inner: &Arc<Inner>, goal: &GoalRecord) -> Result<bool> {
 /// only while each goal in it is one that waits.
 fn ask_about_circle(inner: &Arc<Inner>, goal: &GoalRecord) -> Result<()> {
     let holds = |g: &GoalRecord| g.state == LifecycleState::Ready && !continued(inner, &g.id).unwrap_or(true);
-    let Some(circle) = circle(inner, &goal.id, &goal.contract, holds) else { return Ok(()) };
+    let Some(circle) = circle(inner, &goal.id, &goal.contract, holds)? else { return Ok(()) };
     let detail = tr!(
         inner.lang(),
         "这些目标互相等待，谁也不会开始：{circle}。可以不等它们，直接重试；或者先修订合同，去掉这条依赖。",
@@ -66,32 +64,32 @@ fn continued(inner: &Inner, goal: &str) -> Result<bool> {
 /// Refuses a contract that would have `goal` wait for itself, through the
 /// goals it depends on: none of them would ever start.
 pub(crate) fn refuse_circle(inner: &Inner, goal: &str, contract: &Contract) -> Result<()> {
-    let Some(circle) = circle(inner, goal, contract, |_| true) else { return Ok(()) };
-    Err(invalid(tr!(
-        inner.lang(),
-        "这些目标会互相等待，永远不会开始：{circle}",
-        "These goals would wait for each other and never start: {circle}"
-    )))
+    waits_for_itself(inner, goal, contract)?.map_or(Ok(()), |why| Err(invalid(why)))
 }
 
-/// The way from `goal` back to itself through the goals its contract depends on, and theirs, going only through those
-/// that `holds` says yes to.
-fn circle(inner: &Inner, goal: &str, contract: &Contract, holds: impl Fn(&GoalRecord) -> bool) -> Option<String> {
-    let mut seen = HashSet::new();
-    let mut paths: Vec<Vec<String>> = contract.depends_on.iter().map(|d| vec![goal.into(), d.clone()]).collect();
-    while let Some(path) = paths.pop() {
-        let last = &path[path.len() - 1];
-        if last == goal {
-            return Some(path.join(" → "));
-        }
-        if !seen.insert(last.clone()) {
-            continue;
-        }
+/// What to say of a contract that would have `goal` wait for itself.
+pub(crate) fn waits_for_itself(inner: &Inner, goal: &str, contract: &Contract) -> Result<Option<String>> {
+    let say = |circle| {
+        tr!(
+            inner.lang(),
+            "这些目标会互相等待，永远不会开始：{circle}",
+            "These goals would wait for each other and never start: {circle}"
+        )
+    };
+    Ok(circle(inner, goal, contract, |_| true)?.map(say))
+}
+
+/// The way from `goal` back to itself, going only through the goals that `holds` says yes to.
+fn circle(
+    inner: &Inner,
+    goal: &str,
+    contract: &Contract,
+    holds: impl Fn(&GoalRecord) -> bool,
+) -> Result<Option<String>> {
+    contract.circle(goal, |id| match inner.store(|s| s.goal(id)) {
+        Ok(dep) if holds(&dep) => Ok(dep.contract.depends_on),
         // One that was deleted waits for nothing.
-        let Ok(dep) = inner.store(|s| s.goal(last)) else { continue };
-        if holds(&dep) {
-            paths.extend(dep.contract.depends_on.into_iter().map(|d| [path.as_slice(), &[d]].concat()));
-        }
-    }
-    None
+        Ok(_) | Err(crate::Error::Store(StoreError::NotFound(_))) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    })
 }

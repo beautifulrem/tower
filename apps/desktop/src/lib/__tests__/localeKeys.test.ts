@@ -55,6 +55,16 @@ describe("the dictionaries' shared keys (plugins/localeKeys.ts)", () => {
     expect(() => valuesOnly(code, extra, "x")).toThrow(`extra key ${ns}.${first}`);
   });
 
+  it("preserves empty strings and literal separators beside functions, including in keys", () => {
+    const code = 'export const phrases = { "a|b": { "a b": "left|right", empty: "", say: n => n + "!", next: "last" } };';
+    const shape = shapeOf(code);
+    const shipped = run(valuesOnly(code, shape, "x").replace(/^import .*\n/, ""), "phrases", keys(shape));
+    expect(shipped["a|b"]["a b"]).toBe("left|right");
+    expect(shipped["a|b"].empty).toBe("");
+    expect((shipped["a|b"].say as (n: string) => string)("ok")).toBe("ok!");
+    expect(shipped["a|b"].next).toBe("last");
+  });
+
   it("keeps the key list in one module per half: the second half re-uses the first's rebuild", () => {
     expect(keysModuleSource("later", [["a", ["b"]]])).toContain('export { rebuild } from "virtual:locale-keys-now"');
     expect(keysModuleSource("now", [["a", ["b"]]])).toContain("export const rebuild");

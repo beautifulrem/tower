@@ -9,20 +9,17 @@ export function useSingleFlight<Args extends unknown[], R>(
   fn: (...args: Args) => Promise<R>,
 ): { busy: Accessor<boolean>; run: (...args: Args) => Promise<R | undefined> } {
   const [busy, setBusy] = createSignal(false);
-  let inFlight = false;
   let alive = true;
   onCleanup(() => {
     alive = false;
   });
 
   const run = async (...args: Args): Promise<R | undefined> => {
-    if (inFlight) return undefined;
-    inFlight = true;
+    if (!alive || busy()) return;
     setBusy(true);
     try {
       return await fn(...args);
     } finally {
-      inFlight = false;
       if (alive) setBusy(false);
     }
   };
@@ -51,18 +48,19 @@ export function useLatestLoad<T>(
   });
 
   const load = async () => {
+    if (!alive) return;
     const id = ++seq;
     setLoading(true);
     handlers.onStart?.();
     try {
       const value = await fetcher();
-      if (!alive || id !== seq) return;
+      if (id !== seq) return;
       handlers.onSuccess(value);
     } catch (err) {
-      if (!alive || id !== seq) return;
+      if (id !== seq) return;
       handlers.onError?.(err);
     } finally {
-      if (alive && id === seq) setLoading(false);
+      if (id === seq) setLoading(false);
     }
   };
 
@@ -81,52 +79,34 @@ export function useStatusStamp(opts: { duration?: number; class?: string } = {})
   clear: () => void;
   Stamp: (props: { class?: string }) => JSX.Element;
 } {
-  const duration = opts.duration ?? 5000;
-  const [entry, setEntry] = createSignal<{ value: StatusMessage } | null>(null);
+  const [entry, setEntry] = createSignal<Accessor<string>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let alive = true;
 
-  const stop = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-  };
-
   const clear = () => {
-    stop();
-    if (alive) setEntry(null);
+    clearTimeout(timer);
+    if (alive) setEntry(undefined);
   };
 
   const show = (value: StatusMessage) => {
     if (!alive) return;
-    setEntry({ value });
-    stop();
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (alive) setEntry(null);
-    }, duration);
+    clearTimeout(timer);
+    timer = setTimeout(clear, opts.duration ?? 5000);
+    // Keep a translated label reactive until the status expires.
+    setEntry(() => typeof value === "function" ? value : () => value);
   };
 
   onCleanup(() => {
     alive = false;
-    stop();
+    clearTimeout(timer);
   });
 
-  const active = () => entry() !== null;
+  const active = () => !!entry();
   const Stamp = (props: { class?: string }) => (
-    <Show when={entry()}>
-      {(current) => {
-        const text = () => {
-          const value = current().value;
-          return typeof value === "function" ? value() : value;
-        };
-        return (
-          <span class={props.class ?? opts.class ?? "saved-stamp"} role="status">
-            {text()}
-          </span>
-        );
-      }}
+    <Show when={active()}>
+      <span class={props.class ?? opts.class ?? "saved-stamp"} role="status">
+        {entry()?.()}
+      </span>
     </Show>
   );
 

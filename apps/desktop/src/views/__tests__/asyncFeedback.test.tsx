@@ -141,6 +141,8 @@ describe("shared async primitives", () => {
     dispose();
     second.resolve("after-dispose");
     await expect(p2).resolves.toBe("after-dispose");
+    await action.run();
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 
   it("useLatestLoad drops stale overlapping responses and ignores post-unmount completions", async () => {
@@ -183,6 +185,8 @@ describe("shared async primitives", () => {
     dispose();
     req3.reject(new Error("late failure"));
     await p3;
+    await loader.load();
+    expect(fetcher).toHaveBeenCalledTimes(3);
     expect(onError).not.toHaveBeenCalled();
     expect(onSuccess).toHaveBeenCalledTimes(1);
 
@@ -228,13 +232,30 @@ describe("shared async primitives", () => {
     vi.advanceTimersByTime(2000);
     expect(screen.queryByRole("status")).toBeNull();
 
-    // Unmounting while a timer is active leaves zero pending timers and ignores late show().
-    stamp.show("Before unmount");
-    expect(vi.getTimerCount()).toBe(1);
-    unmount();
-    expect(vi.getTimerCount()).toBe(0);
-    stamp.show("After unmount");
-    expect(vi.getTimerCount()).toBe(0);
+    stamp.show(() => "Translated");
+    expect(screen.getByRole("status").textContent).toBe("Translated");
+    stamp.clear();
+    expect(stamp.active()).toBe(false);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Count the stamp's own timer. Rendering may also schedule unrelated work in jsdom.
+    const start = vi.spyOn(globalThis, "setTimeout");
+    const stop = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      stamp.show("Before unmount");
+      const index = start.mock.calls.findIndex(([, delay]) => delay === 5000);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const timer = start.mock.results[index].value;
+      expect(stop).not.toHaveBeenCalledWith(timer);
+      unmount();
+      expect(stop).toHaveBeenCalledWith(timer);
+      start.mockClear();
+      stamp.show("After unmount");
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+    }
   });
 });
 
@@ -493,7 +514,7 @@ describe("HoldoutDrafts loading and concurrency guards", () => {
     vi.mocked(invoke).mockImplementation((async (cmd: string) => {
       if (cmd === "generate_holdout_drafts") {
         genCall += 1;
-        return genCall <= 2 ? [v1] : [v2];
+        return genCall === 3 ? [v2] : [v1];
       }
       if (cmd === "ratify_holdout_draft") return v1.filename;
       return null;
@@ -519,6 +540,23 @@ describe("HoldoutDrafts loading and concurrency guards", () => {
     await waitFor(() => expect(screen.getByDisplayValue("test('v2', () => {});")).toBeTruthy());
     expect(screen.queryByText("You approved, hidden")).toBeNull();
     expect(screen.getByRole("button", { name: "Approve into holdout/" })).toBeTruthy();
+
+    // A second approved draft must use a new filename. Re-generating the first, already-written
+    // file should still show the receipt, even if the generator reuses its draft ID.
+    const filename = screen.getByDisplayValue(v2.filename);
+    filename.focus();
+    fireEvent.input(filename, { target: { value: "holdout/another.test.ts" } });
+    expect(document.activeElement).toBe(filename);
+    const editor = screen.getByDisplayValue(v2.code);
+    editor.focus();
+    fireEvent.input(editor, { target: { value: v2.code + " " } });
+    expect(document.activeElement).toBe(editor);
+    fireEvent.click(screen.getByRole("button", { name: "Approve into holdout/" }));
+    await screen.findByText("You approved, hidden");
+    fireEvent.click(regen);
+    await screen.findByDisplayValue(v1.code);
+    expect(screen.getByText("You approved, hidden")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve into holdout/" })).toBeNull();
   });
 });
 

@@ -53,15 +53,26 @@ impl Supervisor {
             return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
         }
         run::refuse_circle(&self.inner, id, &contract)?;
-        contract.version = rec.contract.version + 1;
         let why = tr!(lang, "合同已修订，需要重新验证", "The contract was amended and needs verifying again");
-        self.inner.append_and_withdraw(
-            id,
-            EventKind::ContractRatified { contract },
-            &[InboxKind::ReviewReady],
-            &why,
-        )?;
+        let ended_msg = tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended");
+        let (entry, withdrawn) = self.inner.store(|s| {
+            s.atomically(|s| {
+                let current = s.goal(id)?;
+                if current.state.is_terminal() {
+                    return Err(tower_store::StoreError::Conflict(ended_msg.clone()));
+                }
+                contract.version = current.contract.version + 1;
+                let entry = s.append(id, EventKind::ContractRatified { contract })?;
+                let withdrawn = s.withdraw_inbox(id, &[InboxKind::ReviewReady], &why)?;
+                Ok((entry, withdrawn))
+            })
+        })?;
+        self.inner.traces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(entry);
+        self.inner.mark_dirty(id);
         self.inner.emit_goal_now(id);
+        if withdrawn > 0 {
+            self.inner.emit_inbox();
+        }
         // It may no longer depend on what held it back.
         run::schedule(&self.inner).await;
         Ok(())

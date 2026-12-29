@@ -255,14 +255,15 @@ async fn delayed_verification_after_amend_contract_does_not_open_review_ready() 
     let release = gate_dir.join("release");
 
     // Wrap `git` so `git grep` (called by `find_sentinels` during verification) pauses until `release` exists.
+    let shell_quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"));
     let orig_path = std::env::var("PATH").unwrap();
     let real_git = orig_path.split(':').map(|d| Path::new(d).join("git")).find(|p| p.is_file()).expect("git on PATH");
     let wrapper = bin_dir.join("git");
     let script = format!(
-        "#!/bin/sh\ncase \" $* \" in\n  *\" grep \"*)\n    : > '{started}'\n    i=0\n    while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n    ;;\nesac\nexec '{real_git}' \"$@\"\n",
-        started = started.display(),
-        release = release.display(),
-        real_git = real_git.display(),
+        "#!/bin/sh\ncase \" $* \" in\n  *\" grep \"*)\n    : > {started}\n    i=0\n    while [ ! -e {release} ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\n    ;;\nesac\nexec {real_git} \"$@\"\n",
+        started = shell_quote(&started),
+        release = shell_quote(&release),
+        real_git = shell_quote(&real_git),
     );
     std::fs::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -364,5 +365,51 @@ async fn paused_inbox_card_survives_write_file_and_amend_contract() {
         paused_card.id
     );
     assert_eq!(summary(&h.sup, &id).needs_you, 1);
+    h.sup.shutdown().await;
+}
+
+/// Concurrent `amend_contract` calls on the same goal must allocate strictly distinct monotonic versions
+/// (never two amendments with the same `N+1` version) and withdraw `ReviewReady`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_amend_contract_allocates_distinct_versions() {
+    let h = harness("pass").await;
+    let id = create_in_review(&h).await;
+    assert!(has_review_ready(&h.sup, &id));
+    let base = h.sup.goal(&id).unwrap().contract;
+    assert_eq!(base.version, 1);
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for label in ["amended A", "amended B", "amended C", "amended D"] {
+        let sup = h.sup.clone();
+        let gid = id.clone();
+        let mut contract = base.clone();
+        contract.criteria[0].title = label.into();
+        let b = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            sup.amend_contract(&gid, contract).await
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap().unwrap();
+    }
+
+    assert!(!has_review_ready(&h.sup, &id));
+    assert_eq!(summary(&h.sup, &id).needs_you, 0);
+    assert_eq!(h.sup.goal(&id).unwrap().contract.version, 5);
+
+    let mut versions: Vec<u32> = h
+        .sup
+        .trace(&id, None, 200)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            EventKind::ContractRatified { contract } => Some(contract.version),
+            _ => None,
+        })
+        .collect();
+    versions.reverse();
+    assert_eq!(versions, vec![1, 2, 3, 4, 5], "concurrent amendments must allocate strictly monotonic versions");
     h.sup.shutdown().await;
 }

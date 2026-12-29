@@ -268,6 +268,56 @@ impl Store {
         Ok(if item.title.is_empty() { item.subject } else { item.title })
     }
 
+    /// IDs of currently open inbox items of `kind` for `goal_id`.
+    pub fn open_inbox_ids(&self, goal_id: &str, kind: InboxKind) -> Result<Vec<String>> {
+        let mut stmt =
+            self.conn.prepare("SELECT id FROM inbox WHERE goal_id = ?1 AND kind = ?2 AND resolved_at IS NULL")?;
+        let rows = stmt.query_map(params![goal_id, enum_str(&kind)], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Withdraws only the specified still-open inbox items of `kind` for `goal_id`.
+    /// Newer replacement cards and items of other kinds are left untouched.
+    /// Returns how many items were withdrawn.
+    pub fn withdraw_inbox_ids(
+        &mut self,
+        goal_id: &str,
+        kind: InboxKind,
+        item_ids: &[String],
+        reason: &str,
+    ) -> Result<usize> {
+        if item_ids.is_empty() {
+            return Ok(0);
+        }
+        let kind_str = enum_str(&kind);
+        self.atomically(|s| {
+            let lang = s.lang();
+            let mut n = 0;
+            for id in item_ids {
+                let is_open: bool = s
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM inbox WHERE id = ?1 AND goal_id = ?2 AND kind = ?3 AND resolved_at IS NULL",
+                        params![id, goal_id, kind_str],
+                        |_| Ok(true),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if is_open {
+                    let response = s.closed_by_tower(id, reason)?;
+                    let now = s.now();
+                    s.conn.execute(
+                        "UPDATE inbox SET resolved_at = ?2, response = ?3 WHERE id = ?1 AND resolved_at IS NULL",
+                        params![id, now, tr!(lang, "（撤回：{reason}）", "(withdrawn: {reason})")],
+                    )?;
+                    s.append(goal_id, EventKind::InboxResolved { item_id: id.clone(), response, auto: true })?;
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })
+    }
+
     /// Withdraws open items of the given kinds for a goal, e.g. engine
     /// questions when the engine died. Returns how many were withdrawn.
     pub fn withdraw_inbox(&mut self, goal_id: &str, kinds: &[InboxKind], reason: &str) -> Result<usize> {
@@ -577,5 +627,33 @@ mod tests {
 
         assert_eq!(s.withdraw_inbox(&g.id, &[InboxKind::ReviewReady], "引擎退出").unwrap(), 1);
         assert!(s.open_inbox_items().unwrap().is_empty());
+    }
+
+    #[test]
+    fn withdraw_inbox_ids_keeps_newer_cards_and_other_kinds() {
+        let (mut s, _, id) = crate::goals::tests::seeded();
+        let mut r1 = item(&id, InboxKind::ReviewReady, 5);
+        r1.engine_ref = None;
+        r1.subject = "r1".into();
+        let card1 = s.open_inbox(r1).unwrap();
+
+        let mut r2 = item(&id, InboxKind::ReviewReady, 5);
+        r2.engine_ref = None;
+        r2.subject = "r2".into();
+        let card2 = s.open_inbox(r2).unwrap();
+
+        let mut p = item(&id, InboxKind::Paused, 2);
+        p.engine_ref = None;
+        p.subject = "p1".into();
+        let paused = s.open_inbox(p).unwrap();
+
+        assert_eq!(
+            s.withdraw_inbox_ids(&id, InboxKind::ReviewReady, &[card1.id.clone(), paused.id.clone()], "stale").unwrap(),
+            1
+        );
+        let open_review = s.open_inbox_ids(&id, InboxKind::ReviewReady).unwrap();
+        assert_eq!(open_review, vec![card2.id]);
+        let open_paused = s.open_inbox_ids(&id, InboxKind::Paused).unwrap();
+        assert_eq!(open_paused, vec![paused.id]);
     }
 }

@@ -42,28 +42,28 @@ fn workspace_changed_why(inner: &Inner) -> String {
     tr!(inner.lang(), "工作区已变化，需要重新验证", "The workspace changed and needs verifying again")
 }
 
-fn review_ready_still_valid(inner: &Inner, goal: &str) -> Result<bool> {
-    let rec = inner.store(|s| s.goal(goal))?;
-    Ok(rec.pin.is_some() && rec.verified_now() == rec.pin.as_deref())
-}
-
-fn withdraw_review_ready(inner: &Inner, goal: &str) -> Result<()> {
+fn withdraw_review_ready_ids(inner: &Inner, goal: &str, card_ids: &[String]) -> Result<()> {
     let why = workspace_changed_why(inner);
-    inner.try_withdraw(goal, &[InboxKind::ReviewReady], &why)?;
+    inner.withdraw_inbox_ids(goal, InboxKind::ReviewReady, card_ids, &why)?;
     Ok(())
 }
 
-async fn repin_and_invalidate_review_ready(inner: &Arc<Inner>, goal: &str) -> Result<()> {
-    let repinned = match run::repin(inner, goal).await {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = withdraw_review_ready(inner, goal);
-            return Err(e);
-        }
-    };
-    if repinned.is_some() || !review_ready_still_valid(inner, goal)? {
-        withdraw_review_ready(inner, goal)?;
+async fn repin_and_invalidate_review_ready<F>(
+    inner: &Arc<Inner>,
+    goal: &str,
+    pre_cards: &[String],
+    before_withdraw: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()>,
+{
+    if let Err(e) = run::repin(inner, goal).await {
+        let _ = withdraw_review_ready_ids(inner, goal, pre_cards);
+        return Err(e);
     }
+    before_withdraw.await;
+    let why = workspace_changed_why(inner);
+    inner.withdraw_review_ready_if_invalid(goal, &why)?;
     Ok(())
 }
 
@@ -77,15 +77,12 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
     let start = inner.store(|s| s.run_start_pin(goal, run_no))?.ok_or_else(|| {
         invalid(tr!(lang, "没有第 {run_no} 次运行开始时的快照", "There is no snapshot from the start of run {run_no}"))
     })?;
+    let pre_cards = inner.open_inbox_ids(goal, InboxKind::ReviewReady)?;
     let saved = save_workspace(inner, goal, &ws).await?;
-    let changed = restore(inner, goal, &ws, &start).await?;
+    restore(inner, goal, &ws, &start, &pre_cards).await?;
     let event = EventKind::RolledBack { run_no, saved };
-    if changed || !review_ready_still_valid(inner, goal)? {
-        let why = workspace_changed_why(inner);
-        inner.append_and_withdraw(goal, event, &[InboxKind::ReviewReady], &why)?;
-    } else {
-        inner.append(goal, event)?;
-    }
+    let why = workspace_changed_why(inner);
+    inner.append_and_withdraw_review_ready_if_invalid(goal, event, &why)?;
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -98,20 +95,17 @@ pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> 
     let saved = inner
         .store(|s| s.undoable_rollback(goal))?
         .ok_or_else(|| invalid(tr!(lang, "没有可以撤销的回退", "There is no rollback to undo")))?;
+    let pre_cards = inner.open_inbox_ids(goal, InboxKind::ReviewReady)?;
     save_workspace(inner, goal, &ws).await?;
-    let changed = restore(inner, goal, &ws, &saved).await?;
+    restore(inner, goal, &ws, &saved, &pre_cards).await?;
     let text = tr!(
         lang,
         "你撤销了上一次回退；撤销前的工作区已存为快照，可在评审里对比",
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
     let event = EventKind::Note { text, tower: true, undid_rollback: true };
-    if changed || !review_ready_still_valid(inner, goal)? {
-        let why = workspace_changed_why(inner);
-        inner.append_and_withdraw(goal, event, &[InboxKind::ReviewReady], &why)?;
-    } else {
-        inner.append(goal, event)?;
-    }
+    let why = workspace_changed_why(inner);
+    inner.append_and_withdraw_review_ready_if_invalid(goal, event, &why)?;
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -133,29 +127,44 @@ async fn save_workspace(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path) ->
     .map_err(|e| invalid(e.to_string()))?
 }
 
-async fn restore(inner: &Arc<Inner>, goal: &str, ws: &std::path::Path, commit: &str) -> Result<bool> {
+async fn restore(
+    inner: &Arc<Inner>,
+    goal: &str,
+    ws: &std::path::Path,
+    commit: &str,
+    pre_cards: &[String],
+) -> Result<()> {
     let git = inner.git.clone();
     let (ws2, commit2) = (ws.to_path_buf(), commit.to_string());
-    tokio::task::spawn_blocking(move || git.restore(&ws2, &commit2)).await.map_err(|e| invalid(e.to_string()))??;
+    let restore_res: Result<()> = tokio::task::spawn_blocking(move || git.restore(&ws2, &commit2))
+        .await
+        .map_err(|e| invalid(e.to_string()))
+        .and_then(|r| r.map_err(Into::into));
+    if let Err(e) = restore_res {
+        let _ = repin_and_invalidate_review_ready(inner, goal, pre_cards, std::future::ready(())).await;
+        return Err(e);
+    }
     let repinned = match run::repin(inner, goal).await {
         Ok(r) => r,
         Err(e) => {
-            let _ = withdraw_review_ready(inner, goal);
+            let _ = withdraw_review_ready_ids(inner, goal, pre_cards);
             return Err(e);
         }
     };
-    let changed = repinned.is_some();
     if let Some((_, Some(old))) = repinned {
         let git = inner.git.clone();
         let new = inner.store(|s| s.goal(goal))?.pin.unwrap_or_default();
         let ws = ws.to_path_buf();
         if let Ok(Ok(files)) = tokio::task::spawn_blocking(move || git.changed_between(&ws, &old, &new)).await
             && !files.is_empty()
+            && let Err(e) = inner.append(goal, EventKind::HumanEdited { files })
         {
-            inner.append(goal, EventKind::HumanEdited { files })?;
+            let why = workspace_changed_why(inner);
+            let _ = inner.withdraw_review_ready_if_invalid(goal, &why);
+            return Err(e);
         }
     }
-    Ok(changed)
+    Ok(())
 }
 
 /// The file of the workspace an edit replaces, `None` when there is none yet. One that is not UTF-8 is refused: its
@@ -216,6 +225,19 @@ fn with_endings_of(before: &str, edited: &str) -> String {
 /// edit made in the review), keeping the line endings it has. Recorded as
 /// the human's edit.
 pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
+    write_file_with_handoff(inner, goal, path, text, std::future::ready(())).await
+}
+
+pub(crate) async fn write_file_with_handoff<F>(
+    inner: &Arc<Inner>,
+    goal: &str,
+    path: &str,
+    text: &str,
+    before_withdraw: F,
+) -> Result<()>
+where
+    F: std::future::Future<Output = ()>,
+{
     let (_, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     // Git's own directory, at any depth and in any case (macOS ignores it); `.gitignore` and `.github/` are files like
@@ -227,11 +249,14 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
         Some(before) => with_endings_of(&before, text),
         None => text.to_string(),
     };
+    let pre_cards = inner.open_inbox_ids(goal, InboxKind::ReviewReady)?;
     tower_git::write_inside(&ws, path, text.as_bytes()).map_err(|e| {
         invalid(tr!(lang, "只能修改工作区里的文件（{e}）", "Only files inside the workspace can be edited ({e})"))
     })?;
-    inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    repin_and_invalidate_review_ready(inner, goal).await?;
+    let append_res = inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] });
+    let invalidate_res = repin_and_invalidate_review_ready(inner, goal, &pre_cards, before_withdraw).await;
+    append_res?;
+    invalidate_res?;
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -243,6 +268,7 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
     let (Some(base), Some(pin)) = (rec.base_commit.clone(), rec.pin.clone()) else {
         return Err(invalid(tr!(lang, "没有可撤销的改动", "There is no change to undo")));
     };
+    let pre_cards = inner.open_inbox_ids(goal, InboxKind::ReviewReady)?;
     let git = inner.git.clone();
     let (ws2, p) = (ws.clone(), path.to_string());
     tokio::task::spawn_blocking(move || git.revert_hunk(&ws2, &base, &pin, &p, hunk))
@@ -255,8 +281,10 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
                 "Could not undo it (did the file change after the snapshot?): {e}"
             ))
         })?;
-    inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
-    repin_and_invalidate_review_ready(inner, goal).await?;
+    let append_res = inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] });
+    let invalidate_res = repin_and_invalidate_review_ready(inner, goal, &pre_cards, std::future::ready(())).await;
+    append_res?;
+    invalidate_res?;
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -504,5 +532,217 @@ mod tests {
         let (moved, formatting) = with_tree(text, tree);
         assert_eq!(moved, HunkIndices::from([("b.py".into(), vec![0, 2])]));
         assert_eq!(formatting, one("notes.md").into_iter().chain(one("c.rs")).collect());
+    }
+
+    async fn seeded_in_review_goal() -> (tempfile::TempDir, crate::Supervisor, String, PathBuf) {
+        use std::process::Command;
+        use tower_core::contract::{Contract, Criterion, CriterionKind};
+        use tower_core::lifecycle::Transition;
+        use tower_store::NewInboxItem;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git_run = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        git_run(&["init", "-b", "main"]);
+        std::fs::write(repo.join("done.txt"), "initial\n").unwrap();
+        git_run(&["add", "."]);
+        git_run(&["commit", "-m", "init"]);
+
+        let cfg = crate::Config {
+            paths: crate::Paths::new(root.join("data")),
+            extension_source: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
+            env: Some(crate::shell_env::ShellEnv::from_pairs(std::env::vars())),
+            demo_engine: None,
+        };
+        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let project_id = sup.add_project(repo.to_str().unwrap()).await.unwrap().id;
+        let mut contract = Contract::quick("edit done.txt", None, Lang::En);
+        contract.criteria =
+            vec![Criterion { id: "C1".into(), title: "done.txt looks good".into(), kind: CriterionKind::Human {} }];
+        let goal_id = sup
+            .create_goal(crate::NewGoalInput { project_id, title: "edit goal".into(), contract, ratify: false })
+            .await
+            .unwrap()
+            .id;
+
+        // Prepare workspace and bring goal into InReview with a verified pin and open ReviewReady card.
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        let ws = sup.inner.paths.workspace(&goal_id);
+        let base = sup.inner.git.prepare_workspace(&repo, "main", &ws, &goal_id).unwrap();
+        std::fs::write(ws.join("done.txt"), "v1\n").unwrap();
+        let snap1 = sup.inner.git.snapshot(&ws, &base).unwrap();
+        let pin1 = snap1.pin.clone();
+        sup.inner.append(&goal_id, EventKind::ContractRatified { contract: rec.contract }).unwrap();
+        sup.inner.transition(&goal_id, Transition::Ratify, None, "").unwrap();
+        sup.inner
+            .append(
+                &goal_id,
+                EventKind::WorkspacePrepared { workspace: ws.to_string_lossy().into(), base_commit: base },
+            )
+            .unwrap();
+        sup.inner
+            .append(
+                &goal_id,
+                EventKind::Pinned {
+                    pin: pin1.clone(),
+                    files: snap1.stat.files,
+                    additions: snap1.stat.additions,
+                    deletions: snap1.stat.deletions,
+                },
+            )
+            .unwrap();
+        sup.inner.transition(&goal_id, Transition::RunStarted, None, "").unwrap();
+        sup.inner.transition(&goal_id, Transition::Submitted, None, "").unwrap();
+        sup.inner.transition(&goal_id, Transition::VerifyStarted, None, "").unwrap();
+        sup.inner
+            .append(
+                &goal_id,
+                EventKind::VerifyFinished {
+                    pin: pin1,
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(1),
+                    tree: None,
+                    inputs: None,
+                },
+            )
+            .unwrap();
+        sup.inner.transition(&goal_id, Transition::VerifyPassed, None, "").unwrap();
+        sup.inner
+            .open_inbox(NewInboxItem {
+                goal_id: goal_id.clone(),
+                kind: InboxKind::ReviewReady,
+                title: "Ready to accept: edit goal".into(),
+                subject: "edit goal".into(),
+                body: String::new(),
+                options: Vec::new(),
+                allow_text: false,
+                urgency: 5,
+                engine_ref: None,
+            })
+            .unwrap();
+        (tmp, sup, goal_id, ws)
+    }
+
+    /// A delayed withdrawal from `write_file` must not remove a fresh replacement `ReviewReady` card
+    /// opened by a verification that completed after `repin`, nor an unrelated open `Paused` card.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delayed_withdrawal_keeps_replacement_review_ready_and_unrelated_pause() {
+        use tower_store::NewInboxItem;
+
+        let (_tmp, sup, goal_id, _ws) = seeded_in_review_goal().await;
+        let unrelated_pause = sup
+            .inner
+            .open_inbox(NewInboxItem {
+                goal_id: goal_id.clone(),
+                kind: InboxKind::Paused,
+                title: "Paused: unrelated".into(),
+                subject: "unrelated".into(),
+                body: String::new(),
+                options: Vec::new(),
+                allow_text: false,
+                urgency: 2,
+                engine_ref: None,
+            })
+            .unwrap();
+        let initial_review = sup
+            .inner
+            .open_inbox_ids(&goal_id, InboxKind::ReviewReady)
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("initial ReviewReady card");
+
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let inner = sup.inner.clone();
+        let gid = goal_id.clone();
+        let edit_task = tokio::spawn(async move {
+            write_file_with_handoff(&inner, &gid, "done.txt", "v2\n", async move {
+                let _ = reached_tx.send(());
+                let _ = release_rx.await;
+            })
+            .await
+        });
+
+        reached_rx.await.unwrap();
+        // `repin` has updated `rec.pin` to the new v2 snapshot; simulate a completed replacement
+        // verification of that new pin posting a fresh `ReviewReady` card before withdrawal runs.
+        let pin2 = sup.inner.store(|s| s.goal(&goal_id)).unwrap().pin.expect("repinned snapshot");
+        sup.inner
+            .append(
+                &goal_id,
+                EventKind::VerifyFinished {
+                    pin: pin2,
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(1),
+                    tree: None,
+                    inputs: None,
+                },
+            )
+            .unwrap();
+        let replacement_review = sup
+            .inner
+            .open_inbox(NewInboxItem {
+                goal_id: goal_id.clone(),
+                kind: InboxKind::ReviewReady,
+                title: "Ready to accept: edit goal".into(),
+                subject: "edit goal".into(),
+                body: String::new(),
+                options: Vec::new(),
+                allow_text: false,
+                urgency: 5,
+                engine_ref: None,
+            })
+            .unwrap();
+        assert_ne!(replacement_review.id, initial_review);
+
+        release_tx.send(()).unwrap();
+        edit_task.await.unwrap().unwrap();
+
+        let open_review = sup.inner.open_inbox_ids(&goal_id, InboxKind::ReviewReady).unwrap();
+        assert_eq!(
+            open_review,
+            vec![replacement_review.id],
+            "delayed withdrawal must keep the replacement ReviewReady card"
+        );
+        let open_paused = sup.inner.open_inbox_ids(&goal_id, InboxKind::Paused).unwrap();
+        assert_eq!(open_paused, vec![unrelated_pause.id], "delayed withdrawal must keep unrelated Paused cards");
+        sup.shutdown().await;
+    }
+
+    /// If `restore` fails after workspace files have changed on disk, `ReviewReady` is still withdrawn
+    /// before returning the original failure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restore_failure_after_workspace_change_withdraws_review_ready() {
+        let (_tmp, sup, goal_id, ws) = seeded_in_review_goal().await;
+        let pre_cards = sup.inner.open_inbox_ids(&goal_id, InboxKind::ReviewReady).unwrap();
+        assert_eq!(pre_cards.len(), 1);
+
+        // Simulate files already modified on disk when `git.restore` returns an error.
+        std::fs::write(ws.join("done.txt"), "partially restored\n").unwrap();
+        let err = restore(&sup.inner, &goal_id, &ws, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", &pre_cards)
+            .await
+            .expect_err("invalid commit must return restore error");
+        assert!(!err.to_string().is_empty());
+        assert!(
+            sup.inner.open_inbox_ids(&goal_id, InboxKind::ReviewReady).unwrap().is_empty(),
+            "stale ReviewReady card must be withdrawn when restore fails after file changes"
+        );
+        sup.shutdown().await;
     }
 }

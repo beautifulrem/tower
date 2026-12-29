@@ -251,6 +251,10 @@ impl Inner {
         });
     }
 
+    pub(crate) fn open_inbox_ids(&self, goal: &str, kind: InboxKind) -> Result<Vec<String>> {
+        self.store(|s| s.open_inbox_ids(goal, kind))
+    }
+
     pub(crate) fn withdraw(&self, goal: &str, kinds: &[InboxKind], reason: &str) -> bool {
         self.try_withdraw(goal, kinds, reason).unwrap_or(false)
     }
@@ -264,19 +268,59 @@ impl Inner {
         Ok(withdrawn)
     }
 
-    /// Appends an event and withdraws open inbox items of `kinds` in one store
-    /// transaction, propagating store failures instead of leaving the two out of sync.
-    pub(crate) fn append_and_withdraw(
+    /// Withdraws only the specified pre-captured open inbox items of `kind` for `goal`.
+    pub(crate) fn withdraw_inbox_ids(
+        &self,
+        goal: &str,
+        kind: InboxKind,
+        item_ids: &[String],
+        reason: &str,
+    ) -> Result<bool> {
+        let withdrawn = self.store(|s| s.withdraw_inbox_ids(goal, kind, item_ids, reason))? > 0;
+        if withdrawn {
+            self.emit_goal_now(goal);
+            self.emit_inbox();
+        }
+        Ok(withdrawn)
+    }
+
+    /// Atomically rechecks whether `goal`'s current pin is still verified and withdraws
+    /// open `ReviewReady` items only when it is not. Preserves valid unchanged-pin cards
+    /// and any fresh replacement `ReviewReady` card posted by a concurrent verification.
+    pub(crate) fn withdraw_review_ready_if_invalid(&self, goal: &str, reason: &str) -> Result<bool> {
+        let withdrawn = self.store(|s| {
+            s.atomically(|s| {
+                let rec = s.goal(goal)?;
+                if rec.pin.is_some() && rec.verified_now() == rec.pin.as_deref() {
+                    return Ok(0);
+                }
+                s.withdraw_inbox(goal, &[InboxKind::ReviewReady], reason)
+            })
+        })? > 0;
+        if withdrawn {
+            self.emit_goal_now(goal);
+            self.emit_inbox();
+        }
+        Ok(withdrawn)
+    }
+
+    /// Appends an event and, in the same transaction, withdraws open `ReviewReady` items
+    /// only if `goal`'s current pin is no longer verified.
+    pub(crate) fn append_and_withdraw_review_ready_if_invalid(
         &self,
         goal: &str,
         e: EventKind,
-        kinds: &[InboxKind],
         reason: &str,
     ) -> Result<bool> {
         let (entry, withdrawn) = self.store(|s| {
             s.atomically(|s| {
                 let entry = s.append(goal, e)?;
-                let withdrawn = s.withdraw_inbox(goal, kinds, reason)?;
+                let rec = s.goal(goal)?;
+                let withdrawn = if rec.pin.is_some() && rec.verified_now() == rec.pin.as_deref() {
+                    0
+                } else {
+                    s.withdraw_inbox(goal, &[InboxKind::ReviewReady], reason)?
+                };
                 Ok((entry, withdrawn))
             })
         })?;

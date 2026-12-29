@@ -3,7 +3,7 @@
  * then its updates in the order of their numbers. Nothing here is
  * authoritative, and nothing but this file writes it.
  */
-import { batch } from "solid-js";
+import { batch, createMemo, createRoot } from "solid-js";
 
 import type { Counts } from "../gen/Counts";
 import type { Desk } from "../gen/Desk";
@@ -465,6 +465,10 @@ function openStartupRoute(route: string | null, animate = true) {
   else if (name === "new") go({ name: "new" }, { animate });
 }
 
+const sortedGoals = createRoot(() =>
+  createMemo(() => Object.values(state.goals).sort((a, b) => b.created_at - a.created_at)),
+);
+
 export function goalList(): GoalSummary[] {
-  return Object.values(state.goals).sort((a, b) => b.created_at - a.created_at);
+  return sortedGoals();
 }

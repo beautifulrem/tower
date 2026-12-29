@@ -4,7 +4,7 @@
  * the running mark (its arc turning), heartbeat, spend, sandbox posture (framed only on warning),
  * quiet hours, remote phone posture, and active engine.
  */
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 
 import { clock } from "../lib/format";
 import { t } from "../lib/i18n";
@@ -17,10 +17,19 @@ import { Heartbeat, pickQuiet } from "./Chrome";
 import { DangerMark, Icon, NeedsYouMark, NoticeMark, Spinner } from "./Glyph";
 
 export function TelemetryStrip() {
-  const running = () => goalList().filter((g) => g.state === "running").length;
+  const runningGoals = createMemo(() => goalList().filter((g) => g.state === "running"));
+  const running = createMemo(() => runningGoals().length);
   // The gauge's arc turns while some running goal moves; when every one waits on you or has gone quiet it holds still.
-  const moves = () => goalList().some((g) => g.state === "running" && moving(g, now()));
-  const total = () => spent({ cost_usd: goalList().reduce((s, g) => s + g.cost_usd, 0), cost_unmeasured: goalList().some((g) => g.cost_unmeasured) });
+  const moves = createMemo(() => runningGoals().some((g) => moving(g, now())));
+  const total = createMemo(() => {
+    let cost_usd = 0;
+    let cost_unmeasured = false;
+    for (const g of goalList()) {
+      cost_usd += g.cost_usd;
+      if (g.cost_unmeasured) cost_unmeasured = true;
+    }
+    return spent({ cost_usd, cost_unmeasured });
+  });
   const max = () => state.settings?.max_concurrent ?? 3;
   const blocking = () => state.inbox.filter(isBlocking).length;
   const engine = () => state.settings?.engine || "pi";

@@ -44,11 +44,12 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain
 
-      - name: Rust formatting, no source file over 800 lines, and every test SECURITY.md names exists and runs
+      - name: Rust formatting, no source file over 800 lines, and workflow/security checks
         run: |
           cargo fmt --all --check
           tools/line-limit.sh
           node tools/security-tests.mjs
+          node tools/release-workflow.test.mjs
 
   # Two runners take half of the Rust tests each. The first also runs Clippy, the second the few checks beside them.
   rust:

@@ -3,13 +3,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions: {}
 
 jobs:
-  # Compiles the universal app without private signing secrets or write tokens.
-  build:
-    runs-on: macos-latest
+  # Fast preflight check: validates tag format and verifies the tag matches
+  # Cargo.toml, tauri.conf.json, and apps/desktop/package.json before building.
+  preflight:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -18,16 +23,59 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Release metadata
+      - name: Validate tag and manifest versions
         id: meta
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           if [[ "$GITHUB_REF_NAME" != v* ]] || [[ ! "$version" =~ $semver_re ]]; then
             echo "::error::Invalid release tag '$GITHUB_REF_NAME': expected v<semver> matching $semver_re" >&2
             exit 1
           fi
+
+          TAG="$GITHUB_REF_NAME" VERSION="$version" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import tomllib
+
+          tag = os.environ["TAG"]
+          expected = os.environ["VERSION"]
+
+          cargo_path = pathlib.Path("Cargo.toml")
+          tauri_path = pathlib.Path("apps/desktop/src-tauri/tauri.conf.json")
+          pkg_path = pathlib.Path("apps/desktop/package.json")
+
+          cargo_data = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
+          cargo_ver = cargo_data.get("workspace", {}).get("package", {}).get("version")
+          tauri_ver = json.loads(tauri_path.read_text(encoding="utf-8")).get("version")
+          pkg_ver = json.loads(pkg_path.read_text(encoding="utf-8")).get("version")
+
+          if cargo_ver != expected or tauri_ver != expected or pkg_ver != expected:
+              raise SystemExit(
+                  f"::error::Version mismatch for tag {tag}: expected {expected}, "
+                  f"got Cargo.toml={cargo_ver!r}, {tauri_path}={tauri_ver!r}, {pkg_path}={pkg_ver!r}"
+              )
+          print(f"Verified tag {tag} matches all manifests ({expected}).")
+          PY
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # Compiles the universal app without private signing secrets or write tokens.
+  build:
+    needs: preflight
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Rust toolchain and both macOS targets
         run: |
           rustup show active-toolchain
@@ -40,8 +88,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Release notes from CHANGELOG.md
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
       - name: Build unsigned universal Tower.app
@@ -53,9 +99,15 @@ jobs:
           pnpm --dir apps/desktop tauri build --target universal-apple-darwin --bundles app
       - name: Archive unsigned Tower.app
         run: |
+          set -euo pipefail
           app=target/universal-apple-darwin/release/bundle/macos/Tower.app
           if [ ! -d "$app" ]; then
             echo "Tower.app bundle was not produced at $app" >&2
+            exit 1
+          fi
+          got=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::Built Tower.app CFBundleShortVersionString '$got' does not match verified release version '$VERSION'" >&2
             exit 1
           fi
           exe=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
@@ -78,15 +130,17 @@ jobs:
   # Isolated signing and packaging job: no repository checkout, no build scripts,
   # and no GitHub token permissions.
   sign-and-package:
-    needs: build
+    needs: [preflight, build]
+    if: github.event_name == 'push'
     runs-on: macos-latest
+    timeout-minutes: 60
     permissions: {}
     outputs:
       dmg_sha256: ${{ steps.sign.outputs.sha256 }}
       signed: ${{ steps.sign.outputs.signed }}
       notarized: ${{ steps.sign.outputs.notarized }}
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -168,6 +222,7 @@ jobs:
 
           python3 - "$extract_dir/Tower.app" <<'PY'
           import os
+          import plistlib
           import sys
 
           app_root = os.path.realpath(sys.argv[1])
@@ -178,6 +233,18 @@ jobs:
                       resolved = os.path.realpath(full)
                       if resolved != app_root and not resolved.startswith(app_root + os.sep):
                           raise SystemExit(f"Extracted symlink escapes Tower.app: {full!r} -> {resolved!r}")
+
+          expected_version = os.environ["VERSION"]
+          plist_path = os.path.join(app_root, "Contents", "Info.plist")
+          if not os.path.isfile(plist_path):
+              raise SystemExit(f"Missing Info.plist in extracted bundle: {plist_path!r}")
+          with open(plist_path, "rb") as fh:
+              plist = plistlib.load(fh)
+          bundle_version = plist.get("CFBundleShortVersionString")
+          if bundle_version != expected_version:
+              raise SystemExit(
+                  f"::error::Extracted Tower.app version {bundle_version!r} does not match verified release version {expected_version!r}; aborting before signing"
+              )
           PY
       # Signing and Apple notarization run when Apple secrets exist (RELEASING.md);
       # otherwise falls back to ad-hoc signing so Apple silicon Macs can open it.
@@ -230,6 +297,10 @@ jobs:
 
             codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app_path"
             codesign --verify --deep --strict "$app_path"
+            if ! codesign -dv --verbose=4 "$app_path" 2>&1 | grep -Fq "Authority=Developer ID Application:"; then
+              echo "::error::APPLE_SIGNING_IDENTITY was set, but $app_path is not signed with a Developer ID Application certificate" >&2
+              exit 1
+            fi
 
             rm -rf "$dmg_stage" && mkdir -p "$dmg_stage"
             cp -R "$app_path" "$dmg_stage/Tower.app"
@@ -285,9 +356,30 @@ jobs:
 
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
           echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
-          sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
+          dmg_file="Tower_${VERSION}_universal.dmg"
+          (cd dist && shasum -a 256 -- "$dmg_file" > SHA256SUMS && cat SHA256SUMS)
+          sha=$(awk '{print $1}' dist/SHA256SUMS)
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
           echo "Universal DMG SHA256: $sha"
+
+          DMG_FILE="$dmg_file" DMG_SHA="$sha" SIGNED="$signed" NOTARIZED="$notarized" TAG="v$VERSION" \
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          doc = {
+              "schema": 1,
+              "tag": os.environ["TAG"],
+              "file": os.environ["DMG_FILE"],
+              "sha256": os.environ["DMG_SHA"],
+              "signed": os.environ["SIGNED"] == "true",
+              "notarized": os.environ["NOTARIZED"] == "true",
+          }
+          Path("dist/SIGNING_EVIDENCE.json").write_text(
+              json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
       - name: Sign updater archive and generate latest.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -308,7 +400,7 @@ jobs:
           mkdir -p "$signer_dir"
           (
             cd "$signer_dir"
-            NPM_CONFIG_USERCONFIG=/dev/null npx --yes @tauri-apps/cli@2.12.6 signer sign "$dist_dir/Tower.app.tar.gz"
+            NPM_CONFIG_USERCONFIG=/dev/null npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version "$VERSION" "$dist_dir/Tower.app.tar.gz"
           )
 
           python3 - <<'PY'
@@ -339,21 +431,23 @@ jobs:
         with:
           name: release-artifacts
           path: dist/
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
 
   # Isolated publish job: holds contents: write with no signing secrets and no
   # repository checkout or code execution.
   publish:
-    needs: [build, sign-and-package]
+    needs: [preflight, build, sign-and-package]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     outputs:
-      version: ${{ needs.build.outputs.version }}
+      version: ${{ needs.preflight.outputs.version }}
       dmg_sha256: ${{ needs.sign-and-package.outputs.dmg_sha256 }}
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.preflight.outputs.version }}
       SIGNED: ${{ needs.sign-and-package.outputs.signed }}
       NOTARIZED: ${{ needs.sign-and-package.outputs.notarized }}
     steps:
@@ -377,48 +471,201 @@ jobs:
           elif [ "$NOTARIZED" != "true" ]; then
             printf '\n\n> This build is code-signed but not notarized by Apple: on first launch, open Tower once and then choose **Open Anyway** in System Settings → Privacy & Security.\n' >> notes/notes.md
           fi
-          if [ "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)" = true ]; then
-            gh release delete "$tag" --yes
+
+          if release_json=$(gh release view "$tag" --json isDraft,url 2>&1); then
+            is_draft=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("isDraft", False)).lower())')
+            release_url=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("url", ""))')
+            if [ "$is_draft" = "true" ]; then
+              echo "::error::Draft release for $tag already exists (${release_url:-$tag}). Refusing to delete or overwrite it so maintainer-edited notes and attached assets are preserved. Review or back up any edits, delete the existing draft (gh release delete $tag), and re-run this workflow." >&2
+              exit 1
+            fi
+            echo "::error::Published release for $tag already exists (${release_url:-$tag}). Refusing to modify an already-published release." >&2
+            exit 1
+          elif ! printf '%s' "$release_json" | grep -qi "release not found"; then
+            echo "::error::Failed to query existing release for $tag: $release_json" >&2
+            exit 1
           fi
+
           gh release create "$tag" --draft \
+            --target "$GITHUB_SHA" \
             --title "Tower $tag" \
             --notes-file notes/notes.md \
             dist/*
 
   homebrew-cask:
-    needs: publish
+    if: >-
+      github.event_name == 'release' &&
+      github.event.release.draft == false &&
+      github.event.release.prerelease == false &&
+      startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-    if: ${{ needs.publish.outputs.dmg_sha256 != '' }}
     steps:
-      - name: Check Homebrew tap token
-        id: tap-auth
+      - name: Check release eligibility, signing evidence, and tap token
+        id: gate
         env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: tag '$TAG' is not a stable vX.Y.Z release."
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+          dmg_name="Tower_${version}_universal.dmg"
+
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "Skipping Homebrew tap bump: HOMEBREW_TAP_TOKEN secret is not configured."
+            exit 0
           fi
+
+          assets=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          if ! grep -Fxq "SIGNING_EVIDENCE.json" <<< "$assets"; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: release $TAG has no SIGNING_EVIDENCE.json asset."
+            exit 0
+          fi
+
+          gh release download "$TAG" --pattern SIGNING_EVIDENCE.json --output SIGNING_EVIDENCE.json --clobber
+          evidence_result=$(TAG="$TAG" DMG_NAME="$dmg_name" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          try:
+              doc = json.loads(pathlib.Path("SIGNING_EVIDENCE.json").read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"invalid SIGNING_EVIDENCE.json: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(doc, dict):
+              print("invalid SIGNING_EVIDENCE.json: expected JSON object", file=sys.stderr)
+              sys.exit(1)
+
+          signed = doc.get("signed")
+          if signed is False:
+              print("UNSIGNED")
+              sys.exit(0)
+          if signed is not True:
+              print(f"invalid SIGNING_EVIDENCE.json: unexpected signed value {signed!r}", file=sys.stderr)
+              sys.exit(1)
+
+          if doc.get("schema") != 1:
+              print(f"invalid SIGNING_EVIDENCE.json: unsupported schema {doc.get('schema')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("tag") != os.environ["TAG"]:
+              print(f"SIGNING_EVIDENCE.json tag mismatch: expected {os.environ['TAG']!r}, got {doc.get('tag')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("file") != os.environ["DMG_NAME"]:
+              print(f"SIGNING_EVIDENCE.json file mismatch: expected {os.environ['DMG_NAME']!r}, got {doc.get('file')!r}", file=sys.stderr)
+              sys.exit(1)
+          sha = doc.get("sha256")
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid SIGNING_EVIDENCE.json: invalid sha256 {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"SIGNED:{sha}")
+          PY
+          )
+
+          if [ "$evidence_result" = "UNSIGNED" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: SIGNING_EVIDENCE.json reports release $TAG is unsigned."
+            exit 0
+          fi
+
+          evidence_sha="${evidence_result#SIGNED:}"
+          if ! [[ "$evidence_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Unexpected signing evidence result: $evidence_result" >&2
+            exit 1
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "evidence_sha256=$evidence_sha" >> "$GITHUB_OUTPUT"
+      - name: Download published DMG and verify SHA256SUMS and signing evidence
+        id: checksum
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.gate.outputs.version }}
+          EVIDENCE_SHA: ${{ steps.gate.outputs.evidence_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dmg_name="Tower_${VERSION}_universal.dmg"
+          gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS --clobber
+          sums_sha=$(DMG_NAME="$dmg_name" python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          dmg_name = os.environ["DMG_NAME"]
+          lines = pathlib.Path("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+          matches = []
+          for line in lines:
+              if not line.strip():
+                  continue
+              m = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+              if not m:
+                  print(f"Malformed line in SHA256SUMS: {line!r}", file=sys.stderr)
+                  sys.exit(1)
+              sha, filename = m.groups()
+              if filename == dmg_name:
+                  matches.append(sha)
+
+          if len(matches) != 1:
+              print(f"Expected exactly 1 SHA256SUMS entry for {dmg_name}, found {len(matches)}", file=sys.stderr)
+              sys.exit(1)
+
+          print(matches[0])
+          PY
+          )
+
+          dmg_url="https://github.com/${GH_REPO}/releases/download/${TAG}/${dmg_name}"
+          curl -fsSL -o "$dmg_name" "$dmg_url"
+          actual_sha=$(sha256sum "$dmg_name" | awk '{print $1}')
+
+          if [ "$actual_sha" != "$sums_sha" ]; then
+            echo "Published DMG SHA256 mismatch against SHA256SUMS: downloaded=$actual_sha, SHA256SUMS=$sums_sha" >&2
+            exit 1
+          fi
+          if [ "$actual_sha" != "$EVIDENCE_SHA" ]; then
+            echo "Published DMG SHA256 mismatch against SIGNING_EVIDENCE.json: downloaded=$actual_sha, evidence=$EVIDENCE_SHA" >&2
+            exit 1
+          fi
+
+          rm -f "$dmg_name" SHA256SUMS SIGNING_EVIDENCE.json
+          echo "sha256=$actual_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified published $dmg_name ($dmg_url) matches SHA256SUMS and SIGNING_EVIDENCE.json ($actual_sha)"
       - uses: actions/checkout@v7
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
         with:
+          ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
       - name: Checkout Homebrew Tap
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
         uses: actions/checkout@v7
         with:
           repository: beautifulrem/homebrew-tower
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - name: Bump Casks/tower.rb
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
         env:
-          RELEASE_VERSION: ${{ needs.publish.outputs.version }}
-          DMG_SHA256: ${{ needs.publish.outputs.dmg_sha256 }}
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
+          DMG_SHA256: ${{ steps.checksum.outputs.sha256 }}
         run: |
           set -euo pipefail
           semver_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'

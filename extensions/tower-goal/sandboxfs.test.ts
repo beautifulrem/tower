@@ -259,6 +259,23 @@ test("inline helper writeAtomic refuses dangling symlinks, live symlinks, and FI
 		const fifo = join(ws, "write-pipe");
 		execFileSync("mkfifo", [fifo]);
 		await assert.rejects(ops.write.writeFile(fifo, "blocked"), /not a regular file/);
+
+		// Traversal through an existing regular file fails without mutating existing files.
+		const blocker = join(ws, "blocker");
+		const victim = join(ws, "victim.txt");
+		writeFileSync(blocker, "blocker-data");
+		writeFileSync(victim, "victim-original");
+		symlinkSync("blocker/../victim.txt", join(ws, "invalid-link"));
+		await assert.rejects(ops.write.writeFile(join(blocker, "child.txt"), "nope"), /ENOTDIR|not a directory/i);
+		await assert.rejects(ops.write.writeFile(`${blocker}/../victim.txt`, "nope"), /ENOTDIR|not a directory/i);
+		await assert.rejects(ops.write.writeFile(join(ws, "invalid-link"), "nope"), /symbolic link/i);
+		assert.equal(readFileSync(blocker, "utf8"), "blocker-data");
+		assert.equal(readFileSync(victim, "utf8"), "victim-original");
+
+		// Genuinely missing final file under a real directory succeeds.
+		const missingFinal = join(ws, "missing-final.txt");
+		await ops.write.writeFile(missingFinal, "fresh");
+		assert.equal(readFileSync(missingFinal, "utf8"), "fresh");
 	} finally {
 		ops.close();
 		if (configured !== undefined) process.env.TOWER_FS_HELPER = configured;

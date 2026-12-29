@@ -30,7 +30,7 @@
  */
 
 import { realpathSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
@@ -194,7 +194,7 @@ export default function towerGoal(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			let abs: string;
 			try {
-				abs = resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
+				abs = resolveThroughLinks(isAbsolute(raw) ? raw : `${WORKSPACE}/${raw}`);
 			} catch (e) {
 				return { block: true, reason: `Tower: cannot resolve ${raw}: ${e instanceof Error ? e.message : String(e)}` };
 			}
@@ -213,7 +213,7 @@ export default function towerGoal(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			let abs: string;
 			try {
-				abs = resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
+				abs = resolveThroughLinks(isAbsolute(raw) ? raw : `${WORKSPACE}/${raw}`);
 			} catch (e) {
 				return { block: true, reason: `Tower: cannot resolve ${raw}: ${e instanceof Error ? e.message : String(e)}` };
 			}

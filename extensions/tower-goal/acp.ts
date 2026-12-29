@@ -27,7 +27,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
@@ -114,8 +114,12 @@ function allowedReadRoots(): string[] {
 	];
 }
 
+function toAbs(raw: string): string {
+	return isAbsolute(raw) ? raw : `${WORKSPACE}/${raw}`;
+}
+
 function absolute(raw: string): string {
-	return resolveThroughLinks(isAbsolute(raw) ? raw : resolve(WORKSPACE, raw));
+	return resolveThroughLinks(toAbs(raw));
 }
 
 /** A request to the bridge over the socket, answered by `id`. */
@@ -212,13 +216,18 @@ async function mcpServer() {
 		const r = await bridge.ask({ type: "approval", tool, target, reason });
 		return r.answer as string | undefined;
 	};
-	const gateWrite = async (tool: string, raw: string): Promise<string | null> => {
-		const abs = absolute(raw);
-		const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, abs, contract.autonomy);
-		if (verdict === "allowed") return null;
-		if (verdict === "outside_workspace") return `${raw} is outside this goal's workspace (${WORKSPACE}).`;
+	const gateWrite = async (
+		tool: string,
+		raw: string,
+	): Promise<{ allowed: true; path: string } | { allowed: false; reason: string }> => {
+		const input = toAbs(raw);
+		const policyPath = resolveThroughLinks(input);
+		const opPath = resolveThroughLinks(input, 40, false);
+		const { verdict, rel } = checkWrite(contract.scope, WORKSPACE, policyPath, contract.autonomy);
+		if (verdict === "allowed") return { allowed: true, path: opPath };
+		if (verdict === "outside_workspace") return { allowed: false, reason: `${raw} is outside this goal's workspace (${WORKSPACE}).` };
 		const choice = await approve(tool, rel, TEXT[verdict][LANG]);
-		return isAllow(choice) ? null : declinedWrite(verdict, rel, choice);
+		return isAllow(choice) ? { allowed: true, path: opPath } : { allowed: false, reason: declinedWrite(verdict, rel, choice) };
 	};
 
 	async function call(name: string, args: Json): Promise<{ text: string; error?: boolean; stop?: boolean }> {
@@ -236,16 +245,15 @@ async function mcpServer() {
 				return { text: shown.join("\n") + more };
 			}
 			case "write": {
-				const blocked = await gateWrite("write", String(args.path ?? ""));
-				if (blocked) return { text: blocked, error: true };
-				await writeFile(absolute(String(args.path)), String(args.content ?? ""));
+				const gated = await gateWrite("write", String(args.path ?? ""));
+				if (!gated.allowed) return { text: gated.reason, error: true };
+				await writeFile(gated.path, String(args.content ?? ""));
 				return { text: `Wrote ${args.path}.` };
 			}
 			case "edit": {
-				const blocked = await gateWrite("edit", String(args.path ?? ""));
-				if (blocked) return { text: blocked, error: true };
-				const abs = absolute(String(args.path));
-				let text = (await readFile(abs)).toString("utf8");
+				const gated = await gateWrite("edit", String(args.path ?? ""));
+				if (!gated.allowed) return { text: gated.reason, error: true };
+				let text = (await readFile(gated.path)).toString("utf8");
 				for (const e of (args.edits as Array<{ oldText: string; newText: string }>) ?? []) {
 					const n = text.split(e.oldText).length - 1;
 					if (n !== 1) {
@@ -253,7 +261,7 @@ async function mcpServer() {
 					}
 					text = text.replace(e.oldText, () => e.newText);
 				}
-				await writeFile(abs, text);
+				await writeFile(gated.path, text);
 				return { text: `Edited ${args.path}.` };
 			}
 			case "bash": {

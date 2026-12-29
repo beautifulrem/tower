@@ -583,6 +583,65 @@ mod tests {
     }
 
     #[test]
+    fn write_and_read_reject_non_directory_traversal_and_allow_missing_final_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir(&ws).unwrap();
+
+        let blocker = ws.join("blocker");
+        let victim = ws.join("victim.txt");
+        std::fs::write(&blocker, "blocker-data").unwrap();
+        std::fs::write(&victim, "victim-original").unwrap();
+        let invalid_link = ws.join("invalid-link");
+        std::os::unix::fs::symlink("blocker/../victim.txt", &invalid_link).unwrap();
+
+        for (id, bad_path, expect_err) in [
+            (1, blocker.join("child.txt"), "Not a directory"),
+            (2, blocker.join("../victim.txt"), "Not a directory"),
+            (3, invalid_link.clone(), "symbolic link"),
+        ] {
+            let resp = handle_request(&FsRequest {
+                id,
+                op: FsOp::Write,
+                path: bad_path.display().to_string(),
+                content: Some("overwritten".into()),
+                data_b64: None,
+            });
+            assert!(!resp.ok, "write to {} must fail: {resp:?}", bad_path.display());
+            assert!(
+                resp.error.as_deref().unwrap_or_default().to_lowercase().contains(&expect_err.to_lowercase()),
+                "unexpected error for {}: {resp:?}",
+                bad_path.display()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "blocker-data");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim-original");
+
+        // Reading through the invalid link also fails with ENOTDIR.
+        let rd = handle_request(&FsRequest {
+            id: 4,
+            op: FsOp::Read,
+            path: invalid_link.display().to_string(),
+            content: None,
+            data_b64: None,
+        });
+        assert!(!rd.ok, "read through invalid link must fail: {rd:?}");
+        assert!(rd.error.as_deref().unwrap_or_default().to_lowercase().contains("not a directory"), "{rd:?}");
+
+        // Genuinely missing final file under a real directory succeeds.
+        let missing_final = ws.join("missing-final.txt");
+        let ok_resp = handle_request(&FsRequest {
+            id: 5,
+            op: FsOp::Write,
+            path: missing_final.display().to_string(),
+            content: Some("fresh".into()),
+            data_b64: None,
+        });
+        assert!(ok_resp.ok, "write to missing final file must succeed: {ok_resp:?}");
+        assert_eq!(std::fs::read_to_string(&missing_final).unwrap(), "fresh");
+    }
+
+    #[test]
     fn detects_image_mime_types() {
         assert_eq!(detect_image_mime(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Some("image/png"));
         assert_eq!(detect_image_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use tower_core::review::{HunkIndices, attach_unit_claim_summaries, build_units, classify_hunk_noise};
 use tower_core::text::shown_line;
-use tower_core::view::{DiffLine, DiffStat, LineKind, ReviewView, SnapshotPoint};
-use tower_core::{EventKind, Lang, LifecycleState, tr};
+use tower_core::view::{DiffLine, DiffStat, InboxKind, LineKind, ReviewView, SnapshotPoint};
+use tower_core::{EventKind, Lang, LifecycleState, PauseReason, tr};
 use tower_store::GoalRecord;
 
 use crate::{Inner, Result, invalid, run};
@@ -38,12 +38,21 @@ fn editable_workspace(inner: &Arc<Inner>, goal: &str) -> Result<(GoalRecord, Pat
     Ok((rec, ws))
 }
 
+/// Withdraws an open `SentinelHigh` pause card after the human modifies the
+/// workspace, so stale sentinel findings cannot be overridden onto an unverified snapshot.
+fn withdraw_sentinel_pause(inner: &Inner, rec: &GoalRecord, goal: &str) {
+    if rec.state == LifecycleState::Paused && rec.pause_reason == Some(PauseReason::SentinelHigh) {
+        let reason = tr!(inner.lang(), "工作区已修改，需重新验证", "Workspace edited; verify again");
+        inner.withdraw(goal, &[InboxKind::Paused], &reason);
+    }
+}
+
 /// Puts the workspace back to where run `run_no` started. What was there
 /// is saved first, so the rollback itself can be undone; the undone work
 /// also stays in the trace and that run's snapshots. The change is the
 /// human's, recorded as such, and needs verifying again.
 pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Result<()> {
-    let (_, ws) = editable_workspace(inner, goal)?;
+    let (rec, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let start = inner.store(|s| s.run_start_pin(goal, run_no))?.ok_or_else(|| {
         invalid(tr!(lang, "没有第 {run_no} 次运行开始时的快照", "There is no snapshot from the start of run {run_no}"))
@@ -51,6 +60,7 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
     let saved = save_workspace(inner, goal, &ws).await?;
     restore(inner, goal, &ws, &start).await?;
     inner.append(goal, EventKind::RolledBack { run_no, saved })?;
+    withdraw_sentinel_pause(inner, &rec, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -58,7 +68,7 @@ pub(crate) async fn rollback(inner: &Arc<Inner>, goal: &str, run_no: u32) -> Res
 /// Undoes the latest rollback: the workspace is as it was just before it.
 /// What it holds now (you may have edited it since) is saved first.
 pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> {
-    let (_, ws) = editable_workspace(inner, goal)?;
+    let (rec, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     let saved = inner
         .store(|s| s.undoable_rollback(goal))?
@@ -71,6 +81,7 @@ pub(crate) async fn undo_rollback(inner: &Arc<Inner>, goal: &str) -> Result<()> 
         "You undid the last rollback; the workspace before that was saved as a snapshot, which the review can compare"
     );
     inner.append(goal, EventKind::Note { text, tower: true, undid_rollback: true })?;
+    withdraw_sentinel_pause(inner, &rec, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -167,7 +178,7 @@ fn with_endings_of(before: &str, edited: &str) -> String {
 /// edit made in the review), keeping the line endings it has. Recorded as
 /// the human's edit.
 pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text: &str) -> Result<()> {
-    let (_, ws) = editable_workspace(inner, goal)?;
+    let (rec, ws) = editable_workspace(inner, goal)?;
     let lang = inner.lang();
     // Git's own directory, at any depth and in any case (macOS ignores it); `.gitignore` and `.github/` are files like
     // any other.
@@ -183,6 +194,7 @@ pub(crate) async fn write_file(inner: &Arc<Inner>, goal: &str, path: &str, text:
     })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
     run::repin(inner, goal).await?;
+    withdraw_sentinel_pause(inner, &rec, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }
@@ -208,6 +220,7 @@ pub(crate) async fn revert_hunk(inner: &Arc<Inner>, goal: &str, path: &str, hunk
         })?;
     inner.append(goal, EventKind::HumanEdited { files: vec![path.to_string()] })?;
     run::repin(inner, goal).await?;
+    withdraw_sentinel_pause(inner, &rec, goal);
     inner.emit_goal_now(goal);
     Ok(())
 }

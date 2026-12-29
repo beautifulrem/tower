@@ -17,10 +17,12 @@ use crate::prompts::{self, Failure};
 use crate::{Inner, Result, invalid, run};
 
 mod bench;
+mod freshness;
 mod manifest;
 mod perturb;
 use bench::{Bench, sentinel_hit};
 pub(crate) use bench::{holdout_synth, read_held_out_digest};
+pub(crate) use freshness::{ensure_verified, not_verified, workspace_changed};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MIN_FREE: u64 = 2_000_000_000;

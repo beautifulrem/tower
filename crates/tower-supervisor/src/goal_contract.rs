@@ -4,7 +4,7 @@
 use tower_core::contract::{Contract, ContractIssue};
 use tower_core::lifecycle::Transition;
 use tower_core::view::InboxKind;
-use tower_core::{EventKind, LifecycleState, tr};
+use tower_core::{EventKind, LifecycleState, PauseReason, tr};
 
 use crate::{Result, Supervisor, invalid, run, verify};
 
@@ -55,6 +55,13 @@ impl Supervisor {
         run::refuse_circle(&self.inner, id, &contract)?;
         contract.version = rec.contract.version + 1;
         self.inner.append(id, EventKind::ContractRatified { contract })?;
+        if rec.state == LifecycleState::Paused && rec.pause_reason == Some(PauseReason::SentinelHigh) {
+            self.inner.withdraw(
+                id,
+                &[InboxKind::Paused],
+                &tr!(lang, "合同已修订，需重新验证", "Contract amended; verify again"),
+            );
+        }
         self.inner.emit_goal_now(id);
         // It may no longer depend on what held it back.
         run::schedule(&self.inner).await;

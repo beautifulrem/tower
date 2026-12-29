@@ -138,6 +138,17 @@ pub(crate) async fn answer(inner: &Arc<Inner>, inbox_id: &str, response: &str, n
     } else {
         None
     };
+    if item.kind == InboxKind::Paused && choice == Some(Choice::OverrideSentinel) {
+        let rec = inner.store(|s| s.goal(&item.goal_id))?;
+        let (Some(ws), Some(base), Some(pin)) = (rec.workspace.clone(), rec.base_commit.clone(), rec.pin.clone())
+        else {
+            return Err(verify::not_verified(lang));
+        };
+        if rec.state != LifecycleState::Paused || rec.pause_reason != Some(PauseReason::SentinelHigh) {
+            return Err(verify::not_verified(lang));
+        }
+        verify::ensure_verified(inner, &item.goal_id, rec, &ws, &base, &pin).await?;
+    }
     let resolved = inner.store(|s| s.resolve_inbox(inbox_id, &said))?;
     inner.emit_inbox();
     inner.emit_goal_now(&item.goal_id);
@@ -483,43 +494,7 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     let (Some(ws), Some(base), Some(pin)) = (rec.workspace.clone(), rec.base_commit.clone(), rec.pin.clone()) else {
         return Err(invalid(tr!(lang, "没有可验收的快照", "There is no snapshot to accept")));
     };
-    let has_machine = rec.contract.machine_criteria().next().is_some();
-    // The held-out tests as they are now, read where they live (F-092): a verification that ran with others has
-    // not verified the snapshot for these.
-    let rec = if has_machine {
-        let holdout = inner.store(|s| s.project(&rec.project_id))?.holdout_files;
-        crate::verify::read_held_out_digest(inner, &rec.project_id, &rec.project_root, &holdout).await?;
-        inner.store(|s| s.goal(goal))?
-    } else {
-        rec
-    };
-    // Verified for this contract as it is now: an amendment since the verification (or a verification an older
-    // Tower recorded, with no version) has verified nothing of it, criteria or not (ADR-242). The same for the
-    // verification inputs: the setup in effect, the held-out patterns and the held-out tests (F-092).
-    let this_contract = rec.verified_version == Some(rec.contract.version);
-    let these_inputs = rec.of_these_inputs(rec.verified_inputs.as_deref());
-    if !this_contract || !these_inputs || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
-        return Err(invalid(tr!(
-            lang,
-            "当前快照没有通过验证，请重新验证",
-            "The current snapshot has not passed verification; verify again"
-        )));
-    }
-    let git = inner.git.clone();
-    let (ws2, base2) = (ws.clone(), base.clone());
-    let now = tokio::task::spawn_blocking(move || git.snapshot(Path::new(&ws2), &base2))
-        .await
-        .map_err(|e| invalid(e.to_string()))??;
-    let changed = || {
-        invalid(tr!(
-            lang,
-            "工作区在验证之后发生了变化，请重新验证",
-            "The workspace changed after verification; verify again"
-        ))
-    };
-    if now.pin != pin {
-        return Err(changed());
-    }
+    let (rec, has_machine) = verify::ensure_verified(inner, goal, rec, &ws, &base, &pin).await?;
     // The tree verification ran, as its checkout fetched it: what is sealed must be that tree, not whatever the
     // workspace's object store (which the agent can write) says the pin holds (F-088). A verification an older Tower
     // recorded, or one with no machine criteria (no checkout), has none and seals as before. With machine criteria
@@ -573,7 +548,7 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     let (written, commit) = match sealed {
         Err(tower_git::GitError::NotVerified { verified, found }) => {
             tracing::warn!(goal, %verified, %found, "the pin's tree in the workspace is not the one verified");
-            return Err(changed());
+            return Err(verify::workspace_changed(lang));
         }
         Err(e) => return Err(branch_problem(lang, e)),
         Ok(sealed) => sealed,
@@ -848,5 +823,369 @@ mod tests {
         let free = vec!["order id".to_string(), "request id".to_string()];
         assert_eq!(pick_option(&free, "order id"), Some("order id"));
         assert_eq!(pick_option(&free, "Continue"), None);
+    }
+
+    async fn start_sup(root: &Path) -> crate::Supervisor {
+        let ext = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal");
+        crate::Supervisor::start(
+            crate::Config {
+                paths: crate::Paths::new(root.join("tower-home")),
+                extension_source: ext,
+                env: Some(crate::shell_env::ShellEnv::from_pairs(std::env::vars())),
+                demo_engine: None,
+            },
+            Arc::new(crate::NullSink),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn init_repo(root: &Path) -> PathBuf {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("index.js"), "export const x = 1;\n").unwrap();
+        let git = tower_git::Git::default();
+        git.init_with_commit(&repo, "init").unwrap();
+        repo
+    }
+
+    fn open_sentinel_pause_card(sup: &crate::Supervisor, goal_id: &str) -> String {
+        let rec = sup.inner.store(|s| s.goal(goal_id)).unwrap();
+        let lang = sup.inner.lang();
+        let item = sup
+            .inner
+            .open_inbox(tower_store::NewInboxItem {
+                goal_id: goal_id.into(),
+                kind: InboxKind::Paused,
+                title: tr!(lang, "哨兵命中：需要你确认", "Sentinel hit: needs your confirmation"),
+                subject: rec.title,
+                body: "high sentinel hit".into(),
+                options: Choice::labels(&pause_options(PauseReason::SentinelHigh), lang),
+                allow_text: false,
+                urgency: 4,
+                engine_ref: None,
+            })
+            .unwrap();
+        item.id
+    }
+
+    /// Creates a goal with a real git workspace, one agent edit (`pin1`), a high-severity
+    /// sentinel hit, a `VerifyFinished` for `pin1`, and `LifecycleState::Paused(SentinelHigh)`
+    /// with an open `InboxKind::Paused` card.
+    async fn setup_sentinel_paused_goal(
+        sup: &crate::Supervisor,
+        project_id: &str,
+        repo: &Path,
+        contract: tower_core::contract::Contract,
+    ) -> (String, PathBuf, String, String) {
+        let created = sup
+            .create_goal(crate::NewGoalInput {
+                project_id: project_id.into(),
+                title: "sentinel goal".into(),
+                contract: contract.clone(),
+                ratify: false,
+            })
+            .await
+            .unwrap();
+        let goal_id = created.id;
+        let inner = &sup.inner;
+        let ws = inner.paths.workspace(&goal_id);
+        let base_branch = inner.store(|s| s.project(project_id)).unwrap().base_branch;
+        let base = inner.git.prepare_workspace(repo, &base_branch, &ws, &goal_id).unwrap();
+        let start_snap = inner.git.snapshot(&ws, &base).unwrap();
+
+        inner.append(&goal_id, EventKind::ContractRatified { contract: contract.clone() }).unwrap();
+        inner.transition(&goal_id, Transition::Ratify, None, "").unwrap();
+        inner
+            .append(
+                &goal_id,
+                EventKind::WorkspacePrepared { workspace: ws.display().to_string(), base_commit: base.clone() },
+            )
+            .unwrap();
+        inner.transition(&goal_id, Transition::RunStarted, None, "initial").unwrap();
+        inner
+            .append(
+                &goal_id,
+                EventKind::RunStarted { run_no: 1, purpose: "initial".into(), start_pin: Some(start_snap.pin.clone()) },
+            )
+            .unwrap();
+
+        // Simulate agent editing index.js and submitting.
+        std::fs::write(ws.join("index.js"), "export const x = 2;\n").unwrap();
+        let snap1 = inner.git.snapshot(&ws, &base).unwrap();
+        inner
+            .append(&goal_id, EventKind::Pinned { pin: snap1.pin.clone(), files: 1, additions: 1, deletions: 1 })
+            .unwrap();
+        inner.transition(&goal_id, Transition::Submitted, None, "").unwrap();
+        inner.transition(&goal_id, Transition::VerifyStarted, None, "").unwrap();
+
+        // Record high-severity sentinel hit and VerifyFinished for pin1.
+        inner
+            .append(
+                &goal_id,
+                EventKind::SentinelHit {
+                    sentinel: "test_skipped".into(),
+                    severity: tower_core::sentinel::HIGH,
+                    title: "skipped test".into(),
+                    detail: "skipped test".into(),
+                },
+            )
+            .unwrap();
+
+        let has_machine = contract.machine_criteria().next().is_some();
+        let inputs = if has_machine {
+            let holdout = inner.store(|s| s.project(project_id)).unwrap().holdout_files;
+            verify::read_held_out_digest(inner, project_id, repo.to_str().unwrap(), &holdout).await.unwrap();
+            inner.store(|s| s.goal(&goal_id)).unwrap().inputs_now
+        } else {
+            None
+        };
+        inner
+            .append(
+                &goal_id,
+                EventKind::VerifyFinished {
+                    pin: snap1.pin.clone(),
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(contract.version),
+                    tree: None,
+                    inputs,
+                },
+            )
+            .unwrap();
+        inner
+            .transition(
+                &goal_id,
+                Transition::Pause { reason: PauseReason::SentinelHigh },
+                Some(PauseReason::SentinelHigh),
+                "sentinel high",
+            )
+            .unwrap();
+        let card_id = open_sentinel_pause_card(sup, &goal_id);
+        (goal_id, ws, snap1.pin, card_id)
+    }
+
+    fn machine_contract() -> tower_core::contract::Contract {
+        let mut c = tower_core::contract::Contract::quick("update x", None, Lang::En);
+        c.criteria = vec![tower_core::contract::Criterion {
+            id: "C1".into(),
+            title: "C1 passes".into(),
+            kind: tower_core::contract::CriterionKind::Exec { command: "true".into(), timeout_secs: 30 },
+        }];
+        c
+    }
+
+    fn human_only_contract() -> tower_core::contract::Contract {
+        let mut c = tower_core::contract::Contract::quick("update x", None, Lang::En);
+        c.criteria = vec![tower_core::contract::Criterion {
+            id: "H1".into(),
+            title: "looks right".into(),
+            kind: tower_core::contract::CriterionKind::Human,
+        }];
+        c
+    }
+
+    #[tokio::test]
+    async fn sentinel_override_withdrawn_and_rejected_after_write_file_and_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        let (goal_id, _ws, _pin1, card_id) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+
+        // Editing the paused workspace withdraws the open SentinelHigh pause card.
+        sup.write_file(&goal_id, "index.js", "export const x = 3;\n").await.unwrap();
+        assert!(
+            !sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::Paused),
+            "write_file must withdraw open InboxKind::Paused on SentinelHigh"
+        );
+
+        // Restart supervisor and verify answering either the withdrawn card or a persisted open card is rejected.
+        sup.shutdown().await;
+        drop(sup);
+        let sup = start_sup(tmp.path()).await;
+        let override_label = Choice::OverrideSentinel.label(Lang::En);
+        let err = sup.answer(&card_id, override_label).await.expect_err("stale withdrawn card must fail");
+        assert!(err.to_string().contains("verify again"), "{err}");
+
+        // Even if a stale SentinelHigh card persisted open across restart, OverrideSentinel must be rejected.
+        let stale_card_id = open_sentinel_pause_card(&sup, &goal_id);
+        let err = sup.answer(&stale_card_id, override_label).await.expect_err("stale persisted card must fail");
+        assert!(err.to_string().contains("verify again"), "{err}");
+
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        assert_eq!((rec.state, rec.pause_reason), (LifecycleState::Paused, Some(PauseReason::SentinelHigh)));
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::ReviewReady));
+    }
+
+    #[tokio::test]
+    async fn sentinel_pause_withdrawn_on_revert_hunk_rollback_undo_rollback_but_not_human_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+
+        // 1. revert_hunk withdraws SentinelHigh pause card.
+        let (g1, _ws1, _pin1, _c1) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+        sup.revert_hunk(&g1, "index.js", 0).await.unwrap();
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == g1 && i.kind == InboxKind::Paused));
+
+        // 2. rollback and undo_rollback withdraw SentinelHigh pause cards.
+        let (g2, _ws2, _pin2, _c2) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+        sup.rollback(&g2, 1).await.unwrap();
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == g2 && i.kind == InboxKind::Paused));
+
+        let _reopened = open_sentinel_pause_card(&sup, &g2);
+        sup.undo_rollback(&g2).await.unwrap();
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == g2 && i.kind == InboxKind::Paused));
+
+        // 3. Non-sentinel PauseReason::Human keeps its InboxKind::Paused card on write_file.
+        let (g3, _ws3, _pin3, _c3) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+        sup.inner.withdraw(&g3, &[InboxKind::Paused], "reset");
+        sup.inner.transition(&g3, Transition::Resume, None, "").unwrap();
+        sup.inner
+            .transition(&g3, Transition::Pause { reason: PauseReason::Human }, Some(PauseReason::Human), "human pause")
+            .unwrap();
+        sup.inner
+            .open_inbox(tower_store::NewInboxItem {
+                goal_id: g3.clone(),
+                kind: InboxKind::Paused,
+                title: "Paused".into(),
+                subject: "sentinel goal".into(),
+                body: "paused by human".into(),
+                options: Choice::labels(&pause_options(PauseReason::Human), Lang::En),
+                allow_text: false,
+                urgency: 2,
+                engine_ref: None,
+            })
+            .unwrap();
+        sup.write_file(&g3, "index.js", "export const x = 4;\n").await.unwrap();
+        assert!(
+            sup.inbox().unwrap().iter().any(|i| i.goal_id == g3 && i.kind == InboxKind::Paused),
+            "PauseReason::Human card must not be withdrawn by write_file"
+        );
+    }
+
+    #[tokio::test]
+    async fn sentinel_override_withdrawn_and_rejected_after_amend_contract_and_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        let (goal_id, _ws, _pin1, card_id) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+
+        let mut amended = sup.goal(&goal_id).unwrap().contract;
+        amended.intent = "update x with stricter checks".into();
+        sup.amend_contract(&goal_id, amended).await.unwrap();
+        assert!(
+            !sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::Paused),
+            "amend_contract must withdraw open InboxKind::Paused on SentinelHigh"
+        );
+
+        sup.shutdown().await;
+        drop(sup);
+        let sup = start_sup(tmp.path()).await;
+        let override_label = Choice::OverrideSentinel.label(Lang::En);
+        let err = sup.answer(&card_id, override_label).await.expect_err("amended goal override must fail");
+        assert!(err.to_string().contains("verify again"), "{err}");
+
+        let stale_card_id = open_sentinel_pause_card(&sup, &goal_id);
+        let err = sup.answer(&stale_card_id, override_label).await.expect_err("persisted card after amend must fail");
+        assert!(err.to_string().contains("verify again"), "{err}");
+
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        assert_eq!((rec.state, rec.pause_reason), (LifecycleState::Paused, Some(PauseReason::SentinelHigh)));
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::ReviewReady));
+    }
+
+    #[tokio::test]
+    async fn sentinel_override_rejected_on_external_disk_edit_and_held_out_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        std::fs::write(repo.join(".gitignore"), "holdout/\n").unwrap();
+        std::fs::create_dir_all(repo.join("holdout")).unwrap();
+        std::fs::write(repo.join("holdout/check.sh"), "true\n").unwrap();
+
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        sup.update_project(
+            &p.id,
+            &tower_store::ProjectPatch {
+                base_branch: p.base_branch.clone(),
+                test_command: p.test_command.clone(),
+                local_files: p.local_files.clone(),
+                memory: p.memory.clone(),
+                setup_command: p.setup_command.clone(),
+                holdout_files: vec!["holdout/**".into()],
+            },
+        )
+        .unwrap();
+
+        let (goal_id, ws, _pin1, card_id) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+        let override_label = Choice::OverrideSentinel.label(Lang::En);
+
+        // 1. External workspace edit on disk without write_file.
+        std::fs::write(ws.join("index.js"), "export const x = 999;\n").unwrap();
+        let err = sup.answer(&card_id, override_label).await.expect_err("external disk edit must reject override");
+        assert!(err.to_string().contains("verify again"), "{err}");
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        assert_eq!(rec.state, LifecycleState::Paused);
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::ReviewReady));
+        assert!(
+            sup.inbox().unwrap().iter().any(|i| i.id == card_id),
+            "rejected override must not resolve the open pause card"
+        );
+
+        // Restore workspace back to pin1, then mutate held-out test on disk.
+        std::fs::write(ws.join("index.js"), "export const x = 2;\n").unwrap();
+        std::fs::write(repo.join("holdout/check.sh"), "false\n").unwrap();
+        let err = sup.answer(&card_id, override_label).await.expect_err("held-out change must reject override");
+        assert!(err.to_string().contains("verify again"), "{err}");
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        assert_eq!(rec.state, LifecycleState::Paused);
+        assert!(!sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::ReviewReady));
+    }
+
+    #[tokio::test]
+    async fn fresh_sentinel_override_transitions_to_in_review_and_opens_review_ready() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        let (goal_id, _ws, _pin1, card_id) = setup_sentinel_paused_goal(&sup, &p.id, &repo, machine_contract()).await;
+
+        sup.answer(&card_id, Choice::OverrideSentinel.label(Lang::En)).await.unwrap();
+        let rec = sup.inner.store(|s| s.goal(&goal_id)).unwrap();
+        assert_eq!(rec.state, LifecycleState::InReview);
+        assert!(sup.inbox().unwrap().iter().any(|i| i.goal_id == goal_id && i.kind == InboxKind::ReviewReady));
+    }
+
+    #[tokio::test]
+    async fn human_only_accept_rejects_unverified_pin_and_prevents_stale_override_seal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = init_repo(tmp.path());
+        let sup = start_sup(tmp.path()).await;
+        let p = sup.add_project(repo.to_str().unwrap()).await.unwrap();
+        let (goal_id, _ws, _pin1, card_id) =
+            setup_sentinel_paused_goal(&sup, &p.id, &repo, human_only_contract()).await;
+
+        // Fresh override moves human-only goal to InReview.
+        sup.answer(&card_id, Choice::OverrideSentinel.label(Lang::En)).await.unwrap();
+        assert_eq!(sup.inner.store(|s| s.goal(&goal_id)).unwrap().state, LifecycleState::InReview);
+
+        // Human edits workspace to pin2 (unverified) and checks H1 on pin2.
+        sup.write_file(&goal_id, "index.js", "export const x = 42;\n").await.unwrap();
+        sup.human_check(&goal_id, "H1", true).unwrap();
+
+        // accept() must reject unverified pin2 even when has_machine is false.
+        let err = sup.accept(&goal_id).await.expect_err("human-only accept must reject unverified pin2");
+        assert!(err.to_string().contains("verify again"), "{err}");
+        let sealed = sup
+            .trace(&goal_id, None, 500)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.event, EventKind::BranchWritten { .. }))
+            .count();
+        assert_eq!(sealed, 0, "unverified pin2 must not be sealed under pin1's Tower-Override");
     }
 }

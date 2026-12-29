@@ -427,16 +427,28 @@ def run(message):
         tool("submit", {"summary": "创建了 done.txt", "criteria": [{"id": "C1", "met": True, "evidence": "ls 看到了"}]})
     elif scenario == "hold_bash":
         # Starts a bash command matching C1 (`test -f done.txt`), waits for `$HOME/release`
-        # so the test can amend the contract while the command is in progress, then finishes
-        # the command and waits on a question before submitting.
+        # so the test can amend the contract while the command is in progress, records
+        # `$HOME/released` as a handshake, then finishes the command and waits on a question.
+        # Fails explicitly on timeout so a slow runner can never silently fall through.
         import time
         out({"type": "tool_execution_start", "toolCallId": "hb", "toolName": "bash", "args": {"command": "test -f done.txt"}})
         open("done.txt", "w").write("ok\n")
-        release = os.path.join(os.environ.get("HOME", "/tmp"), "release")
+        home = os.environ.get("HOME", "/tmp")
+        release = os.path.join(home, "release")
+        released = False
         for _ in range(600):
             if os.path.exists(release):
+                released = True
                 break
             time.sleep(0.05)
+        if not released:
+            out({"type": "tool_execution_end", "toolCallId": "hb", "toolName": "bash",
+                 "result": {"content": [{"type": "text", "text": "timed out waiting for release"}]}, "isError": True})
+            sys.stderr.write("hold_bash: timed out waiting for release file\n")
+            sys.stderr.flush()
+            sys.stdout.flush()
+            os._exit(1)
+        open(os.path.join(home, "released"), "w").write("ok\n")
         out({"type": "tool_execution_end", "toolCallId": "hb", "toolName": "bash",
              "result": {"content": [{"type": "text", "text": "ok"}]}, "isError": False})
         dialog('tower:' + json.dumps({"tower": "question", "question": "继续？", "options": ["a"], "why": ""}), wait=60)

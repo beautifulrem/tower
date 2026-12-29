@@ -108,6 +108,13 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                 "UPDATE runs SET ended_at = ?3, outcome = ?4, end_pin = ?5 WHERE goal_id = ?1 AND run_no = ?2",
                 params![goal_id, run_no, at, outcome, end_pin],
             )?;
+            if end_pin.is_none() {
+                // A run that ended without a snapshot cannot prove what workspace its observations saw.
+                tx.execute(
+                    "UPDATE observations SET superseded = 1 WHERE goal_id = ?1 AND run_no = ?2 AND superseded = 0",
+                    params![goal_id, run_no],
+                )?;
+            }
             // The goal's wall clock: every run, a continued one included, adds what it ran (F-039).
             if let Some(ms) = ran_ms {
                 let ms = i64::try_from(*ms).unwrap_or(i64::MAX);
@@ -297,17 +304,31 @@ fn project(tx: &Connection, goal_id: &str, at: Millis, e: &EventKind) -> Result<
                     CASE WHEN EXISTS(
                         SELECT 1 FROM runs r
                         WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no) AND r.ended_at IS NULL
-                    ) THEN NULL ELSE COALESCE(
-                        (SELECT r.end_pin FROM runs r WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no)),
-                        g.pin
+                    ) THEN NULL ELSE (
+                        SELECT r.end_pin FROM runs r WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no)
                     ) END,
                     COALESCE(?6, json_extract(g.contract, '$.version')),
                     COALESCE(?5, g.run_no),
-                    0
+                    CASE WHEN EXISTS(
+                        SELECT 1 FROM runs r
+                        WHERE r.goal_id = g.id AND r.run_no = COALESCE(?5, g.run_no)
+                          AND r.ended_at IS NOT NULL AND r.end_pin IS NULL
+                    ) THEN 1 ELSE 0 END
                  FROM goals g
                  WHERE g.id = ?1
                    AND (?5 IS NULL OR ?5 = g.run_no)
-                   AND (?6 IS NULL OR ?6 = json_extract(g.contract, '$.version'))",
+                   AND (?6 IS NULL OR ?6 = json_extract(g.contract, '$.version'))
+                   AND NOT EXISTS(
+                       SELECT 1 FROM events ev
+                       WHERE ev.goal_id = g.id
+                         AND ev.kind IN ('human_edited', 'rolled_back')
+                         AND ev.seq > COALESCE(
+                             (SELECT MAX(rs.seq) FROM events rs
+                              WHERE rs.goal_id = g.id AND rs.kind = 'run_started'
+                                AND json_extract(rs.payload, '$.run_no') = COALESCE(?5, g.run_no)),
+                             0
+                         )
+                   )",
                 params![goal_id, criterion, passed, at, run_no, contract_version],
             )?;
         }

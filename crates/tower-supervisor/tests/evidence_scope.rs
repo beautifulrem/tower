@@ -604,6 +604,18 @@ async fn amending_contract_while_command_is_in_progress_does_not_attribute_obser
     h.sup.amend_contract(&id, amended).await.unwrap();
     assert_eq!(h.sup.goal(&id).unwrap().contract.version, 2);
 
+    // Confirm the command has not finished or observed the release handshake before we release it.
+    let released_marker = h.root.join("home/released");
+    assert!(!released_marker.exists(), "fixture must not record release before test writes release file");
+    assert!(
+        !h.sup
+            .trace(&id, None, 200)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(&e.event, EventKind::ToolEnded { call_id, .. } if call_id == "hb")),
+        "bash command must still be in progress when the contract is amended"
+    );
+
     // Release the in-progress bash command and wait for it to finish and reach the follow-up question
     // (confirming the pump has processed ToolEnded and observe()).
     std::fs::write(h.root.join("home/release"), b"go").unwrap();
@@ -620,6 +632,7 @@ async fn amending_contract_while_command_is_in_progress_does_not_attribute_obser
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let asked = asked.expect("command finished and agent reached the follow-up question");
+    assert!(released_marker.exists(), "fixture must have observed the release handshake before ToolEnded");
 
     // Neither detail nor summary should count the v1 command completion for v2.
     let detail = h.sup.goal(&id).unwrap();
@@ -630,8 +643,27 @@ async fn amending_contract_while_command_is_in_progress_does_not_attribute_obser
     let summary = h.sup.goals().unwrap().into_iter().find(|g| g.id == id).unwrap();
     assert_eq!(summary.progress.observed, 0, "goals summary must not count v1 observation for v2");
 
-    // No Observed event should have been labeled with v2.
+    // Verify the trace proves the amendment landed while `hb` was in flight, and no Observed was labeled v2.
     let trace = h.sup.trace(&id, None, 200).unwrap();
+    let seq_start = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ToolStarted { call_id, .. } if call_id == "hb"))
+        .expect("ToolStarted for hb")
+        .seq;
+    let seq_amend = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ContractRatified { contract } if contract.version == 2))
+        .expect("ContractRatified v2")
+        .seq;
+    let seq_end = trace
+        .iter()
+        .find(|e| matches!(&e.event, EventKind::ToolEnded { call_id, is_error, .. } if call_id == "hb" && !is_error))
+        .expect("ToolEnded for hb")
+        .seq;
+    assert!(
+        seq_start < seq_amend && seq_amend < seq_end,
+        "expected ToolStarted ({seq_start}) < ContractRatified v2 ({seq_amend}) < ToolEnded ({seq_end})"
+    );
     assert!(
         !trace.iter().any(|e| matches!(&e.event, EventKind::Observed { contract_version: Some(2), .. })),
         "no observation should be labeled with v2: {trace:#?}"

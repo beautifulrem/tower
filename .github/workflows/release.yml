@@ -3,22 +3,54 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
+
+permissions: {}
 
 jobs:
+  preflight:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Validate tag and manifest versions
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "tag '$GITHUB_REF_NAME' must match vX.Y.Z" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          conf_file=apps/desktop/src-tauri/tauri.conf.json
+          pkg_file=apps/desktop/package.json
+
+          json_version() { node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version' "$1"; }
+          cargo_version() { sed -n '/^\[workspace\.package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' Cargo.toml; }
+
+          conf=$(json_version "$conf_file")
+          pkg=$(json_version "$pkg_file")
+          cargo=$(cargo_version)
+          if [ "$conf" != "$version" ] || [ "$pkg" != "$version" ] || [ "$cargo" != "$version" ]; then
+            echo "version mismatch for tag $GITHUB_REF_NAME: expected $version, got $conf_file=$conf, $pkg_file=$pkg, Cargo.toml=$cargo" >&2
+            exit 1
+          fi
+          echo "Verified tag $GITHUB_REF_NAME matches all manifests ($version)."
+
   macos:
+    needs: preflight
+    if: github.event_name == 'push'
     runs-on: macos-latest
+    timeout-minutes: 120
     permissions:
       contents: write
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-      dmg_sha256: ${{ steps.checksum.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
-      - name: Release metadata
-        id: meta
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Rust toolchain and both macOS targets
         run: |
           rustup show active-toolchain
@@ -88,56 +120,314 @@ jobs:
           releaseDraft: true
           includeUpdaterJson: ${{ steps.updater.outputs.include_json == 'true' }}
           args: ${{ steps.updater.outputs.args }}
-      - name: Compute universal DMG SHA256
-        id: checksum
+      - name: Generate and upload SHA256SUMS and signing evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
-          dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
-          if [ -n "$dmg" ]; then
-            sha=$(shasum -a 256 "$dmg" | awk '{print $1}')
-            echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-            echo "Universal DMG SHA256: $sha"
+          mkdir -p dist
+          dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
+          if [ -z "$dmg" ]; then
+            echo "no universal .dmg was built" >&2
+            exit 1
+          fi
+          cp "$dmg" dist/
+          (cd dist && shasum -a 256 -- *.dmg > SHA256SUMS && cat SHA256SUMS)
+          dmg_file=$(basename "$dmg")
+          dmg_sha=$(shasum -a 256 "dist/$dmg_file" | awk '{print $1}')
+
+          app=target/universal-apple-darwin/release/bundle/macos/Tower.app
+          signed=false
+          if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            if [ ! -d "$app" ]; then
+              echo "expected built app bundle at $app" >&2
+              exit 1
+            fi
+            codesign --verify --deep --strict "$app"
+            if ! codesign -dv --verbose=4 "$app" 2>&1 | grep -Fq "Authority=Developer ID Application:"; then
+              echo "APPLE_SIGNING_IDENTITY was set, but $app is not signed with a Developer ID Application certificate" >&2
+              exit 1
+            fi
+            signed=true
           fi
 
-  homebrew-cask:
+          DMG_FILE="$dmg_file" DMG_SHA="$dmg_sha" SIGNED="$signed" TAG="$GITHUB_REF_NAME" \
+            python3 - <<'PY'
+          import json, os, pathlib
+          doc = {
+              "schema": 1,
+              "tag": os.environ["TAG"],
+              "file": os.environ["DMG_FILE"],
+              "sha256": os.environ["DMG_SHA"],
+              "signed": os.environ["SIGNED"] == "true",
+          }
+          pathlib.Path("dist/SIGNING_EVIDENCE.json").write_text(
+              json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+          cat dist/SIGNING_EVIDENCE.json
+          gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS dist/SIGNING_EVIDENCE.json --clobber
+      - name: Upload universal DMG for provenance attestation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-dmg
+          path: dist/*.dmg
+          retention-days: 7
+          if-no-files-found: error
+
+  attest:
     needs: macos
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    if: ${{ needs.macos.outputs.dmg_sha256 != '' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - name: Check Homebrew tap token
-        id: tap-auth
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-dmg
+          path: dist
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.dmg
+
+  homebrew-cask:
+    if: >-
+      github.event_name == 'release' &&
+      github.event.release.draft == false &&
+      github.event.release.prerelease == false &&
+      startsWith(github.event.release.tag_name, 'v')
+    concurrency:
+      group: homebrew-cask
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check release eligibility, signing evidence, and tap token
+        id: gate
         env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: tag '$TAG' is not a stable vX.Y.Z release."
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+          dmg_name="Tower_${version}_universal.dmg"
+
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "Skipping Homebrew tap bump: HOMEBREW_TAP_TOKEN secret is not configured."
+            exit 0
           fi
-      - uses: actions/checkout@v7
-        if: steps.tap-auth.outputs.enabled == 'true'
+
+          assets=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          if ! grep -Fxq "SIGNING_EVIDENCE.json" <<< "$assets"; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: release $TAG has no SIGNING_EVIDENCE.json asset."
+            exit 0
+          fi
+
+          gh release download "$TAG" --pattern SIGNING_EVIDENCE.json --output SIGNING_EVIDENCE.json --clobber
+          evidence_result=$(TAG="$TAG" DMG_NAME="$dmg_name" python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          try:
+              doc = json.loads(pathlib.Path("SIGNING_EVIDENCE.json").read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"invalid SIGNING_EVIDENCE.json: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(doc, dict):
+              print("invalid SIGNING_EVIDENCE.json: expected JSON object", file=sys.stderr)
+              sys.exit(1)
+
+          signed = doc.get("signed")
+          if signed is False:
+              print("UNSIGNED")
+              sys.exit(0)
+          if signed is not True:
+              print(f"invalid SIGNING_EVIDENCE.json: unexpected signed value {signed!r}", file=sys.stderr)
+              sys.exit(1)
+
+          if doc.get("schema") != 1:
+              print(f"invalid SIGNING_EVIDENCE.json: unsupported schema {doc.get('schema')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("tag") != os.environ["TAG"]:
+              print(f"SIGNING_EVIDENCE.json tag mismatch: expected {os.environ['TAG']!r}, got {doc.get('tag')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("file") != os.environ["DMG_NAME"]:
+              print(f"SIGNING_EVIDENCE.json file mismatch: expected {os.environ['DMG_NAME']!r}, got {doc.get('file')!r}", file=sys.stderr)
+              sys.exit(1)
+          sha = doc.get("sha256")
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid SIGNING_EVIDENCE.json: invalid sha256 {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"SIGNED:{sha}")
+          PY
+          )
+
+          if [ "$evidence_result" = "UNSIGNED" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: SIGNING_EVIDENCE.json reports release $TAG is unsigned."
+            exit 0
+          fi
+
+          evidence_sha="${evidence_result#SIGNED:}"
+          if ! [[ "$evidence_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Unexpected signing evidence result: $evidence_result" >&2
+            exit 1
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "evidence_sha256=$evidence_sha" >> "$GITHUB_OUTPUT"
+      - name: Download published DMG and verify SHA256SUMS and signing evidence
+        id: checksum
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ steps.gate.outputs.version }}
+          EVIDENCE_SHA: ${{ steps.gate.outputs.evidence_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          dmg_name="Tower_${VERSION}_universal.dmg"
+          gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS --clobber
+          sums_sha=$(DMG_NAME="$dmg_name" python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          dmg_name = os.environ["DMG_NAME"]
+          lines = pathlib.Path("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+          matches = []
+          for line in lines:
+              if not line.strip():
+                  continue
+              m = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+              if not m:
+                  print(f"Malformed line in SHA256SUMS: {line!r}", file=sys.stderr)
+                  sys.exit(1)
+              sha, filename = m.groups()
+              if filename == dmg_name:
+                  matches.append(sha)
+
+          if len(matches) != 1:
+              print(f"Expected exactly 1 SHA256SUMS entry for {dmg_name}, found {len(matches)}", file=sys.stderr)
+              sys.exit(1)
+
+          print(matches[0])
+          PY
+          )
+
+          dmg_url="https://github.com/${GH_REPO}/releases/download/${TAG}/${dmg_name}"
+          curl -fsSL -o "$dmg_name" "$dmg_url"
+          actual_sha=$(sha256sum "$dmg_name" | awk '{print $1}')
+
+          if [ "$actual_sha" != "$sums_sha" ]; then
+            echo "Published DMG SHA256 mismatch against SHA256SUMS: downloaded=$actual_sha, SHA256SUMS=$sums_sha" >&2
+            exit 1
+          fi
+          if [ "$actual_sha" != "$EVIDENCE_SHA" ]; then
+            echo "Published DMG SHA256 mismatch against SIGNING_EVIDENCE.json: downloaded=$actual_sha, evidence=$EVIDENCE_SHA" >&2
+            exit 1
+          fi
+
+          rm -f "$dmg_name" SHA256SUMS SIGNING_EVIDENCE.json
+          echo "sha256=$actual_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified published $dmg_name ($dmg_url) matches SHA256SUMS and SIGNING_EVIDENCE.json ($actual_sha)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
       - name: Checkout Homebrew Tap
-        if: steps.tap-auth.outputs.enabled == 'true'
-        uses: actions/checkout@v7
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: beautifulrem/homebrew-tower
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - name: Bump Casks/tower.rb
-        if: steps.tap-auth.outputs.enabled == 'true'
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+          SHA: ${{ steps.checksum.outputs.sha256 }}
         run: |
-          version="${{ needs.macos.outputs.version }}"
-          sha="${{ needs.macos.outputs.dmg_sha256 }}"
           mkdir -p tap/Casks
-          sed \
-            -e "s/^  version \".*\"/  version \"$version\"/" \
-            -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" \
-            packaging/homebrew/tower.rb > tap/Casks/tower.rb
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          version = os.environ["VERSION"]
+          sha = os.environ["SHA"]
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              print(f"invalid release version: {version!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid release sha256: {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          def parse_semver(v: str) -> tuple[int, int, int]:
+              return tuple(int(part) for part in v.split("."))
+
+          cask_path = pathlib.Path("tap/Casks/tower.rb")
+          if cask_path.exists():
+              existing = cask_path.read_text(encoding="utf-8")
+              found = re.findall(r'^  version "([^"]+)"$', existing, flags=re.MULTILINE)
+              if len(found) != 1 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found[0]):
+                  print(
+                      f"Cannot parse existing version in {cask_path}: found {found!r}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              current_version = found[0]
+              if parse_semver(current_version) > parse_semver(version):
+                  print(
+                      f"Skipping Homebrew tap bump: {cask_path} already has newer version "
+                      f"{current_version} (> {version})."
+                  )
+                  sys.exit(0)
+
+          template = pathlib.Path("packaging/homebrew/tower.rb").read_text(encoding="utf-8")
+          updated, v_count = re.subn(
+              r'^  version "[^"]*"$',
+              f'  version "{version}"',
+              template,
+              flags=re.MULTILINE,
+          )
+          updated, s_count = re.subn(
+              r'^  sha256 "[^"]*"$',
+              f'  sha256 "{sha}"',
+              updated,
+              flags=re.MULTILINE,
+          )
+          if v_count != 1 or s_count != 1:
+              print(
+                  f"Unexpected template substitution counts in packaging/homebrew/tower.rb: "
+                  f"version={v_count}, sha256={s_count}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          cask_path.write_text(updated, encoding="utf-8")
+          PY
           cd tap
           git config user.name "tower-release-bot"
           git config user.email "release-bot@tower.dev"
-          if ! git diff --quiet Casks/tower.rb; then
+          cask_status=$(git status --porcelain -- Casks/tower.rb)
+          if [ -n "$cask_status" ]; then
             git add Casks/tower.rb
-            git commit -m "tower $version"
+            git commit -m "tower $VERSION"
             git push origin HEAD
           fi

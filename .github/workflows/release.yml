@@ -120,10 +120,11 @@ jobs:
           releaseDraft: true
           includeUpdaterJson: ${{ steps.updater.outputs.include_json == 'true' }}
           args: ${{ steps.updater.outputs.args }}
-      - name: Generate and upload SHA256SUMS
+      - name: Generate and upload SHA256SUMS and signing evidence
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           mkdir -p dist
           dmg=$(find target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
@@ -133,13 +134,46 @@ jobs:
           fi
           cp "$dmg" dist/
           (cd dist && shasum -a 256 -- *.dmg > SHA256SUMS && cat SHA256SUMS)
-          gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
+          dmg_file=$(basename "$dmg")
+          dmg_sha=$(shasum -a 256 "dist/$dmg_file" | awk '{print $1}')
+
+          app=target/universal-apple-darwin/release/bundle/macos/Tower.app
+          signed=false
+          if [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            if [ ! -d "$app" ]; then
+              echo "expected built app bundle at $app" >&2
+              exit 1
+            fi
+            codesign --verify --deep --strict "$app"
+            if ! codesign -dv --verbose=4 "$app" 2>&1 | grep -Fq "Authority=Developer ID Application:"; then
+              echo "APPLE_SIGNING_IDENTITY was set, but $app is not signed with a Developer ID Application certificate" >&2
+              exit 1
+            fi
+            signed=true
+          fi
+
+          DMG_FILE="$dmg_file" DMG_SHA="$dmg_sha" SIGNED="$signed" TAG="$GITHUB_REF_NAME" \
+            python3 - <<'PY'
+          import json, os, pathlib
+          doc = {
+              "schema": 1,
+              "tag": os.environ["TAG"],
+              "file": os.environ["DMG_FILE"],
+              "sha256": os.environ["DMG_SHA"],
+              "signed": os.environ["SIGNED"] == "true",
+          }
+          pathlib.Path("dist/SIGNING_EVIDENCE.json").write_text(
+              json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+          cat dist/SIGNING_EVIDENCE.json
+          gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS dist/SIGNING_EVIDENCE.json --clobber
       - name: Upload universal DMG for provenance attestation
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-dmg
           path: dist/*.dmg
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   attest:
@@ -172,7 +206,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check release eligibility and tap token
+      - name: Check release eligibility, signing evidence, and tap token
         id: gate
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -186,6 +220,7 @@ jobs:
             exit 0
           fi
           version="${BASH_REMATCH[1]}"
+          dmg_name="Tower_${version}_universal.dmg"
 
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -193,42 +228,121 @@ jobs:
             exit 0
           fi
 
-          body=$(gh release view "$TAG" --json body -q .body)
-          if grep -Fq "This build is not signed or notarized" <<< "$body"; then
+          assets=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          if ! grep -Fxq "SIGNING_EVIDENCE.json" <<< "$assets"; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping Homebrew tap bump: release $TAG is unsigned."
+            echo "Skipping Homebrew tap bump: release $TAG has no SIGNING_EVIDENCE.json asset."
             exit 0
+          fi
+
+          gh release download "$TAG" --pattern SIGNING_EVIDENCE.json --output SIGNING_EVIDENCE.json --clobber
+          evidence_result=$(TAG="$TAG" DMG_NAME="$dmg_name" python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          try:
+              doc = json.loads(pathlib.Path("SIGNING_EVIDENCE.json").read_text(encoding="utf-8"))
+          except Exception as exc:
+              print(f"invalid SIGNING_EVIDENCE.json: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(doc, dict):
+              print("invalid SIGNING_EVIDENCE.json: expected JSON object", file=sys.stderr)
+              sys.exit(1)
+
+          signed = doc.get("signed")
+          if signed is False:
+              print("UNSIGNED")
+              sys.exit(0)
+          if signed is not True:
+              print(f"invalid SIGNING_EVIDENCE.json: unexpected signed value {signed!r}", file=sys.stderr)
+              sys.exit(1)
+
+          if doc.get("schema") != 1:
+              print(f"invalid SIGNING_EVIDENCE.json: unsupported schema {doc.get('schema')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("tag") != os.environ["TAG"]:
+              print(f"SIGNING_EVIDENCE.json tag mismatch: expected {os.environ['TAG']!r}, got {doc.get('tag')!r}", file=sys.stderr)
+              sys.exit(1)
+          if doc.get("file") != os.environ["DMG_NAME"]:
+              print(f"SIGNING_EVIDENCE.json file mismatch: expected {os.environ['DMG_NAME']!r}, got {doc.get('file')!r}", file=sys.stderr)
+              sys.exit(1)
+          sha = doc.get("sha256")
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+              print(f"invalid SIGNING_EVIDENCE.json: invalid sha256 {sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"SIGNED:{sha}")
+          PY
+          )
+
+          if [ "$evidence_result" = "UNSIGNED" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Homebrew tap bump: SIGNING_EVIDENCE.json reports release $TAG is unsigned."
+            exit 0
+          fi
+
+          evidence_sha="${evidence_result#SIGNED:}"
+          if ! [[ "$evidence_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Unexpected signing evidence result: $evidence_result" >&2
+            exit 1
           fi
 
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Verify published DMG and fetch SHA256SUMS
+          echo "evidence_sha256=$evidence_sha" >> "$GITHUB_OUTPUT"
+      - name: Download published DMG and verify SHA256SUMS and signing evidence
         id: checksum
         if: steps.gate.outputs.enabled == 'true'
         env:
           TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ steps.gate.outputs.version }}
+          EVIDENCE_SHA: ${{ steps.gate.outputs.evidence_sha256 }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           dmg_name="Tower_${VERSION}_universal.dmg"
-          gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS
-          sha=$(awk -v f="$dmg_name" '$2 == f { print $1; exit }' SHA256SUMS)
-          if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Could not find a valid SHA256 for $dmg_name in SHA256SUMS" >&2
-            cat SHA256SUMS >&2
-            exit 1
-          fi
+          gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS --clobber
+          sums_sha=$(DMG_NAME="$dmg_name" python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          dmg_name = os.environ["DMG_NAME"]
+          lines = pathlib.Path("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+          matches = []
+          for line in lines:
+              if not line.strip():
+                  continue
+              m = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
+              if not m:
+                  print(f"Malformed line in SHA256SUMS: {line!r}", file=sys.stderr)
+                  sys.exit(1)
+              sha, filename = m.groups()
+              if filename == dmg_name:
+                  matches.append(sha)
+
+          if len(matches) != 1:
+              print(f"Expected exactly 1 SHA256SUMS entry for {dmg_name}, found {len(matches)}", file=sys.stderr)
+              sys.exit(1)
+
+          print(matches[0])
+          PY
+          )
 
           dmg_url="https://github.com/${GH_REPO}/releases/download/${TAG}/${dmg_name}"
-          http_code=$(curl -sSL -I -o /dev/null -w '%{http_code}' "$dmg_url")
-          if [ "$http_code" != "200" ]; then
-            echo "Expected HTTP 200 for $dmg_url, got $http_code" >&2
+          curl -fsSL -o "$dmg_name" "$dmg_url"
+          actual_sha=$(sha256sum "$dmg_name" | awk '{print $1}')
+
+          if [ "$actual_sha" != "$sums_sha" ]; then
+            echo "Published DMG SHA256 mismatch against SHA256SUMS: downloaded=$actual_sha, SHA256SUMS=$sums_sha" >&2
+            exit 1
+          fi
+          if [ "$actual_sha" != "$EVIDENCE_SHA" ]; then
+            echo "Published DMG SHA256 mismatch against SIGNING_EVIDENCE.json: downloaded=$actual_sha, evidence=$EVIDENCE_SHA" >&2
             exit 1
           fi
 
-          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
-          echo "Verified $dmg_url (HTTP 200) with SHA256 $sha"
+          rm -f "$dmg_name" SHA256SUMS SIGNING_EVIDENCE.json
+          echo "sha256=$actual_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified published $dmg_name ($dmg_url) matches SHA256SUMS and SIGNING_EVIDENCE.json ($actual_sha)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.gate.outputs.enabled == 'true'
         with:

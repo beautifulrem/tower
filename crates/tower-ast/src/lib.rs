@@ -1,9 +1,8 @@
 //! Lightweight tree-sitter AST analysis for Tower.
 //!
-//! Covers four independent jobs with zero `unsafe_code`:
+//! Covers three independent jobs with zero `unsafe_code`:
 //! - Rust inline test region extraction, restoration and `#[cfg(test)]` cheat detection;
 //! - Bypass-around-bug detection (preserved buggy expression behind an early-return or lookup guard);
-//! - Bash AST command, subshell, pipeline, redirect and expansion extraction;
 //! - Semantic moved-block and formatting-only hunk detection for review noise reduction.
 
 #![forbid(unsafe_code)]
@@ -11,12 +10,10 @@
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Tree};
 
-pub mod bash;
 pub mod bypass;
 pub mod moved;
 pub mod rust_tests;
 
-pub use bash::{BashAstSummary, BashCommand, BashRedirect, parse_bash_commands};
 pub use bypass::{
     BypassEvidence, BypassKind, detect_bypass_around_bug, detect_bypass_with_tables, top_level_table_names,
 };

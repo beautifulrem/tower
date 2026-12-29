@@ -37,13 +37,8 @@ export const thinkingOptions = () =>
   }));
 
 /** The engines a goal can run on (with trust tier surfaced beside the picker). */
-export const engineOptions = () => [
-  { value: "pi", label: "Pi" },
-  { value: "claude-code", label: "Claude Code" },
-  { value: "codex", label: "Codex" },
-  { value: "gemini-cli", label: "Gemini CLI" },
-  { value: "opencode", label: "OpenCode" },
-];
+export const engineOptions = () =>
+  ["pi", "claude-code", "codex", "gemini-cli", "opencode"].map((value) => ({ value, label: engineLabel(value) }));
 
 const MEMORY_MAX = 800;
 
@@ -115,14 +110,19 @@ export function Settings() {
     setInstalling(false);
   };
 
-  let sending: Partial<SettingsT> | undefined;
+  let sending: { form: Partial<SettingsT>; result: ReturnType<typeof saveSettings> } | undefined;
   const commit = async (): Promise<boolean> => {
     const form = edits();
     // A focusout and page cleanup can submit the same edits. Failed saves remain retryable.
-    if (form === sending || !Object.keys(form).length) return false;
-    sending = form;
-    const kept = await saveSettings(form);
-    if (sending === form) {
+    if (!Object.keys(form).length) return false;
+    if (form === sending?.form) {
+      // An action following focusout needs the receipt too, without submitting twice.
+      await sending.result;
+      return false;
+    }
+    sending = { form, result: saveSettings(form) };
+    const kept = await sending.result;
+    if (sending?.form === form) {
       sending = undefined;
       if (kept) setEdits((cur) => {
         const next = { ...cur };
@@ -590,14 +590,10 @@ function AttentionBlock(props: { s: SettingsT; patch: (p: Partial<SettingsT>) =>
   };
   const testPush = async () => {
     setSending(true);
-    // The URL in the field may not be saved yet: commit first, so the test sends where the field points.
+    const url = props.s.push_url;
     await props.commit();
-    try {
-      await api.testPush();
-      toast("success", t("settings.pushTestSent"));
-    } catch (e) {
-      toast("error", errorText(e));
-    }
+    // A failed save or another edit must not send the test to a different topic.
+    if (url === props.s.push_url && url === state.settings?.push_url) await act(api.testPush, t("settings.pushTestSent"));
     setSending(false);
   };
   return (

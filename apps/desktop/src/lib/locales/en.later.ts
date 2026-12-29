@@ -162,7 +162,6 @@ export const enLater: DictLater = {
     sizeCompact: "Compact",
     sizeLarge: "Large",
     sizeHint: "Scales text and spacing together; applies at once.",
-    loading: "Reading settings…",
     noProjectsBody: "Add a git repository and goals run in its private clone.",
     removeTitle: "Remove project",
     removeConfirm: "Remove project {name}? Your repository is not deleted.",

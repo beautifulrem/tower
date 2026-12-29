@@ -187,3 +187,31 @@ test("the engine gauge waits for the new engine's own check", async ({ page }) =
   });
   await expect(page.locator('.env-gauge[data-key="claude-code"]')).toHaveAttribute("data-mark", "danger");
 });
+
+for (const fails of [false, true]) {
+  test(`a test push waits for the changed topic and skips a failed save (fails=${fails})`, async ({ page }) => {
+    await openTower(page, "settings", { enrich: (F) => (F.settings.push_url = "https://example.org/previous") });
+    const topic = page.getByLabel("Push to (ntfy topic URL)");
+    const send = page.getByRole("button", { name: "Send a test push" });
+    await topic.fill("https://example.org/current");
+    await page.evaluate((fails) => {
+      const w = window as any, bridge = w.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      const gate = new Promise<void>((resolve) => (w.releaseSave = resolve));
+      w.testTopics = [];
+      bridge.invoke = async (cmd: string, args: unknown) => {
+        if (cmd === "save_settings") {
+          await gate;
+          if (fails) throw "Could not save";
+        }
+        if (cmd === "test_push") w.testTopics.push(w.__towerFixtures.settings.push_url);
+        return invoke(cmd, args);
+      };
+    }, fails);
+    await topic.blur();
+    await send.click();
+    expect(await page.evaluate(() => (window as any).testTopics)).toEqual([]);
+    await page.evaluate(() => (window as any).releaseSave());
+    await expect(send).toBeEnabled();
+    expect(await page.evaluate(() => (window as any).testTopics)).toEqual(fails ? [] : ["https://example.org/current"]);
+  });
+}

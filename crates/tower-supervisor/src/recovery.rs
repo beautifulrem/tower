@@ -428,4 +428,103 @@ mod tests {
         assert_eq!(review_ready_count(&sup, &gid_review), 0);
         sup.shutdown().await;
     }
+
+    /// A merge-queue entry left `Retesting` by a quit must always trigger a fresh re-verification on startup,
+    /// never be overwritten to `Ready` by the background `merge_queue::check_all` loop before `recover()` runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retesting_queue_entry_is_reverified_before_background_queue_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Sent::default());
+        let (sup, proj) = setup_holdout_project(&tmp, sink.clone()).await;
+        for i in 0..200 {
+            std::fs::write(tmp.path().join(format!("repo/holdout/t_{i}.txt")), format!("case {i}\n")).unwrap();
+        }
+
+        let contract = Contract::quick("No machine criteria", None, Lang::En);
+        let gid = sup
+            .create_goal(NewGoalInput {
+                project_id: proj.id.clone(),
+                title: "Queued goal".into(),
+                contract,
+                ratify: false,
+            })
+            .await
+            .unwrap()
+            .id;
+
+        // Prepare a real workspace and branch so merge_queue::check_all and verify::verify both succeed.
+        let ws = std::path::PathBuf::from(&proj.root);
+        let base = sup.inner.git.resolve(&ws, &proj.base_branch).unwrap();
+        let snap = sup.inner.git.snapshot(&ws, &base).unwrap();
+        let branch = "tower/queued-goal";
+        let status =
+            std::process::Command::new("git").current_dir(&ws).args(["branch", branch, &base]).status().unwrap();
+        assert!(status.success());
+
+        sup.inner
+            .append(&gid, EventKind::WorkspacePrepared { workspace: ws.to_string_lossy().into(), base_commit: base })
+            .unwrap();
+        sup.inner
+            .append(&gid, EventKind::Pinned { pin: snap.pin.clone(), files: 1, additions: 1, deletions: 0 })
+            .unwrap();
+        sup.inner.append(&gid, EventKind::BranchWritten { branch: branch.into(), commit: snap.pin.clone() }).unwrap();
+        for step in [Transition::Ratify, Transition::RunStarted, Transition::Submitted, Transition::VerifyStarted] {
+            sup.inner.store(|s| s.transition(&gid, step, None, "")).unwrap();
+        }
+        sup.inner
+            .append(
+                &gid,
+                EventKind::VerifyFinished {
+                    pin: snap.pin.clone(),
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(1),
+                    tree: None,
+                    inputs: None,
+                },
+            )
+            .unwrap();
+        for step in [Transition::VerifyPassed, Transition::Accept] {
+            sup.inner.store(|s| s.transition(&gid, step, None, "")).unwrap();
+        }
+        sup.inner.store(|s| s.enqueue_merge(&gid, &proj.id)).unwrap();
+        sup.shutdown().await;
+        drop(sup);
+
+        let db = tmp.path().join("tower-home/tower.db");
+        for attempt in 0..5 {
+            tower_store::Store::open(&db)
+                .unwrap()
+                .update_merge_queue_status(&gid, tower_core::view::MergeQueueStatus::Retesting, &[])
+                .unwrap();
+
+            let sup = start_supervisor(&tmp, sink.clone()).await;
+            let before_count = attempt;
+            let mut settled = false;
+            for _ in 0..200 {
+                let retesting = sup
+                    .merge_queue(None)
+                    .unwrap()
+                    .into_iter()
+                    .find(|e| e.goal_id == gid)
+                    .is_some_and(|e| e.status == tower_core::view::MergeQueueStatus::Retesting);
+                let state = sup.goal(&gid).unwrap().summary.state;
+                if !retesting && state != LifecycleState::Verifying {
+                    settled = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(settled, "attempt {attempt}: still retesting");
+            let ran =
+                sup.trace(&gid, None, 200).unwrap().into_iter().filter(|e| e.event.name() == "verify_started").count();
+            let status = sup.merge_queue(None).unwrap().into_iter().find(|e| e.goal_id == gid).map(|e| e.status);
+            let state = sup.goal(&gid).unwrap().summary.state;
+            sup.shutdown().await;
+            drop(sup);
+            assert_eq!(ran, before_count + 1, "attempt {attempt}: re-verification must run on startup");
+            assert_eq!(status, Some(tower_core::view::MergeQueueStatus::Ready));
+            assert_eq!(state, LifecycleState::Accepted);
+        }
+    }
 }

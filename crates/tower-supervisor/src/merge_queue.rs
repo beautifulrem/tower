@@ -324,4 +324,104 @@ mod tests {
         let err = sup.enqueue_merge(&goal).await.expect_err("unverified accepted goal must not enqueue");
         assert!(err.to_string().contains("verify again"), "{err}");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn retesting_entry_is_not_marked_ready_before_startup_recovery() {
+        for attempt in 0..3 {
+            let tmp = tempfile::tempdir().unwrap();
+            let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+            let root = tmp.path().join("repo");
+            let base = sup.inner.git.resolve(&root, "main").unwrap();
+            let branch = "tower/g-0001-retesting";
+            let out =
+                std::process::Command::new("git").args(["branch", branch, &base]).current_dir(&root).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+            let contract = Contract::quick("x", None, Lang::En);
+            let input =
+                crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+            let goal = sup.create_goal(input).await.unwrap().id;
+            let inner = &sup.inner;
+            inner
+                .store(|s| {
+                    for step in
+                        [Transition::Ratify, Transition::RunStarted, Transition::Submitted, Transition::VerifyStarted]
+                    {
+                        s.transition(&goal, step, None, "")?;
+                    }
+                    s.append(
+                        &goal,
+                        tower_core::EventKind::Pinned { pin: base.clone(), files: 0, additions: 0, deletions: 0 },
+                    )?;
+                    s.append(
+                        &goal,
+                        tower_core::EventKind::VerifyFinished {
+                            pin: base.clone(),
+                            passed: true,
+                            env_error: false,
+                            contract_version: Some(1),
+                            tree: None,
+                            inputs: None,
+                        },
+                    )?;
+                    s.transition(&goal, Transition::VerifyPassed, None, "")?;
+                    s.append(
+                        &goal,
+                        tower_core::EventKind::BranchWritten { branch: branch.into(), commit: base.clone() },
+                    )?;
+                    s.transition(&goal, Transition::Accept, None, "")?;
+                    Ok(())
+                })
+                .unwrap();
+            sup.enqueue_merge(&goal).await.unwrap();
+            sup.shutdown().await;
+            drop(sup);
+
+            let db_path = tmp.path().join("tower-home/tower.db");
+            tower_store::Store::open(&db_path)
+                .unwrap()
+                .update_merge_queue_status(&goal, MergeQueueStatus::Retesting, &[])
+                .unwrap();
+
+            // Simulate realistic leftover verification files so `sweep()` does real work before `recover()`,
+            // matching the startup window on macOS where `stop_all_leftovers` and `sweep` run before `recover()`.
+            let verify_dir = tmp.path().join("tower-home/verify");
+            std::fs::create_dir_all(&verify_dir).unwrap();
+            for i in 0..5000 {
+                std::fs::write(verify_dir.join(format!("f{i}")), "x").unwrap();
+            }
+
+            let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let home = tmp.path().join("home");
+            let env = crate::shell_env::ShellEnv::from_pairs([
+                (
+                    "PATH".to_string(),
+                    format!("{}:{}", tmp.path().join("bin").display(), std::env::var("PATH").unwrap()),
+                ),
+                ("HOME".to_string(), home.display().to_string()),
+                ("PI_FAKE_SCENARIO".to_string(), "pass".to_string()),
+            ]);
+            let sup = Supervisor::start(
+                crate::Config {
+                    paths: crate::Paths::new(tmp.path().join("tower-home")),
+                    extension_source: manifest.join("../../extensions/tower-goal"),
+                    env: Some(env),
+                    demo_engine: None,
+                },
+                Arc::new(crate::NullSink),
+            )
+            .await
+            .unwrap();
+
+            // Wait briefly for both startup `check_all` and any recovered verification to settle.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let entry = sup.inner.store(|s| s.merge_queue_entry(&goal)).ok();
+            let verifying = sup.inner.verifications().contains_key(&goal);
+            sup.shutdown().await;
+            assert!(
+                verifying || entry.as_ref().map(|e| e.status) != Some(MergeQueueStatus::Ready),
+                "attempt {attempt}: startup check_all marked Retesting entry Ready before recover() ran: {entry:?}"
+            );
+        }
+    }
 }

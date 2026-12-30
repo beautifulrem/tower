@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use tower_core::lifecycle::Transition;
 use tower_core::ops::{Counts, Desk, MergeQueueStatus, ProposalStatus};
 use tower_core::reasons::PushError;
-use tower_core::view::{InboxItem, InboxKind, ModelInfo, PushStatus, Settings, TraceEntry};
-use tower_core::{EventKind, Lang, Mode, PauseReason, tr};
+use tower_core::view::{InboxItem, InboxKind, ModelInfo, ProjectView, PushStatus, Settings, TraceEntry};
+use tower_core::{EventKind, Lang, LifecycleState, Mode, PauseReason, tr};
 use tower_git::Git;
 use tower_store::{NewInboxItem, ReadPool, Store, StoreError};
 use tower_verify::Cancel;
@@ -348,6 +348,52 @@ impl Inner {
             self.emit_inbox();
         }
         withdrawn
+    }
+
+    /// Reconciles non-terminal goals of `project_id` after verification inputs may have changed (F-092):
+    /// withdraws open `ReviewReady` cards whenever `verified_now()` is `None` or no longer matches `pin`,
+    /// emits updated goal summaries and inbox state, and leaves already accepted/integrated goals untouched.
+    pub(crate) fn reconcile_project_verification(&self, project_id: &str) {
+        let goals = match self.store(|s| s.project_goals(project_id)) {
+            Ok(goals) => goals,
+            Err(e) => {
+                tracing::warn!(project = %project_id, "could not load project goals for reconciliation: {e}");
+                return;
+            }
+        };
+        let lang = self.lang();
+        let reason = tr!(lang, "验证输入已变更", "Verification inputs changed");
+        let mut any_withdrawn = false;
+        for g in goals {
+            if g.state.is_terminal() || matches!(g.state, LifecycleState::Accepted | LifecycleState::Integrated) {
+                continue;
+            }
+            let still_verified = g.verified_now().is_some_and(|vp| g.pin.as_deref() == Some(vp));
+            if !still_verified {
+                if self.store(|s| s.withdraw_inbox(&g.id, &[InboxKind::ReviewReady], &reason)).unwrap_or(0) > 0 {
+                    any_withdrawn = true;
+                }
+                self.emit_goal_now(&g.id);
+            }
+        }
+        if any_withdrawn {
+            self.emit_inbox();
+        }
+    }
+
+    /// Refreshes or clears `projects.held_out_digest` and reconciles goals when `setup_command` or
+    /// `holdout_files` changed on a project update.
+    pub(crate) fn sync_project_inputs_after_update(&self, before: &ProjectView, after: &ProjectView) {
+        if before.setup_command == after.setup_command && before.holdout_files == after.holdout_files {
+            return;
+        }
+        if let Err(e) = crate::verify::read_held_out_digest_sync(self, &after.id, &after.root, &after.holdout_files) {
+            tracing::warn!(project = %after.id, "could not refresh held-out digest after project update: {e}");
+            if before.holdout_files != after.holdout_files {
+                let _ = self.store(|s| s.set_held_out_digest(&after.id, None));
+            }
+        }
+        self.reconcile_project_verification(&after.id);
     }
 
     pub(crate) fn forget_models(&self) {

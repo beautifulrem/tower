@@ -541,8 +541,10 @@ impl Supervisor {
                 invalid(tr!(lang, "无效的本地文件模式 {p}：{e}", "Invalid local file pattern {p}: {e}"))
             })?;
         }
+        let before = self.inner.store(|s| s.project(id))?;
         let p = self.inner.store(|s| s.update_project(id, patch))?;
         self.inner.emit_projects();
+        self.inner.sync_project_inputs_after_update(&before, &p);
         Ok(p)
     }
 

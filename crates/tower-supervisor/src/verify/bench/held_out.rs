@@ -106,6 +106,35 @@ pub(crate) async fn read_held_out_digest(
     Ok(read_held_out(inner, project, root, patterns).await?.0)
 }
 
+/// Synchronous counterpart of [`read_held_out_digest`] for callers that cannot `.await` (such as
+/// `Supervisor::update_project`). Clears `projects.held_out_digest` when there are no held-out patterns.
+pub(crate) fn read_held_out_digest_sync(
+    inner: &crate::Inner,
+    project: &str,
+    root: &str,
+    patterns: &[String],
+) -> Result<Option<String>> {
+    let (digest, _) = read_held_out_sync(&inner.git, Path::new(root), patterns)?;
+    inner.store(|s| s.set_held_out_digest(project, digest.as_deref()))?;
+    Ok(digest)
+}
+
+fn read_held_out_sync(
+    git: &tower_git::Git,
+    root: &Path,
+    patterns: &[String],
+) -> Result<(Option<String>, HeldOutFiles)> {
+    if patterns.iter().all(|p| p.trim().is_empty()) {
+        return Ok((None, Vec::new()));
+    }
+    let mut files = Vec::new();
+    git.read_held_out_files(root, patterns, |path, bytes| files.push((path.to_string(), bytes.to_vec())))?;
+    let digest = tower_store::inputs::held_out_digest(
+        files.iter().map(|(path, bytes)| (path.clone(), tower_store::inputs::file_digest(bytes))),
+    );
+    Ok((Some(digest), files))
+}
+
 /// [`read_held_out_digest`], with the files it read. A verification reads them once, when it opens its bench, and
 /// writes every copy it makes from this read, so the digest it records is of the tests it ran: an edit in your
 /// repository while it runs, even one undone before it ends, never reaches a copy.
@@ -116,21 +145,15 @@ pub(crate) async fn read_held_out(
     patterns: &[String],
 ) -> Result<(Option<String>, HeldOutFiles)> {
     if patterns.iter().all(|p| p.trim().is_empty()) {
+        inner.store(|s| s.set_held_out_digest(project, None))?;
         return Ok((None, Vec::new()));
     }
     let (git, root, patterns) = (inner.git.clone(), std::path::PathBuf::from(root), patterns.to_vec());
-    let files = tokio::task::spawn_blocking(move || {
-        let mut files = Vec::new();
-        git.read_held_out_files(&root, &patterns, |path, bytes| files.push((path.to_string(), bytes.to_vec())))
-            .map(|()| files)
-    })
-    .await
-    .map_err(|e| crate::invalid(e.to_string()))??;
-    let digest = tower_store::inputs::held_out_digest(
-        files.iter().map(|(path, bytes)| (path.clone(), tower_store::inputs::file_digest(bytes))),
-    );
-    inner.store(|s| s.set_held_out_digest(project, Some(&digest)))?;
-    Ok((Some(digest), files))
+    let (digest, files) = tokio::task::spawn_blocking(move || read_held_out_sync(&git, &root, &patterns))
+        .await
+        .map_err(|e| crate::invalid(e.to_string()))??;
+    inner.store(|s| s.set_held_out_digest(project, digest.as_deref()))?;
+    Ok((digest, files))
 }
 
 /// The line that proves `file` ran: it creates `<drop>/<token>` when loaded.

@@ -312,8 +312,8 @@ impl Supervisor {
             )));
         }
         // Registered before it is written: a file no one registered would be in what the agent sees.
-        if !proj.holdout_files.iter().any(|p| p == "holdout/**" || p == &rel) {
-            let mut holdouts = proj.holdout_files.clone();
+        let mut holdouts = proj.holdout_files.clone();
+        if !holdouts.iter().any(|p| p == "holdout/**" || p == &rel) {
             holdouts.push("holdout/**".into());
             let patch = ProjectPatch {
                 base_branch: proj.base_branch,
@@ -321,7 +321,7 @@ impl Supervisor {
                 local_files: proj.local_files,
                 memory: proj.memory,
                 setup_command: proj.setup_command,
-                holdout_files: holdouts,
+                holdout_files: holdouts.clone(),
             };
             self.inner.store(|s| s.update_project(project_id, &patch))?;
             self.inner.emit_projects();
@@ -330,6 +330,8 @@ impl Supervisor {
         tokio::task::spawn_blocking(move || tower_git::write_inside(&root, &file, &bytes))
             .await
             .map_err(|e| invalid(e.to_string()))??;
+        crate::verify::read_held_out_digest(&self.inner, project_id, &proj.root, &holdouts).await?;
+        self.inner.reconcile_project_verification(project_id);
         Ok(rel)
     }
 }

@@ -299,6 +299,10 @@ impl Supervisor {
             self.inner.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         });
+        {
+            let _remote = self.inner.remote_apply.lock().unwrap_or_else(PoisonError::into_inner);
+            self.inner.remote.stop();
+        }
         let runs: Vec<String> =
             self.inner.runs.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
         let note = tr!(self.inner.lang(), "Tower 退出", "Tower quit");

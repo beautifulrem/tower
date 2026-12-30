@@ -136,6 +136,10 @@ impl Supervisor {
 
     /// `apply_remote` with the settings and hosts it read, under its lock.
     fn apply_remote_with(&self, s: &Settings, hosts: Vec<String>) -> Result<()> {
+        if self.inner.is_quitting() {
+            self.inner.remote.stop();
+            return Ok(());
+        }
         let lang = self.inner.lang();
         if !s.remote_enabled {
             self.inner.remote.stop();

@@ -717,8 +717,23 @@ async fn watchdog(inner: Arc<Inner>, run: Arc<Run>) {
 /// Raises a stall once per detector per run. The run keeps going; the
 /// Needs-You item lets the human wait, steer or pause.
 fn report_stall(inner: &Arc<Inner>, run: &Arc<Run>, detector: &str, stall: tower_core::i18n::Stall) {
-    if !run.flags().stalls_reported.insert(detector.to_string()) {
-        return;
+    let mode = run.lock_mode();
+    report_stall_held(inner, run, &mode, detector, stall);
+}
+
+/// `report_stall`, for a caller that already holds the mode's lock.
+fn report_stall_held(
+    inner: &Arc<Inner>,
+    run: &Arc<Run>,
+    _mode: &std::sync::MutexGuard<'_, ()>,
+    detector: &str,
+    stall: tower_core::i18n::Stall,
+) {
+    {
+        let mut f = run.flags();
+        if f.stopping.is_some() || !f.stalls_reported.insert(detector.to_string()) {
+            return;
+        }
     }
     let g = run.goal_id.as_str();
     let lang = inner.lang();
@@ -818,6 +833,14 @@ mod tests {
         script_body: &str,
         ratify: bool,
     ) -> (tempfile::TempDir, crate::Supervisor, String) {
+        fake_engine_goal_with_sink(script_body, ratify, Arc::new(crate::NullSink)).await
+    }
+
+    pub(super) async fn fake_engine_goal_with_sink(
+        script_body: &str,
+        ratify: bool,
+        sink: Arc<dyn crate::UiSink>,
+    ) -> (tempfile::TempDir, crate::Supervisor, String) {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
@@ -846,7 +869,7 @@ mod tests {
             ])),
             demo_engine: None,
         };
-        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let sup = crate::Supervisor::start(cfg, sink).await.unwrap();
         let mut s = sup.settings();
         s.pi_path = fake_pi.display().to_string();
         s.language = "en".into();

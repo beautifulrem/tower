@@ -83,7 +83,10 @@ pub(super) fn on_ui_request(inner: &Arc<Inner>, run: &Arc<Run>, req: UiRequest) 
         if req.method == "notify"
             && let Some(m) = req.message.filter(|m| !m.is_empty())
         {
-            inner.append(g, EventKind::Note { text: m, tower: false, undid_rollback: false })?;
+            let _mode = run.lock_mode();
+            if run.flags().stopping.is_none() {
+                inner.append(g, EventKind::Note { text: m, tower: false, undid_rollback: false })?;
+            }
         }
         return Ok(());
     }
@@ -238,11 +241,12 @@ mod tests {
     use std::sync::mpsc as sync_mpsc;
 
     use serde_json::json;
-    use tower_pi::PiEvent;
+    use tower_pi::{EngineOutput, PiEvent};
 
     use super::*;
-    use crate::run::events::{on_event, on_tool_start, settle_on};
-    use crate::run::tests::fake_engine_goal;
+    use crate::api::{Envelope, UiSink, UiUpdate};
+    use crate::run::events::{on_event, on_tool_start, pump, settle_on};
+    use crate::run::tests::{fake_engine_goal, fake_engine_goal_with_sink};
 
     type Step = Box<dyn FnOnce() + Send>;
     type EngineEvents = tokio::sync::mpsc::UnboundedReceiver<tower_pi::EngineOutput>;
@@ -818,5 +822,228 @@ done"#;
         assert_eq!(closes_after(400), Duration::from_millis(360));
         assert_eq!(closes_after(30_000), Duration::from_millis(29_000));
         assert_eq!(closes_after(5), Duration::from_millis(5));
+    }
+
+    struct StreamSink {
+        streams: Mutex<Vec<String>>,
+    }
+
+    impl StreamSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self { streams: Mutex::default() })
+        }
+
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut *self.streams.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    impl UiSink for StreamSink {
+        fn emit(&self, envelope: Envelope) {
+            if let UiUpdate::Stream { text, .. } = envelope.update {
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+            }
+        }
+    }
+
+    async fn running_with_sink(
+        sink: Arc<dyn UiSink>,
+    ) -> (tempfile::TempDir, crate::Supervisor, Arc<Run>, PathBuf, EngineEvents) {
+        let (tmp, sup, id) = fake_engine_goal_with_sink(&ENGINE.replace("ON_ABORT", ":"), false, sink).await;
+        let inner = &sup.inner;
+        inner.transition(&id, Transition::Ratify, None, "").unwrap();
+        let repo = tmp.path().join("repo");
+        let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap();
+        let base = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        let workspace = repo.display().to_string();
+        inner.append(&id, EventKind::WorkspacePrepared { workspace, base_commit: base }).unwrap();
+        let goal = inner.store(|s| s.goal(&id)).unwrap();
+        let (engine, rx) =
+            Engine::spawn(&engine_config(inner, &goal, &repo, &inner.engine_of(&goal)).unwrap()).unwrap();
+        let run = Arc::new(Run {
+            goal_id: id,
+            run_no: 1,
+            started: Instant::now(),
+            engine,
+            workspace: repo.display().to_string(),
+            flags: Mutex::new(Flags::default()),
+            profile: Mutex::default(),
+            mode_lock: Mutex::default(),
+        });
+        assert!(slots::begin(inner, &run, LifecycleState::Ready, "initial", None).unwrap());
+        let sent = repo.join(".sent.jsonl");
+        (tmp, sup, run, sent, rx)
+    }
+
+    async fn exercise_late_events(inner: &Arc<Inner>, run: &Arc<Run>) {
+        on_tool_start(
+            inner,
+            run,
+            "late-log".into(),
+            "log".into(),
+            json!({"kind": "assumption", "text": "Assuming API is backward compatible"}),
+        )
+        .unwrap();
+        on_tool_start(inner, run, "late-submit".into(), "submit".into(), json!({"summary": "Done late"})).unwrap();
+        on_event(inner, run, PiEvent::TextDelta { delta: "late streamed output".into() }).await.unwrap();
+        for i in 1..=REPEATED_FAILURES {
+            on_event(
+                inner,
+                run,
+                PiEvent::ToolEnd {
+                    call_id: format!("fail-{i}"),
+                    tool: "bash".into(),
+                    result: json!({"content": [{"type": "text", "text": "exit 1"}]}),
+                    is_error: true,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        report_stall(inner, run, "no_progress", tower_core::i18n::Stall::NoProgress { minutes: 10 });
+        on_event(
+            inner,
+            run,
+            PiEvent::MessageEnd {
+                role: "assistant".into(),
+                text: "late message".into(),
+                stop_reason: Some("error".into()),
+                error: Some("500 internal error".into()),
+            },
+        )
+        .await
+        .unwrap();
+        on_event(inner, run, PiEvent::TurnEnd).await.unwrap();
+        on_event(inner, run, PiEvent::RetryStart { attempt: 1, max_attempts: 3, error: "overloaded".into() })
+            .await
+            .unwrap();
+        on_event(
+            inner,
+            run,
+            PiEvent::ExtensionError { extension: "ext".into(), event: "tool_call".into(), error: "late error".into() },
+        )
+        .await
+        .unwrap();
+        on_event(
+            inner,
+            run,
+            PiEvent::TrustGateDenied {
+                engine: "acp".into(),
+                trust_level: "strict".into(),
+                tool: "bash".into(),
+                reason: "blocked".into(),
+                attempts: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let notify: UiRequest =
+            serde_json::from_value(json!({"id": "n-late", "method": "notify", "message": "late notify"})).unwrap();
+        on_ui_request(inner, run, notify).unwrap();
+        let (tx, late_rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(EngineOutput::ProtocolError("not-json".into())).unwrap();
+        tx.send(EngineOutput::Exited { code: Some(1), stderr_tail: "late exit".into() }).unwrap();
+        pump(inner.clone(), run.clone(), late_rx).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn late_events_and_stalls_after_abandon_leave_no_zombie_cards_or_trace_events() {
+        let sink = StreamSink::new();
+        let (_tmp, sup, run, _, _rx) = running_with_sink(sink.clone()).await;
+        let (inner, g) = (&sup.inner, run.goal_id.clone());
+        for i in 1..=REPEATED_FAILURES {
+            on_tool_start(inner, &run, format!("fail-{i}"), "bash".into(), json!({"command": "cargo test"})).unwrap();
+        }
+        crate::control::abandon(inner, &g).await.unwrap();
+        let trace_after_stop = inner.read_store(|s| s.trace(&g, None, 500)).unwrap().len();
+        let _ = sink.take();
+
+        exercise_late_events(inner, &run).await;
+
+        assert!(open_kinds(inner, &g).is_empty(), "zombie inbox cards: {:?}", open_kinds(inner, &g));
+        let trace_now = inner.read_store(|s| s.trace(&g, None, 500)).unwrap();
+        assert_eq!(trace_now.len(), trace_after_stop, "unexpected post-abandon trace events");
+        assert!(sink.take().is_empty(), "unexpected post-abandon UiUpdate::Stream");
+        assert_eq!(inner.store(|s| s.goal(&g)).unwrap().state, LifecycleState::Abandoned);
+
+        // Dialog requests still cancel cleanly and record a Tower cancellation note.
+        on_ui_request(inner, &run, approval("late-a1", "rm -rf dist")).unwrap();
+        assert!(open_kinds(inner, &g).is_empty(), "{:?}", open_kinds(inner, &g));
+        let trace_after_dialog = inner.read_store(|s| s.trace(&g, None, 500)).unwrap();
+        assert!(trace_after_dialog.iter().any(|e| matches!(
+            &e.event,
+            EventKind::Note { text, tower: true, .. } if text.contains("Tower cancelled")
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn late_events_and_stalls_after_pause_leave_no_zombie_cards_or_trace_events() {
+        let sink = StreamSink::new();
+        let (_tmp, sup, run, _, _rx) = running_with_sink(sink.clone()).await;
+        let (inner, g) = (&sup.inner, run.goal_id.clone());
+        for i in 1..=REPEATED_FAILURES {
+            on_tool_start(inner, &run, format!("fail-{i}"), "bash".into(), json!({"command": "cargo test"})).unwrap();
+        }
+        crate::control::pause(inner, &g, PauseReason::Human, "").await.unwrap();
+        let open_after_pause = open_kinds(inner, &g);
+        let trace_after_stop = inner.read_store(|s| s.trace(&g, None, 500)).unwrap().len();
+        let _ = sink.take();
+
+        exercise_late_events(inner, &run).await;
+
+        assert_eq!(open_kinds(inner, &g), open_after_pause, "zombie inbox cards opened after pause");
+        assert!(!open_kinds(inner, &g).contains(&InboxKind::Assumption));
+        assert!(!open_kinds(inner, &g).contains(&InboxKind::Stalled));
+        let trace_now = inner.read_store(|s| s.trace(&g, None, 500)).unwrap();
+        assert_eq!(trace_now.len(), trace_after_stop, "unexpected post-pause trace events");
+        assert!(sink.take().is_empty(), "unexpected post-pause UiUpdate::Stream");
+        let rec = inner.store(|s| s.goal(&g)).unwrap();
+        assert_eq!((rec.state, rec.mode), (LifecycleState::Paused, Mode::Idle));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn normal_running_events_and_repeated_failure_stall_still_work() {
+        let sink = StreamSink::new();
+        let (_tmp, sup, run, _, _rx) = running_with_sink(sink.clone()).await;
+        let (inner, g) = (&sup.inner, run.goal_id.clone());
+        let _ = sink.take();
+
+        on_tool_start(
+            inner,
+            &run,
+            "log-1".into(),
+            "log".into(),
+            json!({"kind": "assumption", "text": "Using existing schema"}),
+        )
+        .unwrap();
+        on_event(inner, &run, PiEvent::TextDelta { delta: "working...".into() }).await.unwrap();
+        for i in 1..=REPEATED_FAILURES {
+            on_tool_start(inner, &run, format!("f-{i}"), "bash".into(), json!({"command": "cargo test"})).unwrap();
+            on_event(
+                inner,
+                &run,
+                PiEvent::ToolEnd {
+                    call_id: format!("f-{i}"),
+                    tool: "bash".into(),
+                    result: json!({"content": [{"type": "text", "text": "exit 1"}]}),
+                    is_error: true,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let notify: UiRequest =
+            serde_json::from_value(json!({"id": "n-ok", "method": "notify", "message": "all good"})).unwrap();
+        on_ui_request(inner, &run, notify).unwrap();
+
+        let kinds = open_kinds(inner, &g);
+        assert!(kinds.contains(&InboxKind::Assumption), "expected Assumption card: {kinds:?}");
+        assert!(kinds.contains(&InboxKind::Stalled), "expected Stalled card: {kinds:?}");
+        assert!(!sink.take().is_empty(), "expected UiUpdate::Stream while running");
+        let trace = inner.read_store(|s| s.trace(&g, None, 500)).unwrap();
+        assert!(trace.iter().any(|e| matches!(
+            &e.event,
+            EventKind::Note { text, tower: false, .. } if text == "all good"
+        )));
     }
 }

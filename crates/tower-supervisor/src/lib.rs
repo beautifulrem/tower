@@ -215,7 +215,6 @@ impl Supervisor {
             data_lock,
         });
         let sup = Self { inner };
-        sup.spawn_loops();
         // What a crash or a forced quit left running in any goal's sandbox
         // (before `sweep` removes the directories that identify it).
         procs::ensure_marker(&sup.inner.paths.root)?;
@@ -227,6 +226,7 @@ impl Supervisor {
             sup.inner.emit(|| Some(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None }));
         }
         sup.recover().await;
+        sup.spawn_loops();
         sup.look_again();
         Ok(sup)
     }
@@ -541,8 +541,10 @@ impl Supervisor {
                 invalid(tr!(lang, "无效的本地文件模式 {p}：{e}", "Invalid local file pattern {p}: {e}"))
             })?;
         }
+        let before = self.inner.store(|s| s.project(id))?;
         let p = self.inner.store(|s| s.update_project(id, patch))?;
         self.inner.emit_projects();
+        self.inner.sync_project_inputs_after_update(&before, &p);
         Ok(p)
     }
 

@@ -232,6 +232,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn project_goals(&self, project_id: &str) -> Result<Vec<GoalRecord>> {
+        let mut stmt = self.conn.prepare(&format!("{RECORD_SQL} WHERE g.project_id = ?1 ORDER BY g.seq"))?;
+        let rows = stmt.query_map([project_id], row_to_record)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The snapshot run `run_no` of a goal started from, if recorded.
     pub fn run_start_pin(&self, goal: &str, run_no: u32) -> Result<Option<String>> {
         Ok(self

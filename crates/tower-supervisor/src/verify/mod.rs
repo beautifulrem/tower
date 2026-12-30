@@ -20,7 +20,7 @@ mod bench;
 mod manifest;
 mod perturb;
 use bench::{Bench, sentinel_hit};
-pub(crate) use bench::{holdout_synth, read_held_out_digest};
+pub(crate) use bench::{holdout_synth, read_held_out_digest, read_held_out_digest_sync};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MIN_FREE: u64 = 2_000_000_000;

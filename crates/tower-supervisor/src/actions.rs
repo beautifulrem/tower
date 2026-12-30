@@ -499,6 +499,9 @@ pub(crate) async fn accept(inner: &Arc<Inner>, goal: &str) -> Result<String> {
     let this_contract = rec.verified_version == Some(rec.contract.version);
     let these_inputs = rec.of_these_inputs(rec.verified_inputs.as_deref());
     if !this_contract || !these_inputs || (has_machine && rec.verified_pin.as_deref() != Some(pin.as_str())) {
+        if !these_inputs {
+            inner.reconcile_project_verification(&rec.project_id);
+        }
         return Err(invalid(tr!(
             lang,
             "当前快照没有通过验证，请重新验证",

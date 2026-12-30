@@ -40,7 +40,13 @@ export function ContractRail(props: { d: GoalDetail }) {
   return (
     <div class="rail">
       <div class="rail-block">
-        <div class="rail-head"><span>{t("goal.contractSummary", { v: c().version })}</span><span class="grow" /><Kbd k="shift+e" /></div>
+        <div class="rail-head">
+          <span>{t("goal.contractSummary", { v: c().version })}</span>
+          <span class="grow" />
+          <Show when={!["draft", "archived", "abandoned", "accepted", "integrated"].includes(g().state)}>
+            <Kbd k="shift+e" />
+          </Show>
+        </div>
         <dl class="rail-dl">
           <dt>{t("goal.intent")}</dt><dd class="reading">{c().intent}</dd>
           <Show when={c().done_when}><dt>{t("goal.doneWhen")}</dt><dd>{c().done_when}</dd></Show>

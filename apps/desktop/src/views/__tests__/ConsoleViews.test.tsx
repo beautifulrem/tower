@@ -178,11 +178,11 @@ vi.mock("../../data/api", async () => {
 });
 
 vi.mock("../../data/store", async () => {
-  const { createStore } = await import("solid-js/store");
-  const [state] = createStore({
+  const { createStore, reconcile } = await import("solid-js/store");
+  const [state, setState] = createStore({
     settings: { language: "en" },
     projects: [{ id: "p1", name: "shop", root: "/tmp/shop", base_branch: "main", test_command: "pnpm test", local_files: [], holdout_files: [], memory: "", setup_command: "", loopback_open: false }],
-    goals: {},
+    goals: {} as Record<string, unknown>,
     inbox: [],
     counts: { rev: 0, proposals: 2, conflicts: 1, missed: 0 },
     desk: { env: null, engines: [], sandbox: { backend: "seatbelt", backend_name: "S2 Seatbelt", available: true, warnings: ["Ubuntu userns note"] } },
@@ -191,7 +191,8 @@ vi.mock("../../data/store", async () => {
     state,
     toast: vi.fn(),
     act: async <T,>(fn: () => Promise<T>) => fn(),
-    goalList: () => [],
+    goalList: () => Object.values(state.goals),
+    __setGoals: (goals: Record<string, unknown>) => setState("goals", reconcile(goals)),
   };
 });
 
@@ -325,5 +326,54 @@ describe("Operations console (Schedules, Merge Queue, Storage & Sandbox)", () =>
     const { container } = render(() => <Operations />);
     await screen.findByText("No schedules");
     expect(container.querySelector(".console-sec")!.querySelector(".console-sec-head")!.textContent).toContain("Cron (UTC)");
+  });
+
+  it("excludes unverified accepted goals from enqueue buttons and flags them if rendered in the merge queue", async () => {
+    const store = (await import("../../data/store")) as unknown as { __setGoals: (g: Record<string, unknown>) => void };
+    const mk = (id: string, verified_pin: string | null) => ({
+      id,
+      project_id: "p1",
+      project_name: "Tower",
+      title: `Goal ${id}`,
+      state: "accepted" as const,
+      pause_reason: null,
+      mode: "idle" as const,
+      live_line: null,
+      needs_you: 0,
+      progress: { verified: verified_pin ? 1 : 0, observed: 1, machine: 1, human: 0, human_done: 0 },
+      diffstat: null,
+      verified_pin,
+      branch: `tower/${id.toLowerCase()}`,
+      pr: null,
+      run_no: 1,
+      rework_cycles: 0,
+      max_rework: 3,
+      cost_usd: 0,
+      cost_unmeasured: false,
+      budget: { soft_usd: 5, hard_usd: 8, wall_minutes: 90 },
+      wall_ms: 0,
+      created_at: 0,
+      updated_at: 0,
+      run_started_at: null,
+      last_viewed_at: null,
+      overlaps: [],
+      depends_on: [],
+      engine: "pi",
+      sandbox_tier: "default" as const,
+    });
+    store.__setGoals({
+      "G-0001": mk("G-0001", null),
+      "G-0010": mk("G-0010", "abc1234"),
+      "G-0011": mk("G-0011", null),
+    });
+    try {
+      const { container } = render(() => <Operations />);
+      await screen.findByText("Checkout retry idempotency");
+      expect(container.textContent).toContain("+ G-0010");
+      expect(container.textContent).not.toContain("+ G-0011");
+      expect(container.querySelector("tr.mq-row")!.textContent).toContain("Snapshot stale/unverified");
+    } finally {
+      store.__setGoals({});
+    }
   });
 });

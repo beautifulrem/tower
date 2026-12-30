@@ -77,7 +77,9 @@ test("commands: removing a project asks, then removes that one", async ({ page }
 });
 
 test("commands: the merge queue takes a goal, moves it and lets it go", async ({ page }) => {
-  const { fixtures } = await openTower(page, "operations", { enrich: (F) => (enrichConsole(F), setGoal(F, "G-0002", { state: "accepted" })) });
+  const { fixtures } = await openTower(page, "operations", {
+    enrich: (F) => (enrichConsole(F), setGoal(F, "G-0002", { state: "accepted", verified_pin: "abcdef1234567890" })),
+  });
   await button(page, "+ G-0002").click();
   await expect.poll(() => calls(page, "enqueue_merge")).toEqual([{ goalId: "G-0002" }]);
   await row(page, /#2 G-0003/).getByRole("button", { name: "Move up" }).click();

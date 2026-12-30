@@ -14,6 +14,7 @@ import { LookStepsEdit as LookSteps } from "../components/LookSteps";
 import { ContractSkeleton } from "../components/ContractSkeleton";
 import { BaseTestsNotice } from "../components/TestCheck";
 import { Button, ClauseHead, Failed, Field, IconButton, LinesBox, Select, Toggle, fitUnit } from "../components/ui";
+import type { BeforeStart } from "../gen/BeforeStart";
 import type { Contract } from "../gen/Contract";
 import type { ContractIssue } from "../gen/ContractIssue";
 import type { Criterion } from "../gen/Criterion";
@@ -73,7 +74,9 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
   const [title, setTitle] = createSignal("");
   const [c, setC] = createStore<Contract>(blankContract());
   const [issues, setIssues] = createSignal<ContractIssue[]>([]);
+  const [notes, setNotes] = createSignal<string[]>([]);
   const [valErr, setValErr] = createSignal<string | null>(null);
+  const [ratifyErr, setRatifyErr] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [touched, setTouched] = createSignal(!!editingId);
   const [dragOver, setDragOver] = createSignal(false);
@@ -139,27 +142,31 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     if (contract.attachments?.length) contract.attachments = contract.attachments.map((a) => { const { preview: _, ...rest } = a as PreviewedAttachment; return rest; });
     return contract;
   };
-  const vKey = (x: Contract) => JSON.stringify([x.intent, x.criteria, x.budget, x.scope]);
-  const runValidation = async (contract = snap(), key = vKey(contract)): Promise<ContractIssue[] | string> => {
+  const vKey = (x: Contract, pid = projectId()) => JSON.stringify([pid, x.intent, x.criteria, x.budget, x.scope, x.depends_on ?? []]);
+  const runValidation = async (contract = snap(), pid = projectId(), key = vKey(contract, pid)): Promise<BeforeStart | string> => {
     clearTimeout(vt);
     const seq = ++valSeq;
     try {
-      const res = await api.validateContract(contract);
-      if (seq === valSeq) (valKey = key, setValErr(null), setIssues(res));
+      const preflight = pid ? await api.beforeStart(pid, editingId ?? null, contract) : null;
+      const res: BeforeStart = preflight && typeof preflight === "object"
+        ? { errors: preflight.errors ?? [], notes: preflight.notes ?? [] }
+        : { errors: await api.validateContract(contract), notes: [] };
+      if (seq === valSeq) (valKey = key, setValErr(null), setIssues(res.errors), setNotes(res.notes));
       return res;
     } catch (e) {
       const msg = errorText(e) || "error";
-      if (seq === valSeq) (valKey = null, setValErr(msg));
+      if (seq === valSeq) (valKey = null, setValErr(msg), setNotes([]));
       return msg;
     }
   };
   onCleanup(() => clearTimeout(vt));
   createEffect(
     on(
-      () => JSON.stringify(c),
+      () => [projectId(), JSON.stringify(c)] as const,
       () => {
         const ran = valSeq > 0;
         if (ran && initialized && !syncing) setTouched(true);
+        setRatifyErr(null);
         if (valKey === untrack(() => vKey(c))) return;
         ++valSeq;
         valKey = null;
@@ -190,6 +197,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
       el ??= nth(row, "input");
     } else if (part === "budget") el = nth(ed, ".editor-grid2 input", name === "hard_usd" ? 1 : 0);
     else if (part === "scope") el = nth(ed, ".editor-grid3 textarea", ["include", "exclude", "readonly"].indexOf(name));
+    else if (part === "depends_on") el = nth(ed, ".dep-pick-btn.active") ?? nth(ed, ".dep-pick-btn");
     (el ?? intentEl)?.focus();
   };
   // A criterion you add is one you are about to name: its title takes the focus.
@@ -254,12 +262,14 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
     // ⌘↩ is not a button: a second press while the first save is in flight must not create the goal twice.
     if (busy() || !ready() || loadFailed()) return;
     setBusy(true);
+    setRatifyErr(null);
     try {
       const contract = snap();
       const formAtStart = now();
       if (ratify) {
-        const key = vKey(contract);
-        const out = valKey === key && !valErr() ? issues() : await runValidation(contract, key);
+        const pid = projectId();
+        const key = vKey(contract, pid);
+        const out = valKey === key && !valErr() ? { errors: issues(), notes: notes() } : await runValidation(contract, pid, key);
         if (closed || now() !== formAtStart) return;
         if (typeof out === "string") {
           clearTimeout(vt);
@@ -268,8 +278,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
           setTouched(true);
           return;
         }
-        if (valKey !== key) (clearTimeout(vt), valKey = key, setValErr(null), setIssues(out));
-        const err = out.find((i) => i.level === "error");
+        if (valKey !== key) (clearTimeout(vt), valKey = key, setValErr(null), setIssues(out.errors), setNotes(out.notes));
+        const err = out.errors.find((i) => i.level === "error");
         if (err) {
           setTouched(true);
           focusInvalid(err.field, contract);
@@ -280,9 +290,38 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
         if ((await act(() => api.amendContract(props.amendId!, contract), t("contract.amended"))) !== undefined) markSaved(), back();
       } else if (props.draftId) {
         // A draft that failed to save must not be ratified as its old version, nor left behind with your edits.
-        if (!(await act(async () => (await api.updateDraft(props.draftId!, title(), contract), true)))) return;
+        let errMsg: string | null = null;
+        const savedDraft = await act(async () => {
+          try {
+            await api.updateDraft(props.draftId!, title(), contract);
+            return true;
+          } catch (e) {
+            errMsg = errorText(e) || "error";
+            throw e;
+          }
+        });
+        if (!savedDraft) {
+          setRatifyErr(errMsg ?? "error");
+          setTouched(true);
+          return;
+        }
+        if (ratify) {
+          const ratified = await act(async () => {
+            try {
+              await api.ratify(props.draftId!);
+              return true;
+            } catch (e) {
+              errMsg = errorText(e) || "error";
+              throw e;
+            }
+          }, t("trace.evContractRatified"));
+          if (!ratified) {
+            setRatifyErr(errMsg ?? "error");
+            setTouched(true);
+            return;
+          }
+        }
         markSaved();
-        if (ratify) await act(() => api.ratify(props.draftId!), t("trace.evContractRatified"));
         go({ name: "goal", id: props.draftId });
       } else {
         const g = await act(() => api.createGoal({ project_id: projectId(), title: title().trim() || titleFrom(contract.intent), contract, ratify }));
@@ -297,6 +336,8 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
 
   const projectName = () => state.projects.find((p) => p.id === projectId())?.name ?? "";
   const mastState = () => (props.amendId ? t("contract.mastAmend", { v: c.version }) : props.draftId ? t("contract.mastDraft") : t("contract.mastNew"));
+  const footerError = () => (touched() ? (ratifyErr() ?? valErr() ?? issues().find((i) => i.level === "error")?.message ?? "") : "");
+  const canRetry = () => touched() && !!(ratifyErr() || valErr());
 
   return (
     <Show when={!loadFailed()} fallback={<div class="page-loading"><Failed error={loadFailed()} onRetry={() => void load()} /></div>}>
@@ -429,9 +470,30 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
               </Field>
             </div>
 
+            <Show when={notes().length > 0}>
+              <section
+                class="before-start-notes"
+                aria-label={t("contract.beforeStartTitle")}
+                style={{
+                  "margin-top": "var(--sp-4)",
+                  padding: "10px 12px",
+                  border: "1px solid var(--border-subtle)",
+                  "border-radius": "var(--radius-s, 6px)",
+                }}
+              >
+                <div class="field-label">{t("contract.beforeStartTitle")}</div>
+                <ul class="meta t2" style={{ margin: "4px 0 0", "padding-left": "18px", display: "grid", gap: "4px" }}>
+                  <For each={notes()}>{(note) => <li>{note}</li>}</For>
+                </ul>
+              </section>
+            </Show>
+
             <div class="editor-foot">
               <Button variant="ghost" onClick={back}>{t("common.cancel")}</Button>
-              <span class="reason">{touched() ? (valErr() ?? issues().find((i) => i.level === "error")?.message ?? "") : ""}</span>
+              <span class="reason" role={footerError() ? "alert" : undefined}>{footerError()}</span>
+              <Show when={canRetry()}>
+                <Button size="s" variant="ghost" busy={busy()} onClick={() => void save(true)}>{t("contract.retry")}</Button>
+              </Show>
               <Show
                 when={props.amendId}
                 fallback={
@@ -563,6 +625,7 @@ export function ContractEditor(props: { projectId?: string; draftId?: string; am
                     </For>
                   </div>
                 </Show>
+                <Show when={issueFor("depends_on")}>{(err) => <p class="field-error" role="alert">{err()}</p>}</Show>
               </div>
             </div>
           </aside>

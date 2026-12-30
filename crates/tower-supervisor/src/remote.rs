@@ -11,7 +11,8 @@
 //!   how long the reply waits for it (F-038).
 //! - Authenticated `GET /api/events` streams Server-Sent Events (SSE) with
 //!   `Authorization: Bearer <token>` (never a URL query token), pushing
-//!   `event: state` JSON snapshots on change plus 15s keepalive comments.
+//!   `event: state` JSON snapshots on change plus periodic liveness/keepalive
+//!   comments.
 //!
 //! Security properties preserved verbatim:
 //! - Every API / SSE request requires the 256-bit pairing token via constant-time
@@ -43,8 +44,9 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 const STATE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Poll interval for SSE change detection when no explicit `notify()` fired.
 const SSE_POLL_INTERVAL: Duration = Duration::from_secs(1);
-/// Keepalive comment interval so mobile Safari and Tailscale NAT keep the stream open.
-const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Liveness probe and keepalive comment interval so closed SSE peers are
+/// detected promptly while mobile Safari and Tailscale NAT keep active streams open.
+const SSE_PROBE_INTERVAL: Duration = Duration::from_millis(200);
 /// How long after the page stops it still waits, starting again, for an address it released (F-144).
 const REBIND_WAIT: Duration = Duration::from_secs(2);
 
@@ -83,6 +85,12 @@ impl Default for Remote {
 impl std::fmt::Debug for Remote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Remote").field("sse_clients", &self.sse_clients.load(Ordering::Relaxed)).finish_non_exhaustive()
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -571,19 +579,38 @@ async fn handle_sse(
         return;
     }
 
+    if *shutdown_rx.borrow() {
+        return;
+    }
+
+    struct SseClientGuard(Arc<AtomicUsize>);
+    impl Drop for SseClientGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     sse_clients.fetch_add(1, Ordering::Relaxed);
-    let clients_for_drop = sse_clients.clone();
+    // Drop order (reverse of declaration): abort producer, release semaphore permit,
+    // then decrement `sse_clients` so the slot is already free once the count drops.
+    let _client_guard = SseClientGuard(sse_clients);
+    let _permit = permit;
 
     // Producer task: watches for explicit notifications, periodic state diffs,
-    // keepalive ticks, and server shutdown. Drops `chunk_tx` when done so
-    // the writer thread closes cleanly.
-    rt.spawn(async move {
-        let _permit = permit;
+    // and server shutdown. Drops `chunk_tx` when done so the writer thread closes cleanly.
+    let producer = AbortOnDrop(rt.spawn(async move {
+        if *shutdown_rx.borrow() {
+            return;
+        }
         let mut last_payload = initial;
         let mut poll = tokio::time::interval(SSE_POLL_INTERVAL);
-        let mut ping = tokio::time::interval(SSE_KEEPALIVE_INTERVAL);
         poll.tick().await;
-        ping.tick().await;
 
         loop {
             let push_state = tokio::select! {
@@ -597,12 +624,6 @@ async fn handle_sse(
                     matches!(ev, Ok(()) | Err(broadcast::error::RecvError::Lagged(_)))
                 }
                 _ = poll.tick() => true,
-                _ = ping.tick() => {
-                    if chunk_tx.try_send(b": ping\n\n".to_vec()).is_err() {
-                        break;
-                    }
-                    false
-                }
             };
             if push_state {
                 let inner2 = inner.clone();
@@ -619,22 +640,34 @@ async fn handle_sse(
                 }
             }
         }
-        clients_for_drop.fetch_sub(1, Ordering::Relaxed);
-    });
+    }));
 
-    // Stream unbuffered SSE frames straight to the socket until EOF or client disconnect.
+    // Stream unbuffered SSE frames straight to the socket until shutdown or peer close.
+    // Periodically write an empty SSE comment (`:\n\n`) so closed peers surface as a write
+    // error within ~2 probe intervals while keeping NAT/mobile connections alive.
     let _ = tokio::task::spawn_blocking(move || {
         let mut writer = req.into_writer();
         if writer.write_all(SSE_RESPONSE_HEADERS).is_err() || writer.flush().is_err() {
             return;
         }
-        while let Ok(chunk) = chunk_rx.recv() {
-            if chunk.is_empty() || writer.write_all(&chunk).is_err() || writer.flush().is_err() {
-                break;
+        loop {
+            match chunk_rx.recv_timeout(SSE_PROBE_INTERVAL) {
+                Ok(chunk) => {
+                    if chunk.is_empty() || writer.write_all(&chunk).is_err() || writer.flush().is_err() {
+                        break;
+                    }
+                }
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                    if writer.write_all(b":\n\n").is_err() || writer.flush().is_err() {
+                        break;
+                    }
+                }
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     })
     .await;
+    drop(producer);
 }
 
 /// What a phone may answer, as a list: a choice not named here stays at the desk. Refusing, answering questions and
@@ -671,12 +704,13 @@ pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use tower_core::i18n::{Choice, Lang};
     use tower_core::view::{InboxItem, InboxKind};
 
-    use super::{REBIND_WAIT, Remote, answerable_away, new_token, same};
+    use super::{MAX_SSE_CLIENTS, REBIND_WAIT, Remote, answerable_away, new_token, same};
 
     fn item(kind: InboxKind) -> InboxItem {
         InboxItem {
@@ -1212,5 +1246,145 @@ pub(crate) mod tests {
         assert!(with_new.contains(" 200"), "the new token after the check: {with_new:?}");
         let with_old = api_state_says(port, &old, " 401");
         assert!(with_old.contains(" 401"), "the old token after the check: {with_old:?}");
+    }
+
+    /// Connects to `GET /api/events` with `token`, reads through the first `data:` line, and
+    /// returns the live reader alongside the received headers and initial SSE frame.
+    fn open_sse_stream(port: u16, token: &str) -> (BufReader<TcpStream>, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        write!(
+            s,
+            "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(s);
+        let mut lines = Vec::new();
+        for _ in 0..16 {
+            let mut l = String::new();
+            match reader.read_line(&mut l) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    lines.push(l.clone());
+                    if l.starts_with("data: ") {
+                        break;
+                    }
+                }
+            }
+        }
+        (reader, lines.join(""))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sse_disconnected_clients_reclaim_slots_within_500ms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = crate::Config {
+            paths: crate::Paths::new(tmp.path()),
+            extension_source: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extensions/tower-goal"),
+            env: Some(crate::shell_env::ShellEnv::from_pairs(vec![("PATH".into(), "/usr/bin:/bin".into())])),
+            demo_engine: None,
+        };
+        let sup = crate::Supervisor::start(cfg, Arc::new(crate::NullSink)).await.unwrap();
+        let token = new_token();
+        let remote = Remote::default();
+        let port = on_a_free_port(|port| {
+            remote.start(&sup.inner, &["127.0.0.1".into()], port, token.clone()).err().map(|e| e.to_string())
+        });
+
+        // Keep one control SSE client open across all churn cycles.
+        let tok = token.clone();
+        let (control_reader, control_first) =
+            tokio::task::spawn_blocking(move || open_sse_stream(port, &tok)).await.unwrap();
+        assert!(control_first.contains("200") && control_first.contains("event: state"), "{control_first}");
+
+        // Churn 16 connect -> initial state read -> TCP close cycles while the control client
+        // stays open. The first 15 saturate all 16 slots; after they reclaim, run the 16th cycle.
+        for batch in [0..(MAX_SSE_CLIENTS - 1), (MAX_SSE_CLIENTS - 1)..MAX_SSE_CLIENTS] {
+            for i in batch {
+                let tok = token.clone();
+                let first = tokio::task::spawn_blocking(move || {
+                    let (reader, first) = open_sse_stream(port, &tok);
+                    drop(reader);
+                    first
+                })
+                .await
+                .unwrap();
+                assert!(first.contains("200") && first.contains("event: state"), "cycle {i}: {first}");
+            }
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while remote.sse_clients.load(Ordering::Relaxed) > 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "sse_clients stayed at {} after 500ms",
+                    remote.sse_clients.load(Ordering::Relaxed)
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        // Control client is still open, so count must be 1 and a 17th stream must succeed with 200 OK.
+        assert_eq!(remote.sse_clients.load(Ordering::Relaxed), 1);
+        let tok = token.clone();
+        let (seventeenth_reader, seventeenth_first) =
+            tokio::task::spawn_blocking(move || open_sse_stream(port, &tok)).await.unwrap();
+        assert!(
+            seventeenth_first.contains("200") && seventeenth_first.contains("event: state"),
+            "17th stream: {seventeenth_first}"
+        );
+
+        // Close both remaining clients and confirm sse_clients returns to 0 within 500 ms.
+        drop(seventeenth_reader);
+        drop(control_reader);
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while remote.sse_clients.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "sse_clients stayed at {} after closing all clients",
+                remote.sse_clients.load(Ordering::Relaxed)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        sup.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_and_drop_release_remote_port_within_500ms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, _bin, port, _token) = phone_page_on(tmp.path()).await;
+
+        sup.shutdown().await;
+        drop(sup);
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "port {port} still bound 500ms after shutdown and drop");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_prevents_in_flight_remote_check_from_restarting_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, bin, port, _token) = phone_page_on(tmp.path()).await;
+        let (check, release) = held_check(&sup, &bin);
+
+        sup.shutdown().await;
+        drop(release);
+        let _ = check.await.unwrap();
+        assert!(sup.inner.remote.hosts().is_empty(), "in-flight check restarted remote after shutdown");
+        drop(sup);
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "port {port} still bound after shutdown with in-flight check");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }

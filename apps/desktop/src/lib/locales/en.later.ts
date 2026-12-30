@@ -323,6 +323,8 @@ export const enLater: DictLater = {
     saveDraft: "Save as draft",
     ratifyStart: "Approve and start",
     ratifyAmend: "Approve the change",
+    beforeStartTitle: "Before you start",
+    retry: "Retry",
     addLook: "Look",
     lookStepsTitle: "Before the picture",
     lookStepsHint: "Before the picture: click, type, press, wait, wait for — one step a line, e.g. click #pay",

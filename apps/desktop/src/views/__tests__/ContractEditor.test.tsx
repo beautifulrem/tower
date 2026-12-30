@@ -70,16 +70,46 @@ vi.mock("../../lib/native", async (orig) => {
   };
 });
 
+vi.mock("../../lib/i18n", async (orig) => {
+  const actual = await orig<typeof import("../../lib/i18n")>();
+  const [{ en }, { enLater }, { zh }, { zhLater }] = await Promise.all([
+    import("../../lib/locales/en"),
+    import("../../lib/locales/en.later"),
+    import("../../lib/locales/zh-CN"),
+    import("../../lib/locales/zh-CN.later"),
+  ]);
+  const merge = (a: Record<string, object>, b: Record<string, object>) => {
+    const out: Record<string, object> = { ...a };
+    for (const [k, v] of Object.entries(b)) out[k] = { ...(a[k] ?? {}), ...v };
+    return out;
+  };
+  const dicts = { en: merge(en, enLater), "zh-CN": merge(zh, zhLater) };
+  return {
+    ...actual,
+    t: (key: string, params?: Record<string, string | number>) => {
+      let v: unknown = dicts[draft.lang];
+      for (const part of key.split(".")) v = (v as Record<string, unknown> | undefined)?.[part];
+      if (typeof v === "function") return (v as (p: unknown) => string)(params ?? {});
+      if (typeof v !== "string") return key;
+      return params ? v.replace(/\{(\w+)\}/g, (m, name: string) => (name in params ? String(params[name]) : m)) : v;
+    },
+  };
+});
+
 const validated: unknown[] = [];
+const beforeStartCalls: Array<{ project: string; goal: string | null; contract: Record<string, unknown> }> = [];
 const draft = vi.hoisted(() => ({
+  lang: "en" as "en" | "zh-CN",
   tier: "default",
   fail: false,
+  ratifyFail: null as string | null,
   goalFails: false,
   holdout: "ok" as "ok" | "none" | "ratifyFails",
   atts: [] as Array<Record<string, unknown>>,
   createGate: null as Promise<void> | null,
   goalGate: null as Promise<void> | null,
   criteria: null as Array<Record<string, unknown>> | null,
+  notes: [] as string[],
   validate: null as ((c: { intent: string } & Record<string, unknown>) => Array<{ level: "error" | "warning"; field: string; message: string }> | Promise<Array<{ level: "error" | "warning"; field: string; message: string }>>) | null,
 }));
 const look = {
@@ -99,11 +129,18 @@ vi.mock("../../data/api", async () => {
         validated.push(structuredClone(c));
         return draft.validate ? await draft.validate(c as { intent: string } & Record<string, unknown>) : [];
       },
+      beforeStart: async (project: string, goal: string | null, c: unknown) => {
+        const cloned = structuredClone(c) as Record<string, unknown>;
+        validated.push(cloned);
+        beforeStartCalls.push({ project, goal, contract: cloned });
+        const errors = draft.validate ? await draft.validate(cloned as { intent: string } & Record<string, unknown>) : [];
+        return { errors, notes: [...draft.notes] };
+      },
       baseTests: async () => null,
       updateDraft: (id: string, title: string, contract: unknown) =>
         draft.fail ? Promise.reject("the draft is invalid") : invoke("update_draft", { id, title, contract }),
       amendContract: (id: string, contract: unknown) => invoke("amend_contract", { id, contract }),
-      ratify: (id: string) => invoke("ratify", { id }),
+      ratify: (id: string) => (draft.ratifyFail ? Promise.reject(draft.ratifyFail) : invoke("ratify", { id })),
       createGoal: async (g: Record<string, unknown>) => {
         await invoke("create_goal", g);
         await draft.createGate;
@@ -195,11 +232,14 @@ describe("a look criterion's steps", () => {
 describe("the contract studio", () => {
   it("shows field errors inside their clauses when the paths name a command, cap and line", async () => {
     const { api } = await import("../../data/api");
-    const validation = vi.spyOn(api, "validateContract").mockResolvedValue([
-      { level: "error", field: "criteria.C1.command", message: "Missing command" },
-      { level: "error", field: "budget.soft_usd", message: "Soft cap too high" },
-      { level: "error", field: "scope.include.3", message: "Invalid pattern" },
-    ]);
+    const validation = vi.spyOn(api, "beforeStart").mockResolvedValue({
+      errors: [
+        { level: "error", field: "criteria.C1.command", message: "Missing command" },
+        { level: "error", field: "budget.soft_usd", message: "Soft cap too high" },
+        { level: "error", field: "scope.include.3", message: "Invalid pattern" },
+      ],
+      notes: [],
+    });
     try {
       const { container } = render(() => <ContractEditor amendId="G-0001" />);
       await waitFor(() => expect(container.querySelector(".field-warn")?.textContent).toBe("Missing command"));
@@ -907,6 +947,239 @@ describe("validation feedback on submit", () => {
       expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(before);
     } finally {
       draft.validate = null;
+    }
+  });
+});
+
+describe("beforeStart preflight and fail-closed draft ratify", () => {
+  const setLang = async (lang: "en" | "zh-CN") => {
+    draft.lang = lang;
+    const store = (await import("../../data/store")) as unknown as {
+      setState: (k1: "settings", k2: "language", value: string) => void;
+    };
+    store.setState("settings", "language", lang);
+  };
+
+  it("invokes api.beforeStart on mount, project switch, and depends_on toggle in EN and ZH", async () => {
+    const store = (await import("../../data/store")) as unknown as {
+      state: { projects: Array<{ id: string; name: string; root: string; test_command: string | null; base_branch: string }> };
+      setState: (key: "projects", value: Array<{ id: string; name: string; root: string; test_command: string | null; base_branch: string }>) => void;
+    };
+    const prevProjects = store.state.projects.map((p) => ({ ...p }));
+    store.setState("projects", [
+      { id: "p1", name: "shop", root: "/x/shop", test_command: "pnpm test", base_branch: "main" },
+      { id: "p2", name: "ledger", root: "/x/ledger", test_command: "cargo test", base_branch: "main" },
+    ]);
+    try {
+      for (const lang of ["en", "zh-CN"] as const) {
+        await setLang(lang);
+        const start = beforeStartCalls.length;
+        const { container } = render(() => <ContractEditor projectId="p1" />);
+        await waitFor(() => expect(beforeStartCalls.length).toBeGreaterThan(start));
+        expect(beforeStartCalls[start].project).toBe("p1");
+        expect(beforeStartCalls[start].goal).toBeNull();
+
+        // Toggle depends_on triggers api.beforeStart with updated depends_on.
+        const beforeDep = beforeStartCalls.length;
+        fireEvent.click(screen.getByRole("button", { name: /G-0009/ }));
+        await waitFor(() => expect(beforeStartCalls.length).toBeGreaterThan(beforeDep));
+        expect(beforeStartCalls.at(-1)?.project).toBe("p1");
+        expect(beforeStartCalls.at(-1)?.goal).toBeNull();
+        expect(beforeStartCalls.at(-1)?.contract.depends_on).toEqual(["G-0009"]);
+
+        // Switching project triggers api.beforeStart with new projectId even when C1 is customized.
+        const beforeSwitch = beforeStartCalls.length;
+        nativeChoice.next = "p2";
+        fireEvent.click(container.querySelector<HTMLButtonElement>(".editor-block .select")!);
+        await waitFor(() => expect(beforeStartCalls.slice(beforeSwitch).some((c) => c.project === "p2" && c.goal === null)).toBe(true));
+        cleanup();
+
+        // Editing an existing draft passes editingId as goal argument.
+        const beforeDraft = beforeStartCalls.length;
+        render(() => <ContractEditor draftId="G-0008" />);
+        await screen.findByDisplayValue("Fix the cart total");
+        await waitFor(() => expect(beforeStartCalls.slice(beforeDraft).some((c) => c.project === "p1" && c.goal === "G-0008")).toBe(true));
+        cleanup();
+      }
+    } finally {
+      cleanup();
+      nativeChoice.next = null;
+      store.setState("projects", prevProjects);
+      await setLang("en");
+    }
+  });
+
+  it("renders pre-start notes inline above .editor-foot in EN/ZH, hides when empty, and does not block approval", async () => {
+    const { invoked } = await import("../../test/setup");
+    const start = invoked.length;
+    try {
+      // Empty notes: region is not rendered.
+      draft.notes = [];
+      const emptyView = render(() => <ContractEditor projectId="p1" />);
+      await waitFor(() => expect(beforeStartCalls.length).toBeGreaterThan(0));
+      expect(emptyView.container.querySelector(".before-start-notes")).toBeNull();
+      cleanup();
+
+      // Non-empty notes in EN and ZH render immediately before .editor-foot.
+      for (const [lang, heading, note] of [
+        ["en", "Before you start", "Uncommitted files on main will not be included"],
+        ["zh-CN", "开始前提醒", "main 分支有未提交改动，不会包含在本次运行中"],
+      ] as const) {
+        await setLang(lang);
+        draft.notes = [note];
+        const { container } = render(() => <ContractEditor projectId="p1" />);
+        const notesEl = await waitFor(() => {
+          const el = container.querySelector(".before-start-notes");
+          expect(el).toBeTruthy();
+          return el!;
+        });
+        expect(notesEl.textContent).toContain(heading);
+        expect(notesEl.textContent).toContain(note);
+        expect(notesEl.nextElementSibling?.classList.contains("editor-foot")).toBe(true);
+
+        // Notes do not block approval.
+        const beforeCreate = invoked.filter((x) => x.cmd === "create_goal").length;
+        fireEvent.click(container.querySelector<HTMLButtonElement>(".editor-foot .btn-primary")!);
+        await waitFor(() => expect(invoked.filter((x) => x.cmd === "create_goal").length).toBe(beforeCreate + 1));
+        cleanup();
+      }
+    } finally {
+      cleanup();
+      draft.notes = [];
+      invoked.splice(start);
+      await setLang("en");
+    }
+  });
+
+  it("renders Clause 05 depends_on errors inline, shows localized empty state, and focuses the active dependency button", async () => {
+    const { reconcile } = await import("solid-js/store");
+    const store = (await import("../../data/store")) as unknown as {
+      state: { goals: Record<string, Record<string, unknown>> };
+      setState: (key: "goals", value: unknown) => void;
+    };
+    const prevGoals = JSON.parse(JSON.stringify(store.state.goals)) as Record<string, Record<string, unknown>>;
+    store.setState(
+      "goals",
+      reconcile({
+        ...prevGoals,
+        "G-0010": { ...prevGoals["G-0009"], id: "G-0010", title: "Second active goal" },
+      }),
+    );
+    try {
+      draft.validate = (c) =>
+        (c.depends_on as string[] | undefined)?.includes("G-0010")
+          ? [{ level: "error", field: "depends_on", message: "Circular dependency with G-0010" }]
+          : [];
+      const { container } = render(() => <ContractEditor projectId="p1" />);
+      const dep10 = screen.getByRole("button", { name: /G-0010/ });
+      fireEvent.click(dep10);
+      expect(dep10.classList.contains("active")).toBe(true);
+
+      // Focus intent first, then submit: Clause 05 shows error and active dep button takes focus.
+      const intent = container.querySelector<HTMLTextAreaElement>(".field-intent textarea")!;
+      intent.focus();
+      expect(document.activeElement).toBe(intent);
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      await waitFor(() => {
+        const clause5Err = container.querySelector(".editor-side .field-error");
+        expect(clause5Err?.textContent).toBe("Circular dependency with G-0010");
+        expect(clause5Err?.getAttribute("role")).toBe("alert");
+      });
+      expect(document.activeElement).toBe(dep10);
+
+      // When no dependency is active, depends_on error falls back to the first dependency button.
+      draft.validate = () => [{ level: "error", field: "depends_on", message: "Invalid dependency" }];
+      fireEvent.click(dep10); // deactivate G-0010
+      expect(dep10.classList.contains("active")).toBe(false);
+      intent.focus();
+      fireEvent.click(screen.getByRole("button", { name: /Approve and start/ }));
+      const firstDep = container.querySelector<HTMLButtonElement>(".dep-pick-btn")!;
+      await waitFor(() => expect(document.activeElement).toBe(firstDep));
+      cleanup();
+
+      // Localized empty state when no active project goals exist.
+      store.setState("goals", reconcile({}));
+      await setLang("en");
+      render(() => <ContractEditor projectId="p1" />);
+      expect(screen.getByText("None active")).toBeTruthy();
+      cleanup();
+
+      await setLang("zh-CN");
+      render(() => <ContractEditor projectId="p1" />);
+      expect(screen.getByText("暂无活跃目标")).toBeTruthy();
+    } finally {
+      cleanup();
+      draft.validate = null;
+      store.setState("goals", reconcile(prevGoals));
+      await setLang("en");
+    }
+  });
+
+  it("keeps the user in Contract Studio with role=alert, leave guard, and one-step retry when draft ratify fails", async () => {
+    const { invoked } = await import("../../test/setup");
+    const nav = await import("../../lib/nav");
+    const start = invoked.length;
+    try {
+      for (const [lang, retryLabel] of [
+        ["en", "Retry"],
+        ["zh-CN", "重试"],
+      ] as const) {
+        await setLang(lang);
+        nav.go({ name: "new", draftId: "G-0008" });
+        draft.ratifyFail = "Circular dependency: G-0008 -> G-0009 -> G-0008";
+
+        const { container } = render(() => <ContractEditor draftId="G-0008" />);
+        const intent = await waitFor(() => {
+          const el = container.querySelector<HTMLTextAreaElement>(".field-intent textarea");
+          expect(el).toBeTruthy();
+          return el!;
+        });
+        fireEvent.input(intent, { target: { value: "Updated draft intent" } });
+
+        // Approve via Ctrl+Enter: ratify fails, route stays on draft, alert & Retry appear.
+        fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+        await waitFor(() => {
+          const reason = container.querySelector(".editor-foot .reason");
+          expect(reason?.getAttribute("role")).toBe("alert");
+          expect(reason?.textContent).toContain("Circular dependency");
+        });
+        expect(nav.route()).toEqual({ name: "new", draftId: "G-0008" });
+
+        const retryBtn = screen.getByRole("button", { name: retryLabel });
+        expect(retryBtn).toBeTruthy();
+
+        // Leave guard stays active until ratification completes or user confirms discard.
+        const dialog = await import("@tauri-apps/plugin-dialog");
+        vi.mocked(dialog.ask).mockClear();
+        vi.mocked(dialog.ask).mockResolvedValueOnce(false);
+        nav.go({ name: "inbox" });
+        await waitFor(() => expect(vi.mocked(dialog.ask)).toHaveBeenCalledTimes(1));
+        await new Promise((r) => setTimeout(r, 0));
+        expect(nav.route()).toEqual({ name: "new", draftId: "G-0008" });
+
+        // Tab order: Clause 05 dep buttons and footer retry button are natively focusable, and Esc does not trap focus.
+        const depBtn = container.querySelector<HTMLButtonElement>(".dep-pick-btn")!;
+        depBtn.focus();
+        expect(document.activeElement).toBe(depBtn);
+        retryBtn.focus();
+        expect(document.activeElement).toBe(retryBtn);
+        fireEvent.keyDown(retryBtn, { key: "Escape" });
+        expect(nav.route()).toEqual({ name: "new", draftId: "G-0008" });
+
+        // Recover: clicking Retry on EN (or Ctrl+Enter on ZH) retries ratification and navigates to GoalPage.
+        draft.ratifyFail = null;
+        if (lang === "en") fireEvent.click(retryBtn);
+        else fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+
+        await waitFor(() => expect(nav.route()).toEqual({ name: "goal", id: "G-0008" }));
+        expect(invoked.slice(start).some((x) => x.cmd === "ratify" && (x.args as { id: string }).id === "G-0008")).toBe(true);
+        cleanup();
+      }
+    } finally {
+      cleanup();
+      draft.ratifyFail = null;
+      invoked.splice(start);
+      await setLang("en");
     }
   });
 });

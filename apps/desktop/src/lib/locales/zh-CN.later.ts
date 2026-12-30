@@ -316,6 +316,8 @@ export const zhLater = {
     saveDraft: "保存为草稿",
     ratifyStart: "批准并开始",
     ratifyAmend: "批准修订",
+    beforeStartTitle: "开始前提醒",
+    retry: "重试",
     addLook: "外观",
     lookStepsTitle: "拍照之前",
     lookStepsHint: "拍照之前：click、type、press、wait、wait for，每行一步，例如 click #pay",

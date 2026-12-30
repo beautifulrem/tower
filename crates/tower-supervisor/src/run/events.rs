@@ -12,20 +12,33 @@ use crate::api::UiUpdate;
 use crate::control::{RUN_CARDS, run_stopped};
 use crate::{summarize, verify};
 
+/// Acquires `run.lock_mode()` and returns `None` once the run is stopping.
+fn active_mode(run: &Run) -> Option<std::sync::MutexGuard<'_, ()>> {
+    let mode = run.lock_mode();
+    if run.flags().stopping.is_some() { None } else { Some(mode) }
+}
+
 /// Reads the engine's output until it exits. One task per run, so events of
 /// one goal are processed strictly in order.
 pub(super) async fn pump(inner: Arc<Inner>, run: Arc<Run>, mut rx: mpsc::UnboundedReceiver<EngineOutput>) {
     while let Some(out) = rx.recv().await {
         let result = match out {
             EngineOutput::Event(e) => on_event(&inner, &run, e).await,
-            EngineOutput::ProtocolError(line) => inner
-                .append(
-                    &run.goal_id,
-                    EventKind::EngineError {
-                        message: tr!(inner.lang(), "无法解析 pi 的输出：{line}", "Could not parse Pi's output: {line}"),
-                    },
-                )
-                .map(|_| ()),
+            EngineOutput::ProtocolError(line) => match active_mode(&run) {
+                Some(_mode) => inner
+                    .append(
+                        &run.goal_id,
+                        EventKind::EngineError {
+                            message: tr!(
+                                inner.lang(),
+                                "无法解析 pi 的输出：{line}",
+                                "Could not parse Pi's output: {line}"
+                            ),
+                        },
+                    )
+                    .map(|_| ()),
+                None => Ok(()),
+            },
             EngineOutput::Exited { code, stderr_tail } => {
                 on_exit(&inner, &run, code, &stderr_tail).await;
                 break;
@@ -41,6 +54,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
     let g = run.goal_id.as_str();
     match e {
         PiEvent::AgentStart | PiEvent::TurnStart => {
+            let Some(mode) = active_mode(run) else { return Ok(()) };
             // A new turn is a new request: an earlier turn's provider error
             // is no longer why the agent might stop. It may be spending.
             {
@@ -50,9 +64,10 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             }
             // Thinking, unless a question is open (it waits on you until answered) or a call is still at work: under
             // the mode's lock, like every write of the mode beside the engine's events (review 20, record only).
-            settle_mode(inner, run)?
+            settle_held(inner, run, &mode)?
         }
         PiEvent::TextDelta { delta } => {
+            let Some(_mode) = active_mode(run) else { return Ok(()) };
             let text = {
                 let mut f = run.flags();
                 f.stream.push_str(&delta);
@@ -70,16 +85,19 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
         }
         PiEvent::MessageEnd { role, text, stop_reason, error } => {
             if role == "assistant" {
-                run.flags().stream.clear();
-                if !text.trim().is_empty() {
-                    inner.append(g, EventKind::AssistantMessage { text: head(text.trim(), 8_000).into() })?;
-                }
-                if stop_reason.as_deref() == Some("error") {
-                    let msg = error.map(|e| readable_error(&e)).unwrap_or_else(|| {
-                        tr!(inner.lang(), "模型服务返回错误", "The model provider returned an error")
-                    });
-                    run.flags().last_error = Some(msg.clone());
-                    inner.append(g, EventKind::EngineError { message: msg })?;
+                {
+                    let Some(_mode) = active_mode(run) else { return Ok(()) };
+                    run.flags().stream.clear();
+                    if !text.trim().is_empty() {
+                        inner.append(g, EventKind::AssistantMessage { text: head(text.trim(), 8_000).into() })?;
+                    }
+                    if stop_reason.as_deref() == Some("error") {
+                        let msg = error.map(|e| readable_error(&e)).unwrap_or_else(|| {
+                            tr!(inner.lang(), "模型服务返回错误", "The model provider returned an error")
+                        });
+                        run.flags().last_error = Some(msg.clone());
+                        inner.append(g, EventKind::EngineError { message: msg })?;
+                    }
                 }
                 // Cost is known once a message ends; checking here rather than
                 // at the end of the turn stops the run before its tool calls
@@ -89,6 +107,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
         }
         PiEvent::ToolStart { call_id, tool, args } => on_tool_start(inner, run, call_id, tool, args)?,
         PiEvent::ToolEnd { call_id, tool, result, is_error } => {
+            let Some(mode) = active_mode(run) else { return Ok(()) };
             let call = run.flags().tools.remove(&call_id);
             let duration_ms = call.as_ref().map(|c| c.started.elapsed().as_millis() as i64).unwrap_or(0);
             let text = tower_pi::result_text(&result);
@@ -125,9 +144,10 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
                         *n
                     };
                     if n == REPEATED_FAILURES {
-                        report_stall(
+                        report_stall_held(
                             inner,
                             run,
+                            &mode,
                             &format!("repeat:{signature}"),
                             tower_core::i18n::Stall::Repeated { tool: tool.clone(), target: on, times: n },
                         );
@@ -141,10 +161,11 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             }
             if !matches!(tool.as_str(), "ask_user") {
                 // A call still in flight (the engine ran tools in parallel) keeps the run at work on it.
-                settle_mode(inner, run)?;
+                settle_held(inner, run, &mode)?;
             }
         }
         PiEvent::TrustGateDenied { engine, trust_level, tool, reason, attempts } => {
+            let Some(_mode) = active_mode(run) else { return Ok(()) };
             let lang = inner.lang();
             let summary = tr!(
                 lang,
@@ -181,8 +202,11 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
         PiEvent::CompactionStart => report_mode(inner, run, Mode::Compacting)?,
         PiEvent::CompactionEnd => settle_mode(inner, run)?,
         PiEvent::RetryStart { attempt, max_attempts, error } => {
+            let Some(_mode) = active_mode(run) else { return Ok(()) };
             let error = readable_error(&error);
-            report_mode(inner, run, Mode::Retrying)?;
+            if run.flags().dialogs.is_empty() {
+                inner.set_mode(g, Mode::Retrying)?;
+            }
             inner.append(
                 g,
                 EventKind::tower_note(tr!(
@@ -193,15 +217,22 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
             )?;
         }
         PiEvent::RetryEnd { success } => {
+            let Some(mode) = active_mode(run) else { return Ok(()) };
             // A retry that got through leaves no error behind.
             if success {
                 run.flags().last_error = None;
             }
-            settle_mode(inner, run)?
+            settle_held(inner, run, &mode)?
         }
-        PiEvent::TurnEnd => budget::check_budget(inner, run).await?,
+        PiEvent::TurnEnd => {
+            if active_mode(run).is_none() {
+                return Ok(());
+            }
+            budget::check_budget(inner, run).await?;
+        }
         PiEvent::UiRequest(req) => on_ui_request(inner, run, req)?,
         PiEvent::ExtensionError { extension, event, error } => {
+            let Some(_mode) = active_mode(run) else { return Ok(()) };
             let message = tr!(
                 inner.lang(),
                 "扩展错误（{event}，{extension}）：{error}",
@@ -212,7 +243,7 @@ pub(super) async fn on_event(inner: &Arc<Inner>, run: &Arc<Run>, e: PiEvent) -> 
         PiEvent::AgentSettled { .. } => on_settled(inner, run).await?,
         // The agent's turn is over: a call it never ended is not running any more, and the live line says so.
         PiEvent::AgentEnd { .. } => {
-            let _mode = run.lock_mode();
+            let Some(_mode) = active_mode(run) else { return Ok(()) };
             run.flags().tools.clear();
             inner.store(|s| s.stop_live_line(g))?;
             inner.mark_dirty(g);
@@ -316,6 +347,9 @@ pub(super) fn on_tool_start(
     tool: String,
     args: Value,
 ) -> Result<()> {
+    // Recorded whole under the mode lock: a stop or settle from beside these events never lands between claim/inbox
+    // writes, the start, and the call's entry among the calls in flight (see `Run::lock_mode`).
+    let Some(_mode) = active_mode(run) else { return Ok(()) };
     let g = run.goal_id.as_str();
     // Engine call ids are unique within a run only.
     let claim_id = format!("r{}:{}", run.run_no, call_id);
@@ -396,9 +430,6 @@ pub(super) fn on_tool_start(
         }
         _ => {}
     }
-    // Recorded whole under the mode lock: a settle from beside these events never lands between the start and the
-    // call's entry among the calls in flight (see `Run::lock_mode`).
-    let _mode = run.lock_mode();
     let at = inner
         .append(
             g,
@@ -409,13 +440,8 @@ pub(super) fn on_tool_start(
             },
         )?
         .at;
-    // A note and the hand-in are not work; a call that starts while a question is open leaves the run waiting on you,
-    // and one that starts once the run is stopping leaves the stop's mode.
-    let quiet = {
-        let f = run.flags();
-        f.dialogs.is_empty() && f.stopping.is_none()
-    };
-    if tool != "log" && tool != "submit" && quiet {
+    // A note and the hand-in are not work; a call that starts while a question is open leaves the run waiting on you.
+    if tool != "log" && tool != "submit" && run.flags().dialogs.is_empty() {
         inner.set_mode(g, Mode::for_tool(&tool))?;
     }
     between(run, "call-recording");

@@ -435,6 +435,69 @@ async fn a_queue_entry_a_quit_left_retesting_is_checked_again_at_start() {
     assert_eq!(state, LifecycleState::Accepted);
 }
 
+/// Startup recovery must register pending merge-queue re-verifications before the integration watcher runs its initial
+/// `merge_queue::check_all` tick; otherwise the watcher overwrites `Retesting` to `Ready` and recovery skips the
+/// re-verification. Leaving a second goal in `Running` forces `recover()` to await `end_run()` before inspecting the
+/// merge queue, reliably exposing the race if background loops start too early. Uses a human-only criterion so it runs
+/// everywhere without requiring a platform sandbox.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retesting_queue_entry_is_never_overwritten_before_recovery_runs() {
+    let human_contract = || {
+        let mut contract = Contract::quick("Create done.txt", None, Lang::En);
+        contract.criteria =
+            vec![Criterion { id: "C1".into(), title: "Human check".into(), kind: CriterionKind::Human }];
+        contract
+    };
+    let mut h = harness("pass").await;
+    let id = create_with(&h, human_contract()).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.human_check(&id, "C1", true).unwrap();
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+    h.sup.enqueue_merge(&id).await.unwrap();
+
+    let other = create_with(&h, human_contract()).await;
+    wait_for(&h, &other, |g| g.state == LifecycleState::InReview).await;
+
+    for iteration in 0..5 {
+        let started = count(&h, &id, "verify_started");
+        h.sup.shutdown().await;
+        let Harness { _tmp, root, repo, sup } = h;
+        drop(sup);
+        {
+            let mut store = tower_store::Store::open(&root.join("tower/tower.db")).unwrap();
+            store.update_merge_queue_status(&id, MergeQueueStatus::Retesting, &[]).unwrap();
+            store
+                .transition(
+                    &other,
+                    tower_core::lifecycle::Transition::RequestChanges,
+                    None,
+                    "left running before restart",
+                )
+                .unwrap();
+        }
+
+        let sup = Supervisor::start(config(&root, &[("PI_FAKE_SCENARIO", "pass")]), Arc::new(NullSink)).await.unwrap();
+        h = Harness { _tmp, root, repo, sup };
+        wait_reverified(&h, &id).await;
+        wait_for(&h, &other, |g| g.state == LifecycleState::InReview).await;
+
+        let ran = count(&h, &id, "verify_started");
+        let status = queue_entry(&h, &id).map(|e| e.status);
+        let state = summary(&h, &id).state;
+        assert_eq!(
+            ran,
+            started + 1,
+            "iteration {iteration}: startup recovery must run the re-verification before the watcher checks the queue: {:#?}",
+            events(&h, &id)
+        );
+        assert_eq!(status, Some(MergeQueueStatus::Ready));
+        assert_eq!(state, LifecycleState::Accepted);
+    }
+
+    h.sup.shutdown().await;
+}
+
 /// A quit in the middle of "verify again": the next start verifies the goal again, still as accepted work. Its work
 /// changed meanwhile and the criteria fail, so it is paused with the reason, never reworked by the agent on Tower's
 /// own, and out of the queue (F-031: whether a verification judges accepted work is read back from the record).

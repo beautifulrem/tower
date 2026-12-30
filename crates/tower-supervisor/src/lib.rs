@@ -215,7 +215,6 @@ impl Supervisor {
             data_lock,
         });
         let sup = Self { inner };
-        sup.spawn_loops();
         // What a crash or a forced quit left running in any goal's sandbox
         // (before `sweep` removes the directories that identify it).
         procs::ensure_marker(&sup.inner.paths.root)?;
@@ -227,6 +226,7 @@ impl Supervisor {
             sup.inner.emit(|| Some(UiUpdate::Toast { level: ToastLevel::Warning, text: e.to_string(), goal_id: None }));
         }
         sup.recover().await;
+        sup.spawn_loops();
         sup.look_again();
         Ok(sup)
     }

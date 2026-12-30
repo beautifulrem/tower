@@ -79,11 +79,18 @@ export function GoalPage(props: { id: string }) {
     } else if (s === "paused") void act(() => api.resume(props.id));
   };
 
+  const canAmend = () => {
+    const s = summary()?.state;
+    return !!s && !["draft", "archived", "abandoned", "accepted", "integrated"].includes(s);
+  };
+
   useMenu({
     "goal:review": () => go({ name: "review", id: props.id }),
     "goal:watch": () => setWatch((w) => !w),
     "goal:pause": () => togglePause(),
-    "goal:amend": () => go({ name: "new", amendId: props.id }),
+    "goal:amend": () => {
+      if (canAmend()) go({ name: "new", amendId: props.id });
+    },
   });
 
   useKeys(
@@ -91,7 +98,7 @@ export function GoalPage(props: { id: string }) {
       { key: "w", run: () => setWatch((w) => !w), desc: () => t("keys.watch") },
       { key: "r", run: () => go({ name: "review", id: props.id }), desc: () => t("keys.review"), when: () => !!summary()?.diffstat?.files },
       { key: "p", run: () => togglePause(), desc: () => t("keys.pauseResume") },
-      { key: "shift+e", run: () => go({ name: "new", amendId: props.id }), desc: () => t("goal.amend") },
+      { key: "shift+e", run: () => go({ name: "new", amendId: props.id }), desc: () => t("goal.amend"), when: canAmend },
       { key: "h", run: () => void snoozeMenu(topCard()!), desc: () => t("keys.snooze"), when: () => !!topCard() },
     ],
     () => t("keys.goalScope"),

@@ -75,6 +75,13 @@ impl Supervisor {
         if rec.state.is_terminal() {
             return Err(invalid(tr!(lang, "已结束的目标不能修订合同", "An ended goal's contract cannot be amended")));
         }
+        if matches!(rec.state, LifecycleState::Accepted | LifecycleState::Integrated) {
+            return Err(invalid(tr!(
+                lang,
+                "已验收的目标不能直接修订合同，请先要求修改",
+                "An accepted goal's contract cannot be amended; request changes first"
+            )));
+        }
         if !contract.is_ratifiable() {
             return Err(invalid(tr!(lang, "修订后的合同有错误", "The amended contract has errors")));
         }
@@ -228,5 +235,68 @@ mod tests {
         assert!(zh.notes.iter().any(|n| n.contains("没有跑过")));
         assert!(zh.notes.iter().any(|n| n.contains("2 个文件还没提交")));
         assert!(!root.join("marker").exists());
+    }
+
+    #[tokio::test]
+    async fn amend_contract_rejects_accepted_and_integrated_goals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project) = crate::schedule::tests::supervisor(&tmp).await;
+        let contract = Contract::quick("Fix", Some("test -f done.txt".into()), Lang::En);
+        let id = sup
+            .create_goal(crate::NewGoalInput { project_id: project, title: "Fix".into(), contract, ratify: false })
+            .await
+            .unwrap()
+            .id;
+        let inner = &sup.inner;
+        inner
+            .store(|s| {
+                let c = s.goal(&id)?.contract;
+                s.append(&id, EventKind::ContractRatified { contract: c })?;
+                for step in
+                    [Transition::Ratify, Transition::RunStarted, Transition::Submitted, Transition::VerifyStarted]
+                {
+                    s.transition(&id, step, None, "")?;
+                }
+                s.append(&id, EventKind::Pinned { pin: "abc1234".into(), files: 1, additions: 1, deletions: 0 })?;
+                s.append(
+                    &id,
+                    EventKind::VerifyFinished {
+                        pin: "abc1234".into(),
+                        passed: true,
+                        env_error: false,
+                        contract_version: Some(1),
+                        tree: None,
+                        inputs: None,
+                    },
+                )?;
+                s.transition(&id, Transition::VerifyPassed, None, "")?;
+                s.transition(&id, Transition::Accept, None, "")?;
+                Ok(())
+            })
+            .unwrap();
+
+        let before = sup.goal(&id).unwrap();
+        assert_eq!(before.summary.state, LifecycleState::Accepted);
+        assert_eq!(before.summary.verified_pin.as_deref(), Some("abc1234"));
+
+        let mut amended = before.contract.clone();
+        amended.intent = "Changed after acceptance".into();
+        let err = sup.amend_contract(&id, amended.clone()).await.expect_err("accepted goal must not be amended");
+        assert!(err.to_string().contains("request changes"), "{err}");
+
+        let after = sup.goal(&id).unwrap();
+        assert_eq!(after.contract.version, 1);
+        assert_eq!(after.summary.verified_pin.as_deref(), Some("abc1234"));
+        let ratified = sup
+            .trace(&id, None, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.event, EventKind::ContractRatified { .. }))
+            .count();
+        assert_eq!(ratified, 1);
+
+        inner.store(|s| s.transition(&id, Transition::Integrated, None, "")).unwrap();
+        let err = sup.amend_contract(&id, amended).await.expect_err("integrated goal must not be amended");
+        assert!(err.to_string().contains("request changes"), "{err}");
     }
 }

@@ -800,7 +800,24 @@ mod tests {
         let goal = sup.create_goal(input).await.unwrap().id;
         let inner = &sup.inner;
         use Transition::*;
-        for step in [Ratify, RunStarted, Submitted, VerifyStarted, VerifyPassed, Accept] {
+        for step in [Ratify, RunStarted, Submitted, VerifyStarted] {
+            inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
+        }
+        inner.append(&goal, EventKind::Pinned { pin: "x".into(), files: 1, additions: 1, deletions: 0 }).unwrap();
+        inner
+            .append(
+                &goal,
+                EventKind::VerifyFinished {
+                    pin: "x".into(),
+                    passed: true,
+                    env_error: false,
+                    contract_version: Some(1),
+                    tree: None,
+                    inputs: None,
+                },
+            )
+            .unwrap();
+        for step in [VerifyPassed, Accept] {
             inner.store(|s| s.transition(&goal, step, None, "")).unwrap();
         }
         inner.append(&goal, EventKind::BranchWritten { branch: "tower/x".into(), commit: "x".into() }).unwrap();

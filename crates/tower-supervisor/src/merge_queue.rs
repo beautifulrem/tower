@@ -34,6 +34,13 @@ impl Supervisor {
         if rec.branch.is_none() {
             return Err(invalid(tr!(lang, "该目标还没有写入分支", "This goal does not have a branch yet")));
         }
+        if rec.verified_now().is_none_or(|pin| rec.pin.as_deref() != Some(pin)) {
+            return Err(invalid(tr!(
+                lang,
+                "当前快照没有通过验证，请重新验证后再加入合并队列",
+                "The current snapshot is not verified; verify again before adding to the merge queue"
+            )));
+        }
         self.inner.store(|s| s.enqueue_merge(goal_id, &rec.project_id))?;
         self.inner.recount();
         let _ = self.check_merge_queue(&rec.project_id).await;
@@ -146,7 +153,9 @@ async fn check_entries(inner: &Arc<Inner>, project_id: &str) -> Result<Vec<Merge
             // verification ends and settles the entry (`after_verification`).
             LifecycleState::Accepted
                 if e.status == MergeQueueStatus::Retesting && inner.verifications().contains_key(&e.goal_id) => {}
-            LifecycleState::Accepted => active.push((e.goal_id.clone(), branch)),
+            LifecycleState::Accepted if g.verified_now().is_some() && g.pin.as_deref() == g.verified_now() => {
+                active.push((e.goal_id.clone(), branch));
+            }
             LifecycleState::Verifying => {}
             _ => {
                 let _ = inner.store(|s| s.remove_from_merge_queue(&e.goal_id));
@@ -250,5 +259,69 @@ mod tests {
         inner.verifications().remove(&goal);
         after_verification(inner, &goal, false).await;
         assert_eq!(status(), MergeQueueStatus::Queued, "none runs now");
+    }
+
+    #[tokio::test]
+    async fn enqueue_merge_and_check_entries_gate_on_current_verification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sup, project_id) = crate::schedule::tests::supervisor(&tmp).await;
+        let root = tmp.path().join("repo");
+        let base = sup.inner.git.resolve(&root, "main").unwrap();
+        let branch = "tower/g-0001-verified";
+        let out =
+            std::process::Command::new("git").args(["branch", branch, &base]).current_dir(&root).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let contract = Contract::quick("x", None, Lang::En);
+        let input = crate::NewGoalInput { project_id: project_id.clone(), title: "x".into(), contract, ratify: false };
+        let goal = sup.create_goal(input).await.unwrap().id;
+        let inner = &sup.inner;
+        inner
+            .store(|s| {
+                for step in
+                    [Transition::Ratify, Transition::RunStarted, Transition::Submitted, Transition::VerifyStarted]
+                {
+                    s.transition(&goal, step, None, "")?;
+                }
+                s.append(
+                    &goal,
+                    tower_core::EventKind::Pinned { pin: base.clone(), files: 0, additions: 0, deletions: 0 },
+                )?;
+                s.append(
+                    &goal,
+                    tower_core::EventKind::VerifyFinished {
+                        pin: base.clone(),
+                        passed: true,
+                        env_error: false,
+                        contract_version: Some(1),
+                        tree: None,
+                        inputs: None,
+                    },
+                )?;
+                s.transition(&goal, Transition::VerifyPassed, None, "")?;
+                s.append(&goal, tower_core::EventKind::BranchWritten { branch: branch.into(), commit: base.clone() })?;
+                s.transition(&goal, Transition::Accept, None, "")?;
+                Ok(())
+            })
+            .unwrap();
+
+        // Verified accepted goal is accepted into the merge queue.
+        let entry = sup.enqueue_merge(&goal).await.unwrap();
+        assert_eq!(entry.status, MergeQueueStatus::Ready);
+
+        // Simulating a pre-fix post-acceptance ContractRatified clears verified_pin.
+        let mut v2 = sup.goal(&goal).unwrap().contract;
+        v2.version = 2;
+        inner.store(|s| s.append(&goal, tower_core::EventKind::ContractRatified { contract: v2 })).unwrap();
+        assert_eq!(sup.goal(&goal).unwrap().summary.verified_pin, None);
+
+        // check_merge_queue evicts the unverified entry instead of marking it Ready.
+        let queued = sup.check_merge_queue(&project_id).await.unwrap();
+        assert!(queued.is_empty(), "{queued:?}");
+        assert!(inner.store(|s| s.merge_queue_entry(&goal)).is_err());
+
+        // Re-enqueuing an unverified Accepted goal is rejected.
+        let err = sup.enqueue_merge(&goal).await.expect_err("unverified accepted goal must not enqueue");
+        assert!(err.to_string().contains("verify again"), "{err}");
     }
 }

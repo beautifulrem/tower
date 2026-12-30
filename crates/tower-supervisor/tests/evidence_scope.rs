@@ -575,3 +575,93 @@ async fn a_project_setup_the_contract_overrides_does_not_unverify() {
     assert_eq!(d.summary.progress.verified, 1, "{:?}", d.criteria[0].verified);
     h.sup.accept(&id).await.unwrap();
 }
+
+/// Post-acceptance contract amendments are rejected so accepted work keeps its verified contract and merge-queue state.
+#[tokio::test(flavor = "multi_thread")]
+async fn amending_an_accepted_goal_is_rejected_and_preserves_verified_queue_entry() {
+    use tower_core::view::MergeQueueStatus;
+
+    let h = harness("pass").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+
+    let entry = h.sup.enqueue_merge(&id).await.unwrap();
+    let before = h.sup.goal(&id).unwrap();
+    assert_eq!(before.summary.state, LifecycleState::Accepted);
+    assert!(before.summary.verified_pin.is_some());
+    assert_eq!(entry.status, MergeQueueStatus::Ready);
+    let ratified_before = h
+        .sup
+        .trace(&id, None, 500)
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e.event, EventKind::ContractRatified { .. }))
+        .count();
+
+    let mut amended = before.contract.clone();
+    amended.criteria.push(exec("C2", "test -f extra.txt"));
+    let err = h.sup.amend_contract(&id, amended).await.expect_err("amending an accepted goal must fail");
+    assert!(err.to_string().contains("request changes"), "{err}");
+
+    let after = h.sup.goal(&id).unwrap();
+    let ratified_after = h
+        .sup
+        .trace(&id, None, 500)
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e.event, EventKind::ContractRatified { .. }))
+        .count();
+    assert_eq!(after.contract.version, 1);
+    assert_eq!(after.summary.verified_pin, before.summary.verified_pin);
+    assert_eq!(ratified_after, ratified_before);
+    h.sup.shutdown().await;
+}
+
+/// Legacy pre-fix databases may contain an Accepted goal whose contract was amended while queued:
+/// check_merge_queue evicts the unverified entry across checks and restarts, and enqueue_merge refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_unverified_accepted_queue_entry_is_evicted_across_check_and_restart() {
+    use tower_core::view::MergeQueueStatus;
+
+    let h = harness("pass").await;
+    let id = create(&h, contract(vec![exec("C1", "test -f done.txt")])).await;
+    wait_for(&h, &id, |g| g.state == LifecycleState::InReview).await;
+    h.sup.accept(&id).await.unwrap();
+    wait_for(&h, &id, |g| g.state == LifecycleState::Accepted).await;
+
+    let entry = h.sup.enqueue_merge(&id).await.unwrap();
+    assert_eq!(entry.status, MergeQueueStatus::Ready);
+    let project_id = entry.project_id.clone();
+
+    let mut v2 = h.sup.goal(&id).unwrap().contract;
+    v2.version = 2;
+    v2.criteria.push(exec("C2", "test -f extra.txt"));
+    tower_store::Store::open(&h.root.join("tower/tower.db"))
+        .unwrap()
+        .append(&id, EventKind::ContractRatified { contract: v2 })
+        .unwrap();
+
+    let unverified = h.sup.goal(&id).unwrap();
+    assert_eq!(unverified.summary.verified_pin, None);
+    assert_eq!(unverified.summary.progress.verified, 0);
+
+    let after_check = h.sup.check_merge_queue(&project_id).await.unwrap();
+    assert!(after_check.iter().all(|e| e.goal_id != id), "{after_check:?}");
+
+    h.sup.shutdown().await;
+    let Harness { _tmp, root, repo, sup } = h;
+    drop(sup);
+    let sup = start_in(&root, "pass").await;
+    let h = Harness { _tmp, root, repo, sup };
+
+    let after_restart = h.sup.check_merge_queue(&project_id).await.unwrap();
+    assert!(after_restart.iter().all(|e| e.goal_id != id), "{after_restart:?}");
+    let store_entry = tower_store::Store::open(&h.root.join("tower/tower.db")).unwrap().merge_queue_entry(&id);
+    assert!(matches!(store_entry, Err(tower_store::StoreError::NotFound(_))), "{store_entry:?}");
+
+    let err = h.sup.enqueue_merge(&id).await.expect_err("re-enqueuing an unverified accepted goal must fail");
+    assert!(err.to_string().contains("verify again"), "{err}");
+    h.sup.shutdown().await;
+}

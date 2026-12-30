@@ -62,7 +62,7 @@ export function Operations() {
 
   const acceptedNotQueued = createMemo(() => {
     const q = new Set(mqList().map((e) => e.goal_id));
-    return goalList().filter((g) => g.state === "accepted" && !q.has(g.id));
+    return goalList().filter((g) => g.state === "accepted" && g.verified_pin !== null && !q.has(g.id));
   });
 
   const addSchedule = async (e: Event) => {
@@ -201,6 +201,12 @@ export function Operations() {
                         <span>{statusWord(g())}</span>
                       </span>
                     )}
+                  </Show>
+                  <Show when={state.goals[entry.goal_id]?.state === "accepted" && state.goals[entry.goal_id]?.verified_pin === null}>
+                    <span class="mq-status meta t1">
+                      <NoticeMark />
+                      <span>{t("review.sealStale")}</span>
+                    </span>
                   </Show>
                 </td>
                 <td class="col-r">
